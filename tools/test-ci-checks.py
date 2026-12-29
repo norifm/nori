@@ -21,12 +21,11 @@ def git(*args):
 class Checks(unittest.TestCase):
     def plan(self, *paths):
         dirs = {f"crates/{name}/": f"nori-{name}" for name in
-                ("engine", "host", "desktop", "desktop-ui", "android", "ios", "web", "cli", "testdir")}
+                ("engine", "host", "desktop", "android", "ios", "web", "cli", "testdir")}
         users = {crate: set() for crate in dirs.values()}
         users["nori-engine"] = {"nori-host", "nori-android"}
         users["nori-host"] = {"nori-ios", "nori-desktop", "nori-web"}
         users["nori-testdir"] = {"nori-engine"}
-        users["nori-desktop-ui"] = {"nori-desktop"}
         return select(paths, dirs, users)
 
     def test_testdir_checks_do_not_change_its_library(self):
@@ -43,14 +42,17 @@ class Checks(unittest.TestCase):
         jobs = {"rust", "clippy", "web"}
         self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
-    def test_desktop_keeps_workspace_clippy_and_runs_repository_tests_in_changes(self):
+    def test_desktop_keeps_workspace_doctests_and_focuses_nextest(self):
+        dirs = {f"crates/{name}/": f"nori-{name}" for name in ("desktop", "desktop-ui", "cli")}
+        users = {crate: set() for crate in dirs.values()}
+        users["nori-desktop-ui"] = {"nori-desktop"}
+        jobs = {"desktop", "clippy", "rust"}
         for path in ["crates/desktop/src/main.rs", "crates/desktop-ui/ui/root.slint"]:
             with self.subTest(path=path):
-                self.assertEqual(runner_jobs(*self.plan(path, "web/src/app.ts")),
-                                 ({"desktop", "clippy", "web"}, True))
-                self.assertEqual(runner_jobs(*self.plan(path, "crates/cli/src/main.rs")),
-                                 ({"desktop", "clippy", "rust"}, False))
-                self.assertEqual(runner_jobs(*self.plan(path, "Cargo.lock")), (CLIENT_JOBS, False))
+                with mock.patch.object(ci_checks, "changed_paths", return_value=[path, "web/src/app.ts"]):
+                    self.assertEqual(plan("base", dirs, users), (jobs | {"web"}, {"nori-testdir"}, False))
+                with mock.patch.object(ci_checks, "changed_paths", return_value=[path, "crates/cli/src/main.rs"]):
+                    self.assertEqual(plan("base", dirs, users), (jobs, {"nori-cli", "nori-testdir"}, False))
 
     def test_docs_and_forms_do_not_build_clients(self):
         forms = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/pull_request_template.md"]

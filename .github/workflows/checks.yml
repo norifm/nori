@@ -173,7 +173,13 @@ jobs:
           if [[ $SHARDS -gt 1 ]]; then
             export NORI_TESTED="$HOME/tested.json" NORI_TEST_SHARD="$SHARD"
           fi
-          TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
+          # A desktop-only edit still needs workspace doctests, but the only remaining
+          # nextest package has no dependencies. Avoid compiling unrelated test binaries.
+          if [[ $TESTS == 'package(nori-testdir)' ]]; then
+            TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
+          else
+            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
+          fi
           if [[ $SHARD == 2 ]]; then
             cargo build "${workspace[@]}" --profile test --examples
           fi

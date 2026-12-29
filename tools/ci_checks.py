@@ -112,10 +112,6 @@ def runner_jobs(jobs, tests):
     """The changes job can test and lint nori-testdir without installing client dependencies."""
     if "rust" in jobs and tests == {ALWAYS}:
         return jobs - {"rust", "clippy"}, True
-    # The Rust job excludes both desktop crates. Run its remaining package here
-    # and keep workspace Clippy and the desktop job's tests and window checks.
-    if {"rust", "desktop"} <= jobs and tests and tests <= {ALWAYS, "nori-desktop", "nori-desktop-ui"}:
-        return jobs - {"rust"}, True
     return jobs, False
 
 
@@ -215,6 +211,9 @@ def plan(base, dirs, users):
     jobs, repository = runner_jobs(jobs, tests)
     if "rust" in edited:
         tests = None  # Exercise every shard of the changed test job.
+    elif tests:
+        # Keep the Rust job for workspace doctests. Its nextest run excludes both desktop crates.
+        tests = tests - {"nori-desktop", "nori-desktop-ui"}
     return jobs | edited, tests, repository
 
 

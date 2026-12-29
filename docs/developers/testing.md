@@ -130,8 +130,8 @@ For a full run or a change that reaches `nori-engine`, one runner takes the engi
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
 The second runner also runs the doctests and builds the examples. Each runner caches the targets
-it builds. Linux jobs share Cargo downloads. For desktop-only changes, the desktop job and workspace
-Clippy still run, and `changes` handles the repository tests.
+it builds. Linux jobs share Cargo downloads. For desktop-only changes, the Rust job runs nextest
+on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
 Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
 After a merge, master compares each derivation with the one that passed on the merged PR.
