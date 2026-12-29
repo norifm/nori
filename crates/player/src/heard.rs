@@ -638,8 +638,9 @@ mod away {
 
     #[test]
     fn right_after_return() {
+        let near_end = SONG_MS - FROM_MS - 1_000 - 14_000 - FRAME_MS;
         for (what, wake) in PATHS {
-            for away in [10_000, MINUTES, 30 * 60_000 / 6] {
+            for away in [10_000, MINUTES, near_end] {
                 let frames = fixed(wake, away, 0);
                 let (_, first, truth) = frames[0];
                 assert!((first - truth).abs() <= FRAME_MS + LOOK_TAKES_MS, "{what}, away {away} ms: first frame {first}, the song at {truth}");
@@ -649,8 +650,7 @@ mod away {
                 assert_eq!(at_the_end(&frames), 0, "{what}");
             }
             // A first reading 14 s ahead with 14 s left is corrected by the next look.
-            let away = SONG_MS - FROM_MS - 1_000 - 14_000 - FRAME_MS;
-            let frames = fixed(wake, away, 14_000);
+            let frames = fixed(wake, near_end, 14_000);
             let wrong: Vec<_> = frames.iter().filter(|(_, shown, truth)| (shown - truth).abs() > 2 * FRAME_MS).collect();
             let last = wrong.last().map_or(0, |w| w.0 - frames[0].0);
             assert!(last <= LOOK_AFTER_MS + FRAME_MS, "{what}: off for {last} ms after the return");

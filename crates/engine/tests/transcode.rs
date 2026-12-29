@@ -200,7 +200,7 @@ fn transcode_plays_to_its_end() {
         assert_eq!(kept, net.songs["a"].len() as u64, "the whole of a cached (estimate {estimate})");
         let asked = net.asked.lock().len();
         assert!(rig.play_a(0) >= A_SECS as f64 - 0.1, "all of a again (estimate {estimate})");
-        assert!(!net.asked.lock()[asked..].contains(&"a".to_string()), "a played from the cache (estimate {estimate})");
+        assert!(!net.asked.lock()[asked..].iter().any(|id| id == "a"), "a played from the cache (estimate {estimate})");
     }
 }
 

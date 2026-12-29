@@ -955,12 +955,13 @@ mod tests {
     #[test]
     fn clearing_a_shuffled_queue_takes_what_plays_after() {
         let mut p = Playlist::default();
-        p.set(ids(&["a", "b", "c", "d", "e"]), Some(2), true, 7);
-        let order: Vec<usize> = p.play_order().collect();
-        let at = order.iter().position(|&i| i == 2).unwrap();
-        let mut want = order[at + 1..].to_vec();
-        want.sort_unstable_by(|a, b| b.cmp(a));
-        assert_eq!(p.clone().clear_upcoming(), want);
+        // The copy of a at index 4 has played. The one at index 0 is still to come, before d.
+        p.set_in_order(ids(&["a", "b", "c", "d", "a"]), 2, vec![4, 1, 2, 0, 3], 7);
+        let before = p.seqs().clone();
+        assert_eq!(p.clear_upcoming(), [3, 0]);
+        assert_eq!(p.seqs().as_slice(), [before[1], before[2], before[4]]);
+        assert_eq!(played(&p), ["a", "b", "c"]);
+        assert_eq!(p.current(), Some(1));
     }
 
     #[test]
@@ -1008,7 +1009,10 @@ mod tests {
                 p.moved_to(draw(p.len()));
             }
             let mut slow = p.clone();
-            let gone = p.clear_upcoming();
+            let current = slow.current().unwrap();
+            let mut gone: Vec<_> = slow.play_order().skip_while(|&i| i != current).skip(1).collect();
+            gone.sort_unstable_by(|a, b| b.cmp(a));
+            assert_eq!(p.clear_upcoming(), gone, "round {round}");
             let taken: Vec<Taken> = gone
                 .iter()
                 .map(|&i| {
@@ -1019,6 +1023,7 @@ mod tests {
                 .collect();
             slow.taken = taken;
             same(&p, &slow, "cleared");
+            assert_eq!(p.seqs(), slow.seqs(), "surviving entries in round {round}");
             let entry = p.seqs[p.cur.unwrap()];
             // The queue may change before the undo.
             match round % 7 {

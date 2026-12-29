@@ -1346,7 +1346,7 @@ mod tests {
         eq.process_f32(&x, &mut y);
         let l: Vec<f32> = y.iter().step_by(2).skip(4800).copied().collect();
         let r: Vec<f32> = y.iter().skip(1).step_by(2).skip(4800).copied().collect();
-        let ref_rms = rms(&m[9600..]);
+        let ref_rms = rms(&m[4800..]);
         (20.0 * (rms(&l) / ref_rms).log10(), 20.0 * (rms(&r) / ref_rms).log10())
     }
 
@@ -1868,8 +1868,8 @@ mod tests {
             eq.configure(&bands, p.preamp_db as f64, 0.0);
             assert_eq!(eq.is_identity(), p.bands.is_empty() && p.preamp_db == 0.0, "{:?}", p.kind);
             for f in [30.0, 60.0, 100.0, 220.0, 440.0, 1000.0, 2500.0, 4000.0, 8000.0, 12000.0] {
-                let g = gain_at(&mut eq, f);
-                assert!(g.is_finite() && g < 3.5, "{:?} is {g} dB at {f} Hz", p.kind);
+                let (left, right) = stereo_gain_at(&mut eq, f);
+                assert!(left.is_finite() && left < 3.5 && (left - right).abs() < 1e-9, "{:?} is {left} / {right} dB at {f} Hz", p.kind);
             }
         }
     }

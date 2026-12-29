@@ -463,19 +463,20 @@ mod tests {
             Host::Now { id: 4, title: "Blue", artist: "Ä", album: "", duration_ms: 1000, cover: Some(3), at_ms: 250 },
         ];
         let mut bytes = Vec::new();
-        for h in &host {
-            h.encode(&mut bytes);
-        }
         let mut frames = Frames::new();
-        // Bytes arrive one at a time: a frame comes out only once whole.
-        let mut got = Vec::new();
-        for b in &bytes {
-            frames.push(core::slice::from_ref(b));
-            while let Some(h) = frames.next_host() {
-                got.push(format!("{:?}", h.unwrap()));
+        for h in host {
+            let start = bytes.len();
+            h.encode(&mut bytes);
+            // Every prefix needs more bytes. The last byte must release exactly this frame.
+            let (last, prefix) = bytes[start..].split_last().unwrap();
+            for byte in prefix {
+                frames.push(core::slice::from_ref(byte));
+                assert_eq!(frames.next_host(), None, "incomplete {h:?}");
             }
+            frames.push(core::slice::from_ref(last));
+            assert_eq!(frames.next_host(), Some(Ok(h)));
+            assert_eq!(frames.next_host(), None);
         }
-        assert_eq!(got, host.iter().map(|h| format!("{h:?}")).collect::<Vec<_>>());
 
         let caps = Caps { version: VERSION, buffer_bytes: 16 << 20, max_rate: 96_000, bits: 3, decodes: Codec::Flac.bit() | Codec::Mp3.bit(), cover: Some(240) };
         let device = [
@@ -491,6 +492,8 @@ mod tests {
         for d in &device {
             d.encode(&mut bytes);
         }
+        // The v3 seek knob sends 61 seconds in milliseconds, little-endian.
+        assert!(bytes.ends_with(&[5, 0, 0, 0, 0x87, 0x48, 0xee, 0, 0]));
         frames.push(&bytes);
         let got: Vec<Device> = core::iter::from_fn(|| frames.next_device()).map(Result::unwrap).collect();
         assert_eq!(got, device);
@@ -499,27 +502,29 @@ mod tests {
 
     #[test]
     fn a_now_from_version_1_has_no_place_and_starts_at_0() {
-        let mut v1 = Vec::new();
-        Host::Now { id: 1, title: "A", artist: "", album: "", duration_ms: 1000, cover: None, at_ms: 0 }.encode(&mut v1);
-        // Version 1's Now: the same but its last four bytes, and the length that says so.
-        v1.truncate(v1.len() - 4);
-        let len = (v1.len() - 4) as u32;
-        v1[..4].copy_from_slice(&len.to_le_bytes());
+        // A v1 host sent Now without at_ms, immediately followed here by audio.
         let mut frames = Frames::new();
-        frames.push(&v1);
+        frames.push(&[
+            17, 0, 0, 0, 0x0d, 1, 0, 0, 0, // length, Now, id
+            1, 0, b'A', 0, 0, 0, 0, // title, artist, album
+            0xe8, 3, 0, 0, 0, // duration and no cover
+            5, 0, 0, 0, 0x04, 1, 2, 3, 4,
+        ]);
         assert_eq!(frames.next_host(), Some(Ok(Host::Now { id: 1, title: "A", artist: "", album: "", duration_ms: 1000, cover: None, at_ms: 0 })));
+        assert_eq!(frames.next_host(), Some(Ok(Host::Audio(&[1, 2, 3, 4]))));
+        assert_eq!(frames.next_host(), None);
     }
 
     #[test]
     fn a_bad_frame_is_said() {
         let mut frames = Frames::new();
         frames.push(&[2, 0, 0, 0, 0x7f, 0]);
-        assert_eq!(frames.next_host().map(|r| r.err()), Some(Some(Error::Kind(0x7f))));
+        assert_eq!(frames.next_host(), Some(Err(Error::Kind(0x7f))));
         frames.push(&[2, 0, 0, 0, 0x01, 1]);
-        assert_eq!(frames.next_host().map(|r| r.err()), Some(Some(Error::Short)), "a field past the frame's end");
+        assert_eq!(frames.next_host(), Some(Err(Error::Short)), "a field past the frame's end");
         frames.push(&[4, 0, 0, 0, 0x01, 1, 0, 9]);
-        assert_eq!(frames.next_host().map(|r| r.err()), Some(Some(Error::Short)), "bytes left after the fields");
+        assert_eq!(frames.next_host(), Some(Err(Error::Short)), "bytes left after the fields");
         frames.push(&((MAX_FRAME + 1) as u32).to_le_bytes());
-        assert_eq!(frames.next_host().map(|r| r.err()), Some(Some(Error::TooLong)));
+        assert_eq!(frames.next_host(), Some(Err(Error::TooLong)));
     }
 }

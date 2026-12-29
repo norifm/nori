@@ -435,10 +435,12 @@ mod tests {
         assert!(k.bytes.len() > 16 * MARK_FRAMES as usize, "the ring grew");
         assert_whole(&k);
         // Scaling a piece's samples touches its frames from `from` and nothing else.
-        let before: Vec<u8> = k.frames(3 * MARK_FRAMES, 3 * MARK_FRAMES + 40).to_vec();
         k.rescale(3 * MARK_FRAMES + 20, 3 * MARK_FRAMES as i64..3 * MARK_FRAMES as i64 + 1, 0.5, Encoding::Pcm16, 48_000);
-        let mut want = before.clone();
-        crate::pcm::scale(&mut want[80..], Encoding::Pcm16, 0.5);
+        let mut want = numbered(3 * MARK_FRAMES, 40);
+        for sample in want[20 * 4..].as_chunks_mut::<2>().0 {
+            let v = i16::from_le_bytes(*sample);
+            *sample = (v / 2 + v % 2).to_le_bytes(); // Half a step rounds away from zero.
+        }
         assert_eq!(k.frames(3 * MARK_FRAMES, 3 * MARK_FRAMES + 40), &want[..]);
         assert_eq!(k.frames(3 * MARK_FRAMES + 340, 3 * MARK_FRAMES + 341), &numbered(3 * MARK_FRAMES + 340, 1)[..]);
     }

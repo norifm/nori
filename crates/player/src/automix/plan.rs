@@ -4999,6 +4999,15 @@ mod tests {
         assert!(on_downbeat(a, p.out_start_ms as f64 + p.out_song_ms(swap)), "{}", p.reason);
     }
 
+    fn swaps_on_both_downbeats(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+        let bass = p.bass_swap.expect("a beat-matched bass swap");
+        let at = (bass.at_ms + bass.len_ms) as f64;
+        let outgoing = p.out_start_ms as f64 + p.out_song_ms(at);
+        let incoming = p.in_start_ms as f64 + p.in_song_ms(at);
+        assert!(on_downbeat(a, outgoing), "outgoing swap at {outgoing} ms, {}", p.reason);
+        assert!(on_downbeat(b, incoming), "incoming swap at {incoming} ms, {}", p.reason);
+    }
+
     /// The old song goes on without its singer only where that is asked for, at hand and better, and the plan without it is
     /// the one made as if there were no such thing.
     #[test]
@@ -5427,7 +5436,7 @@ mod tests {
         // The outgoing song plays whole bars of its own under the bend, and the beats stay together.
         let bars = p.out_song_ms(p.duration_ms as f64) / (4.0 * 60_000.0 / 128.0);
         assert!(((bars * 4.0) - (bars * 4.0).round()).abs() < 0.01, "{bars} bars");
-        lands_on_swap(&p, &a, p.in_start_ms + (p.in_song_ms(swap_at(&p) as f64)).round() as i64);
+        swaps_on_both_downbeats(&p, &a, &b);
         for t in [bend.start_ms, (bend.start_ms + bend.end_ms) / 2, bend.end_ms] {
             let t = t as f64;
             assert!((p.in_ratio_at(t) - p.out_ratio_at(t) * p.tempo_ratio).abs() < 1e-9, "both decks at one tempo at {t}");
@@ -5464,7 +5473,7 @@ mod tests {
             let half = ((128.0 / bpm).sqrt() - 1.0) * 100.0 + 0.1;
             assert!((g.to - 1.0).abs() * 100.0 <= half && (p.tempo_ratio - 1.0).abs() * 100.0 <= half, "each within half the gap: {p:?}");
             assert!(p.bend.is_none() && p.tempo_ramp_ms > 0, "eased back after: {p:?}");
-            lands_on_swap(&p, &a, p.in_start_ms + (p.in_song_ms(swap_at(&p) as f64)).round() as i64);
+            swaps_on_both_downbeats(&p, &a, &b);
             check_skip(&p, &a, &b, 240_000);
         }
     }
@@ -5739,7 +5748,7 @@ mod tests {
         let b = TrackAnalysis { drop_ms: (120.0 + 64.0 * beat) as i64, intro_end_ms: (120.0 + 64.0 * beat) as i64, drop_runup_tonal_db: -12.0, ..track(128.0) };
         let p = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default());
         let runup = swap_at(&p) as f64 / (4.0 * beat);
-        assert!((runup - runup.round()).abs() < 0.01 && runup.round() as i64 % 4 == 0, "{runup}: {}", p.reason);
+        assert!((runup - 4.0).abs() < 0.01 || (runup - 8.0).abs() < 0.01, "{runup}: {}", p.reason);
         check_skip(&p, &a, &b, 240_000);
 
         // Full start swaps on phrase line.
@@ -5751,7 +5760,7 @@ mod tests {
         assert_eq!(p.in_start_ms, 120);
         let bar = 4.0 * 60_000.0 / 128.0;
         let swap_bars = swap_at(&p) as f64 / bar;
-        assert!((swap_bars - swap_bars.round()).abs() < 0.01 && swap_bars.round() as i64 % 4 == 0, "{swap_bars}: {}", p.reason);
+        assert!(swap_bars.round() > 0.0 && (swap_bars - swap_bars.round()).abs() < 0.01 && swap_bars.round() as i64 % 4 == 0, "{swap_bars}: {}", p.reason);
         assert!(on_downbeat(&a, (p.out_start_ms + swap_at(&p)) as f64));
     }
 
@@ -11334,9 +11343,10 @@ mod tests {
         let ride = p.fader_ride.expect(&p.reason);
         let song = |wall: i64| p.in_start_ms + p.in_song_ms(p.duration_ms as f64) as i64 + wall - p.duration_ms;
         assert!(!ride.outgoing && (4.0..=5.0).contains(&ride.db) && song(ride.window.end_ms) <= 30_000, "{ride:?}");
-        // As loud as the last one: nothing to make up for.
+        // The same mix without a quiet opening needs no lift of its own.
+        p.fader_ride = None;
         bridge::lift(&mut p, &a, &b(0), MixStyle::Smooth);
-        assert_eq!(p.fader_ride.filter(|r| r.db > 0.0 && r.window != ride.window), None);
+        assert_eq!(p.fader_ride, None);
     }
 
     #[test]

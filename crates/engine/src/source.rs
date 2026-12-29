@@ -3591,19 +3591,36 @@ mod tests {
     /// Never answers (or never sends a byte) until cancelled; counts requests and cancellations. A
     /// cancellation is counted as the client's hook runs: a request called off before its body was
     /// read is never read.
-    #[derive(Default)]
     struct Silent {
         headers: bool,
-        asked: Signal,
+        asked: Arc<Signal>,
+        reading: Arc<Signal>,
         called_off: Arc<Signal>,
+        gone: Arc<Signal>,
+    }
+
+    impl Silent {
+        fn new(headers: bool) -> Self {
+            Self { headers, asked: Arc::default(), reading: Arc::default(), called_off: Arc::default(), gone: Arc::default() }
+        }
+    }
+
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            self.gone.bump();
+        }
     }
 
     /// A body that blocks until its request is called off.
-    struct Nothing(Arc<Signal>);
+    struct Nothing {
+        reading: Arc<Signal>,
+        off: Arc<Signal>,
+    }
 
     impl Read for Nothing {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            self.0.reach(1);
+            self.reading.bump();
+            self.off.reach(1);
             Err(io::Error::other("Canceled"))
         }
     }
@@ -3625,7 +3642,7 @@ mod tests {
                 off.reach(1);
                 return Err("Canceled".into());
             }
-            Ok(Body { start: from, len: Some(1_000_000), reader: Box::new(Nothing(off)) })
+            Ok(Body { start: from, len: Some(1_000_000), reader: Box::new(Nothing { reading: self.reading.clone(), off }) })
         }
     }
 
@@ -3640,7 +3657,7 @@ mod tests {
     fn download_fallback_limits_the_initial_stall() {
         let clock = Virtual::default();
         let fetching = Arc::new(Fetching::timed(clock.clone()));
-        let server = Arc::new(Silent { headers: true, ..Silent::default() });
+        let server = Arc::new(Silent::new(true));
         let l = Loader::start_with(&fetching, server.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full, false, true);
         server.asked.reach(1);
         stall_out(&fetching, &clock, 2_000);
@@ -3654,7 +3671,7 @@ mod tests {
         // Headers that never come: called off once the stall runs out on the fetches' clock.
         let clock = Virtual::default();
         let fetching = Arc::new(Fetching::timed(clock.clone()));
-        let s = Arc::new(Silent { headers: true, ..Silent::default() });
+        let s = Arc::new(Silent::new(true));
         let cancel = Cancel::stalling_after(&fetching, 100);
         let (asked, called) = (s.clone(), cancel.clone());
         let opening = std::thread::spawn(move || open_watched(&*asked, "ext-1", None, 0, &called).err());
@@ -3662,10 +3679,11 @@ mod tests {
         stall_out(&fetching, &clock, 100);
         assert_eq!(opening.join().unwrap(), Some(OpenError::TimedOut));
         // A body whose bytes stop fails its read as timed out.
-        let s = Silent { headers: false, ..Silent::default() };
+        let s = Silent::new(false);
         let cancel = Cancel::stalling_after(&fetching, 100);
         let Ok(mut b) = open_watched(&s, "ext-1", None, 0, &cancel) else { panic!("the headers came") };
         let reading = std::thread::spawn(move || b.reader.read(&mut [0u8; 16]).unwrap_err().kind());
+        s.reading.reach(1);
         stall_out(&fetching, &clock, 200);
         assert_eq!(reading.join().unwrap(), io::ErrorKind::TimedOut);
 
@@ -3708,24 +3726,34 @@ mod tests {
     /// patience: no try counts as a failure.
     #[test]
     fn a_locked_account_is_waited_for() {
-        struct Locked(Mutex<u32>, u32);
+        struct Locked {
+            clock: Virtual,
+            unlock_ms: Option<i64>,
+            asked_ms: Mutex<Vec<i64>>,
+        }
         impl ByteSource for Locked {
             fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
-                let mut asked = self.0.lock();
-                *asked += 1;
-                match *asked > self.1 {
-                    true => Ok(Body { start: 0, len: Some(4), reader: Box::new(std::io::Cursor::new(vec![7u8; 4])) }),
-                    false => Err(OpenError::Locked),
+                let now = self.clock.now_ms();
+                self.asked_ms.lock().push(now);
+                if self.unlock_ms.is_none_or(|unlock| now < unlock) {
+                    return Err(OpenError::Locked);
                 }
+                Ok(Body { start: 0, len: Some(4), reader: Box::new(std::io::Cursor::new([7u8; 4])) })
             }
         }
-        for (locked, plays) in [(20, true), (u32::MAX, false)] {
-            let s = Arc::new(Locked(Mutex::new(0), locked));
+        for (unlock_ms, last_try) in [(Some(20_000), 20), (None, 25)] {
             let d = Driven::new();
+            let s = Arc::new(Locked { clock: d.clock.clone(), unlock_ms, asked_ms: Mutex::default() });
             let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Short, false);
             until(&l, "the song comes or fails", State::done);
-            assert_eq!(l.playback_failure().is_none(), plays);
-            assert_eq!(*s.0.lock(), if plays { locked + 1 } else { LOCKED_TRIES + 1 });
+            let expected = (0i64..=last_try).map(|second| second * 1_000).collect::<Vec<_>>();
+            assert_eq!(*s.asked_ms.lock(), expected, "one request per second, unlock_ms = {unlock_ms:?}");
+            if unlock_ms.is_none() {
+                assert_eq!(l.playback_failure(), Some((PlaybackError::Source, OpenError::Locked.to_string())));
+            } else {
+                assert_eq!(l.playback_failure(), None);
+                assert_eq!(read(&mut l.reader(), 4), [7; 4]);
+            }
         }
     }
 
@@ -3832,12 +3860,19 @@ mod tests {
 
         // Dropped song cancels hung request.
         for headers in [true, false] {
-            let s = Arc::new(Silent { headers, ..Silent::default() });
+            let s = Arc::new(Silent::new(headers));
             let l = start(s.clone(), "ext-1", LOAD, Some(3_000));
-            s.asked.reach(1);
-            drop(l);
-            s.called_off.reach(1);
-            assert_eq!(*s.asked.0.lock(), 1, "and not asked again (headers {headers})");
+            if headers {
+                s.asked.reach(1);
+            } else {
+                s.reading.reach(1);
+            }
+            let (asked, called_off, gone) = (s.asked.clone(), s.called_off.clone(), s.gone.clone());
+            drop((l, s));
+            called_off.reach(1);
+            // The cancel hook wakes the loader. Only once it exits can we rule out a retry.
+            gone.reach(1);
+            assert_eq!(*asked.0.lock(), 1, "and not asked again (headers {headers})");
         }
     }
 

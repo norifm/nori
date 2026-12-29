@@ -842,15 +842,16 @@ mod tests {
         let row = TrackAnalysis { duration_ms: 90_000, silence_start_ms: 500, silence_end_ms: 88_000, ..TrackAnalysis::default() };
         let cuts = ends.cuts(&row);
         assert_eq!(cuts.len(), 2);
-        for cut in &cuts {
-            let first = cut.from_ms * rate as i64 / 1000;
-            assert!((cut.x[0] as i64 - first).abs() <= rate as i64 / 500, "{:?} from {} ms: sample {}", cut.end, cut.from_ms, cut.x[0]);
-            assert!(cut.x.len() >= 30 * rate as usize);
+        // A 58-second read from the first sound and another up to the last.
+        let hz = rate as usize;
+        for (cut, end, start_ms, first) in [(&cuts[0], MixEnd::Intro, 500, hz / 2), (&cuts[1], MixEnd::Outro, 30_000, 30 * hz)] {
+            assert_eq!((cut.end, cut.from_ms, cut.rate, cut.coda), (end, start_ms, rate, 0));
+            assert!(cut.x == song[first..first + 58 * hz], "{end:?} must contain the original samples in order");
         }
-        assert_eq!(cuts[0].from_ms, 500);
-        assert!(*cuts[1].x.last().unwrap() as i64 <= 88 * rate as i64 + 100);
         let half = TrackAnalysis { intro_grid_source: GRID_CHECKED, ..row };
-        assert_eq!(ends.cuts(&half).len(), 1, "one end left to look at");
+        let remaining = ends.cuts(&half);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].end, MixEnd::Outro);
     }
 
     #[test]
@@ -952,7 +953,7 @@ mod tests {
         let (beats, bars) = back_on_the_beat(slipped, downbeats);
         assert_eq!(beats.len(), 60, "{beats:?}");
         assert!(beats.iter().zip(&right).all(|(a, b)| (a - b).abs() < 1e-6), "{beats:?}");
-        assert!(bars.windows(2).all(|w| (w[1] - w[0] - 2.0).abs() < 1e-6), "{bars:?}");
+        assert_eq!(bars, right.iter().step_by(4).copied().collect::<Vec<_>>());
         // One slip alone may be the song's own bar cut short.
         let once: Vec<f64> = (0..60).map(|i| 1.0 + i as f64 * 0.5 - if i >= 30 { 0.25 } else { 0.0 }).collect();
         assert_eq!(back_on_the_beat(once.clone(), Vec::new()).0, once);
@@ -966,14 +967,19 @@ mod tests {
         let fast: Vec<f64> = (0..48).map(|i| from + i as f64 / 3.0).collect();
         let beats: Vec<f64> = slow.iter().chain(&fast).copied().collect();
         let downbeats: Vec<f64> = slow.iter().step_by(4).chain(fast.iter().step_by(4)).copied().collect();
-        let even = |t: &[f64], gap: f64| t.windows(2).all(|w| (w[1] - w[0] - gap).abs() < 1e-6);
+        // Both grids start at one second. The 48 fast beats make 24 slow
+        // beats, or the 20 slow beats make 40 fast ones, with four per bar.
+        let check = |times: &[f64], count: usize, gap: f64| {
+            assert_eq!(times.len(), count, "{times:?}");
+            assert!((times[0] - 1.0).abs() < 1e-9, "{times:?}");
+            assert!(times.windows(2).all(|w| (w[1] - w[0] - gap).abs() < 1e-6), "{times:?}");
+        };
         let (b, d) = one_count(beats.clone(), downbeats.clone(), MixEnd::Intro);
-        assert!(even(&b, 2.0 / 3.0) && b.len() == 44, "{b:?}");
-        assert!(even(&d, 8.0 / 3.0) && (d[0] - 1.0).abs() < 1e-9, "{d:?}");
-        // An ending keeps the count it ends in.
+        check(&b, 44, 2.0 / 3.0);
+        check(&d, 11, 8.0 / 3.0);
         let (b, d) = one_count(beats, downbeats, MixEnd::Outro);
-        assert!(even(&b, 1.0 / 3.0), "{b:?}");
-        assert!(even(&d, 4.0 / 3.0), "{d:?}");
+        check(&b, 88, 1.0 / 3.0);
+        check(&d, 22, 4.0 / 3.0);
         // A tempo that only drifts is left alone.
         let drifts: Vec<f64> = (0..60).scan(0.0, |t, i| { *t += 0.5 + i as f64 * 0.002; Some(*t) }).collect();
         assert_eq!(one_count(drifts.clone(), vec![drifts[0]], MixEnd::Intro), (drifts.clone(), vec![drifts[0]]));

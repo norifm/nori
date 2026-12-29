@@ -206,25 +206,22 @@ mod tests {
     fn fills_then_waits_for_low_mark() {
         let (mut t, mut b) = (Track { cap_us: BUFFER_US, written_us: 0, played_us: 0, offers: 0 }, Burst::default());
         Fed::new(&mut t, &mut b, 0).configure(FMT);
-        let mut now = 0;
-        while offer(&mut t, &mut b, now) {}
+        while offer(&mut t, &mut b, 0) {}
         assert!(t.written_us >= BUFFER_US - 30_000, "filled: {}", t.written_us);
         let offers = t.offers;
-        // 7 s of playback, offered every 10 ms: no offer reaches the output.
-        for _ in 0..700 {
-            now += 10;
-            t.played_us += 10_000;
+        // Establish the output clock at zero, then offer every 10 ms until two seconds remain.
+        let low_at = t.written_us - 2_000_000;
+        for now in (0..low_at / 1000).step_by(10) {
+            t.played_us = now * 1000;
             assert!(!offer(&mut t, &mut b, now));
         }
+        t.played_us = low_at - 1;
+        assert!(!offer(&mut t, &mut b, low_at / 1000));
         assert_eq!(t.offers, offers, "refused without touching the output");
-        // Below the low mark it is fed and filled again.
-        while t.offers == offers {
-            now += 10;
-            t.played_us += 10_000;
-            offer(&mut t, &mut b, now);
-        }
-        assert!(t.written_us - t.played_us <= LOW_US + 30_000, "fed only once it ran low: {}", t.written_us - t.played_us);
-        while offer(&mut t, &mut b, now) {}
+        t.played_us = low_at;
+        assert!(offer(&mut t, &mut b, low_at / 1000), "feeding resumes at the low mark");
+        assert_eq!(t.offers, offers + 1);
+        while offer(&mut t, &mut b, low_at / 1000) {}
         assert!(t.written_us - t.played_us >= BUFFER_US - 60_000, "and filled again");
     }
 
@@ -239,5 +236,10 @@ mod tests {
         let before = t.offers;
         assert!(!offer(&mut t, &mut b, 110));
         assert_eq!(t.offers, before);
+        // The jump counted as 100 ms of real playback, so 7.9 s more reaches the low mark.
+        t.played_us += 7_890_000;
+        assert!(!offer(&mut t, &mut b, 8_000));
+        t.played_us += 10_000;
+        assert!(offer(&mut t, &mut b, 8_010));
     }
 }

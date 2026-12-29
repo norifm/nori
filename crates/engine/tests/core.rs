@@ -264,7 +264,7 @@ fn downloads_and_measuring_over_core() {
     measurer.arrived();
     settle(&measurer);
     assert_eq!(measurer.decoded(), 2, "m-5 is not tried again with the same bytes, m-4 is not whole");
-    assert!(!disk.asked.lock()[looked..].contains(&"m-3".to_string()), "a measured song is not even looked for");
+    assert!(!disk.asked.lock()[looked..].iter().any(|id| id == "m-3"), "a measured song is not even looked for");
     disk.whole.lock().insert("m-4".into(), vec![put("m-4.0", &beat)]);
     measurer.arrived();
     settle(&measurer);
@@ -378,7 +378,7 @@ fn a_song_is_heard_for_its_lyrics_while_they_are_shown() {
 
     let (open, waits) = view("w-1");
     assert!(waits);
-    until("looked for", &|| disk.asked.lock().contains(&"w-1".to_string()) && !measurer.hearing());
+    until("looked for", &|| disk.asked.lock().iter().any(|id| id == "w-1") && !measurer.hearing());
     assert_eq!(core.words_wanted().len(), 1, "not here yet: still wanted");
     let song = dir.join("song.wav");
     std::fs::write(&song, five_seconds()).unwrap();
@@ -736,6 +736,19 @@ fn downloads_read_back(core: &Arc<Core>, db: &std::path::Path, net: &NoApi, stor
 #[derive(Default)]
 struct Plain(Mutex<Vec<String>>, parking_lot::Condvar);
 
+impl Plain {
+    /// Wait for the loader's requests, keeping the snapshot that satisfied the check.
+    #[track_caller]
+    fn wait_for(&self, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let deadline = std::time::Instant::now() + nori_testdir::STUCK;
+        let mut asked = self.0.lock();
+        while !done(&asked) {
+            assert!(!self.1.wait_until(&mut asked, deadline).timed_out() || done(&asked), "missing request: {asked:?}");
+        }
+        asked.clone()
+    }
+}
+
 impl ByteSource for Plain {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         self.0.lock().push(url.to_string());
@@ -779,43 +792,44 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     let _next = sources.open(&ItemKey::own("p-2"), 0, Patience::Full).unwrap();
     // As a seek after the stream quality changed (engine.rs `a_seek_after_the_stream_moved_reads_the_new_one`).
     let reopened = |urls: &[String]| ["p-1", "p-2"].map(|id| urls.iter().find(|u| u.contains(&format!("&id={id}&"))).cloned());
-    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
-    let mut asked_for = net.0.lock();
-    while reopened(&asked_for[asked..]).iter().any(Option::is_none) && !net.1.wait_until(&mut asked_for, deadline).timed_out() {}
+    let asked_for = net.wait_for(|urls| reopened(&urls[asked..]).iter().all(Option::is_some));
     let urls = reopened(&asked_for[asked..]);
-    drop(asked_for);
     assert!(urls.iter().all(|u| u.as_ref().is_some_and(|u| u.ends_with("&maxBitRate=192&format=opus"))), "the song playing and the one on its way, opened again, stream at the metered quality: {urls:?}");
     client.session().moved_to(1);
     sources.upcoming(&ItemKey::own("p-3"));
     store.wait_ahead();
     let _after = sources.open(&ItemKey::own("p-5"), 0, Patience::Full).unwrap();
-    let mut asked_for = net.0.lock();
-    while !asked_for.iter().any(|u| u.contains("&id=p-5")) {
-        net.1.wait(&mut asked_for);
-    }
-    drop(asked_for);
-    let opened: Vec<String> = net.0.lock()[asked..].to_vec();
+    let asked_for = net.wait_for(|urls| urls[asked..].iter().any(|u| u.contains("&id=p-5")));
+    let opened = &asked_for[asked..];
     assert!(opened.iter().any(|u| u.ends_with("&id=p-5&maxBitRate=192&format=opus")), "the next song fetched streams at the metered quality: {opened:?}");
     assert!(store.peek("p-6\u{1f}test:0").is_none() && store.peek("p-6\u{1f}test:192opus").is_none(), "one ahead on mobile data: the engine's own next song, none more");
     network.metered.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The next song is fetched as soon as it is next, a provider's too: it plays anyway, and the server takes
-/// a while to fetch it from the provider, too long for a mix into it otherwise.
+/// A provider stream starts a server download. Only the next one may be opened early, even when
+/// the cache fetches ordinary songs further ahead for a mix.
 fn provider_next_fetched_ahead(client: &Arc<Client>, store: &Arc<Store>, analyses: &Arc<Analyses>) {
     use nori_player::pipeline::{Patience, Songs};
-    let ids = ["q-1", "ext-deezer-song-2"];
+    fn requested(urls: &[String]) -> impl Iterator<Item = &str> {
+        urls.iter().filter_map(|url| url.split('&').find_map(|part| part.strip_prefix("id=")))
+    }
+
+    let ids = ["q-1", "ext-deezer-song-2", "ext-deezer-song-3", "q-4"];
     client.session().register(ids.iter().map(|id| Song { id: (*id).into(), title: (*id).into(), duration: 3, suffix: "mp3".into(), ..Default::default() }).collect());
     client.session().set(ids.iter().map(|id| id.to_string()).map(ItemKey::own).collect(), Some(0), false, None);
     let net = Arc::new(Plain::default());
     let library = CoreLibrary { client: client.clone(), bytes: net.clone(), store: Some(store.clone()), analyses: analyses.clone() };
     let mut sources = nori_engine::Sources::new(library, nori_player::transport::load_control(256), Default::default(), Default::default(), std::thread::current(), Default::default());
     let _playing = sources.open(&ItemKey::own("q-1"), 0, Patience::Full).unwrap();
-    sources.upcoming(&ItemKey::own(ids[1]));
-    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
-    let mut asked = net.0.lock();
-    while !asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))) && !net.1.wait_until(&mut asked, deadline).timed_out() {}
-    assert!(asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))), "the provider's song is not fetched until it plays: {asked:?}");
+    for next in [1, 2] {
+        sources.upcoming(&ItemKey::own(ids[next]));
+        store.wait_ahead();
+        let asked = net.wait_for(|urls| requested(urls).any(|id| id == ids[next]));
+        assert!(requested(&asked).any(|id| id == ids[3]), "the cache reached the fourth song: {asked:?}");
+        let providers: Vec<_> = requested(&asked).filter(|id| id.starts_with("ext-")).collect();
+        assert_eq!(providers, &ids[1..=next], "only as each becomes next: {asked:?}");
+        client.session().moved_to(next as i32);
+    }
 }
 
 /// A jam guest's queue: the host's songs, set anew only when its song and the next are not in a row.

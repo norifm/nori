@@ -480,10 +480,18 @@ mod tests {
                 assert_eq!(edge, Some(expected), "old and truncated rows retain the fingerprint");
             }
         }
-        // A row measured before bars kept their repeats: 24 bytes a bar, read as such.
-        put(&c, &TrackAnalysis { analysis_version: REPEATS_FROM_VERSION - 1, ..a.clone() }).unwrap();
-        let stored: Vec<u8> = c.query_row("SELECT intro_bars FROM track_analysis WHERE song_id = 'a'", [], |r| r.get(0)).unwrap();
-        assert_eq!(stored.len(), 4 * BAR_BYTES_26);
+        // A reader and writer that both change the layout still round-trip. Check the
+        // version 26 bytes, before bars kept their repeats, independently of both.
+        put(&c, &TrackAnalysis { analysis_version: 26, ..a.clone() }).unwrap();
+        let (bars, beats): (Vec<u8>, Vec<u8>) = c.query_row("SELECT intro_bars, intro_beats FROM track_analysis WHERE song_id = 'a'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(bars.len(), 4 * 24);
+        let second_bar = [
+            3_000_i32.to_le_bytes(), (-4.5_f32).to_le_bytes(), (-40.0_f32).to_le_bytes(),
+            0.25_f32.to_le_bytes(), 0.75_f32.to_le_bytes(), 0.1_f32.to_le_bytes(),
+        ];
+        assert_eq!(&bars[24..48], second_bar.as_flattened());
+        // A tentative downbeat at -250 ms and a sure beat at +250 ms.
+        assert_eq!(beats[..10], [0x06, 0xff, 0xff, 0xff, 1, 0xfa, 0, 0, 0, 2]);
         let got = get(&c, "a").unwrap().expect("the row");
         let unrepeated: Vec<BarProfile> = a.intro_bars.iter().map(|b| BarProfile { repeat1: None, repeat4: None, repeat8: None, ..*b }).collect();
         assert_eq!(got.intro_bars, unrepeated, "old bars come back as they were measured");

@@ -966,6 +966,11 @@ fn offload() -> Settings {
     Settings { offload: true, ..Settings::default() }
 }
 
+/// Rising zero crossings of the left channel in a stereo recording.
+fn left_cycles(samples: &[f32]) -> usize {
+    samples.windows(3).step_by(2).filter(|w| w[0] <= 0.0 && w[2] > 0.0).count()
+}
+
 fn serve(server: &Server, files: &[(&str, &[u8])]) {
     for (id, f) in files {
         server.files.lock().push((id.to_string(), Arc::new(f.to_vec())));
@@ -1230,8 +1235,8 @@ fn offload_follows_settings_both_ways() {
     let calls = fake.calls();
     assert!(matches!(calls.iter().find(|c| matches!(c, Call::DelayPadding(..))), Some(Call::DelayPadding(0, _))), "a from part way in, no delay to cut: {calls:?}");
     // Equalizer on: off offload at once.
+    let at = s.position_ms;
     fake.advance(10 * 44_100);
-    let at = rig.engine.status().position_ms;
     assert!(rig.wait(5, |r| r.engine.status().position_ms >= at + 9_900));
     let heard = rig.card.heard.lock().len();
     rig.engine.set_settings(Settings { sound: eq, ..offload() });
@@ -1295,7 +1300,9 @@ fn cpu_song_between_offloaded() {
 
     // Boosted song plays on cpu between.
     let d = dir();
-    let (a, b, c) = (mp3(&d, "a", 10, 440), mp3(&d, "b", 20, 550), mp3(&d, "c", 10, 660));
+    // At about 0.67 full scale, b crosses the limiter's ceiling only when boosted.
+    let b = made(&d, "b", 20, 550, &["-af", "volume=8", "-c:a", "libmp3lame", "-b:a", "128k"], "mp3");
+    let (a, c) = (mp3(&d, "a", 10, 440), mp3(&d, "c", 10, 660));
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a), ("b", &b), ("c", &c)]);
     let fake = Fake::new(MP3_ONLY);
@@ -1320,7 +1327,7 @@ fn cpu_song_between_offloaded() {
     // b louder than the file, under the limiter's ceiling.
     let heard = rig.card.heard.lock().clone();
     let peak = heard.iter().map(|v| (*v as f64).abs()).fold(0.0, f64::max);
-    assert!(peak <= 10f64.powf(-1.0 / 20.0) * 32768.0 + 1.0, "{peak}");
+    assert!(peak > 0.8 && peak <= 10f64.powf(-1.0 / 20.0) + 1.0 / 32768.0, "boosted and limited: {peak}");
     assert!(heard.len() / 2 + 44_100 / 2 >= 20 * 44_100, "b whole on the CPU: {}", heard.len() / 2);
     rig.engine.stop();
 }
@@ -1437,7 +1444,9 @@ fn offload_seek_restarts_at_packet() {
     assert!(rig.wait(5, |_| opens(&fake) == 2 && fake.written() > 0), "{:?}", fake.calls());
     let calls = fake.calls();
     assert!(!calls.contains(&Call::Flush), "a stopped track is not flushed: {calls:?}");
-    assert!(calls.iter().position(|c| *c == Call::Close) < calls.iter().rposition(|c| matches!(c, Call::Open(_))), "{calls:?}");
+    let closed = calls.iter().position(|c| *c == Call::Close).expect("the stopped track closed");
+    let reopened = calls.iter().rposition(|c| matches!(c, Call::Open(_))).expect("a new track opened");
+    assert!(closed < reopened, "{calls:?}");
     let after = after_last_open(&calls);
     assert!(matches!(after.iter().find(|c| matches!(c, Call::DelayPadding(..))), Some(Call::DelayPadding(0, _))), "no delay to cut part way in: {after:?}");
     // The position is the packet the seek landed in; written from there.
@@ -1478,7 +1487,7 @@ fn offload_follows_queue_edits() {
         rig.run(100);
     }
     let songs: Vec<String> = rig.events.lock().iter().filter_map(|e| if let Event::Song { id, .. } = e { Some(id.id.clone()) } else { None }).collect();
-    assert!(!songs.contains(&"b".to_string()) && songs.contains(&"c".to_string()), "b went, c followed a: {songs:?}");
+    assert!(!songs.iter().any(|id| id == "b") && songs.iter().any(|id| id == "c"), "b went, c followed a: {songs:?}");
     rig.engine.stop();
 }
 
@@ -2978,7 +2987,7 @@ fn early_opus_join_keeps_the_song_the_chip_is_playing() {
     let played_ms = rig.card.heard.lock().len() as i64 / (2 * 48);
     assert!(s.index == Some(2) && s.position_ms.abs_diff(6_000 + played_ms) <= 10, "{s:?} after {played_ms} ms on the CPU");
     // Count rising zero crossings on the left channel in the first half second on the CPU.
-    let crossings = rig.card.heard.lock()[..48_000].windows(3).step_by(2).filter(|w| w[0] <= 0.0 && w[2] > 0.0).count();
+    let crossings = left_cycles(&rig.card.heard.lock()[..48_000]);
     assert!((320..=340).contains(&crossings), "expected half a second of b at 660 Hz, got {crossings} cycles");
     rig.engine.stop();
 }
@@ -3486,6 +3495,7 @@ fn leaving_offload_has_no_gap() {
         let loud = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>().sqrt();
         assert!(loud(&heard[..88]) * 4.0 < loud(&heard[4_410..4_498]), "round {round}: faded in");
         let places: Vec<i64> = rig.events.lock()[seen..].iter().filter_map(|e| if let Event::Position { ms, .. } = e { Some(*ms) } else { None }).collect();
+        assert!(places.len() >= 2, "round {round}: missing position updates: {places:?}");
         assert!(places.windows(2).all(|w| w[1] >= w[0] - 20 && w[1] - w[0] <= 250), "round {round}: the place runs on: {places:?}");
         rig.engine.set_settings(offload());
         assert!(rig.time.until(Duration::from_secs(10), || rig.engine.status().offloaded()), "round {round}: back on the chip");
@@ -3656,6 +3666,7 @@ fn equalizer_toggles_cleanly() {
     let moved = s.position_ms - started;
     assert!(moved <= elapsed + 150 && moved >= elapsed - 8 * 150, "{moved} ms on in {elapsed} ms: {s:?} {notes:?}");
     let positions: Vec<i64> = events.iter().filter_map(|e| if let Event::Position { ms, .. } = e { Some(*ms) } else { None }).collect();
+    assert!(positions.len() >= 2, "missing position updates: {positions:?}");
     assert!(positions.windows(2).all(|w| w[1] >= w[0] - 150 && w[1] <= w[0] + 400), "no jump: {positions:?}");
     // Each of the eight moves is said with its position, and each of the four to the CPU at most once more,
     // as its first sound is heard.
@@ -4074,50 +4085,38 @@ fn replacing_the_queue_does_not_stream_the_old_slot() {
 fn new_queue_around_current() {
     // A new queue around the playing song (Android's `keepPlaying`): it plays on without stop or end
     // events, though the read-ahead next song is gone.
-    let tone = ramp(3 * 44_100, 16, 5);
-    let server = Arc::new(Server::default());
-    let file = wav(44_100, 16, &tone);
-    serve(&server, &[("p1", &file), ("a", &file), ("p2", &file), ("c", &file), ("d", &file)]);
-    let songs = ["p1", "a", "p2", "c", "d"].iter().map(|id| (id.to_string(), "wav".to_string(), 3_000)).collect();
-    // The equalizer on, as where it was seen.
-    let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 3.0, q: 1.0, channel: 0 }], ..Sound::default() };
-    let rig = Rig::new(server, songs, app(), None, Settings { sound: eq, ..Settings::default() });
-    rig.queue.0.lock().set(vec![ItemKey::own("p1"), ItemKey::own("a"), ItemKey::own("p2")], Some(1), false, 0);
-    rig.engine.queue_changed();
-    rig.engine.play_at(1, 0);
-    assert!(rig.wait(10, |r| r.heard_song("a")), "{:?}", rig.events.lock());
-    // 1 s in: a's rest and p2's start are buffered.
-    rig.run(1_000);
-    let before = rig.events.lock().len();
-    rig.queue.0.lock().set(vec![ItemKey::own("c"), ItemKey::own("a"), ItemKey::own("d")], Some(1), false, 0);
-    rig.engine.queue_changed();
-    assert!(rig.wait(10, |r| r.heard_song("d")), "d follows a: {:?}", rig.events.lock());
-    let after: Vec<Event> = rig.events.lock()[before..].to_vec();
-    assert!(!after.iter().any(|e| matches!(e, Event::Stopped { .. } | Event::State(State::Paused | State::Ended | State::Idle))), "{after:?}");
-    assert!(!after.iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "p2")), "the old queue's next song is not heard: {after:?}");
-    rig.engine.stop();
-
-    // [`new_queue_around_current_song_plays_on`], the old next song failing in read-ahead: stops nothing.
-    let tone = ramp(3 * 44_100, 16, 5);
-    let server = Arc::new(Server::default());
-    let file = wav(44_100, 16, &tone);
-    serve(&server, &[("p1", &file), ("a", &file), ("c", &file), ("d", &file)]);
-    server.down.lock().push("p2".into());
-    let songs = ["p1", "a", "p2", "c", "d"].iter().map(|id| (id.to_string(), "wav".to_string(), 3_000)).collect();
-    let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 3.0, q: 1.0, channel: 0 }], ..Sound::default() };
-    let rig = Rig::new(server, songs, app(), None, Settings { sound: eq, ..Settings::default() });
-    rig.queue.0.lock().set(vec![ItemKey::own("p1"), ItemKey::own("a"), ItemKey::own("p2")], Some(1), false, 0);
-    rig.engine.queue_changed();
-    rig.engine.play_at(1, 0);
-    assert!(rig.wait(10, |r| r.heard_song("a")), "{:?}", rig.events.lock());
-    rig.run(1_000);
-    let before = rig.events.lock().len();
-    rig.queue.0.lock().set(vec![ItemKey::own("c"), ItemKey::own("a"), ItemKey::own("d")], Some(1), false, 0);
-    rig.engine.queue_changed();
-    assert!(rig.wait(10, |r| r.heard_song("d")), "d follows a: {:?}", rig.events.lock());
-    let after: Vec<Event> = rig.events.lock()[before..].to_vec();
-    assert!(!after.iter().any(|e| matches!(e, Event::Stopped { .. } | Event::State(State::Paused | State::Ended | State::Idle))), "{after:?}");
-    rig.engine.stop();
+    let file = wav(44_100, 16, &ramp(3 * 44_100, 16, 5));
+    let replacement = common::wav(44_100, &common::sine(44_100, 660.0, 3.0, 8_000.0));
+    for failed in [false, true] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("p1", &file), ("a", &file), ("p2", &file), ("c", &file), ("d", &replacement)]);
+        if failed {
+            server.down.lock().push("p2".into());
+        }
+        let songs = ["p1", "a", "p2", "c", "d"].iter().map(|id| (id.to_string(), "wav".to_string(), 3_000)).collect();
+        // The equalizer on, as where it was seen.
+        let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 3.0, q: 1.0, channel: 0 }], ..Sound::default() };
+        let rig = Rig::new(server.clone(), songs, app(), None, Settings { sound: eq, ..Settings::default() });
+        rig.queue.0.lock().set(["p1", "a", "p2"].map(ItemKey::own).to_vec(), Some(1), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(1, 0);
+        assert!(rig.wait(10, |r| r.heard_song("a")), "{:?}", rig.events.lock());
+        rig.run(1_000);
+        assert!(server.asked("p2") > 0, "the old next song was requested before the queue changed");
+        let before = rig.events.lock().len();
+        rig.queue.0.lock().set(["c", "a", "d"].map(ItemKey::own).to_vec(), Some(1), false, 0);
+        rig.engine.queue_changed();
+        assert!(rig.wait(10, |r| r.heard_song("d")), "d follows a: {:?}", rig.events.lock());
+        rig.run(1_500);
+        let after = rig.events.lock()[before..].to_vec();
+        assert!(!after.iter().any(|e| matches!(e, Event::Stopped { .. } | Event::State(State::Paused | State::Ended | State::Idle))), "p2 failed={failed}: {after:?}");
+        assert!(!after.iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "p2")), "the old queue's next song is not heard: {after:?}");
+        let heard = rig.card.heard.lock();
+        let cycles = left_cycles(&heard[heard.len() - 2 * 44_100..]);
+        assert!((659..=661).contains(&cycles), "p2 failed={failed}: expected d at 660 Hz, got {cycles} cycles");
+        drop(heard);
+        rig.engine.stop();
+    }
 }
 
 /// Host perf report for offload (run with `perf_report`, tools/perf-host.sh): MP3s on a phone-like

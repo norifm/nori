@@ -1764,9 +1764,12 @@ mod tests {
         add(&c, 2_000, "b").unwrap();
         assert_eq!(rows(&c, 0).unwrap(), vec!["a", "b"]);
         assert_eq!(rows(&c, 1_500).unwrap(), vec!["b"]);
-        // A row past KEEP_MS prunes the older ones.
-        add(&c, 2_001 + KEEP_MS, "c").unwrap();
-        assert_eq!(rows(&c, 0).unwrap(), vec!["c"]);
+        // The full 14 days are kept, including a stretch right at the cutoff.
+        let fortnight = 14 * 24 * 60 * 60 * 1_000;
+        add(&c, 2_000 + fortnight, "c").unwrap();
+        assert_eq!(rows(&c, 0).unwrap(), ["b", "c"]);
+        add(&c, 2_001 + fortnight, "d").unwrap();
+        assert_eq!(rows(&c, 0).unwrap(), ["c", "d"]);
 
         // Legacy row round trips.
         // A row as the former Kotlin recorder wrote it.
