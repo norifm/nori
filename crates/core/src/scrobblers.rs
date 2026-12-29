@@ -430,6 +430,14 @@ impl Client {
     /// group's member), whatever those say: their accounts are their own. A play the server can't take
     /// now waits in its queue of writes; one an account can't, in `scrobbles_waiting`.
     pub async fn scrobble(&self, send: ScrobbleSend) {
+        // A slow source must not hold up saving the listen for independent accounts.
+        // The session can end while the source is still answering.
+        futures_util::future::join(self.scrobble_sources(&send), self.scrobble_accounts(&send)).await;
+    }
+}
+
+impl Client {
+    async fn scrobble_sources(&self, send: &ScrobbleSend) {
         if let Some(s) = &send.counted {
             self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: Some(send.counted_at) }).await;
         } else if let Some(s) = &send.skipped {
@@ -438,12 +446,9 @@ impl Client {
         if let Some(s) = &send.playing {
             self.tell_source(s.source.as_deref(), &s.id, send.sequence, Listen::Playing).await;
         }
-        self.scrobble_accounts(send).await;
     }
-}
 
-impl Client {
-    async fn scrobble_accounts(&self, send: ScrobbleSend) {
+    async fn scrobble_accounts(&self, send: &ScrobbleSend) {
         let prefs = self.settings().prefs(|p| p.clone());
         // A replay can outlive a profile switch. Never trim its queue against another profile.
         if crate::settings::server_db_id(&prefs.active_server_id) != self.core.id {
@@ -493,7 +498,7 @@ impl Client {
             "SELECT EXISTS(SELECT 1 FROM scrobbles_waiting WHERE server=sid())", [], |row| row.get(0),
         )?;
         if waiting {
-            self.scrobble_accounts(ScrobbleSend::default()).await;
+            self.scrobble_accounts(&ScrobbleSend::default()).await;
         }
         Ok(())
     }
@@ -976,6 +981,33 @@ mod tests {
         let listen: Value = serde_json::from_str(fake.sent.lock()[0].json.as_deref().unwrap()).unwrap();
         assert_eq!(listen["payload"][0]["listened_at"], at / 1000);
         assert_eq!(listen["listen_type"], "single");
+    }
+
+    #[test]
+    fn a_direct_listen_survives_an_interrupted_now_playing_request() {
+        use futures_util::FutureExt;
+
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, vec![listenbrainz()], true);
+        let at = crate::db::now_ms() - 240_000;
+        // The server accepted A, then stalled announcing B. ListenBrainz is offline.
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        *fake.held_route.lock() = Some("&id=b&submission=false".into());
+        assert!(c.scrobble(played(Some("a"), at, Some("b"))).now_or_never().is_none());
+        assert!(fake.asked().iter().any(|url| url.ends_with("&id=b&submission=false")));
+        assert_eq!(waiting(&c), 1);
+
+        fake.release();
+        fake.sent.lock().clear();
+        fake.route("/submit-listens", "{}");
+        block(c.flush_pending()).unwrap();
+        block(c.flush_pending()).unwrap();
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 1);
+        let listen: Value = serde_json::from_str(sent[0].json.as_deref().unwrap()).unwrap();
+        assert_eq!(listen["payload"][0]["track_metadata"]["track_name"], "Ta");
+        assert_eq!(listen["payload"][0]["listened_at"], at / 1000);
+        assert_eq!(waiting(&c), 0);
     }
 
     #[test]
