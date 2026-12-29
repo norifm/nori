@@ -68,7 +68,7 @@ def newest_fingerprint_ns(root):
     newest = 0
     # Cargo 1.100 moved each fingerprint into the build unit's directory.
     for pattern in ("*/.fingerprint/*/*", "*/*/.fingerprint/*/*",
-                    "*/build/*/*/fingerprint/*", "*/*/build/*/*/fingerprint/*"):
+                    "*/build/*/*/fingerprint/*", "*/*/build/*/*/fingerprint/*", "*/*/*/build/*/*/fingerprint/*"):
         for path in target.glob(pattern):
             try:
                 newest = max(newest, path.lstat().st_mtime_ns)

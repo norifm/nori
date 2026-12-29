@@ -872,13 +872,13 @@ The publisher checks every checksum, and requires every selected platform before
 
 ### Flatpak from source
 
-Linux desktop metadata lives in `packaging/linux/` (`com.norifm.nori.desktop`, `com.norifm.nori.metainfo.xml`,
-and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The offline
+Linux desktop metadata lives in `packaging/linux/` (`fm.nori.nori.desktop`, `fm.nori.nori.metainfo.xml`,
+and `fm.nori.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The offline
 source-build manifest lives in `packaging/flatpak/`. It serves our releases and CI. The Flathub submission
 needs its own manifest, written by a person: Flathub
 [forbids AI-assisted ones](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
 
-- `packaging/flatpak/com.norifm.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
+- `packaging/flatpak/fm.nori.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
   `org.gnome.Platform//51` (`org.gnome.Sdk//51` with the `rust-stable` and `llvm22` extensions). Skia is
   compiled too: `SKIA_SOURCE_DIR` points `skia-bindings` at the source, where it would otherwise download a
   build. After a `skia-bindings` update, take the tag from `[package.metadata]` in its `Cargo.toml` and the
@@ -948,9 +948,17 @@ Both packages read the workspace version directly from `Cargo.toml` and crates.i
 Each includes the workspace crates its client can use, including optional dependencies. Cargo also
 needs the manifests and crate roots of the other members to resolve the workspace.
 
-`packaging/nix/sources.json` pins the two inputs Nix cannot infer from `Cargo.lock` alone: the NAR hash of git
-dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-binaries` tarballs supplied through
-`SKIA_BINARIES_URL`.
+On Linux, `nix build .#nori-desktop.skia` builds Skia and its bindings separately. The
+[Skia derivation](../../packaging/nix/skia.nix) uses the published `skia-bindings` crate's own
+`Cargo.lock` and the same Skia, VulkanMemoryAllocator and Wuffs commits as the Flatpak.
+The desktop build reads the resulting local archive through `SKIA_BINARIES_URL`. Changes to Nori's
+source, version or unrelated dependencies leave that archive reusable. The Linux desktop CI job
+caches the archive by its Nix store path. Darwin still uses upstream binary archives.
+
+After changing `skia-bindings`, update the [Flatpak pins](../../packaging/flatpak/)
+first, then regenerate `packaging/nix/sources.json`. This also refreshes the hashes for Cargo Git
+dependencies. If the Linux renderer features change, update the Skia derivation's Cargo features
+and archive key together.
 
 ```sh
 python3 tools/nix.py --check                     # verify sources.json matches Cargo.lock and Flatpak pins
@@ -960,7 +968,7 @@ python3 tools/nix.py --update                    # refresh hashes after bumping 
 ### Linux distribution packages
 
 A distribution that builds nori from source needs these beyond the
-[Flatpak recipe](../../packaging/flatpak/com.norifm.nori.yml), which shows the build and the files to install:
+[Flatpak recipe](../../packaging/flatpak/fm.nori.nori.yml), which shows the build and the files to install:
 
 - Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
   `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
@@ -1048,8 +1056,11 @@ The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo
 job takes the latest available cache for its platform and Rust version. When the job compiles anything,
 `cargo-cache-save` saves the result under the commit SHA. The release test jobs read the same caches.
 
-Release and nightly builds of the Mac, Windows, x86_64 Linux and iPhone apps keep their compiled dependencies with
-`tools/host-release/dist-cache.sh`. Only runs on master save them.
+Release and nightly jobs reuse compiled dependencies from the same platform, target and Rust version.
+Only the workflow's own master commit can save them. The first build each UTC day uploads a
+three-day Actions artifact. The branch-scoped cache holds its run and artifact IDs, so the large
+archives no longer compete with Checks for cache space. If the artifact expires, the job builds
+from source. The release packaging steps select their files separately.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.

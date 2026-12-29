@@ -45,9 +45,9 @@ use nori_host::desktop::watch;
 
 use nori_desktop_ui::*;
 
-/// The app's id on Linux: its .desktop file's name (packaging/linux/com.norifm.nori.desktop), its
+/// The app's id on Linux: its .desktop file's name (packaging/linux/fm.nori.nori.desktop), its
 /// window's class and Wayland app id, and its media controls' `DesktopEntry` and MPRIS bus name.
-const APP_ID: &str = "com.norifm.nori";
+const APP_ID: &str = "fm.nori.nori";
 
 fn main() -> Result<(), String> {
     // The writer of the app's dump, started by the app as a process of its own (`watch::dump_now`).

@@ -23,13 +23,13 @@ runs:
         # Ubuntu 24.04 includes LLVM 18. The clang and llvm metapackages only add
         # unversioned commands that are already available together in this directory.
         llvm=/usr/lib/llvm-18/bin
-        if [[ "$COMPRESS" == false && -x "$llvm/llvm-ar" ]] && "$llvm/clang" --print-targets | grep wasm32; then
+        if [[ -x "$llvm/llvm-ar" ]] && { [[ "$COMPRESS" == false ]] || command -v brotli; } && "$llvm/clang" --print-targets | grep wasm32; then
           echo "$llvm" >> "$GITHUB_PATH"
           echo "ready=true" >> "$GITHUB_OUTPUT"
-        elif command -v llvm-ar && clang --print-targets | grep wasm32; then
+        elif [[ "$COMPRESS" == false ]] && command -v llvm-ar && clang --print-targets | grep wasm32; then
           echo "ready=true" >> "$GITHUB_OUTPUT"
         fi
-    - if: steps.compiler.outputs.ready != 'true' || (inputs.optimize == 'true' && inputs.compress == 'true')
+    - if: steps.compiler.outputs.ready != 'true'
       uses: ./.github/actions/apt
       with:
         packages: ${{ inputs.optimize == 'true' && inputs.compress == 'true' && 'clang llvm brotli' || 'clang llvm' }}
@@ -41,15 +41,16 @@ runs:
         echo "CC_wasm32_unknown_unknown=clang" >> "$GITHUB_ENV"
         echo "AR_wasm32_unknown_unknown=llvm-ar" >> "$GITHUB_ENV"
         rustup target add wasm32-unknown-unknown
+        arch=$(uname -m)
         if [ "$OPTIMIZE" = "true" ]; then
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-$arch-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
         fi
         version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
         if ! wasm-bindgen --version 2>/dev/null | grep -qF " $version"; then
-          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-$arch-unknown-linux-musl.tar.gz"
           if curl -fsSL "$url" | tar xz -C "$RUNNER_TEMP"; then
-            echo "$RUNNER_TEMP/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+            echo "$RUNNER_TEMP/wasm-bindgen-$version-$arch-unknown-linux-musl" >> "$GITHUB_PATH"
           else
             cargo install wasm-bindgen-cli --locked --version "$version"
           fi

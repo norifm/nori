@@ -39,13 +39,13 @@ def build_deb(binary, stage, work, output, version, arch, client):
         packaging = ROOT / "packaging/linux"
         applications = deb / "usr/share/applications"
         applications.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.desktop", applications / "com.norifm.nori.desktop")
+        shutil.copy2(packaging / "fm.nori.nori.desktop", applications / "fm.nori.nori.desktop")
         metainfo = deb / "usr/share/metainfo"
         metainfo.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.metainfo.xml", metainfo / "com.norifm.nori.metainfo.xml")
+        shutil.copy2(packaging / "fm.nori.nori.metainfo.xml", metainfo / "fm.nori.nori.metainfo.xml")
         icons = deb / "usr/share/icons/hicolor/512x512/apps"
         icons.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.png", icons / "com.norifm.nori.png")
+        shutil.copy2(packaging / "fm.nori.nori.png", icons / "fm.nori.nori.png")
     doc = deb / f"usr/share/doc/nori-{client}"
     doc.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", doc / "copyright")
@@ -104,10 +104,12 @@ def package_client(binaries, output, version, system, arch, work, client):
             archive_f = pool.submit(make_archive)
             deb_f = pool.submit(build_deb, binary, stage, work, output, version, arch, client)
             return [archive_f.result(), deb_f.result()]
-    archive = make_archive()
     if system == "windows" and arch == "x86_64" and client == "desktop":
-        return [archive, windows_setup(stage, output, version)]
-    return [archive]
+        # Both packagers only read the completed stage, including the signed executable and runtime DLLs.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            setup = pool.submit(windows_setup, stage, output, version)
+            return [make_archive(), setup.result()]
+    return [make_archive()]
 
 
 def package(binaries, output, version, system, arch):

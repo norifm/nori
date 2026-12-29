@@ -51,7 +51,7 @@ EOF
 launch() {
   "${nori[@]}" --data "$1" "${@:2}" >>"$1/out.log" 2>&1 &
   app=$!
-  mpris=org.mpris.MediaPlayer2.com.norifm.nori.instance$app
+  mpris=org.mpris.MediaPlayer2.fm.nori.nori.instance$app
 }
 
 gone() { ! kill -0 "$1" 2>/dev/null; }
@@ -293,7 +293,7 @@ def walk(n):
         walk(child)
 walk(json.load(sys.stdin))'
   }
-  front() { windows | awk -v pid="$1" '$2 == pid && $3 == "com.norifm.nori" && $4 == "True" { print $1 }'; }
+  front() { windows | awk -v pid="$1" '$2 == pid && $3 == "fm.nori.nori" && $4 == "True" { print $1 }'; }
   focused() { local id; id=$(front "$1") && [[ -n $id && $id == "${2:-$id}" ]]; }
   unmapped() { local tree; tree=$(windows) && ! grep -Eq "^($1 |[0-9]+ $app )" <<<"$tree"; }
 

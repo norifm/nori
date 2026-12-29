@@ -56,9 +56,9 @@ impl Core {
             }
         };
         let mut s = SavedQueue::of(queue.at, whole);
+        let (index, position) = s.place(queue.index, position_ms);
         let marked = |by: fn(Hand) -> bool| whole.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| s.kept_at(i)).collect();
         let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
-        let (index, position) = s.place(queue.index, position_ms);
         let list = QueueList {
             index,
             position,
@@ -367,7 +367,7 @@ pub(crate) struct SavedQueue {
     pub(crate) at: QueueAt,
     /// The songs stored, shared with the session, and the row each has.
     songs: Vec<(Arc<Song>, u32)>,
-    /// Each omitted index and the next kept index in play order, sorted by omitted index.
+    /// Each omitted list index and the next kept one in play order, sorted by omitted index.
     dropped: Vec<(u32, u32)>,
     /// The stamp written with them.
     stamp: String,
@@ -377,12 +377,11 @@ impl SavedQueue {
     fn of(at: QueueAt, whole: &QueueWhole) -> SavedQueue {
         let mut dropped = Vec::new();
         if whole.songs.iter().any(Option::is_none) {
-            let order = (0..whole.songs.len() as u32).map(|i| whole.order.as_ref().map_or(i, |o| o[i as usize]));
-            // Like queue_without, wrap to the first kept entry if the last one is gone.
-            let kept = |i: u32| whole.songs[i as usize].is_some();
-            let mut next = order.clone().find(|&i| kept(i)).unwrap_or(0);
-            for i in order.rev() {
-                if kept(i) {
+            // Work backward so adjacent stations share a successor. Wrap as when loading without a source.
+            let plays = (0..whole.songs.len()).map(|i| whole.order.as_ref().map_or(i as u32, |o| o[i]));
+            let mut next = plays.clone().find(|&i| whole.songs[i as usize].is_some()).unwrap_or(0);
+            for i in plays.rev() {
+                if whole.songs[i as usize].is_some() {
                     next = i;
                 } else {
                     dropped.push((i, next));
@@ -393,9 +392,9 @@ impl SavedQueue {
         SavedQueue { at, songs: Vec::new(), dropped, stamp: String::new() }
     }
 
-    /// The position belongs only to the current entry. Its successor starts at zero.
+    /// Only the entry that played can resume at its elapsed time.
     fn place(&self, index: u32, position_ms: u64) -> (u32, u64) {
-        match self.dropped.binary_search_by_key(&index, |&(i, _)| i) {
+        match self.dropped.binary_search_by_key(&index, |d| d.0) {
             Ok(at) => (self.kept_at(self.dropped[at].1).unwrap_or(0), 0),
             Err(before) => (index - before as u32, position_ms),
         }
@@ -403,6 +402,6 @@ impl SavedQueue {
 
     /// List index `i`'s place among the kept songs; None for one dropped.
     fn kept_at(&self, i: u32) -> Option<u32> {
-        self.dropped.binary_search_by_key(&i, |&(i, _)| i).err().map(|before| i - before as u32)
+        self.dropped.binary_search_by_key(&i, |d| d.0).err().map(|before| i - before as u32)
     }
 }

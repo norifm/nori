@@ -10,6 +10,7 @@ import plistlib
 import re
 import runpy
 import sys
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -172,6 +173,42 @@ class Release(unittest.TestCase):
                                *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "Linux release runner")
+    def test_release_cache_restores_dependencies_without_an_old_executable(self):
+        env = dict(os.environ, RUNNER_TEMP=str(self.root / "runner"))
+        env.pop("CARGO_TARGET_DIR", None)
+        Path(env["RUNNER_TEMP"]).mkdir()
+
+        def cache(command):
+            subprocess.run([ROOT / "tools/host-release/dist-cache.sh", command], check=True,
+                           cwd=self.root, env=env, capture_output=True)
+
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"], cwd=self.root, check=True)
+        cache("restore")
+        target = self.root / "target"
+        unit = target / "dist/build/dep/1234"
+        (unit / "fingerprint").mkdir(parents=True)
+        (unit / "fingerprint/lib-dep").touch()
+        os.utime(Path(env["RUNNER_TEMP"]) / "nori-dist-restored", (1, 1))
+        (unit / "libdep.rlib").write_bytes(b"dependency")
+        binary = target / "dist/nori-cli"
+        binary.write_bytes(b"old executable")
+        cache("save")
+        shutil.rmtree(target)
+        cache("restore")
+        self.assertEqual((unit / "libdep.rlib").read_bytes(), b"dependency")
+        self.assertFalse(binary.exists())
+
+        shutil.rmtree(target)
+        bundle = Path(env["RUNNER_TEMP"]) / "nori-dist"
+        bundle.mkdir()
+        (bundle / "state.json").write_text("{}")
+        (bundle / "target.tar.zst").write_bytes(b"truncated")
+        cache("restore")
+        self.assertFalse(target.exists())
+
     def test_stage_iphone_ipa_and_altstore_source(self):
         ipa = self.output / f"nori-iphone-{VERSION}.ipa"
         source = self.output / "altstore.json"
@@ -239,7 +276,7 @@ esac
         self.git("init", "-q", "-b", "master")
         for path in ["tools/release.sh", "tools/flatpak.py", "tools/host-release/check.py",
                      "tools/host-release/dmg.py", "tools/host-release/app.py", "tools/host-release/pe.py",
-                     "packaging/linux/com.norifm.nori.metainfo.xml", "packaging/flatpak/com.norifm.nori.yml"]:
+                     "packaging/linux/fm.nori.nori.metainfo.xml", "packaging/flatpak/fm.nori.nori.yml"]:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
         self.version = self.root / "android/app/build.gradle.kts"
@@ -300,7 +337,7 @@ esac
         digest = hashlib.sha256(recipe.read_bytes()).hexdigest()
         self.assertIn(f"{digest}  {recipe.name}", (out / "SHA256SUMS").read_text())
         with zipfile.ZipFile(recipe) as z:
-            manifest = z.read("com.norifm.nori.yml").decode()
+            manifest = z.read("fm.nori.nori.yml").decode()
             self.assertIn(f"tag: v{version}\n        commit: {merged}\n", manifest)
             for name in ("cargo-sources.json", "flathub.json"):
                 self.assertEqual(z.read(name), (self.root / "packaging/flatpak" / name).read_bytes())
@@ -446,6 +483,8 @@ class WindowsPackaging(unittest.TestCase):
             for client in ("desktop", "cli"):
                 (root / f"nori-{client}.exe").write_bytes(client.encode())
 
+            installer_files = {}
+
             def compile_setup(command, *, check):
                 self.assertTrue(check)
                 self.assertEqual(command[-1], tools / "windows.iss")
@@ -454,9 +493,7 @@ class WindowsPackaging(unittest.TestCase):
                 name = next(arg[2:] for arg in command[1:-1] if arg.startswith("/F"))
                 self.assertEqual(name, f"nori-desktop-{VERSION}-windows-x86_64-setup")
                 self.assertIn(f"/O{root.resolve()}", command)
-                with zipfile.ZipFile(root / f"{stage.name}.zip") as portable:
-                    self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()},
-                                     {Path(n).name: portable.read(n) for n in portable.namelist()})
+                installer_files.update({p.name: p.read_bytes() for p in stage.iterdir()})
                 self.assertEqual((stage / "nori-desktop.exe").read_bytes(), b"desktop")
                 self.assertEqual((stage / "vcruntime140.dll").read_bytes(), b"runtime")
                 (root / f"{name}.exe").write_bytes(b"setup")
@@ -468,6 +505,8 @@ class WindowsPackaging(unittest.TestCase):
                   patch.object(Path, "write_text", windows_text)):
                 packager["package"](root, root, VERSION, "windows", "x86_64")
             compiler.assert_called_once()
+            with zipfile.ZipFile(root / f"nori-desktop-{VERSION}-windows-x86_64.zip") as portable:
+                self.assertEqual(installer_files, {Path(n).name: portable.read(n) for n in portable.namelist()})
             artifacts = [*root.glob("*.zip"), *root.glob("*-setup.exe")]
             self.assertEqual(len(artifacts), 3)
             expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in artifacts]
@@ -534,12 +573,12 @@ class FlatpakPackaging(unittest.TestCase):
                 "# Changelog\n\n## [Unreleased]\n\n## [2.0.0] - 2026-12-10\n\n### Added\n\n"
                 "- Added `Flathub` support with [docs](https://nori.fm/docs/)\n"
             )
-            metainfo = root / "com.norifm.nori.metainfo.xml"
+            metainfo = root / "fm.nori.nori.metainfo.xml"
             metainfo.write_text(
                 '<component>\n  <screenshots><screenshot><image>https://raw.githubusercontent.com/norifm/nori/v1.0.0/docs/screenshots/desktop-now-playing.png</image></screenshot></screenshots>\n'
                 '  <releases>\n    <release version="1.0.0" date="2026-01-01" />\n  </releases>\n</component>\n'
             )
-            manifest = root / "com.norifm.nori.yml"
+            manifest = root / "fm.nori.nori.yml"
             manifest.write_text(
                 "sources:\n"
                 "  - type: git\n"
@@ -579,6 +618,7 @@ class FlatpakPackaging(unittest.TestCase):
 
     def test_app_id_and_generated_files_stay_in_sync(self):
         app_id = self.flatpak["APP_ID"]
+        self.assertEqual(app_id, "fm.nori.nori")
         self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
         self.assertIn(f'APP_ID = "{app_id}"', (ROOT / "tools/host-release/linux.py").read_text())
         self.assertIn(f"Icon={app_id}", (ROOT / "packaging/linux" / f"{app_id}.desktop").read_text())
@@ -586,6 +626,37 @@ class FlatpakPackaging(unittest.TestCase):
         self.assertIn(f"id: {app_id}", (ROOT / "packaging/flatpak" / f"{app_id}.yml").read_text())
         self.assertTrue(self.flatpak["sync_metainfo"](ROOT / "CHANGELOG.md", ROOT / "packaging/linux" / f"{app_id}.metainfo.xml", check=True))
         self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
+
+    @unittest.skipUnless(os.name == "posix", "Flatpak uses Unix file locks")
+    def test_flatpak_migration_preserves_both_profiles_and_never_merges(self):
+        import fcntl
+        migrate = runpy.run_path(str(ROOT / "tools/migrate-flatpak.py"))["migrate"]
+        with tempfile.TemporaryDirectory() as home:
+            apps = Path(home) / ".var/app"
+            old = apps / "com.norifm.nori/data"
+            new = apps / self.flatpak["APP_ID"] / "data"
+            new.mkdir(parents=True)
+            for name in ("nori", "nori-terminal"):
+                (old / name / "music").mkdir(parents=True)
+                (old / name / "nori.db").write_text(name)
+                (old / name / "music/song").write_bytes(b"offline")
+            with (old / "nori-terminal/desktop.lock").open("wb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(SystemExit, "Quit nori"):
+                    migrate(apps)
+            with patch.object(shutil, "copytree", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    migrate(apps)
+            self.assertFalse(list(new.iterdir()))
+            migrate(apps)
+            for name in ("nori", "nori-terminal"):
+                self.assertEqual((new / name / "nori.db").read_text(), name)
+                self.assertEqual((new / name / "music/song").read_bytes(), b"offline")
+            (new / "nori/nori.db").write_text("new settings")
+            with self.assertRaisesRegex(SystemExit, "overwrite"):
+                migrate(apps)
+            self.assertEqual((new / "nori/nori.db").read_text(), "new settings")
+            self.assertEqual((old / "nori/nori.db").read_text(), "nori")
 
 
 class FdroidNotes(unittest.TestCase):
@@ -645,10 +716,40 @@ class NixPackaging(unittest.TestCase):
             (root / "a.txt").chmod(0o755)
             self.assertNotEqual(self.nix["nar_sri_hash"](root), base)
 
+    def test_skia_vendor_hash_uses_the_published_crates_lockfile(self):
+        dependency = b"dependency"
+        lock = (
+            '[[package]]\nname = "skia-bindings"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "cc"\nversion = "1.0.0"\n'
+            f'source = "{flatpak.CRATES_IO}"\nchecksum = "{hashlib.sha256(dependency).hexdigest()}"\n'
+        ).encode()
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            info = tarfile.TarInfo("skia-bindings-0.1.0/Cargo.lock")
+            info.size = len(lock)
+            archive.addfile(info, io.BytesIO(lock))
+        crate = {
+            "name": "skia-bindings",
+            "version": "0.1.0",
+            "checksum": hashlib.sha256(payload.getvalue()).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.lock").write_bytes(lock)
+            (root / "tarballs").mkdir()
+            (root / "tarballs/cc-1.0.0.tar.gz").write_bytes(dependency)
+            expected = self.nix["nar_sri_hash"](root)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(dependency)]):
+            self.assertEqual(self.nix["skia_cargo_hash"](crate), expected)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(b"corrupt")]):
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                self.nix["skia_cargo_hash"](crate)
+
     def test_check_sources_catches_drift(self):
         with tempfile.TemporaryDirectory(prefix="nori-nix-check-") as temporary:
             root = Path(temporary)
             lock = root / "Cargo.lock"
+            checksum = "00" * 32
             lock.write_text(
                 '[[package]]\n'
                 'name = "uniffi"\n'
@@ -657,9 +758,10 @@ class NixPackaging(unittest.TestCase):
                 '[[package]]\n'
                 'name = "skia-bindings"\n'
                 'version = "0.153.3"\n'
+                f'checksum = "{checksum}"\n'
             )
             sources = root / "sources.json"
-            sri = self.nix["hex_to_sri"]("00" * 32)
+            sri = self.nix["hex_to_sri"](checksum)
             sources.write_text(
                 '{\n'
                 '  "cargoGit": {\n'
@@ -667,14 +769,30 @@ class NixPackaging(unittest.TestCase):
                 '  },\n'
                 '  "skia": {\n'
                 '    "version": "0.153.2",\n'
-                '    "binaries": {}\n'
+                '    "darwinBinaries": {}\n'
                 '  }\n'
                 '}\n'
             )
             errors = self.nix["check_sources"](lock, sources)
             self.assertTrue(any("not in Cargo.lock" in e for e in errors), errors)
             self.assertTrue(any("skia.version" in e for e in errors), errors)
-            self.assertTrue(any("x86_64-linux" in e for e in errors), errors)
+            self.assertTrue(any("aarch64-darwin" in e for e in errors), errors)
+
+    def test_linux_skia_pins_follow_the_crate_and_flatpak_sources(self):
+        data = json.loads(self.nix["SOURCES"].read_text())
+        skia = data["skia"]
+        skia["crateHash"] = self.nix["hex_to_sri"]("00" * 32)
+        skia["cargoHash"] = "invalid"
+        skia["sources"]["skia"]["rev"] = "0" * 40
+        del skia["sources"]["wuffs"]
+        skia["sources"]["vulkanmemoryallocator"]["hash"] = "invalid"
+        skia["darwinBinaries"]["x86_64-linux"] = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sources.json"
+            path.write_text(json.dumps(data))
+            errors = self.nix["check_sources"](ROOT / "Cargo.lock", path)
+        for field in ("crateHash", "cargoHash", "sources.skia", "wuffs", "vulkanmemoryallocator", "darwinBinaries"):
+            self.assertTrue(any(field in e for e in errors), errors)
 
     def test_repo_nix_sources_and_files_stay_in_sync(self):
         errors = self.nix["check_sources"](

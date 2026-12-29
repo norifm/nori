@@ -1066,7 +1066,6 @@ impl State {
         }
     }
 
-    /// The resource ends somewhere before `at`: drops a promised length at or past it.
     /// Whether an answer saying the song is `promised` bytes long means another file than the one read:
     /// longer than a length never found to be an estimate, or ending before bytes already held.
     fn changed_to(&self, promised: Option<u64>) -> bool {
@@ -1076,6 +1075,11 @@ impl State {
         }
     }
 
+    fn mark_changed(&mut self) {
+        self.outcome = Outcome::Failed("its server's copy changed while it was read".into(), Failure::Changed);
+    }
+
+    /// The resource ends somewhere before `at`: drops a promised length at or past it.
     fn not_at(&mut self, at: u64) {
         self.before = Some(self.before.map_or(at, |b| b.min(at)));
         if self.len.is_some_and(|l| l >= at) {
@@ -2399,7 +2403,7 @@ impl Loaded {
                 let promised = len.filter(|&l| s.before.is_none_or(|b| l < b));
                 if s.changed_to(promised) {
                     run.let_go(&mut s);
-                    s.outcome = Outcome::Failed("its server's copy changed while it was read".into(), Failure::Changed);
+                    s.mark_changed();
                     self.wake(&mut s);
                     return None;
                 }
@@ -2418,14 +2422,15 @@ impl Loaded {
                 run.open = true;
                 None
             }
-            // Past the end (a demuxer probing an estimated length): the real end, not a failure.
+            // A probe or a resume can reveal the real end of a transcode.
             Err(OpenError::PastEnd { len }) => {
                 let mut s = self.state.lock();
                 if s.end() == from && s.restart.is_none() {
                     match len.filter(|&l| l <= from) {
-                        // Bytes held up to `from`: it ends right there.
-                        _ if !s.data.is_empty() => s.ends_at(from),
+                        // A seek can land past the real end. Bytes already read past it belong to another copy.
+                        Some(l) if l < from && !s.data.is_empty() => s.mark_changed(),
                         Some(l) => s.ends_at(l),
+                        None if !s.data.is_empty() => s.ends_at(from),
                         // Somewhere before `from`: unknown until the bytes run out.
                         None => s.not_at(from),
                     }
@@ -3365,6 +3370,27 @@ mod tests {
 
     fn estimating(real: u64, promised: u64, says: bool) -> Estimating {
         Estimating { real, promised, says, cut: Mutex::new(None), breaks_at_end: false, opens: Mutex::new(Vec::new()) }
+    }
+
+    #[test]
+    fn a_resume_past_the_new_end_discards_the_cached_prefix() {
+        for (real, says, changed) in [(900, true, true), (1_000, true, false), (1_000, false, false)] {
+            let dir = nori_testdir::TempDir::new("resume-past-end");
+            let store = crate::store::Store::open(dir.path(), 1 << 22).unwrap();
+            let mut entry = store.writer("song:0").unwrap();
+            assert!(entry.write(0, &[7; 1_000]));
+            entry.leave();
+
+            let s = Arc::new(estimating(real, real, says));
+            let cache = store.clone();
+            let keep: Keep = Box::new(move || cache.writer_for_player("song:0"));
+            let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, None, Some(keep), None, None, Still.waits(), Patience::Full, false);
+            until(&l, "the cache entry settled", |s| s.done() && !store.writing("song:0"));
+            assert_eq!(*s.opens.lock(), [1_000]);
+            assert_eq!(l.changed(), changed, "length {real}, says {says}");
+            assert_eq!(l.complete(), !changed);
+            assert_eq!(store.peek("song:0").is_some(), !changed);
+        }
     }
 
     #[test]

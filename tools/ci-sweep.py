@@ -20,7 +20,8 @@ UNREAD_NS = 946_684_800_000_000_000  # 2000-01-01. Linux records a read when the
 
 def units(target):
     """Cargo's units and their fingerprint files, for the host and for --target (Cargo 1.100's layout)."""
-    for pattern in ("*/build/*/*/fingerprint", "*/*/build/*/*/fingerprint"):
+    # The last one is for a target folder inside this one (web/build.sh).
+    for pattern in ("*/build/*/*/fingerprint", "*/*/build/*/*/fingerprint", "*/*/*/build/*/*/fingerprint"):
         for fingerprint in target.glob(pattern):
             yield fingerprint.parent, [file for file in fingerprint.iterdir() if file.is_file()]
 
