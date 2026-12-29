@@ -721,6 +721,8 @@ pub(crate) mod sim {
         io_ms: u32,
         /// Each buffer of music rendered: when it left the unit, and its frames.
         rendered: Vec<(u64, u64)>,
+        /// Whether the unit received a signal since the latest open, independent of the frame count.
+        pub sounded: bool,
     }
 
     #[derive(Clone)]
@@ -777,6 +779,7 @@ pub(crate) mod sim {
                 running: false,
                 io_ms: DEEP_IO_MS,
                 rendered: Vec::new(),
+                sounded: false,
             })))
         }
 
@@ -810,7 +813,10 @@ pub(crate) mod sim {
             let waits = || !feed.is_null() && unsafe { (*feed).engine_waits() };
             let waited = waits();
             let mut out = vec![0.0f32; frames * render.channels()];
+            let before = crate::counting::n();
             let music = render.paint(&mut out, now_us, play_us);
+            assert_eq!(crate::counting::n(), before, "the running render callback allocated");
+            s.sounded |= out.iter().any(|sample| sample.abs() > 0.01);
             if music > 0 {
                 s.rendered.push((now_us + play_us, music as u64));
             }
@@ -835,6 +841,7 @@ pub(crate) mod sim {
         fn open(&mut self, rate: u32, channels: usize, io_ms: u32) -> Result<Grant, String> {
             let mut s = self.lock();
             s.opens.push((rate, channels, io_ms));
+            s.sounded = false;
             s.io_ms = io_ms;
             Ok(Grant {
                 rate: s.grant_rate.unwrap_or(rate),
@@ -1165,9 +1172,12 @@ mod tests {
         engine.play_at(0, 0);
         assert!(time.until(Duration::from_secs(20), || engine.status().position_ms > 1_000), "it plays");
         assert_eq!(sim.lock().opens.len(), 1);
+        assert!(sim.lock().sounded, "the tone reached the device before the reset");
         nori_ios_media_reset();
         clock.woke_engine();
         assert!(time.until(Duration::from_secs(5), || sim.lock().opens.len() == 2), "reopened after the reset");
+        assert!(time.until(Duration::from_secs(5), || sim.lock().sounded), "the reopened device got the tone again");
+        assert_eq!(sim.lock().opens.len(), 2, "one reopen");
         engine.stop();
     }
 

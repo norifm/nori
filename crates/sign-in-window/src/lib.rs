@@ -132,11 +132,23 @@ mod tests {
 
     #[test]
     fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {
-        let signed_in = |_: &str, cookies: &str| cookies == "SID=abc";
+        let signed_in = |_: &str, _: &str| -> bool { panic!("unexpected cookie snapshot") };
         assert_eq!(read_window(&b""[..], signed_in), Err(NoWindow::Unavailable));
         assert_eq!(read_window(&b"no-tls\n"[..], signed_in), Err(NoWindow::NoTls));
         assert_eq!(read_window(&b"ready\n"[..], signed_in), Ok(None));
-        assert_eq!(read_window(&b"ready\nhttps://a.example\tSID=abc\n"[..], signed_in), Ok(Some("SID=abc".into())));
+    }
+
+    #[test]
+    fn the_first_signed_in_snapshot_supplies_its_own_cookies() {
+        let snapshots = concat!(
+            "ready\n",
+            "https://other.example\tSID=other\n",
+            "https://a.example\tguest=1\n",
+            "https://a.example\tSID=abc\n",
+            "https://a.example\tSID=later\n",
+        );
+        let signed_in = |address: &str, cookies: &str| address == "https://a.example" && cookies.starts_with("SID=");
+        assert_eq!(read_window(snapshots.as_bytes(), signed_in), Ok(Some("SID=abc".into())));
     }
 
     /// A proxy with a login is refused everywhere (no web view takes one); one without, only on macOS.

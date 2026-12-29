@@ -1203,7 +1203,7 @@ mod tests {
         keep(dir.path(), saved.clone()).unwrap();
         let form = Form::parse(&saved_form(dir.path(), "one").unwrap().expect("saved").to_string());
         let typed = typed(&form).unwrap();
-        assert_eq!(SavedServer { id: typed.id.clone(), ..saved }, SavedServer { id: typed.id.clone(), ..typed });
+        assert_eq!(typed, saved);
         assert!(saved_form(dir.path(), "two").unwrap().is_none());
     }
 
@@ -1392,8 +1392,8 @@ mod tests {
         };
         let p = draft(&form).unwrap();
         assert_eq!((p.name.as_str(), p.api_key.as_str(), p.user.as_str()), ("Home", "k1", ""));
-        assert_eq!(p.alt_url, address("192.168.1.5:4533"));
-        assert!(p.url.starts_with("http"), "{}", p.url);
+        assert_eq!(p.url, "https://music.example.org");
+        assert_eq!(p.alt_url, "https://192.168.1.5:4533");
         assert_eq!(draft(&Form { key: String::new(), ..form.clone() }).err(), Some(LOGIN_INCOMPLETE), "neither a user nor a key");
         let proxied = Form { proxy: "proxy.lan:1081".into(), proxy_user: " me ".into(), proxy_password: " pw".into(), ..form.clone() };
         let login = nori_core::proxy::ProxyLogin { user: "me".into(), password: " pw".into() };

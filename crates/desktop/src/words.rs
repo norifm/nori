@@ -2890,7 +2890,7 @@ mod tests {
         let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()), digest: String::new() };
         assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Connects to your server. Asks to connect to any website. Reaches USB audio devices. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
-        assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
+        assert!(preview_note(&p, false, &[]).iter().any(|line| line == "Unsigned"));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();
         assert_eq!((last(false).as_deref(), last(true).as_deref()), (Some("Unsigned"), Some(installed_on())), "only what turns on says so");
     }

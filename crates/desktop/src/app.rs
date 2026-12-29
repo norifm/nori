@@ -15017,7 +15017,10 @@ pub(crate) mod tests {
         let settings = nori_core::settings_store::Settings::new();
         settings.open(&db).unwrap();
         let profile = SavedServer { id: "p1".into(), url: format!("http://{addr}"), user: "admin".into(), password: "pw".into(), ..Default::default() };
-        settings.put(nori_core::settings::StoredPrefs { servers: vec![profile.clone()], active_server_id: "p1".into(), remote_control: false, ..settings.current().unwrap() });
+        settings.put(nori_core::settings::StoredPrefs {
+            servers: vec![profile.clone()], active_server_id: "p1".into(), remote_control: false, third_party_lookups: false,
+            ..settings.current().unwrap()
+        });
         let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
         let session = nori_host::session::Session::open(nori_host::session::Open {
             queue,
@@ -15168,10 +15171,10 @@ pub(crate) mod tests {
                 click_middle(&ui, &ElementHandle::find_by_accessible_label(&ui, "Details").next().unwrap());
                 ui.window().take_snapshot().unwrap();
             }
-            let (_, detail_h) = one(long);
+            let (detail_y, detail_h) = one(long);
             let (_, line) = one("Row");
-            // The row's last words: its quiet line where it shows one, else the description.
-            let (last_y, last_h) = if ElementHandle::find_by_accessible_label(&ui, quiet).next().is_some() { one(quiet) } else { one(long) };
+            // Ranked and profile rows end at the description. The other rows also show the quiet line.
+            let (last_y, last_h) = if matches!(kind, RANKED | SERVER) { (detail_y, detail_h) } else { one(quiet) };
             let (next_y, _) = one("Next");
             assert!(detail_h > 1.5 * line, "{name}: the description is {detail_h} px tall, a line {line}");
             // Both rows' padding stands between them.
@@ -16919,18 +16922,29 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         frame();
-        let settled = |rows: Rows| {
-            let t = std::time::Instant::now();
-            queue.settle(rows);
+        // Count what Slint receives. Timing a software render also measures load on the test machine.
+        use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
+        use std::pin::Pin;
+
+        #[derive(Default)]
+        struct Changes(Cell<usize>);
+        impl ModelChangeListener for Changes {
+            fn row_changed(self: Pin<&Self>, _: usize) { self.0.set(self.0.get() + 1); }
+            fn row_added(self: Pin<&Self>, _: usize, _: usize) { self.0.set(self.0.get() + 1); }
+            fn row_removed(self: Pin<&Self>, _: usize, _: usize) { self.0.set(self.0.get() + 1); }
+            fn reset(self: Pin<&Self>) { self.0.set(self.0.get() + 1); }
+        }
+        let changes = Box::pin(ModelChangeListenerContainer::<Changes>::default());
+        queue.model_tracker().attach_peer(changes.as_ref().model_peer());
+        for count in [20_000, 1] {
+            changes.0.set(0);
+            queue.settle(rows(count));
+            assert_eq!(changes.0.get(), 1, "one notification for the whole queue of {count}");
             frame();
-            t.elapsed()
-        };
-        let added = settled(rows(20_000));
-        assert_eq!(queue.row_count(), 20_000);
-        let cleared = settled(rows(1));
-        assert_eq!(queue.row_count(), 1);
-        assert!(added < Duration::from_millis(400) && cleared < Duration::from_millis(400), "20,000 songs added in {added:?}, cleared in {cleared:?}");
-        settled(rows(3));
+            assert_eq!(queue.row_count(), count as usize);
+        }
+        queue.settle(rows(3));
+        frame();
         assert!((1..3).all(|i| queue.row_data(i).unwrap().fresh), "a few songs added open one by one");
     }
 
@@ -21853,7 +21867,10 @@ pub(crate) mod tests {
         let settings = nori_core::settings_store::Settings::new();
         settings.open(&nori_host::db_path(dir.path())).unwrap();
         let profile = SavedServer { id: "p1".into(), url: format!("http://{addr}"), user: "admin".into(), password: "pw".into(), ..Default::default() };
-        settings.put(nori_core::settings::StoredPrefs { servers: vec![profile.clone()], active_server_id: "p1".into(), remote_control: false, ..settings.current().unwrap() });
+        settings.put(nori_core::settings::StoredPrefs {
+            servers: vec![profile.clone()], active_server_id: "p1".into(), remote_control: false, third_party_lookups: false,
+            ..settings.current().unwrap()
+        });
         let session = nori_host::session::Session::open(nori_host::session::Open {
             queue: Arc::new(nori_core::queue::Session::new(settings.clone())),
             data: dir.path(),
@@ -22664,7 +22681,8 @@ pub(crate) mod tests {
                 .iter()
                 .flat_map(|t| ElementHandle::find_by_element_type_name(&ui, t).map(|e| top(&e)).collect::<Vec<_>>())
                 .filter(|&y| y >= chips_end)
-                .fold(f32::MAX, f32::min);
+                .reduce(f32::min)
+                .unwrap_or_else(|| panic!("{name} has no content below the section chips"));
             gaps.push((name, chips_end, first - chips_end));
         }
         eprintln!("chips foot and gap under it: {gaps:?}");

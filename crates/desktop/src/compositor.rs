@@ -2921,7 +2921,9 @@ mod tests {
         let start = ui.get_scroll_y();
         swipe(step);
         tick(5000);
-        start - ui.get_scroll_y()
+        let travel = start - ui.get_scroll_y();
+        assert!(travel > 0.0, "a swipe of {step} px per frame moved the list by {travel}");
+        travel
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -3205,11 +3207,13 @@ mod tests {
             ui.window().dispatch_event(PointerMoved { position: at(y) });
         }
         tick(80);
+        let start = ui.get_scroll_y();
+        assert!(start < 0., "the drag must first move the list");
         ui.window().dispatch_event(PointerReleased {
             position: at(15.),
             button: Left,
         });
-        let start = ui.get_scroll_y();
+        assert_eq!(ui.get_scroll_y(), start, "no jump on release");
         tick(3000);
         assert_eq!(ui.get_scroll_y(), start, "a paused pointer should stay put");
     }

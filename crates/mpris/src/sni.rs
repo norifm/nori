@@ -298,7 +298,7 @@ mod tests {
             let builder = Builder::async_io_unix_stream(server).server(guid).unwrap().p2p();
             Tray::start(builder, reach.clone(), reach, TrayIcon { name: "dev.nori.test".into(), rgba: vec![1, 2, 3, 4], side: 1 }, words()).unwrap()
         });
-        let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
+        let client = block_on(Builder::async_io_unix_stream(client).p2p().method_timeout(nori_testdir::STUCK).build()).unwrap();
         (tray.join().unwrap(), client, asked)
     }
 
@@ -344,17 +344,25 @@ mod tests {
         call(&client, ITEM, "org.kde.StatusNotifierItem", "Activate", &(0i32, 0i32));
         call(&client, ITEM, "org.kde.StatusNotifierItem", "ProvideXdgActivationToken", &"from the panel");
         call(&client, ITEM, "org.kde.StatusNotifierItem", "Activate", &(0i32, 0i32));
+        call(&client, ITEM, "org.kde.StatusNotifierItem", "Activate", &(0i32, 0i32));
         call(&client, ITEM, "org.kde.StatusNotifierItem", "SecondaryActivate", &(0i32, 0i32));
-        assert_eq!(asked.taken(), ["toggle window None", "toggle window Some(\"from the panel\")", "toggle"]);
+        assert_eq!(asked.taken(), ["toggle window None", "toggle window Some(\"from the panel\")", "toggle window None", "toggle"]);
     }
 
     /// A watcher drops an item whose connection closed.
     #[test]
     fn the_tray_gone_closes_its_connection() {
         let (tray, client, _) = served();
+        let id = get(&client, ITEM, "org.kde.StatusNotifierItem", "Id");
+        assert_eq!(String::try_from(id).unwrap(), "dev.nori.test");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let peer = client.clone();
+        let _watch = client.executor().spawn(async move {
+            peer.closed().await;
+            let _ = tx.send(());
+        }, "tray disconnect");
         drop(tray);
-        let asked = block_on(client.call_method(None::<BusName>, ITEM, Some("org.freedesktop.DBus.Properties"), "Get", &("org.kde.StatusNotifierItem", "Id")));
-        assert!(asked.is_err(), "the item still answers");
+        rx.recv_timeout(nori_testdir::STUCK).expect("dropping the tray must close its connection");
     }
 
     #[test]

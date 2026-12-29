@@ -601,6 +601,9 @@ mod tests {
         let kept: Vec<(String, String)> = kept.iter().map(|s| (s["id"].as_str().unwrap().into(), s["name"].as_str().unwrap().into())).collect();
         let want = vec![("test".to_string(), "Home".to_string())];
         assert_eq!(names(session), want, "the session's settings");
-        assert_eq!(kept, want, "the database");
+        assert_eq!(kept, want, "the profile list");
+        // The list uses the same cached settings as the session. Read the database independently.
+        let reopened = nori_core::settings_store::Settings::new().open(&nori_host::db_path(dir.path())).unwrap();
+        assert_eq!(names(reopened), want, "the database");
     }
 }
