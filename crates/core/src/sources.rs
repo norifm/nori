@@ -473,10 +473,21 @@ impl Client {
         }
     }
 
-    /// Revalidate expired pages before consuming their offsets. If a
-    /// source moved an album across the page boundary, even a fresh next
-    /// page may now skip an album. Mark it stale on disk and in memory so
-    /// closing and reopening the grid cannot restore the old boundary.
+    /// An album moving across a page boundary can make even a fresh next page skip it.
+    /// Mark that page stale on disk and in memory so reopening the grid cannot restore it.
+    pub(crate) fn stale_album_page(&self, read: &Read, offset: u32) -> NetResult<()> {
+        let next = from_offset(read, offset);
+        // Most Home shelves have no second page. Leave concurrent cache writes alone.
+        if !self.kept_lately(&next)? {
+            return Ok(());
+        }
+        if let Some((key, _)) = kept_as(&next) {
+            self.core.cache_stale(&key)?;
+        }
+        Ok(())
+    }
+
+    /// Revalidate expired pages before consuming their offsets.
     async fn album_list_page(&self, first: &Read, from: u32, size: u32) -> NetResult<Option<Page>> {
         let read = from_offset(first, from);
         if let Some(page) = self.listed_by_index(&read)? {
@@ -493,9 +504,7 @@ impl Client {
         };
         if let (Some(Page::Albums { v: old }), Some(Page::Albums { v: new })) = (&stored.page, &answer) {
             if old.iter().map(|a| &a.id).ne(new.iter().map(|a| &a.id)) {
-                if let Some((key, _)) = kept_as(&from_offset(first, from.saturating_add(size))) {
-                    self.core.cache_stale(&key)?;
-                }
+                self.stale_album_page(first, from.saturating_add(size))?;
             }
         }
         Ok(answer.or(stored.page))
@@ -1776,8 +1785,16 @@ pub(crate) mod tests {
 
     #[test]
     fn album_grid_refreshes_a_stale_page_before_using_its_offset() {
+        check_album_grid_refresh(merged());
+    }
+
+    #[test]
+    fn a_single_subsonic_server_refreshes_the_shifted_album_page() {
+        check_album_grid_refresh(client(NetProfile { url: "http://nd".into(), ..Default::default() }));
+    }
+
+    fn check_album_grid_refresh((c, wire): (Arc<Client>, Arc<Fake>)) {
         use crate::browse::{AlbumOrder, AlbumSort, LibraryFilter};
-        let (c, wire) = merged();
         let reply = |names: &[&str]| {
             let albums: Vec<_> = names.iter().map(|name| serde_json::json!({"id":name,"name":name,"artist":"Ann"})).collect();
             wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","albumList2":{"album":albums}}}).to_string());

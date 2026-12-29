@@ -916,6 +916,13 @@ impl Client {
         let stored = self.screen_stored(&read)?;
         let digest = stored.digest;
         let shown = stored.page.is_some();
+        let old_albums = match (&read, &stored.page) {
+            (Read::AlbumList { offset, size, .. } | Read::AlbumsByYear { offset, size, .. }, Some(Page::Albums { v }))
+                if !stored.fresh && self.core.provider().subsonic_api() => {
+                Some((offset.saturating_add(*size) as u32, v.iter().map(|a| a.id.clone()).collect::<Vec<_>>()))
+            }
+            _ => None,
+        };
         if let Some(p) = stored.page {
             each(p);
         }
@@ -956,6 +963,11 @@ impl Client {
             answer => answer,
         };
         if let Some(mut p) = answer? {
+            if let (Some((next, old)), Page::Albums { v }) = (old_albums, &p) {
+                if old.iter().ne(v.iter().map(|a| &a.id)) {
+                    self.stale_album_page(&read, next)?;
+                }
+            }
             self.preview_edits(&mut p);
             each(p);
         }
