@@ -8,7 +8,7 @@ use std::ffi::{c_char, CString};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::{NetResult, Starrable};
 use nori_host::session::{PlaylistChange, PlaylistChanged};
-use nori_core::menus::{row_swipe, saved_mix_name, sleep_choices, song_menu, PlaylistEdit, RowSwipeAct, SongAction, SongDownload, SongMenuItem};
+use nori_core::menus::{offer_original, row_swipe, saved_mix_name, sleep_choices, song_menu, PlaylistEdit, RowSwipeAct, SongAction, SongDownload, SongMenuItem};
 use nori_core::browse::ProfileRules;
 use nori_core::share::{ShareKind, ShareLasts};
 use nori_core::{PageOrigin, Song};
@@ -35,6 +35,7 @@ fn action_code(a: &SongAction) -> i32 {
         SongAction::Share => 14,
         SongAction::Details => 15,
         SongAction::Lyrics => 19,
+        SongAction::PlayOriginal => 20,
     }
 }
 
@@ -78,13 +79,26 @@ fn details_json(s: &Song) -> Value {
     })
 }
 
-/// `rules`: whether the profile has the account's things, and whether its menu asks a jam's host
-/// as its guest. `page`: the page it is opened on, whose own album or artist it leaves out.
-fn menu_json(song: &Song, starred: bool, excluded: bool, download: SongDownload, player: bool, rules: &ProfileRules, page: Option<PageOrigin>) -> Value {
+enum MenuFrom {
+    Page(Option<PageOrigin>),
+    Player { original: bool },
+}
+
+fn plays_here(s: &nori_host::session::Session) -> bool {
+    !s.guest && s.elsewhere().is_none()
+}
+
+/// A page omits its own album or artist. Only the player can switch back to the original recording.
+fn menu_json(song: &Song, starred: bool, excluded: bool, download: SongDownload, rules: &ProfileRules, from: MenuFrom) -> Value {
+    let (player, original, page) = match from {
+        MenuFrom::Page(page) => (false, false, page),
+        MenuFrom::Player { original } => (true, original, None),
+    };
     // Whether the words shown for the song playing can be timed.
     let lyrics = player && crate::pages::held_lyrics(&song.key()).is_some_and(|l| !l.lines.is_empty());
-    let items: Vec<Value> = song_menu(song.clone(), starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
-        .iter()
+    let items = song_menu(song.clone(), starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page);
+    let items = if original { offer_original(items) } else { items };
+    let items: Vec<Value> = items.iter()
         .map(|i| item_json(i, song))
         .collect();
     json!({ "items": items, "details": details_json(song) })
@@ -154,7 +168,12 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
         with_session(|s| {
             let song = s.song_shown(song);
             let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&song.key()));
-            owned(&menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), player != 0, &s.rules(), page))
+            let from = if player != 0 {
+                MenuFrom::Player { original: plays_here(s) && s.client.original_available(song.key()) }
+            } else {
+                MenuFrom::Page(page)
+            };
+            owned(&menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), &s.rules(), from))
         })
             .unwrap_or(std::ptr::null_mut())
     })
@@ -197,6 +216,11 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
                 1
             }
             13 => i32::from(s.core.mix_excluded_set(song.key(), on != 0).is_ok()),
+            20 if plays_here(s) => {
+                let Some(at) = s.client.play_original(song.key()) else { return 0 };
+                s.jump(at as usize);
+                1
+            }
             _ => 0,
         })
         .unwrap_or(0)
@@ -594,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_menu_carries_each_line_by_code_with_what_it_needs() {
-        let v = menu_json(&song(), true, false, SongDownload::Done, false, &profile_rules(false), None);
+        let v = menu_json(&song(), true, false, SongDownload::Done, &profile_rules(false), MenuFrom::Page(None));
         let items = v["items"].as_array().unwrap();
         assert_eq!((items[0]["a"].as_i64(), items[0]["on"].as_bool()), (Some(0), Some(false)));
         assert!(codes(&v).contains(&4), "a downloaded song offers removing it: {v}");
@@ -603,11 +627,23 @@ mod tests {
         let artist = items.iter().find(|i| i["a"] == 8).unwrap();
         assert_eq!((artist["id"].as_str(), artist["named"].as_bool()), (Some("ar"), Some(false)));
         assert!(!codes(&v).contains(&10), "the sleep timer is the player's");
-        assert!(codes(&menu_json(&song(), false, false, SongDownload::Pending, true, &profile_rules(false), None)).contains(&10));
-        assert!(codes(&menu_json(&song(), false, false, SongDownload::Pending, true, &profile_rules(false), None)).contains(&5));
+        let player = menu_json(&song(), false, false, SongDownload::Pending, &profile_rules(false), MenuFrom::Player { original: false });
+        assert!(codes(&player).contains(&10));
+        assert!(codes(&player).contains(&5));
         assert_eq!(v["details"]["title"], "Blue");
         // A jam guest's asks the host, and has nothing of the account's.
-        assert_eq!(codes(&menu_json(&song(), false, false, SongDownload::None, true, &profile_rules(true), None)), [1, 2, 7, 8, 15]);
+        assert_eq!(codes(&menu_json(&song(), false, false, SongDownload::None, &profile_rules(true), MenuFrom::Player { original: false })), [1, 2, 7, 8, 15]);
+    }
+
+    #[test]
+    fn only_a_player_using_a_copy_offers_the_original() {
+        let menu = |from| menu_json(&song(), false, false, SongDownload::None, &profile_rules(false), from);
+        assert!(!codes(&menu(MenuFrom::Page(None))).contains(&20));
+        assert!(!codes(&menu(MenuFrom::Player { original: false })).contains(&20));
+        let v = menu(MenuFrom::Player { original: true });
+        let line = v["items"].as_array().unwrap().iter().find(|i| i["a"] == 20).unwrap();
+        assert_eq!(line, &json!({ "a": 20, "place": 3, "more": false, "enabled": true }));
+        assert_eq!(nori_ios_song_act(u64::MAX, 0, 20, 0), 0);
     }
 
     #[test]
@@ -629,6 +665,7 @@ mod tests {
             SongAction::Share,
             SongAction::Details,
             SongAction::Lyrics,
+            SongAction::PlayOriginal,
         ];
         let mut seen: Vec<i32> = actions.iter().map(action_code).collect();
         seen.sort_unstable();
