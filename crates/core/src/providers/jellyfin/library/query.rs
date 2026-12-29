@@ -153,6 +153,7 @@ impl Jellyfin {
         let start = if merge { 0 } else { offset };
         let until = offset + count;
         let mut items = Vec::new();
+        let mut libraries = Vec::new();
         for parent in parents {
             let mut at = start;
             let mut total = None;
@@ -170,21 +171,30 @@ impl Jellyfin {
                     break;
                 }
             }
+            if merge && q.order != "Random" {
+                libraries.push(std::mem::take(&mut items).into_iter());
+            }
         }
         if merge {
-            if q.path == "Artists" {
-                let mut seen = HashSet::new();
-                items.retain(|i| seen.insert(i.id.clone()));
-            }
             if q.order == "Random" {
                 // A draw large enough to fill the page from the first library
                 // still has to give the other libraries a chance.
                 nori_player::queue::shuffle(&mut items, crate::autofill::seed_now());
+                items.drain(..(offset as usize).min(items.len()));
+                items.truncate(count as usize);
             } else {
-                items.sort_by(|a, b| q.compare(a, b));
+                // Compare only the heads. Re-sorting a longer prefix can move a
+                // newly fetched tie ahead of an item already shown on the last page.
+                let merged = std::iter::from_fn(|| {
+                    let (next, _) = libraries.iter().enumerate()
+                        .filter_map(|(i, library)| Some((i, library.as_slice().first()?)))
+                        .min_by(|(_, a), (_, b)| q.compare(a, b))?;
+                    libraries[next].next()
+                });
+                let mut seen = HashSet::new();
+                items = merged.filter(|i| q.path != "Artists" || seen.insert(i.id.clone()))
+                    .skip(offset as usize).take(count as usize).collect();
             }
-            items.drain(..(offset as usize).min(items.len()));
-            items.truncate(count as usize);
         }
         Ok(items)
     }
