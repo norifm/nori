@@ -395,20 +395,22 @@ impl Client {
         }
     }
 
+    /// Replacing playlist rows and releasing downloads both need a complete, identified answer.
+    pub(crate) fn complete_playlist(&self, id: &str, v: &crate::PlaylistDetail) -> bool {
+        // Subsonic returns the whole list. Other providers may count unavailable tracks.
+        !id.is_empty() && v.playlist.id == id && !v.filling && !v.downloaded
+            && (!self.core.provider().subsonic_api() || v.songs.len() >= v.total as usize)
+            && v.songs.iter().all(|song| !song.id.is_empty())
+    }
+
     /// Only a fresh answer naming this playlist can release its downloads. A songs-only read
     /// loses the id and can turn a missing playlist into an empty one.
     pub(crate) async fn playlist_songs_answered(&self, id: &str, save_page: bool) -> NetResult<Vec<Song>> {
         let read = Read::PlaylistById { id: id.into() };
         let incomplete = || crate::transport::NetError::Parse { reason: "the source did not return the complete playlist".into() };
-        let check = |page: &Page| {
-            let Page::PlaylistPage { v } = page else { return Err(incomplete()) };
-            // Subsonic returns the whole list. Other providers may count unavailable tracks.
-            if id.is_empty() || v.playlist.id != id || v.filling || v.downloaded
-                || (self.core.provider().subsonic_api() && v.songs.len() < v.total as usize)
-                || v.songs.iter().any(|song| song.id.is_empty()) {
-                return Err(incomplete());
-            }
-            Ok(())
+        let check = |page: &Page| match page {
+            Page::PlaylistPage { v } if self.complete_playlist(id, v) => Ok(()),
+            _ => Err(incomplete()),
         };
         let page = if save_page {
             self.fetch_page_checked(read, None, None, check).await?

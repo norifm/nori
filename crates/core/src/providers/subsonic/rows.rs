@@ -246,10 +246,9 @@ impl Client {
 
     /// The songs of playlist `id` as the server has them, without the edits still waiting here.
     async fn server_rows(&self, id: &str) -> NetResult<Vec<String>> {
-        // A move replaces the entire playlist. PlaylistById checks its identity and keeps
-        // the advertised count so a short reply cannot erase the missing rows.
+        // A move replaces the whole list. Check the raw reply before applying any queued edits.
         match self.server_page(Read::PlaylistById { id: id.into() }).await? {
-            Page::PlaylistPage { v } if v.songs.len() == v.total as usize && v.songs.iter().all(|song| !song.id.is_empty()) => {
+            Page::PlaylistPage { v } if self.complete_playlist(id, &v) => {
                 Ok(v.songs.into_iter().map(|s| s.id).collect())
             }
             _ => Err(NetError::Parse { reason: "the source did not return the complete playlist".into() }),
@@ -384,6 +383,15 @@ mod tests {
         fake.answer(OK);
         change(&c, PlaylistChange::Move { songs: ids("abcd"), from: 0, to: 2 });
         assert_eq!(wrote(&fake), ["songId=b&songId=c&songId=a&songId=d&songId=x&songId=y"]);
+    }
+
+    #[test]
+    fn playlist_edits_allow_an_omitted_count_or_an_empty_list() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","entry":[{"id":"a"},{"id":"a"}]}}}"#);
+        assert_eq!(block(c.server_rows("p")).unwrap(), ids("aa"));
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","songCount":0}}}"#);
+        assert!(block(c.server_rows("p")).unwrap().is_empty());
     }
 
     #[test]
