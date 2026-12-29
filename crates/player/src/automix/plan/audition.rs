@@ -697,6 +697,11 @@ fn ease_hit(m: &TransitionPlan, records: &Records, room: Room) -> Option<Transit
     if m.in_fade_end_ms - at > 100 || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some() { return None; }
     let measure = |p: &TransitionPlan| records.attack(p, at, false);
     let (rise, jump, floor, later) = measure(m)?;
+    if m.reverb.is_some() && rise >= 2.0 {
+        // If the dry estimate would overcorrect, still try the gentler
+        // move based on the combined level below.
+        if let Some(next) = ease_ring(m, records, rise, jump, floor) { return Some(next); }
+    }
     if rise < 6.0 { return None; }
     let beat = (60_000.0 / b.intro_bpm).round().clamp(320.0, 750.0) as i64;
     let lead = (2 * beat).min(at).min(cue - b.silence_start_ms);
@@ -731,6 +736,49 @@ fn ease_hit(m: &TransitionPlan, records: &Records, room: Room) -> Option<Transit
         }
     }
     choice
+}
+
+/// A short cut with a reverb send has almost no direct overlap. The
+/// perceived jump can hide behind the estimated reflections, especially
+/// on a bass-heavy entrance. Check both the dry recordings and the mix.
+fn ease_ring(m: &TransitionPlan, records: &Records, heard: f64, jump: f64, floor: f64) -> Option<TransitionPlan> {
+    let at = m.in_delay_ms;
+    let old = Levels::outro(records.a)?;
+    let new = Levels::intro(records.b)?;
+    let mut power = [0.0; 12];
+    let gains = deck_gains(m);
+    for (i, p) in power.iter_mut().enumerate() {
+        let dt = (i as i64 - 6) * STEP + STEP / 2;
+        let (x, y) = gains((at + dt) as f64);
+        *p = if dt < 0 { x * x * old.power(m.out_start_ms + at + dt)? }
+            else { y * y * records.gain * new.power(m.in_start_ms + dt)? };
+    }
+    let rise = db(&power[6..9]).min(db(&power[9..])) - db(&power[..6]);
+    if rise < 4.5 { return None; }
+    // A single continuous return avoids riding individual kicks. Keep
+    // the release slow even when the first hit is far louder than the tail.
+    let available = (m.duration_ms - at + crate::automix::mixer::SOLO_RELEASE_MS).min(4_800);
+    let cut = (rise - 2.5).min(available as f64 / 600.0);
+    let mut next = m.clone();
+    let beat = (60_000.0 / records.b.intro_bpm).clamp(320.0, 750.0);
+    let release = (6.0 * beat).max(cut * 600.0).round() as i64;
+    let window = Window { start_ms: at, end_ms: at + release.min(available) };
+    let mut listen = |db: f64| {
+        next.fader_ride = Some(FaderRide { window, db: -db as f32, outgoing: false, approach: None });
+        records.attack(&next, at, false)
+    };
+    let mut result = listen(cut)?;
+    // If the dry estimate overshoots, leave a dB of the mixed rise
+    // and check that smaller move on the same clocks.
+    let dips = |rise: f64, low: f64| rise < -0.5 || low < floor - 0.5;
+    if dips(result.0, result.2) && heard - 1.0 < cut {
+        result = listen(heard - 1.0)?;
+    }
+    let (after, change, low, _) = result;
+    if dips(after, low) || change > jump - 1.0 { return None; }
+    next.takeover_ms = takeover(&next, records.a, records.b).or(m.takeover_ms);
+    next.reason += ", easing in the louder band";
+    Some(next)
 }
 
 /// A short fade can finish in silence. Look for an abrupt first entrance
@@ -1477,7 +1525,10 @@ mod tests {
         let next = check_switch(&m, &a, &b, room, true).expect("a sustained ten dB step");
         let before = r.attack(&m, m.in_delay_ms, false).unwrap();
         let after = r.attack(&next, m.in_delay_ms, false).unwrap();
-        assert!(after.0 < before.0 - 2.0 && after.2 >= before.2 - 0.5);
+        assert!(after.0 < before.0 - 4.0 && after.2 >= before.2 - 0.5);
+        let ride = next.fader_ride.unwrap();
+        assert!(ride.db < -5.0 && (ride.window.end_ms - ride.window.start_ms) as f32 >= -600.0 * ride.db);
+        assert!(ride.approach.is_none() && !ride.outgoing);
         assert_eq!(next.reverb, m.reverb);
         assert_eq!((next.in_start_ms, next.in_delay_ms), (m.in_start_ms, m.in_delay_ms));
         assert_eq!(next.out_fade_end_ms, m.out_fade_end_ms);

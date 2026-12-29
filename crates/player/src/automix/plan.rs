@@ -329,9 +329,33 @@ fn other_level(bpm: f64, other: f64) -> Option<Level> {
     }
 }
 
+/// A slow count can mark two pulses per bar, a fast one eight.
+/// If both readings agree on four consecutive bars, keep the grid
+/// that already puts the four beats of each bar in the right place.
+fn confirms_bars(m: &TrackAnalysis, c: &Curve, outro: bool) -> bool {
+    if bar_beats(m) != 4 { return false; }
+    let period = 60_000.0 / m.bpm;
+    let first = m.beat_offset_ms + f64::from(m.downbeat_phase) * period;
+    let mut previous = None;
+    let mut count = 0;
+    for i in 0..c.points.len() {
+        let p = c.points[if outro { c.points.len() - 1 - i } else { i }];
+        if !p.downbeat || !p.sure || p.filled || p.outlier { continue; }
+        let beats = (p.heard_ms - first) / period;
+        let bar = (beats / 4.0).round() as i64;
+        if (beats - 4.0 * bar as f64).abs() > 0.15
+            || previous.is_some_and(|last: i64| last.abs_diff(bar) != 1) { return false; }
+        previous = Some(bar);
+        count += 1;
+        if count > CURVE_GRID_BARS { return true; }
+    }
+    false
+}
+
 /// `a` gridded at one end (`outro`, else its opening). The end's measured grid, unless the beat model's beats, keeping
 /// to one tempo, count it at another level (the model knows which beat better than the classical tracker): then their
-/// curve's grid where it holds; else the measured one when the two only differ by an octave, none at three against
+/// curve's grid where it holds, keeping the measured four-count when both agree on the bars. Otherwise keep the
+/// measured grid when the two only differ by an octave, none at three against
 /// two. Beats that wander off one tempo say nothing of the level. An end without a confident grid takes its curve's
 /// where it holds, or over its steady bars nearest the mix; its beats following none, it has no grid; without beats it
 /// takes the whole song's.
@@ -352,6 +376,7 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
         let level = curve.as_ref().filter(|c| models && c.steady(bars)).and_then(|c| Some((c, other_level(m.bpm, 60_000.0 / c.period(!outro, CURVE_GRID_BARS * bars))?)));
         let (end, by) = match level {
             None => (m, Gridded::Measured),
+            Some((c, Level::Octave)) if confirms_bars(&m, c, outro) => (m, Gridded::Measured),
             Some((c, level)) => match (c.holds(bars).then(|| from_curve(c)).flatten(), level) {
                 (Some(w), _) => (w, Gridded::Beats),
                 (None, Level::Octave) => (m, Gridded::Measured),
@@ -9831,6 +9856,24 @@ mod tests {
         assert!(p.kind.beat_matched() && heard_to(&p) > 221_000.0, "into the fade: {}", p.reason);
         let p = plan(Some(&ending(false)), Some(&b), 240_000, 240_000, &dj());
         assert!(!p.kind.beat_matched() || locked_to(&p) <= 222_000.0, "over bars not measured: {}", p.reason);
+    }
+
+    #[test]
+    fn half_and_double_time_attacks_can_confirm_the_same_four_beat_bars() {
+        for step in [250, 1_000] {
+            let hits = (0..60_000 / step).map(|i| crate::types::Beat {
+                at_ms: 120 + i * step, sure: true, downbeat: (i * step) % 2_000 == 0,
+            }).collect::<Vec<_>>();
+            let mut song = TrackAnalysis {
+                intro_grid_source: crate::automix::beats::GRID_CHECKED,
+                outro_grid_source: crate::automix::beats::GRID_CHECKED,
+                intro_beats: hits.clone(), outro_beats: hits, ..track(120.)
+            };
+            assert_eq!(at_start(&song).1, Gridded::Measured);
+            assert_eq!(at_end(&song).1, Gridded::Measured);
+            for b in &mut song.intro_beats { b.at_ms += 250; }
+            assert_eq!(at_start(&song).1, Gridded::Beats, "the bar lines disagree");
+        }
     }
 
     /// The beat model counts an ending's beats three against two of the measured grid: its beats are mixed on, not the
