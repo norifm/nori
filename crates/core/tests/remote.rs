@@ -68,6 +68,7 @@ struct Relay {
     navidrome: std::sync::atomic::AtomicBool,
     /// Share requests return the requested part labeled as the whole file.
     parts_as_whole: std::sync::atomic::AtomicBool,
+    stream_parts: Mutex<std::collections::VecDeque<TransportResponse>>,
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
     create_delay: Mutex<Duration>,
     share_delay: Mutex<Duration>,
@@ -105,7 +106,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, start_asleep: Default::default(), groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), stream_parts: Mutex::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, start_asleep: Default::default(), groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -225,6 +226,9 @@ impl Transport for Relay {
             if let Some(reply) = reply { reply.await.unwrap(); }
         }
         if endpoint == "stream" && params.get("u").map(String::as_str) == Some("ann") {
+            if let Some(part) = self.stream_parts.lock().pop_front() {
+                return Ok(part);
+            }
             return Ok(song_bytes(params.get("id").map_or("", String::as_str), request.headers.get("Range")));
         }
         let navidrome = self.navidrome.load(Ordering::Relaxed);
@@ -7270,6 +7274,46 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
     bo.until("Bo waiting", |r| r.jam_view().filter(|v| v.waiting));
     host.remote.clone().jam_ask_first(false);
     bo.until("Bo in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 4));
+    relay.close();
+}
+
+#[test]
+fn a_guest_stream_stops_before_an_unverified_continuation() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    guest.until("the host's queue", |r| r.jam_view()?.queue);
+    let resolver = guest.client.stream_resolver().unwrap();
+    let song = song_file("s1");
+    for range in [None, Some("bytes bad-2999/3000"), Some("bytes 0-1499/3000"), Some("bytes 1500-2998/3000"), Some("bytes 1500-2999/*")] {
+        let url = guest.until("the door's key", |_| resolver.resolve("jam-song:160/s1").expect("resolved").ok().filter(|u| u.contains("/rest/noriRemote.")));
+        let first = song_bytes("s1", Some(&"bytes=0-1499".into()));
+        let mut next = first.clone();
+        next.headers.retain(|h| h.name != "content-range");
+        if let Some(value) = range {
+            next.headers.push(nori_core::transport::HttpHeader { name: "content-range".into(), value: value.into() });
+        }
+        let valid = range == Some("bytes 1500-2999/*");
+        if valid {
+            next.body = song[1500..].to_vec();
+        }
+        relay.stream_parts.lock().extend([first, next]);
+
+        // Read even a short body so we can tell whether any repeated bytes escaped.
+        let (port, target) = door_port(&url).unwrap();
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        write!(socket, "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = BufReader::new(socket);
+        let headers: Vec<_> = response.by_ref().lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        assert!(headers.iter().any(|line| line == "Content-Length: 3000"), "{headers:?}");
+        let mut body = Vec::new();
+        response.take(3000).read_to_end(&mut body).unwrap();
+        assert!(relay.stream_parts.lock().is_empty());
+        assert_eq!(body.len(), if valid { 3000 } else { 1500 }, "{range:?}");
+        assert_eq!(body, song[..body.len()]);
+    }
     relay.close();
 }
 
