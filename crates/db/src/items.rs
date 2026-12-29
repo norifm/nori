@@ -787,7 +787,7 @@ pub fn album_changes(c: &Connection, albums: &[Album]) -> rusqlite::Result<Vec<A
     let mut scratch = ColScratch::default();
     let plays = Album::COLUMNS.iter().position(|&name| name == "play_count").unwrap();
     while let Some(row) = rows.next()? {
-        let at: usize = row.get(0)?;
+        let at = row.get::<_, u32>(0)? as usize;
         let album = &albums[at];
         // Browsing can update the album record before its new songs reach the index.
         if row.get::<_, u32>(1)? < album.song_count {
