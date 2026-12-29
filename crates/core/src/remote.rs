@@ -6030,6 +6030,8 @@ impl Remote {
             let mut i = self.inner.lock();
             let to = if i.active.discovering() && !i.playing.playing && !i.jams() {
                 i.peers.iter().map(|p| &p.member).chain(&i.group)
+                    // Keep an existing mirror through a drop, but start a new one only if we can reach the player.
+                    .filter(|m| !i.away.contains_key(&m.id) || i.link_to(&m.id).is_some())
                     .find(|m| i.state_of(&m.id).is_some_and(|(s, _)| s.playing && s.index.is_some() && !i.before_handing_here(&self.id, &m.id, s)))
                     .map(|m| m.id.clone())
             } else {
