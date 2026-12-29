@@ -243,7 +243,7 @@ struct ListeningJournalWidgetView: View {
                     .foregroundStyle(app.secondaryInk)
 
                 HStack(spacing: 12) {
-                    ForEach(Array(snapshot.journal.topAlbums.prefix(3))) { album in
+                    ForEach(Array(snapshot.journal.topAlbums.prefix(3).enumerated()), id: \.offset) { _, album in
                         widgetButton(intent: PlayAlbumIntent(albumId: album.id, source: album.source)) {
                             VStack(alignment: .leading, spacing: 4) {
                                 NoriCoverView(

@@ -2598,6 +2598,33 @@ pub(crate) mod tests {
         (dir, g)
     }
 
+    #[test]
+    fn group_stats_keep_artist_and_album_ids_with_their_source() {
+        use crate::browse::{StatsPeriod, StatsSource};
+        use crate::history::tests::{listen, song, DAY};
+        use crate::history::{server_plays_keep, ServerPlay};
+
+        let (_dir, g) = indexed_group();
+        let start = crate::db::now_ms() - DAY;
+        for (member, id, artist, album) in [("a", 42, "Elm", "Wood"), ("a", 43, "Elm", "Wood"), ("b", 42, "Oak", "Leaf")] {
+            let c = g.core.source(member).unwrap();
+            let track = crate::Song { artist_id: Some("7".into()), album_id: Some("9".into()), ..song(&id.to_string(), "Track", artist, album, "Rock", 2000) };
+            let at_ms = start + id * 1000;
+            listen(&c.core, &track, at_ms);
+            server_plays_keep(&mut c.core.db.lock(), &[ServerPlay { id, song_id: track.id, at_ms }], false).unwrap();
+        }
+
+        for source in [StatsSource::Device, StatsSource::ServerAccount] {
+            let stats = block(g.listening_stats(StatsPeriod::AllTime, source, 0, false)).unwrap().stats;
+            assert_eq!((stats.distinct_songs, stats.distinct_artists, stats.distinct_albums), (3, 2, 2));
+            for (list, id, first, second) in [(&stats.top_artists, "7", "Elm", "Oak"), (&stats.top_albums, "9", "Wood", "Leaf")] {
+                let ranks: Vec<_> = list.iter().map(|e| (e.source.as_deref(), e.id.as_str(), e.name.as_str(), e.plays, e.listened_ms)).collect();
+                assert_eq!(ranks, [(Some("a"), id, first, 2, 400_000), (Some("b"), id, second, 1, 200_000)]);
+            }
+            assert_eq!((stats.top_genres.len(), stats.top_genres[0].plays), (1, 3));
+        }
+    }
+
     /// A group's songs list read a page at a time over many songs of one title in two members: every song
     /// shows once, none twice or never, as the pages go on.
     #[test]

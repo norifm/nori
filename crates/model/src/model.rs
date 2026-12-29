@@ -1230,7 +1230,7 @@ pub struct TopSong {
     pub listened_ms: i64,
 }
 
-/// An artist, album or genre in a top list; `id` is empty for genres and id-less artists.
+/// An artist, album or genre in a top list. Entries grouped by name have an empty `id`.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct TopEntry {
@@ -1240,6 +1240,9 @@ pub struct TopEntry {
     pub cover_art: Option<String>,
     pub plays: u32,
     pub listened_ms: i64,
+    /// The group member that owns `id`. None for standalone profiles and entries grouped by name.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

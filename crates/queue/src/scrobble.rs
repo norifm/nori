@@ -22,6 +22,7 @@ pub(crate) struct Scrobbler {
 }
 
 /// The song playing, kept from its start: the queue may be replaced before it is left.
+#[derive(Default)]
 struct Current {
     song: Song,
     /// The database of the profile it started in.
@@ -55,9 +56,19 @@ impl Current {
     }
 }
 
+/// At the end of the queue, Play can restart the last entry without a track change.
+/// Moving to an untracked song instead must forget the previous entry.
+enum Following {
+    Ended,
+    Untracked,
+    Song(Arc<Song>, Weak<Mutex<Connection>>),
+}
+
 impl Scrobbler {
-    /// Moves to a new queue entry, returning the listen left and any first play here.
-    fn switch(&mut self, next: Option<(Song, Weak<Mutex<Connection>>)>, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64) -> (Option<Current>, Option<Song>) {
+    /// Finishes the previous listen, returning it and any first play here.
+    fn switch(
+        &mut self, next: Following, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64,
+    ) -> (Option<Current>, Option<Song>) {
         let mut done = self.current.take();
         if let Some(c) = &mut done {
             c.pause(now_ms);
@@ -65,15 +76,20 @@ impl Scrobbler {
         // Even a repeat of the same song starts a different listen.
         self.outgoing = None;
         let incoming = self.incoming.take();
-        self.current = next.map(|(song, rows)| {
-            let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
-            Current {
-                song, profile, rows,
-                started_at: handed.as_ref().map(|l| l.started_ms),
-                heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)),
-                announced: false,
-                playing_since: None,
+        let Following::Song(song, rows) = next else {
+            if matches!(next, Following::Ended) {
+                self.current = done.as_ref().map(|c| Current {
+                    song: c.song.clone(), profile: c.profile.clone(), rows: c.rows.clone(), ..Default::default()
+                });
             }
+            return (done, None);
+        };
+        let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
+        self.current = Some(Current {
+            song: Arc::unwrap_or_clone(song), profile, rows,
+            started_at: handed.as_ref().map(|l| l.started_ms),
+            heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)),
+            ..Default::default()
         });
         let started = self.current.as_mut().filter(|_| playing).and_then(|c| c.play(now_ms, wall_ms));
         (done, started)
@@ -123,8 +139,8 @@ pub enum TrackChange {
     Ended,
 }
 
-/// The song to follow after a change: none once ended; a radio stream only when it loops. One played from a
-/// public link is of no library to count it in.
+/// The new song to follow, if any. A radio stream is followed only when it loops. A song played
+/// from a public link has no library to count it in.
 fn followed(id: Option<ItemKey>, why: TrackChange) -> Option<ItemKey> {
     let id = id.filter(|i| !nori_model::is_shared(&i.id));
     match why {
@@ -227,11 +243,12 @@ impl Session {
     pub fn scrobble_track(&self, id: Option<ItemKey>, why: TrackChange, playing: bool, now_ms: i64, wall_ms: i64, tz_offset_ms: i32) -> ScrobbleSend {
         let taste_model = self.settings.in_effect(|p| p.taste_model);
         let next = followed(id, why);
-        let song = next.as_ref().and_then(|id| self.song(id));
+        let song = next.as_ref().and_then(|id| self.store(|s| s.song(id).cloned()));
         let open = self.db.weak();
-        let song = song.map(|s| {
+        let otherwise = if why == TrackChange::Ended { Following::Ended } else { Following::Untracked };
+        let song = song.map_or(otherwise, |s| {
             let rows = self.db.rows_weak(&s.source);
-            (s, rows)
+            Following::Song(s, rows)
         });
         let mut scrobbler = self.scrobbler.lock();
         let report_skips = scrobbler.report_skips;
@@ -287,14 +304,17 @@ mod tests {
         // Heard time sums play edges only.
         let mut s = Scrobbler::default();
         let song = Song::only_id("a".into());
-        s.switch(Some((song.clone(), Weak::new())), Weak::new(), true, 1_000, 50);
+        s.switch(Following::Song(Arc::new(song.clone()), Weak::new()), Weak::new(), true, 1_000, 50);
         let c = s.current.as_mut().unwrap();
         assert_eq!(c.play(2_000, 51), None);
         c.pause(5_000);
         c.pause(9_000);
         assert_eq!(c.play(10_000, 59), None);
-        let done = s.switch(None, Weak::new(), false, 12_000, 60).0.unwrap();
+        let done = s.switch(Following::Ended, Weak::new(), false, 12_000, 60).0.unwrap();
         assert_eq!((done.song, done.heard_ms, done.started_at), (song, 6_000, Some(50)));
+        assert!(s.current.is_some(), "Play can restart the last song");
+        s.switch(Following::Untracked, Weak::new(), true, 13_000, 61);
+        assert!(s.current.is_none(), "a radio station must not count as another play of that song");
     }
 
     /// Notes what it is told: "now <id>" and "play <id> <at>".
@@ -327,6 +347,25 @@ mod tests {
         session.scrobble_to(None);
         session.scrobble_track(None, TrackChange::Ended, false, 200_000, 201_000, 0);
         assert_eq!(told.0.lock().len(), 4, "stopped");
+    }
+
+    #[test]
+    fn replay_after_the_queue_ends_counts_as_a_new_listen() {
+        let session = Session::default();
+        let song = Song { id: "a".into(), duration: 100, ..Default::default() };
+        session.register(vec![song.clone()]);
+        let told = Arc::new(Told::default());
+        session.scrobble_to(Some(told.clone()));
+        session.scrobble_track(Some(song.key()), TrackChange::Moved, true, 0, 1_000, 0);
+        session.scrobble_track(None, TrackChange::Ended, false, 100_000, 101_000, 0);
+        assert!(session.hand_listen(7, &song.key(), 110_000).is_none());
+
+        // Seek back to the last 20 seconds, then play again from halfway. Neither changes entry.
+        session.scrobble_playing(true, 120_000, 121_000);
+        session.scrobble_track(None, TrackChange::Ended, false, 140_000, 141_000, 0);
+        session.scrobble_playing(true, 160_000, 161_000);
+        session.scrobble_track(None, TrackChange::Ended, false, 210_000, 211_000, 0);
+        assert_eq!(*told.0.lock(), ["now a", "play a 1000", "now a", "now a", "play a 161000"]);
     }
 
     #[test]
