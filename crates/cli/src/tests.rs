@@ -1898,9 +1898,11 @@ fn a_refused_login_asks_to_sign_in_again() {
 }
 
 fn account(user: &str, why: SignInWhy) -> Overlay {
+    use nori_core::providers::SignIn;
     let mut flow = nori_core::providers::flow::SignInFlow::default();
     flow.on(nori_core::providers::flow::SignInEvent::Offer { why });
-    Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways: Vec::new(), user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
+    let ways = vec![SignIn::WebPage { start_url: "https://a.example/sign-in".into() }];
+    Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways, user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
 }
 
 /// The account sheet signs in with the provider's page, or with cookies pasted; an ended session's can
@@ -1943,6 +1945,25 @@ fn the_account_sheet_signs_in_and_out() {
     assert!(matches!(a.cmds.last(), Some(Cmd::SignOut)) && a.overlay.is_none());
 }
 
+#[test]
+fn jellyfin_quick_connect_keeps_pasted_cookies_out_of_search() {
+    let mut a = app();
+    a.view = View::Home;
+    let mut sheet = account("", SignInWhy::Asked);
+    let Overlay::Account { kind, ways, .. } = &mut sheet else { unreachable!() };
+    *kind = nori_core::settings::ServerKind::Jellyfin;
+    *ways = vec![nori_core::providers::SignIn::Code];
+    a.overlay = Some(sheet);
+
+    key(&mut a, KeyCode::Char('p'));
+    a.handle(Msg::Paste("SID=x; SAPISID=y".into()));
+    assert!(matches!(&a.overlay, Some(Overlay::Account { pasting: false, text, .. }) if text.is_empty()));
+    assert_eq!(a.view, View::Home);
+    assert!(a.search.text.is_empty() && !a.cmds.iter().any(|c| matches!(c, Cmd::SearchTyped(_))));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::SignInCode)));
+}
+
 /// A provider offering a code first: enter asks for one, the sheet shows it with its page while it is
 /// checked, and once it expired enter asks for a new one; signed in, the sheet closes.
 #[test]
@@ -1983,11 +2004,9 @@ fn the_account_sheet_signs_in_with_a_code() {
 #[test]
 fn cookie_paste_keeps_the_link_when_the_window_fails() {
     use nori_core::providers::flow::SignInEvent;
-    use nori_core::providers::SignIn;
     let mut a = app();
     let mut sheet = account("", SignInWhy::Asked);
-    let Overlay::Account { ways, flow, .. } = &mut sheet else { unreachable!() };
-    ways.push(SignIn::WebPage { start_url: "https://a.example/sign-in".into() });
+    let Overlay::Account { flow, .. } = &mut sheet else { unreachable!() };
     flow.on(SignInEvent::Open { start: Some("https://a.example/continue".into()) });
     flow.on(SignInEvent::Sent);
     a.overlay = Some(sheet);
@@ -5449,6 +5468,16 @@ fn the_account_pages_keys_say_how_it_goes_on() {
     }
 }
 
+/// From the top of the provider list, move down to the requested offer and choose it.
+fn choose_provider_offer(a: &mut App, id: &str) {
+    let lines = a.provider_lines();
+    let at = lines.iter().position(|line| matches!(line, crate::app::ProviderLine::Offered { id: offered, .. } if offered == id)).unwrap_or_else(|| panic!("{id} missing from {lines:?}"));
+    for _ in 0..at {
+        key(a, KeyCode::Down);
+    }
+    key(a, KeyCode::Enter);
+}
+
 /// With every plugin off a provider is still listed, and choosing it leads to the switch.
 #[test]
 fn every_plugin_off_leads_a_provider_to_the_switch() {
@@ -5456,14 +5485,15 @@ fn every_plugin_off_leads_a_provider_to_the_switch() {
     let mut a = app();
     let repo = nori_plugins::Repo { url: nori_plugins::OFFICIAL.into(), official: true, name: None };
     let offer = nori_plugins::Offer { repo, id: "a.new".into(), name: "New".into(), about: None, source: None, readme: None, icon: None, points: vec!["provider".into()], category: nori_plugins::Category::Service, versions: Vec::new(), installed: None, state: nori_plugins::OfferState::New };
+    let mut expected = a.provider_lines();
+    expected.push(crate::app::ProviderLine::Offered { id: offer.id.clone(), name: offer.name.clone() });
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![offer], failed: Vec::new() });
-    assert_eq!(a.provider_lines().len(), 2);
+    assert_eq!(a.provider_lines(), expected);
     a.prefs.plugins_off = true;
-    assert_eq!(a.provider_lines().len(), 2);
+    assert_eq!(a.provider_lines(), expected);
     a.view = View::Login;
     with_profile(&mut a);
-    key(&mut a, KeyCode::Down);
-    key(&mut a, KeyCode::Enter);
+    choose_provider_offer(&mut a, "a.new");
     assert_eq!(a.settings.alone, crate::settings_view::Alone::Plugins, "the plugins' page, not the offer's");
 }
 
@@ -5482,15 +5512,20 @@ fn a_form_is_titled_with_its_provider() {
 fn the_first_screen_lists_offers_quietly() {
     use crate::app::ProviderLine;
     use crate::settings_view::Shelf;
+    use nori_core::settings::ServerKind;
     let dir = nori_testdir::TempDir::new("cli-login-offers");
     let mut a = app_with_provider(&dir);
     with_profile(&mut a);
     let sound = offer("Sound", &official(), None);
     let source = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![sound, source], failed: Vec::new() });
-    let lines = a.provider_lines();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    assert_eq!(lines[2..], [ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() }, ProviderLine::NewGroup]);
+    assert_eq!(a.provider_lines(), [
+        ProviderLine::Kind(ServerKind::Subsonic),
+        ProviderLine::Kind(ServerKind::Jellyfin),
+        ProviderLine::Kind(ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }),
+        ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() },
+        ProviderLine::NewGroup,
+    ]);
     let s = draw(&mut a, 100, 40);
     dump("login-providers", &s);
     let ink_of = |word: &str| {
@@ -5525,9 +5560,7 @@ fn choosing_an_offer_installs_or_turns_it_on() {
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio], failed: Vec::new() });
     let id = "dev.example.radio".to_string();
-    a.login.choice.at = 2;
-
-    key(&mut a, KeyCode::Enter);
+    choose_provider_offer(&mut a, &id);
     assert_eq!((a.view, a.settings.alone.clone()), (View::Settings, crate::settings_view::Alone::Offer(id.clone())), "its page");
     let s = draw(&mut a, 140, 40);
     assert!(s.contains("Radio about"), "{s}");
