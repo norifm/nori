@@ -89,7 +89,7 @@ pub struct Plan {
     /// What the mixer runs.
     pub mixer: TransitionPlan,
     /// Made while an analysis it would use is still to come: it may change when that lands, so the
-    /// seek bar shows it only once it is settled or heard.
+    /// seek bar waits until it is settled or mixed into the output.
     pub awaits_analysis: bool,
     /// Taken instead once the song's ending is at hand without its singer ([`Parting`]). The seek bar shows neither before
     /// that is settled.
@@ -544,9 +544,6 @@ struct BufferedMix {
     out_us: i64,
     heard: Heard,
     span: Option<MixSpan>,
-    into_ms: Option<i64>,
-    /// See [`TransitionEngine::settled`].
-    settled: bool,
 }
 
 impl BufferedMix {
@@ -922,45 +919,23 @@ impl TransitionEngine {
         self.unsung = passage;
     }
 
-    /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
-    /// for a gapless ending, nor while the plan can still become another one. A mix heard is always shown.
+    /// Wait for analysis while the ending is tentative. Once mixed into the output, even
+    /// a fallback has a real span to show before its first sample reaches the listener.
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
-        let audible = |h: &Heard| h.mixing && h.from == Some(serial);
         if let Some(mix) = self.buffered.iter().find(|mix| mix.heard.from == Some(serial)) {
-            return mix.span.filter(|_| mix.settled || audible(&mix.heard));
+            return mix.span;
         }
         let plan = self.ends_by(serial)??;
-        Self::span_of(plan).filter(|_| Self::settled(plan) || audible(&self.heard))
+        let mixed = self.flight.made.as_ref().is_some_and(|(s, _)| *s == serial);
+        Self::span_of(plan).filter(|_| mixed || (!plan.awaits_analysis && plan.parted.is_none()))
     }
 
     fn span_of(plan: &Plan) -> Option<MixSpan> {
         (plan.duration_us() > 0).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
     }
 
-    /// Where in the song coming in the audible mix ends, ms.
-    pub fn mix_in_ms(&self) -> Option<i64> {
-        let heard = self.heard();
-        let from = heard.from.filter(|_| heard.mixing)?;
-        match self.buffered.front() {
-            Some(mix) => mix.into_ms,
-            None => self.ends_by(from).flatten().map(Self::into_ms),
-        }
-    }
-
-    fn into_ms(plan: &Plan) -> i64 {
-        plan.in_skip_us() / 1000 + plan.mixer.in_clock_ms(plan.mixer.duration_ms as f64) as i64
-    }
-
-    /// Neither an analysis nor the ending without its singer can still make another mix of `plan`.
-    fn settled(plan: &Plan) -> bool {
-        !plan.awaits_analysis && plan.parted.is_none()
-    }
-
     /// The ending of stream `serial` stays as it was made, though the analyses it was made without are here.
     pub(crate) fn settle(&mut self, serial: u64) {
-        if let Some(mix) = self.buffered.iter_mut().find(|mix| mix.heard.from == Some(serial)) {
-            mix.settled = true;
-        }
         if self.flight.plan_for.as_ref().is_some_and(|p| p.serial == serial) {
             if let Ending::Planned(p) = &mut self.flight.ending {
                 p.awaits_analysis = false;
@@ -1599,8 +1574,6 @@ impl TransitionEngine {
                 out_us: held - self.held_offset_us,
                 heard: self.heard,
                 span: made.and_then(Self::span_of),
-                into_ms: made.map(Self::into_ms),
-                settled: made.is_some_and(Self::settled),
             });
         }
         self.flight.shift = None;
@@ -1652,7 +1625,8 @@ impl TransitionEngine {
     }
 
     /// The next track begins (or a seek landed): start mixing into the hold, or let the hold go unmixed.
-    pub fn handle_discontinuity<D: Downstream, H: Host>(&mut self, down: &mut D, host: &mut H) {
+    /// Returns where the mix ends in the incoming stream, in song milliseconds.
+    pub fn handle_discontinuity<D: Downstream, H: Host>(&mut self, down: &mut D, host: &mut H) -> Option<i64> {
         self.end_stretch(host);
         let unsung = self.unsung.take();
         let p = self.plan().cloned();
@@ -1664,7 +1638,7 @@ impl TransitionEngine {
         }
         let mixed = matches!(self.flight.phase, Phase::Hold(h) if h.mixes()) && self.out.is_some();
         self.flight.made = ending.map(|id| (id.serial, if mixed { p.clone() } else { None }));
-        match (self.flight.phase, p, self.out) {
+        let mix_in_ms = match (self.flight.phase, p, self.out) {
             (Phase::Hold(h), Some(mut p), Some(out)) if h.mixes() => {
                 self.flight.mix_source_id = self.current_id.clone().filter(|id| self.flight.held_id.as_ref() != Some(id));
                 self.playing_id = self.current_id.clone();
@@ -1804,6 +1778,7 @@ impl TransitionEngine {
                     self.flight.peaks = Some(PeakGuard::new(out.rate));
                 }
                 self.flight.phase = Phase::Mix { len, out: mix_out };
+                Some(p.in_skip_us() / 1000 + p.mixer.in_clock_ms(p.mixer.duration_ms as f64) as i64)
             }
             _ => {
                 self.abandon_transition(host);
@@ -1812,11 +1787,13 @@ impl TransitionEngine {
                 self.flight.mix_source_id = None;
                 self.flight.awaiting_stream = true;
                 down.handle_discontinuity();
+                None
             }
-        }
+        };
         self.flight.parted = None;
         self.flight.ending = Ending::Ask;
         self.flight.plan_for = None;
+        mix_in_ms
     }
 
     /// Bakes the outgoing loop's seam from the hold (`len` bytes of it played, `held` held) into `self.seam`, and

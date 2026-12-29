@@ -2971,6 +2971,14 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     val h = thickness.value.dp.toPx()
                     val y = (size.height - h) / 2f
                     val r = CornerRadius(h / 2f, h / 2f)
+                    // Keep both ranges clear of the played fill and the resting playhead.
+                    val markY = size.height / 2f + MIX_TOP.dp.toPx()
+                    val markH = MIX_HEIGHT.dp.toPx()
+                    val markR = CornerRadius(markH / 2f)
+                    val into = size.width * marks.into.value
+                    if (into > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(0f, markY), Size(into, markH), markR, alpha = marks.intoAlpha.value)
+                    val out = size.width * marks.out.value
+                    if (out < size.width) drawRoundRect(look.color(CoverLook.ON_45), Offset(out, markY), Size(size.width - out, markH), markR, alpha = marks.outAlpha.value)
                     val blocks = if (eink && !dragging.value && hold == null) (einkShown.longValue ushr 56).toInt() else 0
                     if (blocks > 0) {
                         val played = ((einkShown.longValue ushr 48) and 0xFF).toInt()
@@ -2983,10 +2991,6 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                         return@drawBehind
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
-                    val into = size.width * marks.into.value
-                    if (into > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(0f, y), Size(into, h), r, alpha = marks.intoAlpha.value)
-                    val out = size.width * marks.out.value
-                    if (out < size.width) drawRoundRect(look.color(CoverLook.ON_45), Offset(out, y), Size(size.width - out, h), r, alpha = marks.outAlpha.value)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3771,6 +3775,8 @@ private val EINK_BLOCK_GAP = 3.dp
 
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
+private const val MIX_TOP = 7f
+private const val MIX_HEIGHT = 2.5f
 
 /** The island draws the settled marks. Compose moves them, each growing from its end of the bar and going back
  * there, including when a new mix arrives partway through the old one's going. */
@@ -3837,8 +3843,11 @@ private class SeekDrawing(private val pace: dev.nori.music.look.SeekPace, privat
         paint.color = look.argb(CoverLook.ON_22)
         canvas.drawRoundRect(x, y, x + w, y + h, r, r, paint)
         paint.color = look.argb(CoverLook.ON_45)
-        if (marks.into > 0f) canvas.drawRoundRect(x, y, x + w * marks.into, y + h, r, r, paint)
-        if (marks.out < 1f) canvas.drawRoundRect(x + w * marks.out, y, x + w, y + h, r, r, paint)
+        val markY = y + r + MIX_TOP * density.density
+        val markH = MIX_HEIGHT * density.density
+        val markR = markH / 2f
+        if (marks.into > 0f) canvas.drawRoundRect(x, markY, x + w * marks.into, markY + markH, markR, markR, paint)
+        if (marks.out < 1f) canvas.drawRoundRect(x + w * marks.out, markY, x + w, markY + markH, markR, markR, paint)
         paint.color = look.argb(CoverLook.ON)
         canvas.drawRoundRect(x, y, x + w * f, y + h, r, r, paint)
         // The playhead is the accent, a dot at rest.

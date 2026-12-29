@@ -256,7 +256,7 @@ fn the_status_shows_the_mixes() {
                 spans.push(s.mix_out);
                 assert_eq!(s.mix_in_ms, None, "{s:?}");
             } else {
-                assert_eq!(s.mix_in_ms.is_some(), s.mixing, "{s:?}");
+                assert_eq!(s.mix_in_ms.is_some(), mixes, "{s:?}");
                 into.extend(s.mix_in_ms);
                 mixed_in = s.position_ms;
             }
@@ -414,28 +414,32 @@ fn a_mix_out_shows_once_its_songs_are_analysed() {
     }
 }
 
-/// Regression: a mix made before its songs are analysed played with nothing on the seek bar. Until it is heard an
-/// analysis can still make another one of it, so it shows from then on.
+/// A fallback waits for analysis while it is a proposal. Once mixed into the output it shows
+/// before the first mixed sample, even if neither analysis arrives.
 #[test]
 fn a_mix_heard_shows_even_when_made_without_the_analyses() {
     let rig = Rig::new("replan-fallback", &["f1", "f2"], false);
     rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
-    let (mut shown, mut mixed) = (Vec::new(), false);
+    let (mut shown, mut ahead, mut mixed) = (Vec::new(), false, false);
     assert!(rig.until(SECS as u64, |r| {
         let s = r.engine.status();
         if s.index == Some(0) {
-            assert_eq!(s.mix_out.is_some(), s.mixing, "{s:?}");
+            ahead |= s.mix_out.is_some_and(|m| s.position_ms < m.start_ms);
+            if ahead || s.mixing {
+                assert!(s.mix_out.is_some(), "{s:?}");
+            }
             shown.extend(s.mix_out);
             mixed |= s.mixing;
         }
         s.index == Some(1) && s.position_ms > 2_000
     }), "the second song comes: {:?}", rig.engine.status());
     assert!(mixed, "the fallback mixes");
+    assert!(ahead, "the fallback shows before it plays");
     shown.dedup();
     assert_eq!(shown, [planned_span(&rig, "f1").expect("f1's ending was planned")], "one mix out, the one heard");
 }
 
-/// The mark of the mix a song came in by lasts as long as that mix is heard: back at its start the song plays alone.
+/// The mark stays after the overlap. Seeking during or after the mix starts a fresh play without it.
 #[test]
 fn going_back_in_a_song_shows_no_mix_into_it() {
     for during in [true, false] {
@@ -443,8 +447,9 @@ fn going_back_in_a_song_shows_no_mix_into_it() {
         rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
         assert!(rig.until(SECS as u64, |r| {
             let s = r.engine.status();
-            s.index == Some(1) && s.mixing == during && s.mix_in_ms.is_some() == during
+            s.index == Some(1) && s.mixing == during && (during || s.position_ms > 15_000)
         }), "into the second song: {:?}", rig.engine.status());
+        assert!(rig.engine.status().mix_in_ms.is_some(), "during: {during}");
         rig.engine.seek(0);
         assert!(rig.until(5, |r| {
             let s = r.engine.status();
@@ -457,6 +462,29 @@ fn going_back_in_a_song_shows_no_mix_into_it() {
         });
         assert!(rig.engine.status().position_ms < 10_000, "{:?}", rig.engine.status());
     }
+}
+
+#[test]
+fn the_entrance_survives_reopening_but_not_a_paused_seek() {
+    let ids = ["m1", "m2", "m3"];
+    let rig = Rig::new("replan-entrance", &ids, false).measured(&ids);
+    rig.engine.play_at(0, 20_000);
+    assert!(rig.until(SECS as u64, |r| {
+        let s = r.engine.status();
+        s.index == Some(1) && s.position_ms > 10_000 && !s.mixing && s.mix_out.is_some()
+    }));
+    let song = rig.engine.status();
+    assert!(song.mix_in_ms.is_some());
+    rig.engine.release_now();
+    assert!(rig.until(5, |r| r.engine.status().releases > 0));
+    rig.engine.play();
+    assert!(rig.until(5, |r| r.engine.status().position_ms > song.position_ms + 500));
+    assert_eq!(rig.engine.status().mix_in_ms, song.mix_in_ms);
+    rig.engine.pause_now();
+    assert!(rig.until(5, |r| r.engine.status().state == nori_engine::State::Paused));
+    rig.engine.seek(0);
+    assert!(rig.until(5, |r| r.engine.status().position_ms == 0 && r.engine.status().mix_in_ms.is_none()));
+    assert_eq!(rig.engine.status().mix_out, song.mix_out);
 }
 
 /// A pending skip clears the old mix out. During the fade the status can describe the old song again.

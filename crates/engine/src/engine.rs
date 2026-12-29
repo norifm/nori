@@ -251,7 +251,7 @@ pub struct Status {
     pub mixing: bool,
     pub mix_from: Option<usize>,
     pub mix_position_ms: i64,
-    /// While the audible song still comes in under a mix: where in it that ends.
+    /// Where the mix into this play of the audible song ends.
     pub mix_in_ms: Option<i64>,
     /// The mix planned out of the audible song, once the engine has asked for it.
     pub mix_out: Option<crate::MixSpan>,
@@ -1913,6 +1913,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn reopen(&mut self) -> bool {
         let Some(p) = self.parked.take_if(|p| !p.is_chosen()) else { return false };
         self.jump(p.at, p.ms);
+        // Releasing the output during a pause did not start a new play of the song.
+        if let (Some(seq), Some(end)) = (self.told.heard_seq, self.told.mixes.0) {
+            self.p.restore_mix_in(seq, end);
+        }
         true
     }
 
@@ -3725,6 +3729,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
+            let mut mixes = (None, None);
             self.write_status(i, there.map_or(ms, |t| t.1), Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
@@ -3736,13 +3741,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     // The device's clock runs at real time again after a seek.
                     s.pace = 1.0;
                 }
-                // The mixes of the song before are not this one's.
-                if other {
-                    (s.mix_in_ms, s.mix_out) = (None, None);
+                // A seek while paused starts the song alone but keeps its planned ending.
+                if !other && s.index == Some(i) {
+                    mixes.1 = s.mix_out;
                 }
+                (s.mix_in_ms, s.mix_out) = mixes;
             });
+            self.say_mixes(mixes);
             if other {
-                self.say_mixes((None, None));
                 self.say_song(i, false);
             }
             self.say_position(now, i, ms);

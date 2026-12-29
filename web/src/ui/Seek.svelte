@@ -156,11 +156,11 @@
     background: color-mix(in srgb, var(--ink) 22%, transparent);
     clip-path: inset(-8px -8px -8px 0);
   }
-  /* The mixes into and out of the song, under the run. */
+  /* Keep both mix ranges below the playhead, even after it passes them. */
   .mix {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: 8px;
+    height: 2px;
     background: color-mix(in srgb, var(--ink) 45%, transparent);
     transition: left var(--move-ms) ease-in-out, right var(--move-ms) ease-in-out, opacity var(--move-ms) ease-in-out;
     border-radius: 2px;
