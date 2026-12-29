@@ -358,30 +358,34 @@ impl SettingsStore {
         Ok(self.edit_sound(sound.clone()).map(|effect| SoundChange { sound, effect }))
     }
 
-    fn app_value(&self, key: &str) -> Option<String> {
+    fn app_value(&self, key: &str) -> rusqlite::Result<Option<String>> {
         if let Some(value) = self.pending.lock().get(key).cloned() {
-            return value.as_ref().clone();
+            return Ok(value.as_ref().clone());
         }
-        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
+        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional()
     }
 
     // Until the output changes, the playing profile's edits live in settings and the
     // sound for unbound outputs is set aside. Put both back in place in the copy only.
-    fn backup_prefs(&self, sound_profiles: &mut [SoundProfile]) -> StoredPrefs {
+    fn backup_prefs(&self, sound_profiles: &mut [SoundProfile]) -> rusqlite::Result<StoredPrefs> {
         let prefs = match &self.loading_sound {
             Some(sound) => self.prefs.clone().with_sound(sound.clone()),
             None => self.prefs.clone(),
         };
-        if !prefs.profile_per_output || sound_profiles.is_empty() {
-            return prefs;
+        if !prefs.profile_per_output {
+            return Ok(prefs);
         }
-        let Some(name) = self.app_value(PLAYING_PROFILE) else { return prefs };
-        let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) else { return prefs };
-        profile.json = crate::settings::sound_json(&prefs.sound());
-        match self.app_value(LOOSE_SOUND).as_deref().and_then(crate::settings::sound_from) {
-            Some(loose) => prefs.with_sound(loose),
+        let Some(name) = self.app_value(PLAYING_PROFILE)? else { return Ok(prefs) };
+        // Deleting the playing profile leaves its sound active until the next output change.
+        // The fallback still belongs to the speaker, even if there is no profile to update.
+        if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
+            profile.json = crate::settings::sound_json(&prefs.sound());
+        }
+        let loose = self.app_value(LOOSE_SOUND)?;
+        Ok(match loose.as_deref().and_then(crate::settings::sound_from) {
+            Some(sound) => prefs.with_sound(sound),
             None => prefs,
-        }
+        })
     }
 }
 
@@ -799,7 +803,7 @@ impl Settings {
 
     /// A value from the app database's `app_kv` table; None before the settings are open.
     pub fn app_value(&self, key: &str) -> Option<String> {
-        self.kept.read().as_ref()?.app_value(key)
+        self.kept.read().as_ref()?.app_value(key).ok().flatten()
     }
 
     /// Gives what the user did in profile `old` to `into`, which sync found to be the same account
@@ -951,7 +955,7 @@ impl Settings {
         let (prefs, sound_profiles) = {
             let _change = self.output_change();
             let mut profiles = self.sound_profiles()?;
-            let prefs = self.kept.read().as_ref().map(|s| s.backup_prefs(&mut profiles)).unwrap_or_default();
+            let prefs = self.kept.read().as_ref().map(|s| s.backup_prefs(&mut profiles)).transpose()?.unwrap_or_default();
             (prefs, profiles)
         };
         Ok(BackupSettings { values: backup_values(&prefs), servers: prefs.servers, sound_profiles })
@@ -973,8 +977,10 @@ impl Settings {
         });
         let prefs = StoredPrefs { local_api: here.local_api, auto_download_libraries: here.auto_download_libraries, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
-        self.loading_sound(None);
-        let effect = self.put(prefs.clone());
+        let effect = self.with_store(|s| {
+            s.loading_sound = None;
+            s.edit(|_| prefs.clone())
+        }).unwrap_or(0);
         SettingChange { prefs, server, effect }
     }
 
@@ -1262,6 +1268,18 @@ mod tests {
         s.writer.flush();
         let kept = Settings::default().open(&path).unwrap();
         assert_eq!((kept.servers.len(), kept.crossfade_sec), (0, 3));
+    }
+
+    #[test]
+    fn a_backup_reports_an_unreadable_speaker_fallback() {
+        let dir = nori_testdir::TempDir::new("settings-backup-sound");
+        let s = Settings::default();
+        let prefs = s.open(&dir.join("nori.db").display().to_string()).unwrap();
+        s.put(StoredPrefs { profile_per_output: true, ..prefs });
+        s.restore_sound_profiles(&[SoundProfile { name: "Warm".into(), json: "{}".into(), outputs: Vec::new() }]).unwrap();
+        let db = s.app_db().unwrap();
+        db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, 'Warm'), (?2, x'ff')", [PLAYING_PROFILE, LOOSE_SOUND]).unwrap();
+        assert!(s.backed_up_profiles().is_err());
     }
 
     #[test]

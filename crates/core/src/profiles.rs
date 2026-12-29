@@ -716,6 +716,16 @@ pub(crate) mod tests {
         assert_eq!(arrive(&c, HEADPHONES), edited);
         switch(SPEAKER, &edited, &edited);
         assert_eq!(settings.prefs(StoredPrefs::sound), speaker);
+
+        // Deleting Warm while it plays must leave the speaker fallback in the backup.
+        assert_eq!(arrive(&c, HEADPHONES), edited);
+        c.profile_delete("Warm".into()).unwrap();
+        let file = crate::backup::make(settings, &plugins, "pw").unwrap();
+        assert_eq!(settings.prefs(StoredPrefs::sound), edited);
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+        nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
+        assert!(c.profiles().unwrap().is_empty());
+        assert_eq!(arrive(&c, SPEAKER), speaker);
     }
 
     #[test]
