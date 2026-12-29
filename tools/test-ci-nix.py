@@ -1,6 +1,8 @@
 """A merged PR can supply a Nix result only for the package it actually verified."""
+import io
 import subprocess
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import ci_nix
@@ -50,7 +52,10 @@ class MergedPackages(unittest.TestCase):
                         dict(GITHUB_EVENT_NAME="pull_request")]:
                 self.assertEqual(ci_nix.plan(self.checks, self.env | env), self.checks)
             api.assert_not_called()
-            self.assertEqual(ci_nix.plan(self.checks, self.env), self.checks)
+            # Keep the simulated outage from annotating a successful Actions run.
+            with redirect_stderr(io.StringIO()) as diagnostics:
+                self.assertEqual(ci_nix.plan(self.checks, self.env), self.checks)
+            self.assertIn("::warning::", diagnostics.getvalue())
             api.assert_called_once_with("commits/merge/pulls")
 
 
