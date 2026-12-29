@@ -154,8 +154,13 @@ def bundle(binary, directory, version, arch=None):
         frameworks = app / "Contents/Frameworks"
         helpers.mkdir(exist_ok=True)
         frameworks.mkdir(exist_ok=True)
-        shutil.copytree(wout / "NoriWidgetHost.app", helpers / "nori.app")
-        verify_widget_icon(helpers / "nori.app", resources / "Assets.car")
+        host = helpers / "nori.app"
+        shutil.copytree(wout / "NoriWidgetHost.app", host)
+        verify_widget_icon(host, resources / "Assets.car")
+        # copytree preserves the artifact's directory dates. At the same install path
+        # macOS can reuse both cached icons even after registering a newer version.
+        os.utime(host / "Contents/PlugIns/NoriWidgets.appex", None)
+        os.utime(host, None)
         shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     elif platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
         widget_builder = ROOT / "macos/Widgets/build.py"
