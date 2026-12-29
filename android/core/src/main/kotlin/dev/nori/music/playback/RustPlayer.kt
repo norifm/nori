@@ -726,7 +726,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         RustPlayerJni.releaseNow(h)
         want = Want.PAUSED
         prepared = false
-        outputHeld = false
+        outputWatch.released()
+        outputWatch.focus(0)
         follow()
         invalidateState()
     }
@@ -973,7 +974,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
                     EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                     EVENT_WAITING -> remoteChanged = true
-                    EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
+                    EVENT_LONG_PAUSE -> { longPause = true; outputWatch.released() }
                     EVENT_FOCUS -> onFocusHold(arg)
                     // The engine is where a jump or seek asked: the session says that place, not its own guess.
                     EVENT_LANDED -> { onLanded(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
@@ -1161,6 +1162,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** Where the engine's focus holds the music ([code]: 0 free, 1 held by a call, 2 paused for good), as media3 says it. */
     private fun onFocusHold(code: Int) {
+        outputWatch.focus(code)
         val was = want
         want = was.held(code, ended = engineState == EngineState.ENDED)
         dev.nori.music.NoriLog.i("rust player: audio focus hold $code, wanted $was, now $want")
@@ -1184,8 +1186,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
     }
     private var listening = false
-    /** The engine's output may still sound: music was wanted since it last let the output go. */
-    private var outputHeld = false
+    private val outputWatch = OutputWatch()
 
     @Suppress("DEPRECATION")
     private val wakeLock = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nori:engine").apply { setReferenceCounted(false) }
@@ -1221,8 +1222,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun follow() {
         val comes = h != 0L && prepared && error == null && engineState.hasWork(items.isNotEmpty(), following)
         val wanted = comes && want.playWhenReady
-        if (wanted) outputHeld = true
-        val listen = h != 0L && outputHeld
+        if (wanted) outputWatch.wanted()
+        val listen = h != 0L && outputWatch.listen
         if (listen && !listening) {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED) else context.registerReceiver(noisy, filter)

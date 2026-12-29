@@ -69,9 +69,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// The focus changed: what the music does is the focus state's, with a plugin's word.
     pub(super) fn focus_changed(&mut self, change: Focus, now: i64) {
-        let wants_play = match &self.away {
-            Some(a) => a.playing,
-            None => self.going(),
+        let wants_play = match (&self.away, self.led()) {
+            (Some(a), _) => a.playing,
+            // Unless paused here, a guest resumes with the host without asking for focus again.
+            (None, Some(f)) => !f.held,
+            (None, None) => self.going(),
         };
         let app = &mut self.p.app;
         let step = self.focus.state.changed(change, wants_play, |f, nori| app.audio_focus(f, nori));

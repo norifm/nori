@@ -99,3 +99,15 @@ internal enum class Discontinuity {
     /** This and [other] said by the same state: a move says the place as well. */
     fun and(other: Discontinuity): Discontinuity = if (other.ordinal > ordinal) other else this
 }
+
+/** A jam guest can show Paused during a call and still resume with the host.
+ * Keep listening for unplug events even after a long pause releases the output. */
+internal class OutputWatch {
+    private var output = false
+    private var call = false
+    val listen: Boolean get() = output || call
+
+    fun wanted() { output = true }
+    fun released() { output = false }
+    fun focus(hold: Int) { call = hold == 1 }
+}
