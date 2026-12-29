@@ -86,6 +86,9 @@ pub struct Meter {
     acc_raw: f64,
     acc_side: f64,
     stereo: Vec<f32>,
+    // Reuse the native-rate stereo slices for the display. The beat and loudness
+    // measurements keep their mono input even when left and right cancel.
+    wave: Vec<f32>,
     /// Energy already stored from this block, and a ring of the last minute in 10 ms slices.
     stored: f64,
     tail: Vec<f32>,
@@ -106,6 +109,7 @@ impl Meter {
             acc_raw: 0.0,
             acc_side: 0.0,
             stereo: Vec::with_capacity(2 * END_BLOCKS),
+            wave: Vec::with_capacity(expected_blocks * SLICES),
             stored: 0.0,
             tail: Vec::with_capacity(END_BLOCKS * SLICES),
             blocks_k: Vec::with_capacity(expected_blocks),
@@ -157,6 +161,8 @@ impl Meter {
             if self.n == until {
                 let energy = self.acc_raw + self.acc_side;
                 let part = (energy - self.stored) as f32;
+                let start = (slice * block).div_ceil(slices);
+                self.wave.push(part / (until - start) as f32);
                 if self.tail.len() < END_BLOCKS * slices {
                     self.tail.push(part);
                 } else {
@@ -216,6 +222,13 @@ impl Meter {
 
     /// Closes a partial last block when at least a quarter full (a shorter one would read as a fade).
     pub fn finish(&mut self) {
+        let slices = SLICES.min(self.rate / 10);
+        let block = self.block();
+        let slice = self.n * slices / block;
+        let start = (slice * block).div_ceil(slices);
+        if self.n > start {
+            self.wave.push((self.acc_raw + self.acc_side - self.stored) as f32 / (self.n - start) as f32);
+        }
         self.finish_tail();
         self.tail.clear();
         if self.n * 4 >= self.block() {
@@ -223,6 +236,26 @@ impl Meter {
         }
         self.stored = 0.0;
         (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
+    }
+
+    pub(super) fn overview(&self) -> Vec<u8> {
+        if self.wave.is_empty() { return vec![]; }
+        let count = crate::types::TrackAnalysis::OVERVIEW_BINS;
+        let bin = |i| i * self.wave.len() / count;
+        (0..count).map(|i| {
+            let start = bin(i);
+            let end = bin(i + 1).max(start + 1);
+            let peak = self.wave[start..end].iter().copied().fold(0., f32::max);
+            (255. * peak.sqrt().sqrt()).round() as u8
+        }).collect()
+    }
+
+    /// Nearest slice boundary, including the offset of a tail that starts mid-block.
+    pub(super) fn wave_power(&self, ms: i64) -> f32 {
+        const STEP: i64 = BLOCK_MS / SLICES as i64;
+        let start = ((ms + STEP / 2) / STEP) as usize;
+        let len = (crate::types::Edge::WAVE_MS / STEP) as usize;
+        self.wave.get(start..).unwrap_or_default().iter().take(len).copied().fold(0., f32::max)
     }
 
     pub(super) fn stereo_ends(&self) -> (&[f32], &[f32]) {
@@ -237,6 +270,7 @@ impl Meter {
         self.blocks_k.clear();
         self.blocks_raw.clear();
         self.stereo.clear();
+        self.wave.clear();
         self.stored = 0.0;
         self.tail.clear();
     }

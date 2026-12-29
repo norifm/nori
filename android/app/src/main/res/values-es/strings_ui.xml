@@ -160,6 +160,22 @@
         <item quantity="other">Tiene las %d</item>
     </plurals>
     <string name="playlist_has_some">Tiene %1$d de %2$d</string>
+    <string name="mix_analysis">Análisis</string>
+    <string name="mix_musical_key">Tonalidad</string>
+    <string name="mix_shifted_key">Tonalidad en la mezcla</string>
+    <string name="mix_key_confidence">Certeza de tonalidad</string>
+    <string name="mix_tempo">Tempo</string>
+    <string name="mix_tempo_confidence">Certeza de tempo</string>
+    <string name="mix_meter">Pulsos por compás</string>
+    <string name="mix_integrated">Sonoridad integrada</string>
+    <string name="mix_intro_end">Fin de la intro</string>
+    <string name="mix_drop">Drop</string>
+    <string name="mix_first_vocal">Inicio de la voz</string>
+    <string name="mix_last_vocal">Fin de la voz</string>
+    <string name="mix_outro_start">Inicio del outro</string>
+    <string name="mix_preview">Vista previa</string>
+    <string name="mix_no_transition">Sin transición prevista</string>
+    <string name="mix_no_waveform">Forma de onda no disponible</string>
     <string name="mix_see">Ver mezcla</string>
     <string name="mix_bass">Graves</string>
     <string name="mix_full">Mezcla completa</string>

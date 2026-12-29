@@ -157,6 +157,22 @@
         <item quantity="other">已全部包含 %d 首</item>
     </plurals>
     <string name="playlist_has_some">已有 %1$d/%2$d</string>
+    <string name="mix_analysis">分析</string>
+    <string name="mix_musical_key">調性</string>
+    <string name="mix_shifted_key">混音調性</string>
+    <string name="mix_key_confidence">調性信賴度</string>
+    <string name="mix_tempo">速度</string>
+    <string name="mix_tempo_confidence">速度信賴度</string>
+    <string name="mix_meter">每小節拍數</string>
+    <string name="mix_integrated">整體響度</string>
+    <string name="mix_intro_end">前奏結束</string>
+    <string name="mix_drop">Drop</string>
+    <string name="mix_first_vocal">人聲開始</string>
+    <string name="mix_last_vocal">人聲結束</string>
+    <string name="mix_outro_start">尾奏開始</string>
+    <string name="mix_preview">預覽</string>
+    <string name="mix_no_transition">暫無轉場計畫</string>
+    <string name="mix_no_waveform">暫無波形</string>
     <string name="mix_see">查看混音</string>
     <string name="mix_bass">低音</string>
     <string name="mix_full">完整混音</string>

@@ -628,6 +628,15 @@ pub fn key_of(c: [f64; 12]) -> (i32, f32) {
     (code, conf as f32)
 }
 
+/// Conventional chord notation, in Camelot order (minor, then major).
+pub fn key_notation(code: i32) -> Option<&'static str> {
+    const KEYS: [&str; 24] = [
+        "A♭m", "E♭m", "B♭m", "Fm", "Cm", "Gm", "Dm", "Am", "Em", "Bm", "F♯m", "C♯m",
+        "B", "F♯", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E",
+    ];
+    KEYS.get(code.checked_sub(1)? as usize).copied()
+}
+
 /// "8B", "11A"; empty for 0.
 pub fn camelot_name(code: i32) -> String {
     match code {
@@ -647,7 +656,7 @@ pub(crate) fn key_distance(a: i32, b: i32) -> Option<i32> {
 }
 
 /// Camelot `code` transposed `semitones`: a semitone moves it seven steps round the wheel, the mode kept.
-pub(crate) fn transposed_key(code: i32, semitones: i32) -> i32 {
+pub fn transposed_key(code: i32, semitones: i32) -> i32 {
     if !(1..=24).contains(&code) {
         return code;
     }
@@ -698,6 +707,16 @@ mod tests {
         assert_eq!(camelot_name(camelot(0, true)), "5A"); // C minor
         assert_eq!(camelot_name(camelot(1, true)), "12A"); // C# minor
         assert_eq!(camelot_name(0), "");
+        assert_eq!(key_notation(0), None);
+        assert_eq!(key_notation(25), None);
+        for (minor, notes) in [
+            (false, ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]),
+            (true, ["Cm", "C♯m", "Dm", "E♭m", "Em", "Fm", "F♯m", "Gm", "A♭m", "Am", "B♭m", "Bm"]),
+        ] {
+            for (pc, note) in notes.into_iter().enumerate() {
+                assert_eq!(key_notation(camelot(pc, minor)), Some(note));
+            }
+        }
         assert_eq!(key_distance(camelot(0, false), camelot(9, true)), Some(1), "relative minor");
         assert_eq!(key_distance(camelot(0, false), camelot(7, false)), Some(1), "a fifth up");
         assert_eq!(key_distance(camelot(0, false), camelot(6, false)), Some(6), "tritone");

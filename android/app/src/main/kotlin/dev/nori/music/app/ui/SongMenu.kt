@@ -100,7 +100,7 @@ fun SongMenu(
     }
     NoriSheet(player?.takeIf { open && stage == MenuStage.SLEEP }, onDismiss) { p -> SleepChoices(p, onDismiss) }
     NoriSheet(player?.takeIf { open && stage == MenuStage.LYRICS }?.let { p -> song?.let { p to it.key } }, onDismiss) { (p, key) -> LyricsSheet(p, key) }
-    NoriSheet(song?.takeIf { stage == MenuStage.DETAILS }, onDismiss) { s -> TrackInfo(shown?.takeIf { it.key == s.key } ?: s, actions) }
+    NoriSheet(song?.takeIf { stage == MenuStage.DETAILS }, onDismiss) { s -> TrackInfo(shown?.takeIf { it.key == s.key } ?: s, actions, onDismiss) }
     NoriSheet(song?.takeIf { stage == MenuStage.PLAYLIST }, onDismiss) { s -> PlaylistPicker(listOf(s), actions, onDismiss) }
 
     // A sheet with a half-open stage swallows the first back gesture to collapse itself, which reads
@@ -611,22 +611,20 @@ private val PICKED_COVER = 40.dp
  * then what plugins add, each group on its own card under its name, a line with a link opening it.
  */
 @Composable
-fun TrackInfo(song: Song, actions: ActionsViewModel) {
+fun TrackInfo(song: Song, actions: ActionsViewModel, close: () -> Unit) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
     val state by actions.mixPlayer.collectAsStateWithLifecycle()
     val mixing by actions.mixing.collectAsStateWithLifecycle()
     val marks by actions.mixMarks.collectAsStateWithLifecycle()
     var mix by remember(song.key) { mutableStateOf<ActionsViewModel.SongMix?>(null) }
     var viewing by remember(song.key) { mutableStateOf(false) }
-    LaunchedEffect(song.key, state.index, state.queue, state.playingOn, state.jamGuest, mixing, marks) {
-        mix = actions.mixView(song)
-        if (mix == null) viewing = false
+    LaunchedEffect(song.key, state.index, state.origin, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks) {
+        val next = actions.mixView(song.takeUnless { viewing })
+        if (viewing && next == null) close() else mix = next
     }
     val shown = mix
     if (viewing && shown != null) {
-        val back = { viewing = false }
-        androidx.activity.compose.BackHandler(onBack = back)
-        MixSheet(shown.view, actions, shown.live, state.advancing && !state.buffering, back)
+        MixSheet(shown, actions, state, close)
         return
     }
     val rows = remember(song, say) { say.trackInfo(song) }

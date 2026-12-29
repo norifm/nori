@@ -776,7 +776,7 @@ struct Verdict {
 }
 
 /// Key confidence a key is trusted at.
-const KEY_MIN_CONFIDENCE: f32 = 0.4;
+pub const KEY_MIN_CONFIDENCE: f32 = 0.4;
 /// Confident keys this far apart on the Camelot wheel do not blend.
 const KEY_FAR: i32 = 4;
 const KEYS_FAR: &str = "keys far apart";
@@ -4822,6 +4822,7 @@ mod tests {
             outro_start_ms: (120.0 + beat * 4.0 * (((238_500.0 - 120.0) / (4.0 * beat)).floor() - 16.0)) as i64,
             outro_centroid: 1200.0,
             intro_centroid: 1200.0,
+            overview: Vec::new(),
             analysed_ms: 0,
             outro_bpm: bpm,
             outro_bpm_confidence: 0.9,

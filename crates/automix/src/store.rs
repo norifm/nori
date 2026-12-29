@@ -68,7 +68,11 @@ pub fn get(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalys
             (a.intro_bars, a.outro_bars) = (blob(0), blob(1));
             let beats = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_beats(&b)).unwrap_or_default();
             (a.intro_beats, a.outro_beats) = (beats(2), beats(3));
-            (a.head, a.tail) = r.get_ref(COLUMNS.len() + 4)?.as_blob().map(decode_edges).unwrap_or_default();
+            if let Ok(bytes) = r.get_ref(COLUMNS.len() + 4)?.as_blob() {
+                let (edges, overview) = split_overview(bytes);
+                (a.head, a.tail) = decode_edges(edges);
+                a.overview = overview.to_vec();
+            }
             Ok(a)
         })
         .optional()
@@ -128,12 +132,21 @@ fn decode_beats(b: &[u8]) -> Vec<Beat> {
 /// Each edge holds its level, eight frequency bands and twelve pitch classes.
 const EDGE_FLOATS: usize = 1 + 8 + 12;
 
+fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
+    let mut bytes = encode_ends(a);
+    if a.overview.len() == TrackAnalysis::OVERVIEW_BINS {
+        bytes.extend_from_slice(&a.overview);
+        bytes.extend_from_slice(OVERVIEW_TAG);
+    }
+    bytes
+}
+
 /// Both fingerprints as little-endian f32s, head then tail. Version 34
 /// appends two equally long level curves with their shared sample count.
 /// Version 35 appends the incoming bass percentages at the same times.
 /// Version 38 appends the curves of the middle, the highs and the parts, of each the head's and the tail's.
 /// Keep the original prefix readable when the curves are missing or damaged.
-fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
+fn encode_ends(a: &TrackAnalysis) -> Vec<u8> {
     let (Some(h), Some(t)) = (&a.head, &a.tail) else { return Vec::new() };
     if [h, t].iter().any(|e| e.bands.len() != 8 || e.chroma.len() != 12) {
         return Vec::new();
@@ -168,6 +181,19 @@ fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
         }
     }
     bytes
+}
+
+// The length of the existing edge curves varies with the song and the model.
+// A tagged trailer keeps old rows readable without scheduling reanalysis.
+const OVERVIEW_TAG: &[u8] = b"nori-wave1";
+
+fn split_overview(bytes: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(data) = bytes.strip_suffix(OVERVIEW_TAG) {
+        if let Some(prefix) = data.len().checked_sub(TrackAnalysis::OVERVIEW_BINS) {
+            return data.split_at(prefix);
+        }
+    }
+    (bytes, &[])
 }
 
 /// The notes of both ends, after the bass curves, and after those how each is tuned.
@@ -211,8 +237,8 @@ impl<'a> Curves<'a> {
             (*part, rest) = (curves, after);
         }
         let size = n * Edge::WAVE_PER_LEVEL;
-        if rest.len() == 2 * size {
-            c.waves = [&rest[..size], &rest[size..]];
+        if let Some(waves) = rest.get(..2 * size) {
+            c.waves = [&waves[..size], &waves[size..]];
         }
         c
     }
@@ -265,7 +291,20 @@ pub fn put_measured(c: &Connection, a: TrackAnalysis, expected_ms: i64) -> rusql
         && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source)
         && (old.analysis_version >= ANALYSIS_VERSION || !old.tail.as_ref().is_some_and(|t|
             repeated_ending(&t.levels, &t.parts, old.duration_ms, old.silence_end_ms)));
-    if let Some(old) = get(c, &a.song_id)?.filter(|old| read(old) && old.duration_ms.abs_diff(a.duration_ms) <= 1000) {
+    if let Some(mut old) = get(c, &a.song_id)?.filter(|old| read(old) && old.duration_ms.abs_diff(a.duration_ms) <= 1000) {
+        // An ordinary read can supply the stereo waveform missing from an older
+        // analysis. Keep the model's beat grid and only copy time-aligned data.
+        if old.duration_ms == a.duration_ms && old.overview.is_empty() && a.overview.len() == TrackAnalysis::OVERVIEW_BINS {
+            old.overview = a.overview;
+            for (end, measured) in [(old.head.as_mut(), a.head), (old.tail.as_mut(), a.tail)] {
+                if let (Some(end), Some(fresh)) = (end, measured) {
+                    if fresh.waveform.len() == end.levels.len() * Edge::WAVE_PER_LEVEL {
+                        end.waveform = fresh.waveform;
+                    }
+                }
+            }
+            put(c, &old)?;
+        }
         return Ok(old);
     }
     put(c, &a)?;
@@ -448,6 +487,17 @@ mod tests {
         let mut measured = a.clone();
         measured.head.as_mut().unwrap().waveform = vec![61; Edge::LEVELS * Edge::WAVE_PER_LEVEL];
         measured.tail.as_mut().unwrap().waveform = vec![88; Edge::LEVELS * Edge::WAVE_PER_LEVEL];
+        assert!(get(&c, "a").unwrap().unwrap().overview.is_empty());
+        measured.overview = vec![87; TrackAnalysis::OVERVIEW_BINS];
+        put(&c, &measured).unwrap();
+        let reread = get(&c, "a").unwrap().unwrap();
+        assert_eq!(reread.overview, measured.overview);
+        assert_eq!(reread.tail, measured.tail);
+        let with_overview = encode_edges(&measured);
+        let truncated = &with_overview[..with_overview.len() - 3];
+        assert!(split_overview(truncated).1.is_empty());
+        assert_eq!(decode_edges(truncated).0, measured.head);
+        measured.overview.clear();
         let packed = encode_edges(&measured);
         assert_eq!(decode_edges(&packed), (measured.head, measured.tail));
         assert_eq!(decode_edges(&packed[..packed.len() - 1]), (a.head.clone(), a.tail.clone()));
@@ -610,7 +660,11 @@ mod tests {
         old.tail.as_mut().unwrap().parts[3 * 8 + 4] -= 1;
         put(&c, &old).unwrap();
         assert_eq!(missing(&c, &songs).unwrap(), [false]);
+        assert_eq!(put_measured(&c, fresh.clone(), old.duration_ms).unwrap(), old);
+        let fresh = TrackAnalysis { overview: vec![93; TrackAnalysis::OVERVIEW_BINS], ..fresh };
+        old.overview.clone_from(&fresh.overview);
         assert_eq!(put_measured(&c, fresh, old.duration_ms).unwrap(), old);
+        assert_eq!(get(&c, "s").unwrap().unwrap(), old);
     }
 
     #[test]

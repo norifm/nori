@@ -1398,6 +1398,8 @@ pub struct TrackAnalysis {
     pub outro_beats: Vec<Beat>,
     pub head: Option<Edge>,
     pub tail: Option<Edge>,
+    /// Peak envelope over the whole recording, in equal time bins. Empty on older rows.
+    pub overview: Vec<u8>,
     pub analysed_ms: i64,
 }
 

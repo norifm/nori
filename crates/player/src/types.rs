@@ -245,8 +245,14 @@ pub struct TrackAnalysis {
     /// The file's first and last 200 ms, where it meets the songs before and after it on an album; None unmeasured.
     pub head: Option<Edge>,
     pub tail: Option<Edge>,
+    /// Peak envelope over the whole recording, in equal time bins. Empty on older rows.
+    pub overview: Vec<u8>,
     /// Analysis time, ms since the epoch.
     pub analysed_ms: i64,
+}
+
+impl TrackAnalysis {
+    pub const OVERVIEW_BINS: usize = 1024;
 }
 
 /// How AutoMix mixes.

@@ -101,6 +101,7 @@ fn row(r: &mut Rng, dur: i64, how: Rows) -> TrackAnalysis {
         outro_beats: beats(&at[3]),
         head: None,
         tail: None,
+        overview: Vec::new(),
         analysed_ms: 0,
     }
 }

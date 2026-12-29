@@ -1179,6 +1179,15 @@ enum DownloadLocationChange {
     Applying { move_existing: bool },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct MixSource {
+    index: usize,
+    seq: Option<u64>,
+    revision: u64,
+    live_from: Option<usize>,
+    span: Option<nori_engine::MixSpan>,
+}
+
 pub struct App {
     me: AppHandle,
     ui: slint::Weak<AppWindow>,
@@ -1400,7 +1409,7 @@ pub struct App {
     /// The song whose details are shown, for the plugins' lines that come after.
     details_song: Option<nori_core::ItemKey>,
     mix_request: u64,
-    mix_source: Option<(usize, u64, bool, Option<nori_engine::MixSpan>)>,
+    mix_source: Option<MixSource>,
     mix_start: i64,
     /// The plugin's still sleeve being fetched for the song playing.
     sleeve: Option<Ticket>,
@@ -7220,6 +7229,7 @@ impl App {
                 ui.set_details_open(true);
                 self.details_song = Some(nori_core::Keyed::key(&one));
                 self.mix_source = None;
+                ui.set_mix_ready(false);
                 ui.set_mix_open(false);
                 ui.set_mix_length(0);
                 self.mix_details();
@@ -8091,32 +8101,33 @@ impl App {
     fn mix_details(&mut self) {
         let ui = self.ui();
         if !ui.get_details_open() { return; }
-        let source = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here)).and_then(|s| {
-            let (index, live, span) = s.engine.status_with(|st| {
-                if let Some((i, _)) = st.mix_clock() { (Some(i), true, None) }
-                else { (st.index.filter(|_| st.mix_out.is_some()), false, st.mix_out) }
-            });
-            Some((index?, s.core.session.playlist(|p| p.rev()), live, span))
+        let source = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here) && !ui.get_live()).and_then(|s| {
+            let revision = s.core.session.rev();
+            s.engine.status_with(|st| Some(MixSource {
+                index: st.index?, seq: st.seq, revision, live_from: st.mix_clock().map(|(i, _)| i), span: st.mix_out,
+            }))
         });
         if source == self.mix_source { return; }
         self.mix_source = source;
         self.mix_request += 1;
-        let (Some((index, _, live, _)), Some(s), Some(song)) = (source, &self.session, self.details_song.clone()) else {
-            ui.set_mix_open(false);
-            ui.set_mix_length(0);
-            ui.set_mix_picture(Image::default());
+        ui.set_mix_ready(false);
+        let (Some(source), Some(s)) = (source, &self.session) else {
+            if ui.get_mix_open() { ui.set_details_open(false); }
             return;
         };
+        let selected = if ui.get_mix_open() { None } else { self.details_song.clone() };
         let (session, request, tx) = (s.core.session.clone(), self.mix_request, self.tx.clone());
         nori_host::spawn("nori-mix-picture", move || {
-            let picture = session.mix_view(index as u32, song, live).and_then(crate::mix_view::Picture::draw).map(Box::new);
+            let picture = session.mix_screen(source.index as u32, selected, source.span.is_some(), source.live_from.map(|i| i as u32))
+                .filter(|screen| source.seq.is_none_or(|seq| screen.seq == seq))
+                .map(crate::mix_view::Picture::draw).map(Box::new);
             tx.send(Msg::MixPicture { request, picture });
         });
     }
 
     fn mix_cursor(&self, ui: &AppWindow) {
         let position = self.session.as_ref().and_then(|s| s.engine.status_with(nori_engine::Status::mix_clock));
-        let at = position.filter(|(i, _)| self.mix_source.is_some_and(|(from, ..)| from == *i));
+        let at = position.filter(|(i, _)| self.mix_source.is_some_and(|s| s.live_from == Some(*i)));
         ui.set_mix_live(at.map_or(-1, |(_, ms)| (ms - self.mix_start).clamp(0, ui.get_mix_length() as i64) as i32));
     }
 
@@ -9917,13 +9928,11 @@ impl App {
                 let ui = self.ui();
                 if request != self.mix_request || self.mix_source.is_none() || !ui.get_details_open() { return; }
                 if let Some(picture) = picture {
-                    self.mix_start = picture.view.start_ms;
+                    self.mix_start = picture.screen.mix.as_ref().map_or(0, |m| m.start_ms);
                     picture.show(&ui);
                     self.mix_cursor(&ui);
-                } else {
-                    ui.set_mix_open(false);
-                    ui.set_mix_length(0);
-                    ui.set_mix_picture(Image::default());
+                } else if ui.get_mix_open() {
+                    ui.set_details_open(false);
                 }
             }
             Msg::SongInfo { song, groups } => {
@@ -20883,43 +20892,101 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn see_mix_inspects_a_cue_and_can_follow_again_after_reopening() {
+    fn see_mix_seeks_the_song_but_cues_only_inspect_and_close_dismisses_both_sheets() {
         use i_slint_backend_testing::ElementHandle;
-        use nori_core::mix_view::{MixCue, MixLane, MixMove, MixView};
+        use nori_core::mix_view::{MixCue, MixLane, MixMove, MixPage, MixScreen, MixView};
         let ui = testing_window();
         ui.show().unwrap();
         ui.set_details_open(true);
+        ui.set_duration_ms(194_000);
+        ui.set_position_ms(110_000);
+        ui.set_mix_out(180./194.);
+        let seeks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = seeks.clone();
+        ui.on_seek(move |f| sent.borrow_mut().push(f));
+        let analysis = nori_core::mix_view::MixAnalysis {
+            key: Some(nori_core::mix_view::MixKey { note: "Am".into(), camelot: "8A".into(), confidence: 92, tentative: false }),
+            bpm: Some(120.), lufs: Some(-11.5), ..Default::default()
+        };
         let lane = |id: &str| MixLane {
-            song: Song::only_id(id.into()), bpm: 0, wave: vec![], upper: vec![],
+            song: Song::only_id(id.into()).into(), bpm: 120, analysis: Some(analysis.clone()), readings: vec![], source: vec![], wave: vec![], upper: vec![],
             volume: vec![0, 200], bass: vec![], filter: vec![],
         };
         let view = MixView {
             outgoing: lane("a"), incoming: lane("b"), from_index: 0, from_seq: 1, to_seq: 2,
-            start_ms: 10_000, duration_ms: 14_000, beats_ms: vec![],
-            cues: vec![MixCue { at_ms: 7_000, action: MixMove::Handoff }],
+            start_ms: 180_000, duration_ms: 14_000, beats_ms: vec![],
+            cues: vec![MixCue { at_ms: 7_000, action: MixMove::Handoff, end_ms: 7_000, from_hz: None, to_hz: None }],
         };
+        let mut screen = MixScreen { song: view.outgoing.song.clone(), seq: 1, page: MixPage::Live, analysis: Some(analysis), waveform: vec![128; 1024], mix: Some(view) };
         let find = |name| ElementHandle::find_by_accessible_label(&ui, name).last();
         let click = |name| click_middle(&ui, &find(name).unwrap_or_else(|| panic!("missing {name}")));
         settled(&ui);
         assert!(find("See mix").is_none());
-        crate::mix_view::Picture::draw(view).unwrap().show(&ui);
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
         ui.set_mix_live(1000);
         settled(&ui);
         click("See mix");
         assert!(ui.get_mix_open());
+        assert_eq!(ui.get_mix_current().key, "Am · 8A");
+        click("Analysis");
+        assert!(find("Handoff").is_none());
+        assert_eq!(ui.get_mix_facts().row_data(0).unwrap().first, "Am · 8A");
+        click("See mix");
         click("Handoff");
         click("Follow mix");
         assert!(find("Follow mix").is_none());
         click("Full mix");
         click("Zoom in");
-        click("Back");
-        assert!(ui.get_details_open() && !ui.get_mix_open());
+        click("Analysis");
         click("See mix");
-        assert!(find("Handoff").is_some());
-        ui.set_details_open(false);
+        assert!(find("Full mix").is_some());
+        assert!(seeks.borrow().is_empty());
+        click("Playback");
+        assert!((seeks.borrow()[0] - 0.5).abs() < 0.01);
+
+        // The next preview can already be ready as the old mix ends. It
+        // stays on Analysis until the next live mix, even at equal lengths.
+        let pair = screen.mix.as_mut().unwrap();
+        pair.from_seq = 2;
+        pair.to_seq = 3;
+        pair.outgoing.song = pair.incoming.song.clone();
+        pair.incoming.song = Song::only_id("c".into()).into();
+        screen.seq = 2;
+        screen.song = pair.outgoing.song.clone();
+        screen.page = MixPage::Analysis;
+        ui.set_mix_live(-1);
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
         settled(&ui);
-        assert!(!ui.get_mix_open());
+        assert!(ui.get_mix_open() && find("See mix").is_some() && find("Handoff").is_none());
+        click("See mix");
+        click("Handoff");
+        click("Analysis");
+        screen.page = MixPage::Live;
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
+        ui.set_mix_live(1000);
+        settled(&ui);
+        assert!(find("Handoff").is_some() && find("Zoom in").is_some() && find("Follow mix").is_none());
+        screen.page = MixPage::Analysis;
+        screen.mix = None;
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
+        settled(&ui);
+        assert!(ui.get_mix_open() && find("Handoff").is_none() && find("See mix").is_none());
+        click("Close");
+        assert!(!ui.get_details_open() && !ui.get_mix_open());
         assert_eq!(ui.get_mix_picture().size().width, 0);
+        assert_eq!(ui.get_mix_wave().size().width, 0);
+
+        ui.set_details_open(true);
+        crate::mix_view::Picture::draw(screen).show(&ui);
+        settled(&ui);
+        click("See mix");
+        assert!(find("Handoff").is_none() && find("See mix").is_none());
+        assert!(find("Analysis").is_some(), "the last song opens on its analysis");
+        assert_eq!(ui.get_mix_facts().row_count(), 4);
+        click("Playback");
+        assert_eq!(seeks.borrow().len(), 2);
+        click("Close");
+        assert!(!ui.get_details_open());
     }
 
     /// Saves the window as `name`.raw (its size, then RGBA) under NORI_DESKTOP_SHOTS, when set.

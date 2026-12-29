@@ -75,6 +75,7 @@ pub struct Features {
     /// 100 ms mean squares at the native rate, K-weighted and plain.
     pub blocks_k: Vec<f32>,
     pub blocks_raw: Vec<f32>,
+    pub(super) overview: Vec<u8>,
     pub duration_s: f64,
     /// Raw vocal activity, one value per `vocal::CURVE_EVERY` onset frames (`voice_curve`).
     pub voice: Vec<f32>,
@@ -134,17 +135,16 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
 }
 
 impl Features {
-    /// Keep the strongest frame of each short window from the FFT we already ran.
+    /// Stereo level from the meter and bass share from the strongest spectral frame.
     /// Five bits of level (2 dB steps) and three of bass share cost at most 6 KB per song.
-    fn waveform(&self, from_ms: i64, levels: usize) -> Vec<u8> {
+    fn waveform(&self, meter: &Meter, from_ms: i64, levels: usize) -> Vec<u8> {
         let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round() as usize).min(self.power.len());
         (0..levels * Edge::WAVE_PER_LEVEL).map(|i| {
             let at = from_ms + i as i64 * Edge::WAVE_MS;
             let peak = (frame(at)..frame(at + Edge::WAVE_MS)).max_by(|&a, &b| self.power[a].total_cmp(&self.power[b]));
-            let Some(k) = peak else { return 0 };
-            let power = self.power[k];
+            let power = meter.wave_power(at);
             let level = (31.0 + 5.0 * power.max(1e-12).log10()).round().clamp(0.0, 31.0) as u8;
-            let bass = (7.0 * self.low_power[k] / power.max(1e-12)).round().clamp(0.0, 7.0) as u8;
+            let bass = peak.map_or(0, |k| (7.0 * self.low_power[k] / self.power[k].max(1e-12)).round().clamp(0.0, 7.0) as u8);
             (level << 3) | bass
         }).collect()
     }
@@ -415,6 +415,7 @@ impl Analyzer {
                 tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
+                overview: Vec::new(),
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
@@ -774,6 +775,7 @@ impl Analyzer {
                 tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
+                overview: Vec::new(),
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
@@ -786,19 +788,20 @@ impl Analyzer {
         f.instrumental = self.voice.instrumental();
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
+        f.overview = self.meter.overview();
         f.duration_s = self.samples as f64 / self.rate;
         if self.whole_frames >= EDGE_FRAMES {
             let span = EDGE_FRAMES as f64 / f.fps;
             let (head, tail) = self.meter.stereo_ends();
             let mut first = edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head);
-            first.waveform = f.waveform(0, first.levels.len());
+            first.waveform = f.waveform(&self.meter, 0, first.levels.len());
             first.bass_percent = f.bass_share(0, first.levels.len());
             (first.mids, first.highs) = (f.tone(&self.edge_bins, MIDS, 0, first.levels.len()), f.tone(&self.edge_bins, HIGHS, 0, first.levels.len()));
             f.head = Some(first);
             let mut last = edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail);
             let n = last.levels.len();
             let from = ((f.duration_s * 1000.0) as i64 - n as i64 * Edge::LEVEL_MS).max(0);
-            last.waveform = f.waveform(from, n);
+            last.waveform = f.waveform(&self.meter, from, n);
             last.bass_percent = f.bass_share(from, n);
             (last.mids, last.highs) = (f.tone(&self.edge_bins, MIDS, from, n), f.tone(&self.edge_bins, HIGHS, from, n));
             f.tail = Some(last);

@@ -512,6 +512,7 @@ fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
         tuning_weight: 0.0,
         blocks_k: Vec::new(),
         blocks_raw: Vec::new(),
+        overview: Vec::new(),
         duration_s: secs,
         voice,
         voice_loudness: Vec::new(),
@@ -619,9 +620,12 @@ fn stereo_levels_keep_wide_notes_that_cancel_in_the_mono_analysis() {
     }
     let f = analyzer.take_features();
     assert!(f.blocks_raw.iter().all(|v| *v == 0.0));
+    let peaks = &f.overview;
+    assert_eq!((peaks[128], peaks[896]), (180, 128));
     let expected = [12, 12, 12, 12, 12, 24, 24, 24, 24, 24];
     let head = f.head.unwrap();
     assert_eq!(head.levels, expected);
+    assert_eq!((head.waveform[10] >> 3, head.waveform[90] >> 3), (28, 25));
     assert_eq!(head.bass_percent, [u8::MAX; 10]);
     assert_eq!(f.tail.unwrap().levels, expected);
     analyzer.feed(&[0.0; 8000]);

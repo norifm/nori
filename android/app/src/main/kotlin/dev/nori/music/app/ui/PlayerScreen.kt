@@ -2763,7 +2763,10 @@ internal fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled:
  * which, opened in the middle of a song change, was the middle of the last song.
  */
 @Composable
-internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean) {
+internal fun SeekBar(
+    vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean,
+    waveform: ByteArray? = null, onScrub: (() -> Unit)? = null,
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     val look = LocalLook.current
     // Read through the gesture rather than keyed: a track that learns its real length mid-scrub
@@ -2837,7 +2840,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
     drawing.thickness = with(drawing.density) { SEEK_THICKNESS.dp.toPx() }
-    val slot = rememberIsland(drawing, wanted = free && live && !eink && !marks.moving && marks.settled == mixes.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
+    val slot = rememberIsland(drawing, wanted = waveform == null && free && live && !eink && !marks.moving && marks.settled == mixes.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
     // Handed back, what the island stepped the pace to is shown here at once.
     val wasApart = remember { booleanArrayOf(false) }
     androidx.compose.runtime.SideEffect {
@@ -2891,16 +2894,19 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     val knob = animateFloatAsState(if (dragging.value || focused) 1.5f else 0f, AppMotion.settle(), label = "knob")
     // A layer of its own: the bar changing, or its island handing it back as anything round it starts to move,
     // redraws the bar and its times, not the panel round them with its title and buttons.
-    Column(Modifier.island(slot).onGloballyPositioned { drawing.origin = it.placeInWindow() }.graphicsLayer().padding(horizontal = PLAYER_GUTTER, vertical = 4.dp)) {
+    val scrub by rememberUpdatedState(onScrub)
+    val wave = waveform?.takeIf { it.isNotEmpty() }
+    Column(Modifier.island(slot).onGloballyPositioned { drawing.origin = it.placeInWindow() }.graphicsLayer().padding(horizontal = if (waveform != null) Space.gutter else PLAYER_GUTTER, vertical = 4.dp)) {
         Box(
             // The strip is wider than the hairline it draws: a thumb is not a mouse.
-            Modifier.fillMaxWidth().height(34.dp)
+            Modifier.fillMaxWidth().height(if (wave != null) 50.dp else 34.dp)
                 .onSizeChanged { barWidth.floatValue = it.width.toFloat() }
                 .onGloballyPositioned { drawing.strip = it.placeInWindow(); drawing.stripSize = it.size }
                 .then(
                     if (!tv || !seekable) Modifier else Modifier.onKeyEvent { e ->
                         val forward = when (e.key) { Key.DirectionRight -> true; Key.DirectionLeft -> false; else -> return@onKeyEvent false }
                         if (e.type == KeyEventType.KeyDown) {
+                            scrub?.invoke()
                             val target = vm.remoteSeek(forward, held.value ?: vm.positionMs)
                             pace.hold((target / d).coerceIn(0f, 1f), target, length)
                             publish()
@@ -2918,6 +2924,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                             val delta = change.scrollDelta.y
                             if (delta == 0f || change.isConsumed) continue
                             change.consume()
+                            scrub?.invoke()
                             val target = dev.nori.music.ffi.wheelSeek(held.value ?: vm.positionMs, if (delta < 0) 1 else -1, length)
                             pace.hold(target / d, target, length)
                             publish()
@@ -2935,6 +2942,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+                        scrub?.invoke()
                         drag.floatValue = (down.position.x / size.width).coerceIn(0f, 1f)
                         dragging.value = true
                         var seek = true
@@ -2960,8 +2968,11 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                         dragging.value = false
                     }
                 }
+                .then(if (wave == null) Modifier else Modifier.songWave(wave, look, marks) {
+                    if (dragging.value) drag.floatValue else held.value?.let { it / d } ?: bar.floatValue
+                })
                 .drawBehind {
-                    if (slot.handOff()) return@drawBehind
+                    if (wave != null || slot.handOff()) return@drawBehind
                     // Where the bar is, worked out here in the draw phase from primitives: no lambda
                     // returning a boxed Float on every frame.
                     val hold = held.value
@@ -2992,7 +3003,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
                 },
         )
-        val mixing = vm.mixing.collectAsStateWithLifecycle()
+        val mixing = if (waveform == null) vm.mixing.collectAsStateWithLifecycle() else null
         SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
     }
 }
@@ -3007,7 +3018,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
 private fun SeekTimes(
     times: androidx.compose.runtime.LongState, fadingFrom: androidx.compose.runtime.LongState, fade: androidx.compose.runtime.FloatState,
     dragging: androidx.compose.runtime.State<Boolean>, drag: androidx.compose.runtime.FloatState, held: androidx.compose.runtime.State<Long?>,
-    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, waiting: String?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>,
+    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, waiting: String?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>?,
     glyphs: TimeGlyphs, island: IslandSlot, onLeft: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit, onRight: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
 ) {
     val look = LocalLook.current
@@ -3057,7 +3068,7 @@ private fun SeekTimes(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             // An error, a wait or the sleep timer has the slot to itself.
-            MixingLabel(mixing, free = centre.isEmpty(), quiet)
+            if (mixing != null) MixingLabel(mixing, free = centre.isEmpty(), quiet)
         }
         if (still) LookTime({ if (durationMs > 0) duration(longest) else "" }, duration(longest), quiet, style, end = true)
         else Box {
@@ -3768,6 +3779,37 @@ private fun UndoPill(undo: QueueUndo<Removal>, plain: Boolean, modifier: Modifie
 
 /** The space between an e-ink seek bar's blocks. */
 private val EINK_BLOCK_GAP = 3.dp
+
+// Retain one path for the entire track and clip it to the player’s normal progress
+// and mix marks. A missing measurement leaves the ordinary seek bar intact.
+private fun Modifier.songWave(wave: ByteArray, look: Look, marks: MovingMarks, place: () -> Float) = drawWithCache {
+    val count = (size.width / 2.5.dp.toPx()).toInt().coerceIn(1, wave.size)
+    val step = size.width / count
+    val path = androidx.compose.ui.graphics.Path()
+    val mid = size.height / 2
+    for (i in 0 until count) {
+        var peak = 0
+        for (k in i * wave.size / count until (i + 1) * wave.size / count) peak = maxOf(peak, wave[k].toInt() and 255)
+        val amplitude = peak / 255f * (mid - 4.dp.toPx())
+        val x = (i + .5f) * step
+        path.moveTo(x, mid - amplitude)
+        path.lineTo(x, mid + amplitude)
+    }
+    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(step * .68f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    onDrawBehind {
+        val x = size.width * place().coerceIn(0f, 1f)
+        fun plot(color: Color) {
+            drawPath(path, color, style = stroke)
+            drawLine(color, Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx())
+        }
+        plot(look.color(CoverLook.ON_22))
+        if (marks.into.value > 0) clipRect(right = size.width * marks.into.value) { plot(look.color(CoverLook.ON_45)) }
+        if (marks.out.value < 1) clipRect(left = size.width * marks.out.value) { plot(look.color(CoverLook.ON_45)) }
+        clipRect(right = x) { plot(look.color(CoverLook.ON)) }
+        drawLine(look.color(CoverLook.ACCENT), Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        drawCircle(look.color(CoverLook.ACCENT), 3.dp.toPx(), Offset(x, 3.dp.toPx()))
+    }
+}
 
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
