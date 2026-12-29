@@ -2535,11 +2535,16 @@ pub(crate) mod tests {
     #[test]
     fn a_saved_queue_restores_without_a_member_removed() {
         let (_dir, g, _a, _b) = saved_group();
-        b_removed(&g);
         let song = |source: &str, id: &str| crate::Song { id: id.into(), source: Some(source.into()), ..Default::default() };
+        g.core.save_queue(crate::PlayQueue { songs: vec![song("b", "1")], ..Default::default() }).unwrap();
+        assert!(g.core.queue_saved().unwrap());
+        b_removed(&g);
+        assert!(!g.core.queue_saved().unwrap(), "a cold play press has nothing to resume");
+        assert!(g.core.load_queue().unwrap().songs.is_empty());
         let songs = vec![song("a", "1"), song("b", "1"), song("a", "2"), song("b", "2")];
         for (order, index, kept_order) in [(None, 1, None), (Some(vec![1, 3, 0, 2]), 0, Some(vec![0, 1]))] {
             g.core.save_queue(crate::PlayQueue { songs: songs.clone(), index: 1, position_ms: 5000, order, queued: vec![2, 3], ..Default::default() }).unwrap();
+            assert!(g.core.queue_saved().unwrap(), "another member's songs still resume");
             let q = g.core.load_queue().unwrap();
             let keys: Vec<ItemKey> = q.songs.iter().map(crate::Keyed::key).collect();
             assert_eq!(keys, [ItemKey { source: Some("a".into()), id: "1".into() }, ItemKey { source: Some("a".into()), id: "2".into() }]);

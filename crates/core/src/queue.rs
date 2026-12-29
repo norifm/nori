@@ -112,28 +112,56 @@ impl Core {
         Ok((list.stamp, change.rows))
     }
 
+    pub(crate) fn restores_song(&self, song: &Song) -> bool {
+        !song.id.is_empty() && song.source.as_deref().is_none_or(|id| self.still_has(id))
+    }
+
+    fn queue_list(tx: &Connection) -> crate::Result<Option<StoredQueue>> {
+        let Some(queue) = nori_db::kv_get(tx, "queue")?.and_then(|json| serde_json::from_str::<StoredQueue>(&json).ok()) else { return Ok(None) };
+        // The largest id can be arbitrarily high after edits, or itself be missing. Allow 1 MiB
+        // of empty slots for recovery and count actual rows only for a larger allocation.
+        const MISSING: u64 = (1 << 20) / std::mem::size_of::<Song>() as u64;
+        let slots = queue.rows.iter().map(|&(_, count)| u64::from(count)).sum::<u64>();
+        if slots > MISSING {
+            let rows: i64 = tx.prepare_cached("SELECT count(*) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
+            if slots - MISSING > rows as u64 {
+                return Ok(None);
+            }
+        }
+        Ok(Some(queue))
+    }
+
+    pub(crate) fn any_saved_song(&self, keep: impl Fn(&Song) -> bool) -> crate::Result<bool> {
+        let db = self.db.lock();
+        let tx = db.unchecked_transaction()?;
+        let Some(queue) = Self::queue_list(&tx)? else { return Ok(false) };
+        if queue.rows.is_empty() {
+            return Ok(queue.songs.iter().any(keep));
+        }
+        let mut songs = tx.prepare_cached("SELECT song FROM queue_songs WHERE server=sid() AND id>=?1 AND id<?2")?;
+        for (first, count) in queue.rows {
+            let mut rows = songs.query([first, first.saturating_add(count)])?;
+            while let Some(row) = rows.next()? {
+                if stored_song(row.get_ref(0)?).as_ref().is_some_and(&keep) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The queue as saved, at the place saved last; nothing saved, or a save that no longer parses, is an
     /// empty one. A song whose row is gone or does not parse is one with no id, in its place.
     pub(crate) fn read_queue(&self) -> crate::Result<StoredQueue> {
         let c = self.db.lock();
         // One look at the file, so another app's write does not come between the list and its songs.
         let tx = c.unchecked_transaction()?;
-        let Some(mut q) = nori_db::kv_get(&tx, "queue")?.and_then(|j| serde_json::from_str::<StoredQueue>(&j).ok()) else { return Ok(StoredQueue::default()) };
+        let Some(mut q) = Self::queue_list(&tx)? else { return Ok(StoredQueue::default()) };
         if let Some(p) = nori_db::kv_get(&tx, "queue_place")?.and_then(|j| serde_json::from_str::<StoredPlace>(&j).ok()).filter(|p| p.stamp == q.stamp) {
             (q.index, q.position) = (p.index, p.position);
         }
         if q.rows.is_empty() {
             return Ok(q);
-        }
-        // The largest id can be arbitrarily high after edits, or itself be missing. Allow 1 MiB
-        // of empty slots for recovery and count actual rows only for a larger allocation.
-        const MISSING: u64 = (1 << 20) / std::mem::size_of::<Song>() as u64;
-        let slots = q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>();
-        if slots > MISSING {
-            let rows: i64 = tx.prepare_cached("SELECT count(*) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
-            if slots - MISSING > rows as u64 {
-                return Ok(StoredQueue::default());
-            }
         }
         // Each row and where its song goes, in the order the rows are read in.
         let mut places: Vec<(u32, usize)> = q.rows.iter().flat_map(|&(first, n)| first..first.saturating_add(n)).zip(0..).collect();
@@ -146,7 +174,7 @@ impl Core {
             let id: u32 = r.get(0)?;
             while places.next_if(|p| p.0 < id).is_some() {}
             let Some((_, at)) = places.next_if(|p| p.0 == id) else { continue };
-            if let Some(song) = r.get_ref(1)?.as_str().ok().and_then(|j| serde_json::from_str(j).ok()) {
+            if let Some(song) = stored_song(r.get_ref(1)?) {
                 q.songs[at] = song;
             }
         }
@@ -165,6 +193,10 @@ impl Core {
         }
         *saved = Some(SavedQueue { at: QueueAt::LOADED, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
     }
+}
+
+fn stored_song(value: rusqlite::types::ValueRef<'_>) -> Option<Song> {
+    value.as_str().ok().and_then(|json| serde_json::from_str(json).ok())
 }
 
 /// Moves the stored place to `index` and `position_ms` under `stamp`, when the songs stored are still the
