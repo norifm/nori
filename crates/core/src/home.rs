@@ -432,6 +432,31 @@ mod tests {
     }
 
     #[test]
+    fn home_skips_hidden_mix_draws_and_fallbacks_with_history_off() {
+        use crate::mixes::board::{MixLookup, FAVOURITES_MIX};
+
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.set_rules(crate::browse::ProfileRules { mixes: true, ..c.core.rules() });
+        c.settings().open("").unwrap();
+        c.settings().edit_by_name("tasteModel", "false").unwrap();
+        let songs: Vec<_> = (0..128).map(|i| Song { id: i.to_string(), title: format!("Track {i}"), ..Default::default() }).collect();
+        crate::db::index(&mut c.core.db.lock(), &[], &[], &songs).unwrap();
+        c.core.mix_favourites(vec![songs[0].clone()]);
+
+        let tiles = c.home_kept(Vec::new(), true).unwrap().mixes;
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].id, FAVOURITES_MIX);
+        let drawn = || matches!(c.core.mix_page("discover".into()), MixLookup::Ready { .. });
+        let opened = drawn();
+        let refreshed = block(c.mix_warm_all());
+        assert_eq!((opened, refreshed, fake.asked().len()), (false, false, 0), "no hidden draw or random-song requests");
+
+        c.settings().edit_by_name("tasteModel", "true").unwrap();
+        c.home_mixes_kept().unwrap();
+        assert!(drawn());
+    }
+
+    #[test]
     fn home_comes_whole_from_what_is_kept_without_asking() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         c.core.set_rules(crate::browse::ProfileRules { account: true, mixes: true, feed: false, ..c.core.rules() });
