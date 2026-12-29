@@ -360,12 +360,13 @@ impl<L: Library> Sources<L> {
         };
         // Opened to play: the whole cap, whatever its budget was.
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
+        // Release a prefetch at the old quality before reading the cache. Android supplies
+        // the files directly and identifies its loader by URL.
+        if let Source::Cached { key, .. } | Source::CachedFiles { url: key, .. } = &at.source {
+            self.loaders.retain(|(held, _)| held.song != *id || held.stream == *key);
+        }
         let cached = match &at.source {
-            Source::Cached { store, key, .. } => {
-                // A loader at the previous quality must not hide this quality's file on disk.
-                self.loaders.retain(|(held, _)| held.song != *id || held.stream == *key);
-                self.whole(id).is_none().then(|| store.cached(key)).flatten()
-            }
+            Source::Cached { store, key, .. } if self.whole(id).is_none() => store.cached(key),
             _ => None,
         };
         // A transcode opened mid-way is asked for from there, not read from its start up to there.
