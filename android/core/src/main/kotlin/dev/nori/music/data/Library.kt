@@ -555,8 +555,15 @@ class Library(
     suspend fun libraryFacetsIn(albums: Boolean, scope: dev.nori.music.ffi.library.LibraryFilter): dev.nori.music.ffi.library.LibraryFacets =
         withContext(Dispatchers.IO) { core.libraryFacetsIn(albums, scope) }
 
-    suspend fun sync(automatic: Boolean = false): IngestStats = withContext(Dispatchers.IO) {
-        val owner = client
+    suspend fun sync(): IngestStats = withContext(Dispatchers.IO) { sync(client, automatic = false) }
+
+    internal suspend fun syncIfDue(asked: Boolean) = refreshIndex(
+        clientOf, clientNow,
+        due = { if (asked) it.syncAsked() else it.syncDue() },
+        scan = { sync(it, automatic = true) },
+    )
+
+    private suspend fun sync(owner: Client, automatic: Boolean): IngestStats {
         val stats = lifted { if (automatic) owner.syncAutomatic(false) else owner.syncLibrary() }
         // A download failure must not turn a successful index refresh into a failed sync.
         dev.nori.music.logged("download new library songs") {
@@ -565,18 +572,12 @@ class Library(
                 keptChanged(owner, dev.nori.music.ffi.transfers.KeptChange(queued, emptyList()))
             }
         }
-        stats
-    }.also { stats ->
         if (stats != indexed) {
             indexed = stats
             _indexVersion.update { it + 1 }
         }
+        return stats
     }
-
-    /** Whether the offline index should be synced now (the core's `Client::sync_due`). */
-    suspend fun syncDue(): Boolean = withContext(Dispatchers.IO) { client.syncDue() }
-    /** [syncDue] as the user asks for what is new (the core's `sync_asked`). */
-    suspend fun syncAsked(): Boolean = withContext(Dispatchers.IO) { client.syncAsked() }
 
     /** What the last [sync] counted in the offline index. */
     private var indexed: IngestStats? = null
@@ -634,4 +635,13 @@ class Library(
         // A different channel can have exactly the same rules but a different Home.
         readable()
     }
+}
+
+/** The check can wait on a server. Only the same opening of the profile may act on its answer. */
+internal suspend fun <Owner : Any> refreshIndex(
+    clientOf: () -> Owner, clientNow: () -> Owner?,
+    due: suspend (Owner) -> Boolean, scan: suspend (Owner) -> Unit,
+): Unit = withContext(Dispatchers.IO) {
+    val owner = clientOf()
+    if (due(owner) && clientNow() === owner) scan(owner)
 }
