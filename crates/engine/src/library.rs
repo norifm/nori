@@ -280,7 +280,7 @@ impl<L: Library> Sources<L> {
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         if let Some(copy) = self.preferred(id) {
-            if let Ok(open) = self.open_located(id, &copy, from_ms, packets, patience) {
+            if let Ok(open) = self.open_located(id, &copy, from_ms, packets, Patience::Short) {
                 return Ok(open);
             }
         }
@@ -484,6 +484,19 @@ impl<L: Library> Songs for Sources<L> {
 
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> OpenResult {
         self.open_as(id, from_ms, None, patience)
+    }
+
+    fn original(&mut self, id: &ItemKey) -> Option<Demuxed> {
+        // A loader can fail after open_as returned. Retry only if it was the preferred
+        // stream. Remove it first, so even a failed original cannot send us back here.
+        let (held, loader) = self.loaders.iter().rev().find(|(held, _)| held.is(id))?;
+        loader.loader()?.error()?;
+        let stream = held.stream.clone();
+        if self.preferred(id)?.source.copy() != stream { return None }
+        self.loaders.retain(|(held, _)| !held.is(id));
+        let at = self.library.locate(id).ok()?;
+        if at.source.copy() == stream { return None }
+        self.open_located(id, &at, 0, None, Patience::Full).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {

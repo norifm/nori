@@ -2746,6 +2746,20 @@ fn playback_copy_changes_audio_but_keeps_both_queue_positions() {
 }
 
 #[test]
+fn refused_playback_copy_falls_back_to_the_selected_song() {
+    let a = music(4.0, 19);
+    let extra = Extra::default();
+    *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
+    extra.server.forbidden.lock().push("refused".into());
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+    assert!(!rig.server.refused_at("refused").is_empty());
+    assert_eq!(song_events(&rig), [0]);
+    assert!(*rig.heard.lock() == a);
+}
+
+#[test]
 fn song_in_pieces_plays_from_disk() {
     let (a, b) = (music(6.0, 19), music(4.0, 20));
     let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &b)];
