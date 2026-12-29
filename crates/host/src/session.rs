@@ -1805,7 +1805,12 @@ impl Handle {
     /// Changes `playlist` where it is kept (`Client::playlist_change`); what it changed of the downloads
     /// follows. Waits for it; not on a UI thread.
     pub fn playlist_change(&self, playlist: nori_core::Playlist, change: PlaylistChange) -> Result<PlaylistChanged, NetError> {
-        let changed = block_on(self.client.clone().playlist_change(playlist, change))?;
+        self.send_playlist_change(self.client.clone().prepare_playlist_change(playlist, change))
+    }
+
+    /// Sends an edit reserved on the caller's turn, with the usual search and download updates.
+    pub fn send_playlist_change(&self, press: Arc<nori_core::sources::PlaylistWrite>) -> Result<PlaylistChanged, NetError> {
+        let changed = block_on(press.send())?;
         if let PlaylistChanged::Done { kept } = &changed {
             self.search.playlists_changed();
             self.kept_changed(kept.clone(), MobileData::Unapproved);

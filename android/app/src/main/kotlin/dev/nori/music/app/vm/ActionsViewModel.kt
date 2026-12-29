@@ -801,8 +801,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         png to bitmap
     }
 
-    fun editPlaylist(p: Playlist, name: String, cover: ByteArray?) =
-        changePlaylist(p, say.playlistSaved) { PlaylistChange.Details(name, cover) }
+    fun editPlaylist(p: Playlist, name: String, cover: ByteArray?, saved: () -> Unit) = attempt(say.playlistSaved) {
+        var previewed = false
+        nori.library.playlistChange(p, { PlaylistChange.Details(name, cover) }) {
+            previewed = true
+            saved()
+        }
+        if (!previewed) saved()
+    }
 
     private fun playlistRowIds(playlist: Playlist, songs: List<Song>) =
         if (playlist.mixed) dev.nori.music.ffi.model.itemKeyTexts(songs.map { it.key }) else songs.map { it.id }

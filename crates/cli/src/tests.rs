@@ -2138,6 +2138,39 @@ fn a_playlist_filling_in_grows_in_place() {
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");
 }
 
+#[test]
+fn a_service_playlist_removes_the_selected_copy_before_dispatch() {
+    use nori_core::settings::{SavedServer, ServerKind};
+    use nori_core::sources::{PlaylistAt, PlaylistChange};
+    let mut a = app();
+    let dir = nori_testdir::TempDir::new("cli-playlist-preview");
+    let plugins = fixture_host(&dir, Default::default());
+    let core = a.seals.0.as_ref().unwrap();
+    core.use_kinds(nori_core::providers::Kinds::with_plugins(plugins));
+    core.configure_profile(SavedServer {
+        id: "t".into(), kind: ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }, ..Default::default()
+    }).unwrap();
+    let c = client(&a, AGREED);
+    let list = nori_core::Playlist { id: "test-repeat".into(), name: "Evening".into(), ..Default::default() };
+    a.open_playlist(&list);
+    let songs = vec![song("a", "Cherry", 170), song("b", "Rain", 202), song("a", "Cherry", 170)];
+    let detail = nori_core::PlaylistDetail::new(list.clone(), songs);
+    let req = Req::Playlist(list.id.clone(), PlaylistAt::Source { source: None });
+    a.handle(Msg::Data(req, Ok(Data::Playlist(Box::new(detail), true))));
+    let before = draw(&mut a, 106, 22);
+    dump("playlist-pending-before", &before);
+    assert_eq!(before.matches("Cherry").count(), 2);
+    let press = c.prepare_playlist_change(list, PlaylistChange::Edit {
+        songs: vec!["a".into(), "b".into(), "a".into()], index: 2, edit: nori_core::menus::PlaylistEdit::Remove,
+    });
+    a.preview_playlist(&press);
+    let after = draw(&mut a, 106, 22);
+    dump("playlist-pending-after", &after);
+    assert_eq!(after.matches("Cherry").count(), 1);
+    assert!(after.find("Cherry") < after.find("Rain"));
+    assert!(matches!(a.selected(), Some(Item::Song(v, _)) if v.len() == 2 && v[1].id == "b"));
+}
+
 /// A playlist sorted by title shows and plays in that order, keeps it for that playlist, and a row's menu
 /// still names the row the playlist holds: only Remove, as Move up and down act on its own order.
 #[test]

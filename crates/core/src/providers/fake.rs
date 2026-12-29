@@ -230,6 +230,8 @@ impl Provider for Fake {
                 }
                 Ok(())
             }
+            Write::AddToPlaylist { id, .. } | Write::RenamePlaylist { id, .. }
+                if id == "f-own" && self.signed_in.lock().is_some() => Ok(()),
             _ => Err(super::nowhere("write")),
         }
     }
@@ -363,6 +365,110 @@ mod tests {
         core.install(ServerKind::default(), provider.clone());
         core.configure_profile(SavedServer::default()).unwrap();
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
+    }
+
+    #[test]
+    fn playlist_preview_precedes_the_network_and_refusal_restores_the_original() {
+        use crate::sources::{PlaylistAt, PlaylistChange};
+        use crate::menus::PlaylistEdit;
+        use futures_util::FutureExt;
+        let (c, service) = fake();
+        c.core.install(ServerKind::Plugin { id: "fm.nori.fake".into() }, service.clone());
+        let id = String::from("f-long");
+        let read = Read::PlaylistById { id: id.clone() };
+        let page = || {
+            let mut shown = vec![];
+            block(c.clone().read_each_playlist(id.clone(), PlaylistAt::Source { source: None }, |p| {
+                if let Page::PlaylistPage { v } = p { shown.push(v); }
+            })).unwrap();
+            shown.pop().unwrap()
+        };
+        let before = page();
+        let ids = |d: &crate::PlaylistDetail| crate::sources::playlist_row_ids(&d.playlist, &d.songs);
+        let remove = c.clone().prepare_playlist_change(before.playlist.clone(), PlaylistChange::Edit {
+            songs: ids(&before), index: 1, edit: PlaylistEdit::Remove,
+        });
+        assert!(remove.preview());
+        c.core.cache_stale("page:playlist/").unwrap();
+        let removed = page();
+        assert_eq!(ids(&removed), ["f-1", "f-3"]);
+        assert_eq!((removed.total, removed.playlist.duration), (2, 120));
+        let reorder = c.clone().prepare_playlist_change(before.playlist.clone(), PlaylistChange::Move { songs: ids(&removed), from: 1, to: 0 });
+        assert_eq!(ids(&page()), ["f-3", "f-1"]);
+        assert_eq!(*service.long_reads.lock(), 1, "no provider read for either press");
+        let Some(Page::PlaylistPage { v: stored }) = c.read_stored(read).unwrap().page else { panic!("no playlist") };
+        assert_eq!(stored.songs, before.songs, "the authoritative page is intact");
+        let mut later = std::pin::pin!(reorder.send());
+        assert!(later.as_mut().now_or_never().is_none(), "a later task cannot write first");
+        assert!(block(remove.send()).is_err());
+        assert!(matches!(later.as_mut().now_or_never().unwrap(), Err(crate::transport::NetError::PlaylistChanged)));
+        assert_eq!(page().songs, before.songs);
+        assert!(c.core.playlist_edits.lock().is_empty());
+    }
+
+    #[test]
+    fn playlist_preview_cancelling_a_middle_press_preserves_the_queue_and_account() {
+        use crate::sources::PlaylistChange;
+        use futures_util::FutureExt;
+        let (c, service) = fake();
+        c.core.install(ServerKind::Plugin { id: "fm.nori.fake".into() }, service);
+        let playlist = crate::Playlist { id: "f-own".into(), name: "First".into(), ..Default::default() };
+        let list = || {
+            let mut cards = vec![];
+            block(c.read_each(Read::PlaylistList, |p| if let Page::Playlists { v } = p { cards = v })).unwrap();
+            cards
+        };
+        let before = list();
+        let rename = c.clone().prepare_playlist_change(playlist.clone(), PlaylistChange::Details { name: " New ".into(), cover: None });
+        assert_eq!(list()[0].name, "New");
+        let add = c.clone().prepare_playlist_change(playlist.clone(), PlaylistChange::Add { songs: album_songs() });
+        let mut detail = crate::PlaylistDetail::new(playlist.clone(), vec![album_songs().remove(0)]);
+        assert!(add.preview_detail(&mut detail));
+        assert_eq!(detail.songs.len(), 2);
+        let delete = c.clone().prepare_playlist_change(playlist.clone(), PlaylistChange::Delete);
+        let mut other = vec![crate::Playlist { source: Some("elsewhere".into()), ..playlist.clone() }];
+        assert!(!delete.preview_list(&mut other));
+        assert_eq!(list().len(), before.len() - 1);
+        drop(add);
+        let mut last = std::pin::pin!(delete.send());
+        assert!(last.as_mut().now_or_never().is_none());
+        drop(rename);
+        assert!(last.as_mut().now_or_never().unwrap().is_err());
+        assert_eq!(list(), before);
+        let wrong = c.prepare_playlist_change(playlist, PlaylistChange::Add { songs: vec![Song { source: Some("elsewhere".into()), ..song("a", "One") }] });
+        assert!(!wrong.preview());
+        assert!(matches!(block(wrong.send()), Ok(crate::sources::PlaylistChanged::Refused { .. })));
+    }
+
+    #[test]
+    fn playlist_preview_picker_checks_only_the_chosen_plugin_playlist_on_add() {
+        let (c, service) = fake();
+        c.core.install(ServerKind::Plugin { id: "fm.nori.fake".into() }, service);
+        block(c.sign_in("let me in".into()));
+        let read = Read::PlaylistById { id: "f-own".into() };
+        let choices = || block(c.clone().playlist_choices(album_songs())).unwrap();
+        let offered = choices().remove(0);
+        assert!(c.read_stored(read).unwrap().page.is_none(), "opening the picker fetched no tracks");
+        let mut adds = offered.adds;
+        block(c.without_held(&offered.playlist.id, &mut adds));
+        assert_eq!(adds, [song("f-2", "Two")]);
+        assert_eq!(choices()[0].holds, 1, "the next open knows the held song");
+        use crate::sources::PlaylistChange;
+        let add = c.clone().prepare_playlist_change(offered.playlist.clone(), PlaylistChange::Add { songs: adds });
+        block(add.send()).unwrap();
+        let rename = c.clone().prepare_playlist_change(offered.playlist, PlaylistChange::Details { name: "New".into(), cover: None });
+        block(rename.send()).unwrap();
+        let mut repeated = album_songs();
+        block(c.without_held("f-own", &mut repeated));
+        assert!(repeated.is_empty(), "a second press cannot duplicate the first");
+        let stored = c.read_stored(Read::PlaylistById { id: "f-own".into() }).unwrap();
+        let Some(Page::PlaylistPage { v }) = stored.page else { panic!("no detail") };
+        assert_eq!(v.playlist.name, "New");
+        assert_eq!(v.songs, album_songs());
+        assert!(!stored.fresh, "show the confirmed edit while refreshing");
+        let Some(Page::Playlists { v }) = c.read_stored(Read::PlaylistList).unwrap().page else { panic!("no list") };
+        assert_eq!(v[0].name, "New");
+        assert_eq!(v[0].song_count, Some(2));
     }
 
     #[test]

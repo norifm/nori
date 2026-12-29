@@ -466,7 +466,7 @@ class Library(
     // free to prepare later edits, including edits to the rows the first one just changed.
     private val playlistEdits = Dispatchers.IO.limitedParallelism(1)
 
-    suspend fun playlistChange(playlist: Playlist, change: () -> PlaylistChange): PlaylistChanged {
+    suspend fun playlistChange(playlist: Playlist, change: () -> PlaylistChange, previewed: (() -> Unit)? = null): PlaylistChanged {
         val opened = clientNow()
         return withContext(playlistEdits) {
             val owner = opened ?: client
@@ -476,6 +476,7 @@ class Library(
                     if (write.preview()) {
                         refresh = true
                         _playlistsVersion.update { it + 1 }
+                        if (previewed != null) withContext(Dispatchers.Main.immediate) { previewed() }
                     }
                     val changed = withContext(Dispatchers.IO) { lifted { write.send() } }
                     if (changed is PlaylistChanged.Done) {

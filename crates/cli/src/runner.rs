@@ -2145,22 +2145,36 @@ fn station_changed(r: Result<(), nori_core::transport::NetError>) -> Msg {
 impl Runner {
     /// Changes `playlist` where it is kept, then says `said` and reads the playlists and its page again;
     /// a playlist that does not take the songs says why.
-    fn playlist_change(&self, s: &Session, app: &App, playlist: nori_core::Playlist, mut change: nori_host::session::PlaylistChange, said: String, picture: Option<String>) {
+    fn playlist_change(&self, s: &Session, app: &mut App, playlist: nori_core::Playlist, mut change: nori_host::session::PlaylistChange, said: String, picture: Option<String>) {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
         let (prefs, kinds) = (app.prefs.clone(), app.settings.own.kinds.clone());
+        let (name, page) = (playlist.name.clone(), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
+        let deleting = change == nori_host::session::PlaylistChange::Delete;
+        let prepared = if picture.is_none() {
+            let press = handle.client.clone().prepare_playlist_change(playlist.clone(), change.clone());
+            if press.preview() { app.preview_playlist(&press); }
+            Some(press)
+        } else { None };
         nori_host::spawn("nori-playlist", move || {
             let send = |m: Msg| {
                 let _ = tx.send(Msg::From(id, Box::new(m)));
             };
-            let (name, page) = (playlist.name.clone(), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
             if let (nori_host::session::PlaylistChange::Details { cover, .. }, Some(path)) = (&mut change, picture) {
                 match nori_covers::picture::picked_file(std::path::Path::new(&path)).and_then(nori_covers::picture::playlist_picture) {
                     Ok(png) => *cover = Some(png),
                     Err(e) => return send(Msg::Note { text: crate::text::picture_error(e).into(), error: true }),
                 }
             }
-            let deleting = change == nori_host::session::PlaylistChange::Delete;
-            match handle.playlist_change(playlist, change) {
+            let preview = prepared.as_ref().is_some_and(|p| p.preview());
+            let result = match prepared {
+                Some(press) => handle.send_playlist_change(press),
+                None => handle.playlist_change(playlist, change),
+            };
+            if preview && !matches!(result, Ok(nori_host::session::PlaylistChanged::Done { .. })) {
+                send(Msg::Reload(crate::backend::Req::Playlists));
+                send(Msg::Reload(page.clone()));
+            }
+            match result {
                 Ok(nori_host::session::PlaylistChanged::Done { .. }) => {
                     send(Msg::Note { text: said, error: false });
                     send(Msg::Reload(crate::backend::Req::Playlists));

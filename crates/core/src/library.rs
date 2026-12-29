@@ -297,8 +297,9 @@ impl Client {
             }
         }
         // Those that take none of the songs are not worth a wait.
-        let listed = match self.read_stored(Read::PlaylistList)?.page {
-            Some(kept) if selected.is_none() => Some(kept),
+        let stored = self.screen_stored(&Read::PlaylistList)?;
+        let listed = match stored.page {
+            Some(kept) if selected.is_none() || stored.fresh => Some(kept),
             _ => self.cached_or_fetched(Read::PlaylistList).await?,
         };
         let Some(Page::Playlists { v }) = listed else { return Ok(Vec::new()) };
@@ -306,8 +307,23 @@ impl Client {
         if selected.is_none() {
             return Ok(mine.into_iter().map(|p| (p, None)).collect());
         }
-        // A plugin reads its playlists whole, one after another: what has not come by then shows as it is kept,
-        // if it is, and is looked up as songs are added ([`Client::without_held`]).
+        // Fetching every full playlist in a plugin's single worker delays the picker and
+        // queues work ahead of the actual edit. Check only the chosen destination on add.
+        if self.plugin_edits() {
+            let mut out = Vec::new();
+            for p in mine {
+                let kept = self.screen_stored(&Read::PlaylistById { id: p.id.clone() })?;
+                let songs = match kept.page {
+                    Some(Page::PlaylistPage { v }) if !v.filling && crate::menus::playlist_editable(&v.playlist, &user, playlists) => Some(v.songs),
+                    Some(Page::PlaylistPage { v }) if !v.filling => continue,
+                    _ => None,
+                };
+                if !kept.fresh || songs.is_none() { self.core.unread_lists.lock().insert(p.id.clone()); }
+                out.extend(edited(p, songs));
+            }
+            return Ok(out);
+        }
+        // Give other providers a bounded wait. The destination is checked again on add.
         use futures_util::{future::{select, Either}, FutureExt};
         let limit = crate::sources::after(PICKER_WAIT).shared();
         let pages = futures_util::future::join_all(mine.iter().map(|p| {
@@ -342,11 +358,18 @@ impl Client {
     /// could be read. One that can't be read now either takes them all.
     pub(crate) async fn without_held(&self, id: &str, songs: &mut Vec<Song>) {
         let unread = self.core.unread_lists.lock().remove(id);
-        if unread {
-            if let Ok(Some(Page::PlaylistPage { v })) = self.cached_or_fetched(Read::PlaylistById { id: id.into() }).await {
-                let held: std::collections::HashSet<&str> = v.songs.iter().map(|s| s.id.as_str()).collect();
-                songs.retain(|s| !held.contains(s.id.as_str()));
-            }
+        let read = Read::PlaylistById { id: id.into() };
+        let page = if unread {
+            self.cached_or_fetched(read).await.ok().flatten()
+        } else if self.plugin_edits() {
+            // Another add may have been confirmed since the picker opened.
+            self.read_stored(read).ok().and_then(|s| s.page)
+        } else {
+            None
+        };
+        if let Some(Page::PlaylistPage { v }) = page {
+            let held: std::collections::HashSet<&str> = v.songs.iter().map(|s| s.id.as_str()).collect();
+            songs.retain(|s| !held.contains(s.id.as_str()));
         }
     }
 
@@ -574,14 +597,14 @@ impl crate::Core {
     }
 
     /// Dropping the senders wakes waiting tasks. Release any provider locks first.
-    pub(crate) fn take_stars(&self) -> Vec<PendingStar> {
+    pub(crate) fn take_stars(&self) -> (Vec<PendingStar>, Vec<crate::sources::Pending>) {
         // A pending library download also belongs to the account being retired.
         self.account_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut pending = self.starring.lock();
         // Removing a false mark must not expose the old account's last list.
         *self.listed.lock() = Default::default();
         *self.stars.lock() = Default::default();
-        std::mem::take(&mut *pending)
+        (std::mem::take(&mut *pending), std::mem::take(&mut *self.playlist_edits.lock()))
     }
 
     /// A later press forwarded to the player replaces a queued write without
@@ -880,7 +903,7 @@ impl Client {
         if !others.is_empty() {
             return self.read_each_merged(read, others, each).await;
         }
-        let stored = self.read_stored(read.clone())?;
+        let stored = self.screen_stored(&read)?;
         let digest = stored.digest;
         let shown = stored.page.is_some();
         if let Some(p) = stored.page {
@@ -922,7 +945,8 @@ impl Client {
             },
             answer => answer,
         };
-        if let Some(p) = answer? {
+        if let Some(mut p) = answer? {
+            self.preview_edits(&mut p);
             each(p);
         }
         Ok(())

@@ -267,8 +267,10 @@ private fun PlaylistEditor(p: Playlist, actions: ActionsViewModel, close: () -> 
     val save: () -> Unit = {
         if (ready) {
             busy = true
-            actions.editPlaylist(p, name, picture?.first)
-            close()
+            scope.launch {
+                actions.editPlaylist(p, name, picture?.first, close).join()
+                busy = false
+            }
         }
     }
     AlertCard(

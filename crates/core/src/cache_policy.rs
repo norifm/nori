@@ -375,6 +375,24 @@ impl Client {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
 
+    /// Keep a confirmed change on screen until the service sends its next answer.
+    /// Leave the page stale, and never replace a newer read or write.
+    pub(crate) fn update_playlist_view(&self, read: &Read, update: impl FnOnce(&mut Page) -> bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((key, _)) = self.kept_key(read) else { return };
+        let revision = self.core.cache_revision.load(Relaxed);
+        let Some(mut kept) = self.core.kept.lock().get(&key).filter(|k| k.at <= 0).cloned() else { return };
+        if !update(&mut kept.page) { return }
+        let digest = page_digest(&kept.page);
+        let mut pages = self.core.kept.lock();
+        if let Some(old) = pages.get_mut(&key) {
+            if old.at == kept.at && old.digest == kept.digest && revision == self.core.cache_revision.load(Relaxed) {
+                kept.digest = digest;
+                *old = kept;
+            }
+        }
+    }
+
     /// The playlist list supplies the version. An unchanged playlist can outlive the browse window, and
     /// on a Subsonic server one said not to be filled by rules holds the same songs at any age, a heart's
     /// marks aside. One changed here is over ([`DRAW_OVER`]): read again even if its version stayed.

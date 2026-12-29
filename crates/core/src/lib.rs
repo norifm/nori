@@ -262,6 +262,7 @@ pub struct Core {
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     /// Favorite writes in press order at this source ([`Client::prepare_star`]).
     starring: Mutex<Vec<library::PendingStar>>,
+    playlist_edits: Mutex<Vec<sources::Pending>>,
     cache_revision: AtomicU64,
     /// Serializes committing a library batch with turning it off or clearing downloads.
     library_commit: Mutex<()>,
@@ -326,7 +327,7 @@ pub struct Core {
 
 crosses_threads!(Core {
     id, db, server, downloads, kept_sync, cached, aired, output, pending_outputs, board, drawing, stars, listed,
-    artists_starred, here, playlists_here, ratings, remote, starring, cache_revision, library_commit,
+    artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
     artist_twins, imports_updating, kinds, saved_queue, server_said, lyrics_here, words,
@@ -459,6 +460,7 @@ impl Core {
             ratings: Mutex::default(),
             remote: Mutex::default(),
             starring: Mutex::default(),
+            playlist_edits: Mutex::default(),
             cache_revision: AtomicU64::new(0),
             library_commit: Mutex::default(),
             account_revision: AtomicU64::new(0),
