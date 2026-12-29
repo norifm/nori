@@ -819,6 +819,9 @@ pub struct JamMusic {
     /// A guest may ask this host for P2P. Neither side starts ICE until both agree.
     #[serde(skip_serializing_if = "unset")]
     pub ask_peer: bool,
+    /// The host's private sync server accepts encrypted ranges.
+    #[serde(skip_serializing_if = "unset")]
+    pub relay: bool,
     /// Public lock of a host accepting private WebRTC offers from listening guests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
@@ -946,6 +949,9 @@ pub enum JamSaid {
     /// The listener has no usable account. Only now does the host need to publish music.
     NeedShare,
     NeedAccount,
+    NeedAudio { id: u64, seq: u64, start: u64 },
+    /// A sealed read ticket and range key for one listener.
+    Audio { to: String, id: u64 },
     NeedPeer { on: bool },
     /// The private tail contains access for this listener or is empty if unavailable.
     Account { to: String },
@@ -996,7 +1002,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::Account { .. } | JamSaid::PeerAnswer { .. } | JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::Audio { .. } | JamSaid::Account { .. } | JamSaid::PeerAnswer { .. } | JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 

@@ -3900,6 +3900,7 @@ impl Remote {
             if !on {
                 if let Some(r) = &mut i.room_jam {
                     self.cancel_peer_request(r);
+                    r.cancel_audio();
                     r.peers.clear();
                 }
             }
@@ -4210,7 +4211,7 @@ impl Remote {
             let st = h.jam.state();
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
-            let guests = self.guests(Some(h));
+            let guests = if i.room_jam.as_ref().is_some_and(|r| r.relays_audio()) { JamGuests::Listen } else { self.guests(Some(h)) };
             return Some(JamView { peer_prompt: h.along && i.room_jam.as_ref().is_some_and(|r| r.peer_prompt), hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None, device: None, asked: Vec::new() });
         }
         if let Some(view) = self.jam_view_there(i) {
@@ -4838,7 +4839,7 @@ impl Remote {
 
     /// What my devices showing this one know of its jam to act as its host.
     fn jam_desk(&self, i: &Inner, h: &Hosted) -> wire::JamDesk {
-        let guests = self.guests(Some(h));
+        let guests = if i.room_jam.as_ref().is_some_and(|r| r.relays_audio()) { JamGuests::Listen } else { self.guests(Some(h)) };
         wire::JamDesk {
             session: Some(h.jam.session.clone()),
             nearby: h.nearby,

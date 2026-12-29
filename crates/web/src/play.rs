@@ -1174,10 +1174,8 @@ impl Nori {
         let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
         let link = remote.clone().jam_open_with(peer, along, ask_first).await.map_err(jam_error)?;
         // Nobody has the invite before it shows: the settings are in place before anyone can join.
-        if link.is_some() {
-            if remote_songs {
-                remote.jam_remote_songs(true);
-            }
+        if link.is_some() && remote_songs {
+            remote.jam_remote_songs(true);
         }
         Ok(link)
     }

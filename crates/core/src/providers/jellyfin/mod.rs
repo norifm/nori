@@ -26,8 +26,14 @@ use auth::{segment, Login};
 
 /// A Jam guest can only play with its own saved, playback-enabled session.
 pub(crate) fn own_stream_url(profile: &SavedServer, id: &str, bit_rate: u32) -> Option<String> {
+    own_stream_at(profile, id, bit_rate, false)
+}
+
+pub(crate) fn own_stream_at(profile: &SavedServer, id: &str, bit_rate: u32, alternate: bool) -> Option<String> {
     let session = auth::saved(profile).filter(|s| s.playback)?;
-    Some(audio_url(&session, &session.base, id, StreamQuality { bit_rate, format: String::new() }).url)
+    let base = if alternate { &session.alt } else { &session.base };
+    if base.is_empty() { return None }
+    Some(audio_url(&session, base, id, StreamQuality { bit_rate, format: String::new() }).url)
 }
 
 fn audio_url(s: &auth::Session, base: &str, id: &str, q: StreamQuality) -> Stream {

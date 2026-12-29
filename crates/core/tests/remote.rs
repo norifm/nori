@@ -141,6 +141,23 @@ impl Transport for Relay {
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+        if request.url.ends_with("/jam-audio") {
+            assert_eq!(request.url, "https://sync.example/private/jam-audio");
+            assert!(request.same_origin_only);
+            let mut uploads = self.posts.lock();
+            let (status, body) = if let Some(bytes) = &request.body {
+                assert_eq!(request.headers["Authorization"], "Bearer s8jlUKVH7Bn_gdKo0u2nb_XQh7pUYqKs-wGrFjQ4ts0");
+                assert!(!bytes.windows(128).any(|s| s == &song_file("s1")[..128]));
+                uploads.push(request);
+                (201, format!("{:064x}", uploads.len()).into_bytes())
+            } else if let Some(auth) = request.headers.get("Authorization") {
+                let ticket = usize::from_str_radix(auth.strip_prefix("Bearer ").unwrap(), 16).unwrap();
+                (200, uploads[ticket - 1].body.clone().unwrap())
+            } else {
+                (200, b"nori-jam-audio-v1".to_vec())
+            };
+            return Ok(TransportResponse { status, body, headers: vec![] });
+        }
         if door_port(&request.url).is_some() {
             self.asked.lock().push(format!("lan {}", request.url));
             let refusal = *self.doors_refuse.lock();
@@ -691,12 +708,16 @@ impl Device {
     /// A device of no account that joined the jam `link` invites to as `name`: its guest profile open,
     /// its sync never paired.
     fn guest(relay: &Arc<Relay>, link: impl Into<String>, name: &str) -> Device {
-        let pass = joined(relay, link.into(), name.into());
+        Self::guest_on(relay, link.into(), name, None)
+    }
+
+    fn guest_on(relay: &Arc<Relay>, link: String, name: &str, server: Option<String>) -> Device {
+        let pass = joined(relay, link, name.into());
         let profile = SavedServer { id: "guest".into(), kind: pass.kind, url: pass.url.clone(), api_key: pass.api_key, ..Default::default() };
         let dir = nori_testdir::TempDir::new("remote-guest");
         let settings = nori_core::settings_store::Settings::new();
         let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
-        settings.put(prefs);
+        settings.put(StoredPrefs { sync: server.is_some(), sync_server: server, ..prefs });
         let session = queue(settings);
         let net = HubSockets::new(&relay.sync, Some(relay.sim.clone()));
         let sim = relay.sim.clone();
@@ -7514,6 +7535,44 @@ fn a_share_that_arrives_after_the_next_jam_starts_is_removed() {
     host.remote.clone().jam_close();
     eventually(&relay, "both playlists deleted", || relay.asked_for("deletePlaylist") == 2);
     assert_eq!(deleted(), ["deleteShare sh1", "deletePlaylist pl1", "deleteShare sh2", "deletePlaylist pl2"]);
+    relay.close();
+}
+
+#[test]
+fn private_relay_follows_the_invite_and_uploads_a_range_once() {
+    let relay = Relay::new();
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let server = "https://sync.example/private";
+    let key = "34567-89ABC-DEFGH-JKMNP-QRSTH";
+    relay.sync.private(key);
+    host.core.session.settings.change(|p| StoredPrefs { sync_server: Some(server.into()), ..p.clone() });
+    let syncing = &host.group.as_ref().unwrap().0;
+    syncing.settings_changed();
+    assert!(syncing.set_auth_key(key.into(), "Host".into()));
+    host.playing(&["s1"], 0);
+    let link = host.sim.run("private Jam", host.remote.clone().jam_open_with(false, true, false)).unwrap().unwrap();
+    let other = Some("https://elsewhere.example".to_string());
+    let gus = Device::guest(&relay, &link, "Gus");
+    let dee = Device::guest_on(&relay, link, "Dee", other.clone());
+    for (guest, own) in [(&gus, None), (&dee, other)] {
+        guest.until("host queue", |r| r.jam_view()?.queue);
+        guest.remote.clone().listen(true);
+        let resolver = guest.client.stream_resolver().unwrap();
+        let url = guest.until("private stream", |_| resolver.resolve("jam-song:0/s1")?.ok());
+        assert!(url.starts_with("nori-peer:relay/"));
+        let song = guest.client.peer_song(&url).unwrap();
+        for start in [0, 1300] {
+            let (bytes, total) = guest.sim.run("audio", song.read(start)).unwrap();
+            assert_eq!(total, Some(3000));
+            assert_eq!(bytes, &song_file("s1")[start as usize..]);
+        }
+        assert!(!guest.remote.jam_view().unwrap().peer_prompt);
+        guest.remote.clone().listen(false);
+        assert!(guest.sim.run("stopped", song.read(0)).is_err());
+        assert_eq!(guest.core.session.settings.with_prefs(|p| (p.sync, p.sync_server.clone())), Some((own.is_some(), own)));
+    }
+    assert_eq!(relay.posts.lock().len(), 2);
     relay.close();
 }
 

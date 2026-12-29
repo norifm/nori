@@ -96,13 +96,15 @@ impl Remote {
                     Some(p) => me.grant(p).await.and_then(|g| serde_json::to_vec(&g).ok()).unwrap_or_default(),
                     None => Vec::new(),
                 };
-                *grant = Some((login.clone(), bytes));
+                // Only cache successful authentication. A fresh Listen can retry after an outage.
+                *grant = (!bytes.is_empty()).then(|| (login.clone(), bytes));
             }
             let mut i = me.inner.lock();
-            if !i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some()) { return }
-            let Some(r) = i.room_jam.as_mut().filter(|r| r.inside && Arc::ptr_eq(&r.grant, &access)) else { return };
+            let allowed = i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some());
+            let Some(r) = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.grant, &access)) else { return };
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
             g.account_pending = false;
+            if !allowed || !r.inside { return }
             let bytes = if login == me.guest_login() { grant.as_ref().map_or(&[][..], |(_, bytes)| bytes.as_slice()) } else { &[] };
             me.say_in(r, Some(from), &JamSaid::Account { to: member }, bytes);
         });

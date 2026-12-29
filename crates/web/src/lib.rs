@@ -766,6 +766,7 @@ impl Nori {
     /// Signs in to saved profile `id` with its address, user and password changed and keeps it
     /// (`providers::log_in`): what is in use stays in use, taking the change where it reaches it.
     /// An address the other devices do not have (`sync_asks_address`) is only this browser's with `own_address`.
+    #[allow(clippy::too_many_arguments, reason = "the profile form fields passed by the web client")]
     pub async fn profile_edit(&self, id: String, name: String, url: String, user: String, password: String, own_address: bool, jam_user: Option<String>, jam_password: Option<String>) -> Result<(), JsValue> {
         self.may_change()?;
         let saved = self.saved(&id)?;

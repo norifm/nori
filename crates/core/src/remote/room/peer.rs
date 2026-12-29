@@ -23,7 +23,7 @@ const STUN: &str = match option_env!("NORI_JAM_STUN") {
     None => "stun:stun.cloudflare.com:3478",
 };
 const FRAME: usize = 16 * 1024;
-const PART: usize = 256 * 1024;
+pub(super) const PART: usize = 256 * 1024;
 const MAX_SDP: usize = 32 * 1024;
 const OPEN: Duration = Duration::from_secs(14);
 const IDLE: Duration = Duration::from_secs(90);
@@ -33,7 +33,7 @@ const DENIED: u32 = u32::MAX - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerFailure { Denied, Unavailable }
 
-type Part = Result<(Vec<u8>, Option<u64>), PeerFailure>;
+pub(super) type Part = Result<(Vec<u8>, Option<u64>), PeerFailure>;
 const PREFIX: &str = "nori-peer:";
 
 enum Event {
@@ -62,19 +62,22 @@ pub(in crate::remote) struct Peer {
 pub struct PeerSong {
     remote: Weak<Remote>,
     room: Weak<dyn nori_sync::JamRoom>,
+    relay: bool,
     seq: u64,
 }
 
 impl Client {
     pub fn peer_song(&self, url: &str) -> Option<PeerSong> {
-        let seq = url.strip_prefix(PREFIX)?.parse().ok()?;
+        let path = url.strip_prefix(PREFIX)?;
+        let relay = path.starts_with("relay/");
+        let seq = path.strip_prefix("relay/").unwrap_or(path).parse().ok()?;
         let remote = self.core.remote.lock().upgrade()?;
         let i = remote.inner.lock();
         let r = i.room_jam.as_ref().filter(|r| !r.hosts())?;
         let state = i.joined()?.1?.state.as_ref()?;
         let entry = state.entries.iter().find(|e| e.sequence == Some(seq))?;
-        if r.given.get(&entry.id) != Some(&Way::Peer) { return None }
-        Some(PeerSong { remote: Arc::downgrade(&remote), room: Arc::downgrade(&r.room), seq })
+        if r.given.get(&entry.id) != Some(if relay { &Way::Relay } else { &Way::Peer }) { return None }
+        Some(PeerSong { relay, remote: Arc::downgrade(&remote), room: Arc::downgrade(&r.room), seq })
     }
 }
 
@@ -87,6 +90,10 @@ impl PeerSong {
 
     /// Opening a stream is lazy. Joining or requesting a song never initiates ICE.
     pub async fn read(&self, from: u64) -> Part {
+        if self.relay {
+            let remote = self.remote.upgrade().ok_or(PeerFailure::Unavailable)?;
+            return remote.relay_read(&self.room, self.seq, from).await.ok_or(PeerFailure::Unavailable);
+        }
         self.request(from).await.unwrap_or(Err(PeerFailure::Unavailable))
     }
 
@@ -199,13 +206,13 @@ impl Remote {
         self.shown.changed();
     }
 
-    pub(super) fn peer_source(&self, id: &str) -> Option<HostSource> {
+    pub(super) fn peer_source(&self, id: &str, relay: bool) -> Option<HostSource> {
         let i = self.inner.lock();
-        if i.room_jam.as_ref()?.peer_consent != Some(true) { return None }
+        if !relay && i.room_jam.as_ref()?.peer_consent != Some(true) { return None }
         let st = i.joined()?.1?.state.as_ref()?;
         let turn = st.entries.iter().find(|e| Some(e.index) == st.index).map_or(0, |e| e.turn);
         let seq = st.entries.iter().filter(|e| e.id == id).min_by_key(|e| e.turn.wrapping_sub(turn))?.sequence?;
-        Some(HostSource { url: format!("{PREFIX}{seq}"), parts: None })
+        Some(HostSource { url: format!("{PREFIX}{}{seq}", if relay { "relay/" } else { "" }), parts: None })
     }
 
     fn peer_number(&self) -> u64 {
@@ -342,14 +349,9 @@ impl Connection {
 
     async fn range(&self, seq: u64, from: u64) -> Part {
         let (client, key) = self.allowed(seq).ok_or(PeerFailure::Denied)?;
-        let end = from.checked_add(PART as u64 - 1).ok_or(PeerFailure::Denied)?;
-        let audio = match crate::providers::hosted::answer_audio(&client, key.clone(), from, Some(end)).await {
-            Ok(audio) => audio,
-            Err(crate::transport::NetError::Http { status: 416 }) => return Ok((Vec::new(), Some(from))),
-            Err(_) => return Err(PeerFailure::Unavailable),
-        };
-        if self.allowed(seq).is_none_or(|(_, now)| now != key) || audio.bytes.len() > PART { return Err(PeerFailure::Denied) }
-        Ok((audio.bytes, audio.total))
+        let part = read_part(&client, key.clone(), from).await?;
+        if self.allowed(seq).is_none_or(|(_, now)| now != key) { return Err(PeerFailure::Denied) }
+        Ok(part)
     }
 
     fn allowed(&self, seq: u64) -> Option<(Arc<Client>, crate::ItemKey)> {
@@ -359,18 +361,34 @@ impl Connection {
         let guest = &r.guests.get(&self.number)?.member.id;
         let h = i.hosted()?;
         if r.peer_consent != Some(true) || !h.along || !h.peer || &r.peers.get(&self.number)?.member != guest || h.jam.role(By::Member(guest)).is_none() { return None }
-        let key = remote.client.core.session.playlist(|p| {
+        let key = remote.audio_key(&i, seq)?;
+        Some((remote.client.clone(), key))
+    }
+}
+
+impl Remote {
+    pub(super) fn audio_key(&self, i: &super::super::Inner, seq: u64) -> Option<crate::ItemKey> {
+        self.client.core.session.playlist(|p| {
             let idx = p.index_of(seq)?;
             let current = p.current()?;
             let next = p.next();
             let mixing = i.playing.mixing && i.playing.mix_from == Some(idx as u32);
             (idx == current || Some(idx) == next || mixing || i.playing.index == Some(idx as u32)).then(|| p.ids()[idx].clone())
-        })?;
-        drop(i);
-        let source = remote.client.in_source(&key.source).ok()?;
-        if source.core.provider().resolver(&source).is_some() { return None }
-        Some((remote.client.clone(), key))
+        })
     }
+}
+
+pub(super) async fn read_part(client: &Arc<Client>, key: crate::ItemKey, from: u64) -> Part {
+    let source = client.in_source(&key.source).map_err(|_| PeerFailure::Denied)?;
+    if source.core.provider().resolver(&source).is_some() { return Err(PeerFailure::Denied) }
+    let end = from.checked_add(PART as u64 - 1).ok_or(PeerFailure::Denied)?;
+    let audio = match crate::providers::hosted::answer_audio(client, key, from, Some(end)).await {
+        Ok(audio) => audio,
+        Err(crate::transport::NetError::Http { status: 416 }) => return Ok((Vec::new(), Some(from))),
+        Err(_) => return Err(PeerFailure::Unavailable),
+    };
+    if audio.bytes.len() > PART { return Err(PeerFailure::Denied) }
+    Ok((audio.bytes, audio.total))
 }
 
 fn packet(ticket: u64, part: Part) -> Vec<u8> {

@@ -25,6 +25,8 @@ fn sample() -> StoredPrefs {
             alt_url: "http://10.0.0.2:4533".into(),
             user: "me".into(),
             password: "pw".into(),
+            jam_user: "visitors".into(),
+            jam_password: "guest-pw".into(),
             api_key: "key".into(),
             legacy_auth: true,
             headers: [("X-Auth".to_string(), "t".to_string())].into(),

@@ -199,6 +199,12 @@ EOF
   if [ "$SYNC" = true ]; then
     cat <<EOF
 
+	handle /jam-audio {
+		reverse_proxy 127.0.0.1:${relay_port} {
+			header_up -Cookie
+		}
+	}
+
 	@relay path /room/* /.well-known/assetlinks.json
 	handle @relay {
 		reverse_proxy 127.0.0.1:${relay_port} {

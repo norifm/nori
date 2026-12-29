@@ -478,7 +478,13 @@ if you also open it by a private address. Share the Jam link from the player. It
 `/jam` directly in a guest's browser without setup. Anyone with the full link can ask to join.
 A localhost link only works on the host computer.
 
-The relay carries encrypted messages. Listening along still needs a reachable audio source.
+To relay audio when listeners cannot reach the music server, run the web container with
+`NORI_SYNC=true`, your `NORI_SYNC_AUTH_HASH` and `NORI_SYNC_JAM_AUDIO=true`. Enter the auth key
+on the hosting device. Guests just open the invite. Forward `/jam-audio` through your HTTPS proxy
+with the Authorization header intact. Check that `curl -fsS https://music.example.com/jam-audio`
+prints `nori-jam-audio-v1`. See [Relay Jam audio](https://github.com/norifm/nori-sync#relay-jam-audio)
+for bandwidth, cache limits and proxy settings. The public sync server has no audio route.
+
 When proxying Navidrome, open the player at the public address so the shared songs are reachable
 there too. With sync on, the proxy also passes the shared playlist, song and image routes without
 requiring the full Navidrome UI. Keep automatic sign-in off. The container rejects

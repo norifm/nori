@@ -16,10 +16,17 @@ Both devices wait for permission before discovering addresses. Joining and reque
   An admitted listener can request a reusable Subsonic token or Jellyfin session. Removing someone from
   a Jam cannot revoke access they already received. Disable the guest account and revoke its sessions on
   the server to cut off access.
-- The local network can carry audio when both devices can reach each other. A listener who needs WebRTC
-  requests byte ranges from the host over an ordered data channel. Each active listener costs host upload.
-  The two devices can see each other’s IP addresses. The sync server carries encrypted signaling and
-  playback timing. It never carries the audio.
+- The local network can carry audio when both devices can reach each other.
+- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can relay encrypted
+  audio if its operator enables it. The host uploads a range when a listener asks for it. Listeners
+  asking for the same range within 30 seconds can reuse that upload. The host sends each admitted
+  listener a read ticket and a key in a private message. The server sees sizes, timing and addresses.
+- With WebRTC, each listener requests byte ranges from the host over a separate data channel.
+  Each active listener costs host upload. The two devices can see each other’s IP addresses.
+
+Opening a link or scanning a QR code uses the host’s sync server for that Jam, even with device sync
+off. It leaves the listener’s pairing and server settings alone. The public sync service carries
+encrypted messages for playback timing and connection setup. It has no audio endpoint.
 
 WebRTC uses STUN for address discovery. Set `NORI_JAM_STUN` at build time to a self-hosted STUN URI or
 an empty string for host candidates only. The default is `stun:stun.cloudflare.com:3478`. There is no TURN

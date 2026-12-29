@@ -346,8 +346,9 @@ Only standard servers, nothing fork-only. For each song a guest takes the first 
 | 2 | Shared playlist or individual track | The server provides a playable, expiring share |
 | 3 | Dedicated guest account | The host configured one in Advanced and the server is reachable over HTTPS |
 | 4 | Local network or plugin | The host is reachable locally or the plugin supports guest playback |
-| 5 | Direct WebRTC | Both sides allow P2P and a connection succeeds |
-| 6 | Requests only | The guest has no way to play the song |
+| 5 | Encrypted audio relay | The host uses a private sync server with Jam audio enabled |
+| 6 | Direct WebRTC | Both sides allow P2P and a connection succeeds |
+| 7 | Requests only | The guest has no way to play the song |
 
 See [How a Jam delivers audio](../developers/jam-share.md) for privacy, account access and network limits.
 
