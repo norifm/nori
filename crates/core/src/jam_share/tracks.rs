@@ -12,7 +12,7 @@ struct Tracks {
     tasks: Arc<dyn Tasks>,
     heard: Arc<dyn JamShareHeard>,
     navidrome: bool,
-    renew: AtomicI64,
+    renew_ms: AtomicI64,
     ended: AtomicBool,
     entries: Mutex<HashMap<u64, Track>>,
     edits: futures_util::lock::Mutex<()>,
@@ -20,13 +20,19 @@ struct Tracks {
 
 struct Track {
     song: String,
-    share: Option<String>,
+    share: Option<Published>,
+    renew_ms: i64,
+}
+
+struct Published {
+    id: String,
+    expires_ms: i64,
 }
 
 pub(super) fn start(client: Arc<Client>, device: &str, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>, navidrome: bool) -> JamShare {
     JamShare::Tracks(TrackShares(Arc::new(Tracks {
         client, prefix: share_prefix(device), name: format!("{JAM_PLAYLIST}{}", &nori_remote::new_id()[..8]),
-        renew: AtomicI64::new(tasks.now_us() + EXTEND_AFTER.as_micros() as i64), tasks, heard, navidrome,
+        renew_ms: AtomicI64::new(tasks.unix_ms() + EXTEND_AFTER.as_millis() as i64), tasks, heard, navidrome,
         ended: AtomicBool::new(false), entries: Default::default(), edits: Default::default(),
     })))
 }
@@ -43,28 +49,35 @@ impl TrackShares {
             }));
             return;
         }
-        t.entries.lock().insert(entry, Track { song: song.id, share: None });
+        let renew_ms = t.tasks.unix_ms() + EXTEND_AFTER.as_millis() as i64;
+        t.entries.lock().insert(entry, Track { song: song.id, share: None, renew_ms });
         self.0.tasks.spawn(Box::pin(async move { t.publish(entry).await }));
     }
 
     pub(super) fn remove(&self, entry: u64) {
         let t = self.0.clone();
-        if let Some(id) = self.0.entries.lock().remove(&entry).and_then(|e| e.share) {
-            self.0.tasks.spawn(Box::pin(async move { let _ = t.delete(&id).await; }));
+        if let Some(share) = self.0.entries.lock().remove(&entry).and_then(|e| e.share) {
+            self.0.tasks.spawn(Box::pin(async move {
+                let _turn = t.edits.lock().await;
+                let _ = t.delete_unused(&share.id).await;
+            }));
         }
     }
 
     pub(super) fn woke(&self) {
         let t = &self.0;
-        let at = t.renew.load(Ordering::Relaxed);
-        if t.tasks.now_us() < at || t.ended.load(Ordering::Acquire) || t.renew.compare_exchange(at, i64::MAX, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+        let at = t.renew_ms.load(Ordering::Relaxed);
+        let now = t.tasks.unix_ms();
+        if now < at || t.ended.load(Ordering::Acquire) || t.renew_ms.compare_exchange(at, i64::MAX, Ordering::AcqRel, Ordering::Relaxed).is_err() {
             return;
         }
         let t = self.0.clone();
-        let entries: Vec<_> = t.entries.lock().keys().copied().collect();
         self.0.tasks.spawn(Box::pin(async move {
-            for entry in entries { t.publish(entry).await; }
-            t.renew.store(t.tasks.now_us() + EXTEND_AFTER.as_micros() as i64, Ordering::Release);
+            // Retrying a failed link must not renew the rest of the queue early.
+            let due: Vec<_> = t.entries.lock().iter().filter(|(_, track)| track.renew_ms <= now).map(|(&entry, _)| entry).collect();
+            for entry in due { t.publish(entry).await; }
+            let next = t.entries.lock().values().map(|track| track.renew_ms).min();
+            t.renew_ms.store(next.unwrap_or_else(|| t.tasks.unix_ms() + EXTEND_AFTER.as_millis() as i64), Ordering::Release);
         }));
     }
 
@@ -73,8 +86,9 @@ impl TrackShares {
         let _turn = self.0.edits.lock().await;
         let entries = std::mem::take(&mut *self.0.entries.lock());
         let mut result = Ok(());
-        for id in entries.into_values().filter_map(|e| e.share) {
-            result = result.and(self.0.delete(&id).await);
+        let ids: std::collections::HashSet<_> = entries.into_values().filter_map(|e| e.share.map(|s| s.id)).collect();
+        for id in ids {
+            result = result.and(self.0.delete_unused(&id).await);
         }
         result
     }
@@ -87,7 +101,11 @@ impl Drop for TrackShares {
 }
 
 impl Tracks {
-    async fn delete(&self, id: &str) -> NetResult<()> {
+    /// Called under edits. A server may reuse a share ID across renewals or queue occurrences.
+    async fn delete_unused(&self, id: &str) -> NetResult<()> {
+        if self.entries.lock().values().any(|t| t.share.as_ref().is_some_and(|s| s.id == id)) {
+            return Ok(());
+        }
         self.client.delete_jam(&format!("{}track:{id}", self.prefix), None, Some(id)).await
     }
 
@@ -95,7 +113,9 @@ impl Tracks {
         let _turn = self.edits.lock().await;
         if self.ended.load(Ordering::Acquire) { return }
         let Some(song) = self.entries.lock().get(&entry).map(|t| t.song.clone()) else { return };
+        let expires_ms = self.tasks.unix_ms() + LASTS.as_millis() as i64;
         let mut discard = None;
+        let mut expired = None;
         let mut ready = None;
         if let Ok((id, url)) = self.client.share_track(&song, &self.name, expiry()).await {
             let key = format!("{}track:{id}", self.prefix);
@@ -110,16 +130,24 @@ impl Tracks {
             let mut entries = self.entries.lock();
             entries.get_mut(&entry).and_then(|track| {
                 if self.ended.load(Ordering::Acquire) { return None }
-                if let Some((id, address)) = ready {
-                    discard = track.share.replace(id.clone()).filter(|old| *old != id);
+                let now = self.tasks.unix_ms();
+                track.renew_ms = now + EXTEND_AFTER.as_millis() as i64;
+                if let Some((id, address)) = ready.filter(|_| expires_ms > now) {
+                    discard = track.share.replace(Published { id, expires_ms }).map(|s| s.id);
                     Some(SharedSong::Ready { address, cover: None })
+                } else if let Some(live) = track.share.as_ref().filter(|s| s.expires_ms > now) {
+                    // A missed renewal doesn't invalidate the address guests already have.
+                    track.renew_ms = live.expires_ms.min(now + RETRY_EXTENSION_AFTER.as_millis() as i64);
+                    None
                 } else {
+                    expired = track.share.take();
                     Some(SharedSong::Skipped { why: Skip::Failed })
                 }
             })
         };
         if let Some(state) = state { self.heard.heard(JamShareEvent::Song { entry, state }); }
-        if let Some(id) = discard { let _ = self.delete(&id).await; }
+        if let Some(old) = expired.filter(|s| Some(&s.id) != discard.as_ref()) { let _ = self.delete_unused(&old.id).await; }
+        if let Some(id) = discard { let _ = self.delete_unused(&id).await; }
     }
 
     async fn address(&self, id: &str, url: &str, song: &str) -> Option<String> {

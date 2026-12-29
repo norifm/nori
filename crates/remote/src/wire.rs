@@ -949,8 +949,8 @@ pub enum JamSaid {
     /// The listener has no usable account. Only now does the host need to publish music.
     NeedShare,
     NeedAccount,
-    NeedAudio { id: u64, seq: u64, start: u64, stale: Option<u64> },
-    /// A sealed read ticket and range key for one listener.
+    NeedAudio { id: u64, seq: u64, start: u64, stale: Option<u64>, #[serde(default)] direct: bool },
+    /// A sealed read ticket and, for host uploads, a range key for one listener.
     Audio { to: String, id: u64 },
     NeedPeer { on: bool },
     /// The private tail contains access for this listener or is empty if unavailable.
@@ -1391,6 +1391,8 @@ mod tests {
         let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }), at: None };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
+        let old = r#"{"t":"needAudio","id":9,"seq":1,"start":0}"#;
+        assert!(matches!(serde_json::from_str::<JamSaid>(old).unwrap(), JamSaid::NeedAudio { direct: false, .. }));
         let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();

@@ -4803,7 +4803,10 @@ impl Remote {
                     h.along = on;
                     if !on {
                         // Retain a known lack of server support when listening is turned back on.
-                        if h.unshared.is_none() { h.share_request = None; }
+                        if h.unshared != Some(wire::Unreachable::SharingOff) {
+                            h.share_request = None;
+                            h.unshared = None;
+                        }
                         ended = h.share.take();
                         h.shared.clear();
                         h.sharing.clear();

@@ -5,7 +5,7 @@ use crate::settings::SavedServer;
 use nori_remote::jam::By;
 use std::sync::Arc;
 
-pub(super) type Cache = Arc<futures_util::lock::Mutex<Option<(Option<SavedServer>, Vec<u8>)>>>;
+pub(super) type Cache = Arc<futures_util::lock::Mutex<Option<(SavedServer, SavedServer)>>>;
 
 #[derive(Default)]
 pub(super) enum Access {
@@ -62,13 +62,26 @@ impl Remote {
         }).flatten()
     }
 
-    async fn grant(&self, login: &SavedServer) -> Option<Grant> {
+    async fn grant(&self, login: &SavedServer, cache: &mut Option<(SavedServer, SavedServer)>) -> Option<Grant> {
         let base = login.url.clone();
         let jellyfin = login.kind == ServerKind::Jellyfin;
         let url = if jellyfin {
-            let checked = self.client.core.provider().check(self.client.transport.clone(), login.clone()).await.ok()?;
+            // A new Listen can recover from a revoked session. Recheck the cached
+            // token with Users/Me before creating another Jellyfin device.
+            let provider = self.client.core.provider();
+            let check = |profile| provider.check(self.client.transport.clone(), profile);
+            let checked = match cache.take().filter(|(saved, _)| saved == login) {
+                Some((_, session)) => match check(session).await {
+                    Ok(checked) => checked,
+                    Err(crate::transport::NetError::Http { status: 401 | 403 }) => check(login.clone()).await.ok()?,
+                    Err(_) => return None,
+                },
+                None => check(login.clone()).await.ok()?,
+            };
             if !checked.user.eq_ignore_ascii_case(&login.user) { return None }
-            crate::providers::jellyfin::own_stream_url(&checked, "0", 0)?
+            let url = crate::providers::jellyfin::own_stream_url(&checked, "0", 0)?;
+            *cache = Some((login.clone(), checked));
+            url
         } else {
             // Use token authentication only. Legacy Subsonic URLs contain a reversible password.
             crate::api::Server::with(&base, crate::api::Auth::Token { user: &login.user, password: &login.password }).url("stream", &[])
@@ -90,22 +103,19 @@ impl Remote {
         let me = self.clone();
         self.spawn(async move {
             let login = me.guest_login();
-            let mut grant = access.lock().await;
-            if grant.as_ref().is_none_or(|(saved, _)| saved != &login) {
-                let bytes = match &login {
-                    Some(p) => me.grant(p).await.and_then(|g| serde_json::to_vec(&g).ok()).unwrap_or_default(),
-                    None => Vec::new(),
-                };
-                // Only cache successful authentication. A fresh Listen can retry after an outage.
-                *grant = (!bytes.is_empty()).then(|| (login.clone(), bytes));
-            }
+            let mut cache = access.lock().await;
+            let grant = match &login {
+                Some(p) => me.grant(p, &mut cache).await.and_then(|g| serde_json::to_vec(&g).ok()),
+                None => None,
+            };
+            drop(cache);
             let mut i = me.inner.lock();
             let allowed = i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some());
             let Some(r) = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.grant, &access)) else { return };
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
             g.account_pending = false;
             if !allowed || !r.inside { return }
-            let bytes = if login == me.guest_login() { grant.as_ref().map_or(&[][..], |(_, bytes)| bytes.as_slice()) } else { &[] };
+            let bytes = if login == me.guest_login() { grant.as_deref().unwrap_or_default() } else { &[] };
             me.say_in(r, Some(from), &JamSaid::Account { to: member }, bytes);
         });
     }

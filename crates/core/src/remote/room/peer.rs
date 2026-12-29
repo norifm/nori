@@ -63,6 +63,7 @@ pub struct PeerSong {
     remote: Weak<Remote>,
     room: Weak<dyn nori_sync::JamRoom>,
     relay: bool,
+    total: Arc<std::sync::OnceLock<u64>>,
     seq: u64,
 }
 
@@ -77,7 +78,7 @@ impl Client {
         let state = i.joined()?.1?.state.as_ref()?;
         let entry = state.entries.iter().find(|e| e.sequence == Some(seq))?;
         if r.given.get(&entry.id) != Some(if relay { &Way::Relay } else { &Way::Peer }) { return None }
-        Some(PeerSong { relay, remote: Arc::downgrade(&remote), room: Arc::downgrade(&r.room), seq })
+        Some(PeerSong { relay, total: Default::default(), remote: Arc::downgrade(&remote), room: Arc::downgrade(&r.room), seq })
     }
 }
 
@@ -92,9 +93,23 @@ impl PeerSong {
     pub async fn read(&self, from: u64) -> Part {
         if self.relay {
             let remote = self.remote.upgrade().ok_or(PeerFailure::Unavailable)?;
-            return remote.relay_read(&self.room, self.seq, from).await.ok_or(PeerFailure::Unavailable);
+            let part = remote.relay_read(&self.room, self.seq, from).await.ok_or(PeerFailure::Unavailable)?;
+            if part.1.is_some_and(|n| *self.total.get_or_init(|| n) != n) { return Err(PeerFailure::Unavailable) }
+            return Ok(part);
         }
-        self.request(from).await.unwrap_or(Err(PeerFailure::Unavailable))
+        let part = self.request(from).await.unwrap_or(Err(PeerFailure::Unavailable));
+        if matches!(part, Err(PeerFailure::Denied)) {
+            // A guest may already be loading the following song while the host
+            // still reports the previous one. A permanent refusal would skip it.
+            let remote = self.remote.upgrade().ok_or(PeerFailure::Unavailable)?;
+            let i = remote.inner.lock();
+            let current = i.joined().and_then(|(_, host)| {
+                let state = host?.state.as_ref()?;
+                state.entries.iter().find(|e| Some(e.index) == state.index)?.sequence
+            });
+            if current != Some(self.seq) { return Err(PeerFailure::Unavailable) }
+        }
+        part
     }
 
     async fn request(&self, from: u64) -> Option<Part> {
@@ -151,8 +166,10 @@ impl Remote {
     pub(super) fn wait_for_peer(&self, music: &super::JamMusic, id: &str) -> bool {
         let mut i = self.inner.lock();
         if i.listening() != crate::remote::Listening::Playing { return true }
+        let current = i.joined().and_then(|(_, host)| super::super::song_at(host?.state.as_ref()?)) == Some(id);
         let Some(r) = i.room_jam.as_mut().filter(|r| r.inside) else { return true };
         if r.peer_consent == Some(true) && music.peer.is_some() { return false }
+        if !current || r.host.is_none() { return true }
         if r.peer_consent == Some(false) { return true }
         r.peer_wait = Some(id.to_owned());
         if r.peer_consent.is_none() {
@@ -349,7 +366,7 @@ impl Connection {
 
     async fn range(&self, seq: u64, from: u64) -> Part {
         let (client, key) = self.allowed(seq).ok_or(PeerFailure::Denied)?;
-        let part = read_part(&client, key.clone(), from).await?;
+        let part = read_part(&client, key.clone(), from, false).await?;
         if self.allowed(seq).is_none_or(|(_, now)| now != key) { return Err(PeerFailure::Denied) }
         Ok(part)
     }
@@ -378,11 +395,16 @@ impl Remote {
     }
 }
 
-pub(super) async fn read_part(client: &Arc<Client>, key: crate::ItemKey, from: u64) -> Part {
+pub(super) async fn read_part(client: &Arc<Client>, key: crate::ItemKey, from: u64, original: bool) -> Part {
     let source = client.in_source(&key.source).map_err(|_| PeerFailure::Denied)?;
     if source.core.provider().resolver(&source).is_some() { return Err(PeerFailure::Denied) }
     let end = from.checked_add(PART as u64 - 1).ok_or(PeerFailure::Denied)?;
-    let audio = match crate::providers::hosted::answer_audio(client, key, from, Some(end)).await {
+    let answer = if original {
+        crate::providers::hosted::answer_original(client, key, from, Some(end)).await
+    } else {
+        crate::providers::hosted::answer_audio(client, key, from, Some(end)).await
+    };
+    let audio = match answer {
         Ok(audio) => audio,
         Err(crate::transport::NetError::Http { status: 416 }) => return Ok((Vec::new(), Some(from))),
         Err(_) => return Err(PeerFailure::Unavailable),

@@ -42,6 +42,7 @@ struct NaviState {
     made: u32,
     refuse_delete: Option<String>,
     refuse_extension: bool,
+    reissue: bool,
     broken_list: Option<u16>,
     player_stream: Option<String>,
     /// Provider songs fetched: the `ext-` id and the library song.
@@ -153,9 +154,18 @@ impl Navi {
             }
             "createShare" | "updateShare" | "deleteShare" if !self.sharing => (501, "This endpoint is not implemented".into()),
             "createShare" => {
-                st.made += 1;
-                let id = format!("sh{}", st.made);
-                st.shares.push((id.clone(), param("id"), param("expires").parse().expect("an expiry"), 0));
+                let expires = param("expires").parse().expect("an expiry");
+                let reused = st.reissue.then(|| st.shares.iter().position(|s| s.1 == param("id"))).flatten();
+                let id = if let Some(i) = reused {
+                    st.shares[i].2 = expires;
+                    st.shares[i].3 += 1;
+                    st.shares[i].0.clone()
+                } else {
+                    st.made += 1;
+                    let id = format!("sh{}", st.made);
+                    st.shares.push((id.clone(), param("id"), expires, 0));
+                    id
+                };
                 let address = if self.kind == "navidrome" { format!("{INTERNAL}/share/{id}") } else { format!("{PROFILE}/ext/share/{id}?jwt=a.b.c") };
                 ok(&format!(r#""shares":{{"share":[{{"id":"{id}","url":"{address}","description":"{}"}}]}}"#, param("description")))
             }
@@ -695,6 +705,58 @@ fn refused_playlists_fall_back_to_expiring_song_shares_and_revoke_each_occurrenc
     drop(share);
     rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     assert!(rig.navi.state.lock().shares.is_empty());
+}
+
+#[test]
+fn a_failed_song_renewal_keeps_its_live_link_until_replaced_or_expired() {
+    for reissue in [false, true] {
+        let rig = Rig::new(Navi { refuse_playlist: true, ..Navi::default() });
+        let share = rig.start().unwrap();
+        rig.navi.state.lock().reissue = reissue;
+        share.add(1, song("a"));
+        rig.tasks.settle();
+        assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh1-0", None) }]);
+        let wake = |after| {
+            rig.tasks.pass(after);
+            share.woke();
+            rig.tasks.settle();
+        };
+        rig.navi.state.lock().broken_list = Some(503);
+        wake(EXTEND_AFTER);
+        assert!(rig.heard.take().is_empty(), "the previous link still works");
+        assert_eq!(rig.navi.state.lock().shares.iter().map(|s| s.0.clone()).collect::<Vec<_>>(), ["sh1"]);
+        rig.asked();
+        wake(Duration::from_secs(1));
+        assert!(rig.asked().is_empty(), "no retry on every audio wake");
+        rig.navi.state.lock().broken_list = None;
+        wake(RETRY_EXTENSION_AFTER);
+        let token = if reissue { "sh1-2" } else { "sh3-0" };
+        assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: ready(&format!("/share/s/h.eyJpZCI6ImEifQ.{token}"), None) }]);
+        assert_eq!(rig.navi.state.lock().shares.len(), 1);
+        rig.navi.state.lock().broken_list = Some(503);
+        wake(LASTS - Duration::from_secs(1));
+        assert!(rig.heard.take().is_empty(), "the replacement is still valid");
+        wake(Duration::from_secs(1));
+        assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: SharedSong::Skipped { why: Skip::Failed } }]);
+        assert!(rig.navi.state.lock().shares.is_empty());
+        assert!(rig.client.left("here").unwrap().is_empty());
+    }
+}
+
+#[test]
+fn removing_a_duplicate_does_not_revoke_a_reissued_share_still_in_use() {
+    let rig = Rig::new(Navi { refuse_playlist: true, ..Navi::default() });
+    let share = rig.start().unwrap();
+    rig.navi.state.lock().reissue = true;
+    share.add(1, song("a"));
+    share.add(2, song("a"));
+    rig.tasks.settle();
+    share.remove(1);
+    rig.tasks.settle();
+    assert_eq!(rig.navi.state.lock().shares.len(), 1);
+    rig.tasks.run("the end", share.end()).unwrap();
+    assert!(rig.navi.state.lock().shares.is_empty());
+    assert!(rig.client.left("here").unwrap().is_empty());
 }
 
 #[test]

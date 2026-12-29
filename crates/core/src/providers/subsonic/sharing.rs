@@ -19,8 +19,16 @@ pub enum ShareError {
     Off { off_by_default: bool },
     /// The server is not Navidrome, whose public shares a jam is made of.
     NotNavidrome,
+    /// The read-only capability probe failed before any share could be created.
+    Probe(NetError),
     /// The request failed.
     Failed(NetError),
+}
+
+impl ShareError {
+    pub(crate) fn safe_to_retry(&self) -> bool {
+        matches!(self, Self::Probe(_)) || matches!(self, Self::Failed(e) if e.nothing_sent())
+    }
 }
 
 impl From<NetError> for ShareError {
@@ -85,11 +93,16 @@ impl Client {
 
     /// Legacy Airsonic-Advanced omits the server type in ping. Identify its login page
     /// before making any public links. Never probe an unknown server by sharing a file.
-    pub(crate) async fn airsonic(&self) -> bool {
+    pub(crate) async fn airsonic(&self) -> Result<bool, ShareError> {
         let kind = self.core.server_said.lock().server_type.to_ascii_lowercase();
-        if !kind.is_empty() { return matches!(kind.as_str(), "airsonic" | "airsonic-advanced") }
+        if !kind.is_empty() { return Ok(matches!(kind.as_str(), "airsonic" | "airsonic-advanced")) }
         let request = Exchange { url: self.public_address("/login"), timeout_ms: 5000, most: Some(64 * 1024), same_origin_only: true, ..Default::default() };
-        self.transport.send(request).await.is_ok_and(|r| r.status == 200 && String::from_utf8_lossy(&r.body).contains("<title>Airsonic</title>"))
+        match self.transport.send(request).await {
+            Ok(r) if matches!(r.status, 408 | 429 | 500..=599) => Err(ShareError::Probe(NetError::Http { status: r.status })),
+            Ok(r) => Ok(r.status == 200 && String::from_utf8_lossy(&r.body).contains("<title>Airsonic</title>")),
+            Err(e) if matches!(&e, transport::TransportError::Failed { kind: transport::FailureKind::Timeout, .. }) => Err(ShareError::Probe(e.into())),
+            Err(_) => Ok(false),
+        }
     }
 
     pub(crate) async fn share_track(&self, id: &str, name: &str, until: i64) -> NetResult<(String, String)> {

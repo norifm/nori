@@ -67,6 +67,8 @@ struct Relay {
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
     /// Share requests return the requested part labeled as the whole file.
+    direct_fetch: Mutex<Option<bool>>,
+    failed_pings: std::sync::atomic::AtomicUsize,
     parts_as_whole: std::sync::atomic::AtomicBool,
     stream_parts: Mutex<std::collections::VecDeque<TransportResponse>>,
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
@@ -106,7 +108,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), stream_parts: Mutex::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, start_asleep: Default::default(), groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), direct_fetch: Default::default(), failed_pings: Default::default(), parts_as_whole: Default::default(), stream_parts: Mutex::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, start_asleep: Default::default(), groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -145,18 +147,38 @@ impl Transport for Relay {
             assert_eq!(request.url, "https://sync.example/private/jam-audio");
             assert!(request.same_origin_only);
             let mut uploads = self.posts.lock();
+            let mut headers = vec![];
             let (status, body) = if let Some(bytes) = &request.body {
                 assert_eq!(request.headers["Authorization"], "Bearer s8jlUKVH7Bn_gdKo0u2nb_XQh7pUYqKs-wGrFjQ4ts0");
                 assert!(!bytes.windows(128).any(|s| s == &song_file("s1")[..128]));
-                uploads.push(request);
-                (201, format!("{:064x}", uploads.len()).into_bytes())
+                if request.headers["Content-Type"] == "application/json" {
+                    let query: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                    let start = query["start"].as_u64().unwrap() as usize;
+                    assert_eq!(query, serde_json::json!({
+                        "kind": "subsonic", "servers": [SERVER, "https://guest.example"], "id": "s1", "start": start,
+                    }));
+                    self.asked.lock().push(format!("fetch {start}"));
+                    if self.direct_fetch.lock().unwrap() {
+                        uploads.push(Exchange { body: Some(song_file("s1")[start..].to_vec()), ..request });
+                        (201, serde_json::json!({"ticket":format!("{:064x}", uploads.len()), "total":3000}).to_string().into_bytes())
+                    } else {
+                        (502, vec![])
+                    }
+                } else {
+                    assert_eq!(request.headers["Content-Type"], "application/octet-stream");
+                    uploads.push(request);
+                    (201, format!("{:064x}", uploads.len()).into_bytes())
+                }
             } else if let Some(auth) = request.headers.get("Authorization") {
                 let ticket = usize::from_str_radix(auth.strip_prefix("Bearer ").unwrap(), 16).unwrap();
                 uploads[ticket - 1].body.clone().map_or((404, vec![]), |bytes| (200, bytes))
             } else {
+                if self.direct_fetch.lock().is_some() {
+                    headers.push(nori_core::transport::HttpHeader { name: "x-nori-jam-source".into(), value: "fetch-v1".into() });
+                }
                 (200, b"nori-jam-audio-v1".to_vec())
             };
-            return Ok(TransportResponse { status, body, headers: vec![] });
+            return Ok(TransportResponse { status, body, headers });
         }
         if door_port(&request.url).is_some() {
             self.asked.lock().push(format!("lan {}", request.url));
@@ -243,6 +265,7 @@ impl Transport for Relay {
             if let Some(reply) = reply { reply.await.unwrap(); }
         }
         if endpoint == "stream" && params.get("u").map(String::as_str) == Some("ann") {
+            if self.direct_fetch.lock().is_some() { assert_eq!(params["format"], "raw"); }
             if let Some(part) = self.stream_parts.lock().pop_front() {
                 return Ok(part);
             }
@@ -264,6 +287,7 @@ impl Transport for Relay {
             "getAlbumInfo2" if navidrome => serde_json::json!({"subsonic-response":{"status":"ok","albumInfo":{"largeImageUrl":format!("{SERVER}/share/img/token?size=1200")}}}).to_string().into_bytes(),
             "getGenres" => br#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Ambient","songCount":2,"albumCount":1}]}}}"#.to_vec(),
             "getLyricsBySongId" if params.get("id").is_some_and(|id| id == "guest-lyrics") => br#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#.to_vec(),
+            "ping" if self.failed_pings.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() => return Ok(TransportResponse { status: 503, body: vec![], headers: vec![] }),
             "ping" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0"}}"#.to_vec(),
             "createPlaylist" if navidrome => {
                 let id = format!("pl{}", self.asked_for("createPlaylist"));
@@ -7548,7 +7572,27 @@ fn a_share_that_arrives_after_the_next_jam_starts_is_removed() {
 
 #[test]
 fn private_relay_follows_the_invite_and_uploads_a_range_once() {
+    private_relay(None, false);
+}
+
+#[test]
+fn private_relay_fetches_from_music_server_without_host_audio() {
+    private_relay(Some(true), false);
+}
+
+#[test]
+fn private_relay_uploads_when_the_server_cannot_fetch() {
+    private_relay(Some(false), false);
+}
+
+#[test]
+fn private_relay_uploads_the_original_if_direct_fetch_fails_mid_song() {
+    private_relay(Some(true), true);
+}
+
+fn private_relay(direct: Option<bool>, interrupt: bool) {
     let relay = Relay::new();
+    *relay.direct_fetch.lock() = direct;
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let server = "https://sync.example/private";
@@ -7568,6 +7612,7 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
     assert!(syncing.set_auth_key(key.into(), "Host".into()));
     host.playing(&["s1"], 0);
     let link = host.sim.run("private Jam", host.remote.clone().jam_open_with(true, false)).unwrap().unwrap();
+    let room = room_of(&link);
     let other = Some("https://elsewhere.example".to_string());
     let gus = Device::guest(&relay, &link, "Gus");
     let dee = Device::guest_on(&relay, link, "Dee", other.clone());
@@ -7579,6 +7624,7 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
         assert!(url.starts_with("nori-peer:relay/"));
         let song = guest.client.peer_song(&url).unwrap();
         for start in [0, 1300] {
+            if interrupt && start == 1300 { *relay.direct_fetch.lock() = Some(false); }
             let (bytes, total) = guest.sim.run("audio", song.read(start)).unwrap();
             assert_eq!(total, Some(3000));
             assert_eq!(bytes, &song_file("s1")[start as usize..]);
@@ -7597,12 +7643,100 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
         assert!(guest.sim.run("stopped", song.read(0)).is_err());
         assert_eq!(guest.core.session.settings.with_prefs(|p| (p.sync, p.sync_server.clone())), Some((own.is_some(), own)));
     }
-    assert_eq!(relay.posts.lock().len(), 3, "one replacement upload after eviction");
+    assert_eq!(relay.posts.lock().len(), 3, "one replacement range after eviction");
+    let counts = match direct { None => (0, 3), Some(false) => (1, 3), Some(true) if interrupt => (2, 2), Some(true) => (3, 0) };
+    assert_eq!((relay.asked_for("fetch"), relay.asked_for("stream")), counts);
+    if direct.is_none() {
+        gus.remote.clone().listen(true);
+        let resolver = gus.client.stream_resolver().unwrap();
+        let name = "jam-song:0/s1";
+        let stream = gus.until("using the relay", |_| resolver.resolve(name)?.ok());
+        assert!(stream.starts_with("nori-peer:relay/"));
+        let song = gus.client.peer_song(&stream).unwrap();
+        relay.sync.wall(true);
+        host.group.as_ref().unwrap().1.drop_all();
+        eventually(&relay, "the host away", || relay.sync.members(&room) == 2);
+        relay.sim.settle();
+        assert!(gus.sim.run("host disconnected", song.read(10)).is_err());
+        assert!(!resolver.unavailable(name));
+        relay.sync.wall(false);
+        eventually(&relay, "the host back", || relay.sync.members(&room) == 3);
+        host.until("guests back", |r| r.jam_view().filter(|v| v.members.len() == 3));
+        assert_eq!(gus.until("using relay again", |_| resolver.resolve(name)?.ok()), stream);
+        assert_eq!(gus.sim.run("after reconnect", song.read(10)).unwrap().0, &song_file("s1")[10..]);
+    }
     relay.close();
 }
 
 fn automatic(host: &Device) -> String {
     host.sim.run("automatic Jam", host.remote.clone().jam_open_with(true, false)).unwrap().unwrap()
+}
+
+#[test]
+fn automatic_retries_a_failed_probe_without_creating_two_shares() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let guest = Device::guest(&relay, automatic(&host), "Gus");
+    guest.until("host queue", |r| r.jam_view()?.queue);
+    relay.failed_pings.store(1, Ordering::Relaxed);
+    guest.remote.clone().listen(true);
+    let resolver = guest.client.stream_resolver().unwrap();
+    guest.until("share after a failed ping", |_| resolver.resolve("jam-song:0/s1")?.ok().filter(|url| url.contains("/share/")));
+    assert!(!guest.remote.jam_view().unwrap().peer_prompt);
+    assert_eq!(relay.asked_for("createShare"), 1);
+    relay.close();
+}
+
+#[test]
+fn automatic_allows_a_new_listener_to_retry_an_exhausted_probe() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = automatic(&host);
+    let first = Device::guest(&relay, &link, "Gus");
+    first.until("host queue", |r| r.jam_view()?.queue);
+    relay.failed_pings.store(4, Ordering::Relaxed);
+    first.remote.clone().listen(true);
+    let resolver = first.client.stream_resolver().unwrap();
+    let song = "jam-song:0/s1";
+    assert!(resolver.resolve(song).unwrap().is_err());
+    relay.sim.pass(Duration::from_secs(45));
+    assert_eq!(relay.failed_pings.load(Ordering::Relaxed), 0);
+    assert_eq!(relay.asked_for("createShare"), 0);
+    let next = Device::guest(&relay, link, "Dee");
+    next.until("host queue", |r| r.jam_view()?.queue);
+    next.remote.clone().listen(true);
+    let second = next.client.stream_resolver().unwrap();
+    next.until("a new listener can retry", |_| second.resolve(song)?.ok().filter(|url| url.contains("/share/")));
+    first.until("both recover", |_| resolver.resolve(song)?.ok().filter(|url| url.contains("/share/")));
+    assert_eq!(relay.asked_for("createShare"), 1);
+    relay.close();
+}
+
+#[test]
+fn automatic_withdraws_a_peer_request_when_the_host_skips_the_song() {
+    let relay = Relay::new();
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2", "s3"], 0);
+    let guest = Device::guest(&relay, automatic(&host), "Gus");
+    guest.until("host queue", |r| r.jam_view()?.queue);
+    guest.remote.clone().listen(true);
+    let resolver = guest.client.stream_resolver().unwrap();
+    guest.until("listener prompt", |r| {
+        assert!(resolver.resolve("jam-song:0/s1")?.is_err());
+        r.jam_view().filter(|v| v.peer_prompt)
+    });
+    guest.remote.clone().jam_peer_answer(true);
+    host.until("host asked", |r| r.jam_view().filter(|v| v.peer_prompt));
+    host.playing(&["s2"], 0);
+    host.until("old question withdrawn", |r| r.jam_view().filter(|v| !v.peer_prompt));
+    relay.close();
 }
 
 #[test]
@@ -7676,6 +7810,8 @@ fn automatic_uses_only_the_opted_in_guest_login_before_peer_audio() {
     let resolver = gus.client.stream_resolver().unwrap();
     let url = gus.until("dedicated guest access", |_| resolver.resolve("jam-song:160/s1")?.ok());
     assert!(url.starts_with("https://guest.example/rest/stream?u=visitors&t=") && url.contains("id=s1") && !url.contains("test-dedicated-secret"), "{url}");
+    assert!(!resolver.unavailable("jam-song:160/s1"), "retry the last route before asking about P2P");
+    assert_eq!(resolver.resolve("jam-song:160/s1").unwrap().unwrap(), url);
     assert!(resolver.refused("jam-song:160/s1"));
     assert!(resolver.resolve("jam-song:160/s1").unwrap().is_err());
     assert!(gus.remote.jam_view().unwrap().peer_prompt);
@@ -7685,6 +7821,15 @@ fn automatic_uses_only_the_opted_in_guest_login_before_peer_audio() {
     assert!(!gus.remote.jam_view().unwrap().peer_prompt);
     assert!(!host.remote.jam_view().unwrap().peer_prompt);
     assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen);
+    host.core.session.settings.change(|p| {
+        let mut p = p.clone();
+        p.servers[0].jam_user = "fixed".into();
+        p
+    });
+    gus.remote.clone().listen(false);
+    gus.remote.clone().listen(true);
+    let fixed = gus.until("corrected login", |_| resolver.resolve("jam-song:160/s1")?.ok());
+    assert!(fixed.contains("u=fixed"), "{fixed}");
     relay.close();
 }
 
@@ -7728,7 +7873,7 @@ fn automatic_peer_uses_the_room_for_signaling_and_seeks_over_the_data_channel() 
     let relay = Relay::new();
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    host.playing(&["s1", "s2"], 0);
+    host.playing(&["s1", "s2", "s3"], 0);
     let gus = Device::guest(&relay, automatic(&host), "Gus");
     gus.until("host queue", |r| r.jam_view()?.queue);
     gus.remote.clone().listen(true);
@@ -7744,6 +7889,11 @@ fn automatic_peer_uses_the_room_for_signaling_and_seeks_over_the_data_channel() 
     host.remote.clone().jam_peer_answer(true);
     let url = gus.until("a peer stream", |_| resolver.resolve("jam-song:0/s1")?.ok());
     let peer = gus.client.peer_song(&url).expect("peer loader");
+    let ahead = "jam-song:0/s3";
+    let early = gus.client.peer_song(&resolver.resolve(ahead).unwrap().unwrap()).unwrap();
+    assert_eq!(nori_tasks::block_on(early.read(0)), Err(nori_core::remote::PeerFailure::Unavailable));
+    assert!(!resolver.unavailable(ahead));
+    assert!(gus.remote.jam_view().unwrap().unplayable.is_empty());
     for start in [0, 1700, 293] {
         let (bytes, len) = nori_tasks::block_on(peer.read(start)).unwrap();
         assert_eq!(len, Some(3000));

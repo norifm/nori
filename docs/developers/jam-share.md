@@ -11,10 +11,12 @@ Both devices wait for permission before discovering addresses. Joining and reque
   Airsonic-Advanced can expose a signed stream in a track’s public player. A public web page alone is
   insufficient. Older listeners still get a share without requesting it.
 - The local network can carry audio when both devices can reach each other.
-- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can relay encrypted
-  audio if its operator enables it. The host uploads a range when a listener asks for it. Listeners
-  asking for the same range within 30 seconds can reuse that upload. The host sends each admitted
-  listener a read ticket and a key in a private message. The server sees sizes, timing and addresses.
+- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can serve audio.
+  The host checks membership and the queue sequence before authorizing a range. With a matching
+  Subsonic or Jellyfin login, the relay fetches the original audio itself. It sees the profile
+  addresses, song ID and audio. Otherwise the host uploads encrypted bytes and includes the key
+  in each listener’s private reply. Both routes use short-lived tickets. Listeners asking for the
+  same range within 30 seconds can reuse one transfer.
 - For Subsonic or Jellyfin, edit the host’s profile and open **Advanced** to provide a separate Jam guest
   username and password. Leave both blank to disable this fallback. Use a restricted account with its own
   password and an HTTPS server address. The credentials stay on this hosting device during profile sync.

@@ -197,9 +197,10 @@ impl Client {
     pub(crate) async fn start_jam_share(self: &Arc<Self>, device: &str, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>) -> Result<JamShare, ShareError> {
         let kind = match self.navidrome().await {
             Ok(n) => n,
-            Err(ShareError::NotNavidrome) if self.airsonic().await => {
+            Err(ShareError::NotNavidrome) if self.airsonic().await? => {
                 return Ok(tracks::start(self.clone(), device, tasks, heard, false));
             }
+            Err(ShareError::Failed(e)) if e.unserved() => return Err(ShareError::Probe(e)),
             Err(e) => return Err(e),
         };
         match self.start_playlist_share(device, tasks.clone(), heard.clone(), kind).await {
