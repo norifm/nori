@@ -3590,6 +3590,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
+    /// Keep the sequence with the audio. An edit may reuse its index before the next jump lands.
+    fn note_song(&mut self, i: usize, id: ItemKey) {
+        self.told.heard = Some((i, id));
+        self.told.heard_seq = self.seqs.get(i).copied();
+    }
+
     /// An edit can put another entry of the same song at the same index. The old one
     /// plays on until we jump to the replacement or park there while paused.
     fn other(&self, i: usize, id: Option<&ItemKey>) -> bool {
@@ -3655,7 +3661,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // place runs on as it plays there.
             let other = another.is_some();
             if let Some(id) = another {
-                self.told.heard = Some((i, id));
+                self.note_song(i, id);
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
@@ -3713,7 +3719,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let ms = if seen.index.is_some() { seen.ms } else { self.p.position_ms() };
         let other = self.other(i, None);
         if other {
-            self.told.heard = Some((i, self.p.id_at(i)));
+            self.note_song(i, self.p.id_at(i));
         }
         let looped = !other && self.p.loops != self.told.loops;
         self.told.loops = self.p.loops;
@@ -3801,7 +3807,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let looped = !other && seq != self.record.seq && self.record.seq != 0;
         self.record.seq = seq;
         if other {
-            self.told.heard = Some((i, self.p.id_at(i)));
+            self.note_song(i, self.p.id_at(i));
             self.p.queue.moved_to(i);
             if let Some(n) = self.p.queue.prefetch_after(i, self.chip().and_then(|o| o.stop_after)) {
                 let next = self.p.id_at(n);
@@ -3873,7 +3879,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 s.id = id.cloned();
                 s.file_quality = None;
             }
-            s.seq = self.seqs.get(i).copied();
+            s.seq = self.told.heard_seq;
             s.position_ms = ms;
             s.at = at;
             // The pause was announced at the start of the fade. Remotes need the final position too.
@@ -3903,8 +3909,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     fn say_song(&mut self, i: usize, looped: bool) {
-        let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.seqs.get(i).copied());
-        self.told.heard_seq = seq;
+        let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.told.heard_seq);
         (self.events)(if looped { Event::Looped { index: i, seq, id, jumps } } else { Event::Song { index: i, seq, id, jumps } });
     }
 

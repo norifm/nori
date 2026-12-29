@@ -1930,10 +1930,12 @@ fn removing_the_current_entry_announces_its_duplicate_once() {
         rig.engine.queue_changed();
         rig.time.clock.settle();
         assert_eq!(song_events(&rig), [0]);
+        assert_eq!(rig.engine.status().seq, Some(entries[0]), "the old position still belongs to the first copy");
         let jump = if paused { rig.engine.go_to(0, 0) } else { rig.engine.play_at(0, 0) };
         assert!(rig.wait_for(5, |r| r.events.lock().iter().any(|e| matches!(e,
             Event::Song { index: 0, seq: Some(seq), jumps, .. } if *seq == entries[1] && *jumps == jump
         ))), "paused {paused}: {:?}", rig.events.lock());
+        assert_eq!(rig.engine.status().seq, Some(entries[1]));
         if paused {
             rig.engine.play();
         }
