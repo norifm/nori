@@ -11,7 +11,7 @@ pub fn runs(api: u32) -> bool {
 }
 
 /// The extension points in the order of `wit/`'s `current` world exports: a section's bits, in turn.
-pub const POINTS: [&str; 17] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification", "account", "onboard-eq", "listening", "library-index", "playlist-rows"];
+pub const POINTS: [&str; 18] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification", "account", "onboard-eq", "listening", "library-index", "playlist-rows", "receiver"];
 
 /// A plugin's categories, in the order the SDK writes them; the last is a plugin's that names none.
 pub const CATEGORIES: [&str; 4] = ["service", "device", "playback", "other"];

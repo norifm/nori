@@ -9,5 +9,6 @@ mod plugin_restart;
 mod plugin_transport;
 mod profile_update;
 mod profile_wait;
+mod receiver;
 mod root_http;
 mod session_back;

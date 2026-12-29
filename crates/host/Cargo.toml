@@ -21,7 +21,7 @@ testing = ["nori-engine/testing"]
 # plays as (nori_plugins::testing::SocketUsb). Never in a release.
 fake-usb = ["nori-plugins/testing"]
 # The plugin host a session tells what plays: the desktop, the terminal and the iPhone.
-plugins = ["dep:nori-plugins", "nori-core/plugins", "nori-engine/plugins"]
+plugins = ["dep:nori-plugins", "nori-core/plugins", "nori-engine/plugins", "dep:bytes", "dep:tokio", "dep:tokio-tungstenite", "dep:url", "futures-util/sink"]
 # MPRIS media controls, the cpal sound card and ureq's HTTP: the terminal and desktop clients. The iOS
 # and web clients leave the default features off.
 desktop = ["plugins", "dep:nori-mpris", "dep:png", "dep:mdns-sd", "dep:nori-output-cpal", "dep:nori-http", "nori-core/cert", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:serde", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-io-bluetooth", "dep:objc2-core-bluetooth", "dep:dispatch2", "dep:windows-sys", "dep:hidapi"]
@@ -47,6 +47,11 @@ nori-remote = { path = "../remote" }
 hidapi = { version = "2.6", optional = true, default-features = false, features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"] }
 # Plugins, on the desktop and terminal (desktop.rs).
 nori-plugins = { path = "../plugins", optional = true }
+# A receiver's two WebSockets. nori-plugins enables rustls's ring provider.
+bytes = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"], optional = true }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"], optional = true }
+url = { version = "2", optional = true }
 # Where work that waits on the network runs.
 nori-tasks = { path = "../tasks" }
 parking_lot = "0.13"

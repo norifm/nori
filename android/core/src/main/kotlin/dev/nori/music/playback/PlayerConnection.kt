@@ -353,6 +353,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * Off the main thread: it reads the database.
      */
     fun showSaved() {
+        if (nori.receiverExpected(context)) return
         val q = runCatching { nori.core.loadQueue() }.getOrNull() ?: return
         val song = q.songs.getOrNull(q.index.toInt()) ?: return
         main.post {
@@ -710,6 +711,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList()), null))
             return@with
         }
+        engine()?.takeIf { it.receiving }?.let {
+            making.drop()
+            it.playReceived(songs, startIndex, shuffle)
+            return@with
+        }
         // Shuffle lit when this start asked for shuffle; cleared on a plain Play, so the album
         // control does not stay on after the row's Play starts some other queue. Pause and resume on
         // the page's own queue do not come through here, and leave the light as it was. Said to the
@@ -746,7 +752,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
                 return@with
             }
         }
-        if (mirror != null || c.playbackState == Player.STATE_ENDED || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
+        if (mirror != null || engine()?.receiving == true || c.playbackState == Player.STATE_ENDED || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
         nori.session.playlistShowShuffle(false)
         c.shuffleModeEnabled = false
         val playing = songs[at].key
@@ -767,6 +773,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         _picks.value++
         mirror?.let { m ->
             remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList()), null))
+            return@with
+        }
+        engine()?.takeIf { it.receiving }?.let {
+            making.drop()
+            it.playReceived(songs, order.first().toInt(), true)
             return@with
         }
         nori.session.playlistShowShuffle(true)
@@ -923,7 +934,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // Asked for: the bar and the lyrics go there as they are, even a moment back (heard.rs Playhead).
         PlayheadJni.jumped(clock)
         val e = engine()
-        seekHold = SeekHold(ms, e, e?.jumpsSent ?: 0L)
+        // A receiver seeks on the server's timeline. There is no local queue jump to wait for.
+        seekHold = if (e?.receiving == true) null else SeekHold(ms, e, e?.jumpsSent ?: 0L)
         // A tap is a place in the song on the page. While the ear is still on the song the player
         // has left (see publish), that is the earlier song: the seek goes to it, not to the one the
         // player is already counting.
@@ -957,7 +969,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     fun setShuffle(on: Boolean) = with {
         mirror?.let { m -> press(m, Press.Shuffle(on)); return@with }
-        nori.session.playlistShowShuffle(on)
+        if (engine()?.receiving != true) nori.session.playlistShowShuffle(on)
         it.shuffleModeEnabled = on
         _state.value = _state.value.copy(shuffle = on || it.shuffleModeEnabled)
     }

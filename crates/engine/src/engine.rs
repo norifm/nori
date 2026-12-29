@@ -37,6 +37,8 @@ use crate::source::{Announced, Fetching, Held, Loader};
 
 mod focus;
 mod follow;
+#[cfg(feature = "plugins")]
+pub mod receiver;
 
 pub use focus::FocusRequest;
 use follow::{Following, Here, Led};
@@ -455,6 +457,8 @@ impl Drop for OutputChange {
 }
 
 enum Command {
+    #[cfg(feature = "plugins")]
+    Receiver(receiver::Message),
     PlayAt(usize, i64),
     ParkAt(usize, i64),
     GoTo(usize, i64, Switch),
@@ -553,7 +557,7 @@ pub struct Engine {
     jumps: AtomicU64,
     plays: AtomicU64,
     /// How a command wakes the thread ([`Clock::wake`]).
-    wake: Box<dyn Fn() + Send + Sync>,
+    wake: Arc<dyn Fn() + Send + Sync>,
     /// Its songs' fetches.
     fetching: Arc<Fetching>,
     /// The engine's clock, µs, read on the caller's thread.
@@ -619,7 +623,7 @@ impl Engine {
             worker(library, app, queue, output, offload, config, clock, rx, devices, woken, events, (shared, taken), loading).run();
         });
         let thread = join.thread().clone();
-        let wake = Box::new(move || hook.wake(&thread));
+        let wake = Arc::new(move || hook.wake(&thread));
         Engine { tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
     }
 
@@ -641,7 +645,7 @@ impl Engine {
         let timer = clock.clone();
         let mut w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
         w.p.tracks.turns = Some(Default::default());
-        let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Box::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
+        let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Arc::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
         (engine, Driven(w))
     }
 
@@ -1334,6 +1338,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     /// Sends [`Command::Prepared`], for the plugins' preparation.
     prepared: Arc<dyn Fn() + Send + Sync>,
     focus: focus::Focused,
+    #[cfg(feature = "plugins")]
+    receiver: Option<Box<receiver::Listening>>,
 }
 
 impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E, C> {
@@ -1386,6 +1392,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             around: nori_player::stage::Around::default(),
             prepared,
             focus: focus::Focused::default(),
+            #[cfg(feature = "plugins")]
+            receiver: None,
         };
         w.apply(config.settings);
         w
@@ -1459,12 +1467,23 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     if c.pressed() {
                         self.pressed.fetch_sub(1, Ordering::AcqRel);
                     }
+                    // A receiver's status updates can arrive while paused. Only
+                    // its playout needs to keep the CPU awake.
+                    #[cfg(feature = "plugins")]
+                    if self.receiver.is_some() || matches!(c, Command::Receiver(_)) {
+                        self.command(c);
+                        continue;
+                    }
                     // Kept awake for the command's work; `follow_awake` may let go at the end.
                     self.say_awake(true);
                     self.command(c)
                 }
                 Err(TryRecvError::Empty) => break,
             }
+        }
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            return Some(self.listen());
         }
         let now = self.now();
         self.due(now);
@@ -1887,6 +1906,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.panics.pop_front();
         }
         self.panics.push_back(now);
+        // A server-owned stream has no song to reopen. Never fall back to
+        // fetching the local queue if the receiver or its output panicked.
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            self.stop_receiving();
+            self.focus_paused();
+            (self.events)(Event::Error { id: None, kind: PlaybackError::Other, message: format!("the receiver failed: {why}") });
+            return self.panics.len() < PANICS_KEPT_ON;
+        }
         let on = self.jumping.map(|j| j.0).or_else(|| self.current()).or_else(|| self.p.queue.read(|q| q.current())).map(|i| self.p.id_at(i));
         let song = on.as_ref().map(|id| format!(" on {id}")).unwrap_or_default();
         let id = on;
@@ -2060,6 +2088,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Counted first, so what a play brings about is said under its number, its refusal too.
         if matches!(c, Command::Play) {
             self.plays += 1;
+        }
+        #[cfg(feature = "plugins")]
+        match c {
+            Command::Receiver(message) => return self.received(message),
+            Command::Back if self.receiver.is_some() && self.away.is_some() => return self.resume_receiver(),
+            _ if self.receiver.is_some() && self.away.is_none() => return self.receiver_command(c, now),
+            _ => {}
         }
         // The audio focus first: a play it refuses does nothing, and a pause gives it back.
         match c {
@@ -2307,6 +2342,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.leave(now);
                 self.obey_away(Command::Elsewhere(playing, ms), now);
             }
+            #[cfg(feature = "plugins")]
+            Command::Receiver(_) => unreachable!(),
             Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) | Command::OnWake(_) => {}
         }
     }
@@ -2856,6 +2893,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let replan = first || was.untouched != now.untouched || self.settings.crossfade_s != s.crossfade_s || mix_changed;
         self.applied = Some(now);
         self.settings = s;
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            // Keep the local settings for detach. Remote PCM already has its
+            // own pace and never goes through the decoder or transition planner.
+            self.blocked = blocked;
+            return;
+        }
         self.follow_chain(self.now());
         self.follow_offload(blocked);
         if !first && mix_changed {

@@ -548,6 +548,9 @@ impl Manifest {
         if let Some(k) = m.overrides.iter().find(|k| !nori_settings::overrides::overridable(k)) {
             return Err(Refusal::UnknownKey(k.clone()));
         }
+        if m.extends("receiver") && !m.receives() {
+            return Err(Refusal::Unreadable("A receiver needs a provider, server access, PlaybackRead and PlaybackControl".into()));
+        }
         let hex = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
         if let Some(a) = m.assets.iter().find(|a| !hex(&a.sha256) || a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || a.name.starts_with('.')) {
             return Err(Refusal::Unreadable(format!("asset {:?} needs a plain name and a sha256", a.name)));
@@ -650,6 +653,11 @@ impl Manifest {
 
     pub fn may(&self, p: Permission) -> bool {
         self.permissions.contains(&p)
+    }
+
+    /// Only a provider allowed to read and control playback may own its profile's queue.
+    pub(crate) fn receives(&self) -> bool {
+        self.extends("receiver") && self.extends("provider") && self.server() && self.may(Permission::PlaybackRead) && self.may(Permission::PlaybackControl)
     }
 
     /// Whether it puts shelves on Home.
@@ -837,6 +845,31 @@ mod tests {
         assert_eq!((read.permissions.clone(), read.hooks.clone(), read.wake.clone(), read.commands.clone(), read.cache_bytes), (vec![Permission::PlaybackControl, Permission::Schedule], vec![Hook::SongChanged, Hook::LyricLine], vec![WakeEvent::Boot], vec!["toggle".to_string()], 3 << 20));
         assert_eq!(read.assets.clone(), vec![AssetSpec { name: "model.bin".into(), url: "https://x.example/m".into(), size: 5 << 30, sha256: "ab".into() }]);
         assert!(read.hears(Hook::LyricLine) && !read.hears(Hook::QueueChanged));
+    }
+
+    #[test]
+    fn a_receiver_needs_a_provider_with_specific_server_and_playback_grants() {
+        let provider = nori_plugin_sdk::__point_bit!(provider);
+        let receiver = nori_plugin_sdk::__point_bit!(receiver);
+        let mut m = sdk::Manifest {
+            permissions: &[sdk::Permission::PlaybackRead, sdk::Permission::PlaybackControl],
+            net: &["server"],
+            ..sdk::Manifest::new("fm.nori.receiver")
+        };
+        let accepts = |m: &sdk::Manifest, points| {
+            let bytes = sdk::encode::<256>(m, "1", points);
+            Manifest::of_section(&bytes[..sdk::encoded_len(m, "1")]).is_ok()
+        };
+        assert!(accepts(&m, provider | receiver));
+        assert!(!accepts(&m, receiver));
+        m.net = &["lan", "*"];
+        assert!(!accepts(&m, provider | receiver));
+        m.net = &["server"];
+        m.permissions = &[sdk::Permission::PlaybackRead];
+        assert!(!accepts(&m, provider | receiver));
+        m.permissions = &[sdk::Permission::PlaybackControl];
+        assert!(!accepts(&m, provider | receiver));
+        assert!(accepts(&m, provider));
     }
 
     /// The bits follow the `current` world's exports, whose first are the `plugin` world's, which every

@@ -2,7 +2,7 @@
 
 // The headphones are a plugin of their own, and rows-only exports its lifecycle alone: the test
 // plugin's other points go unused.
-#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library"), allow(dead_code))]
+#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library", feature = "receiver"), allow(dead_code))]
 
 #[cfg(feature = "headphones")]
 mod headphones;
@@ -490,9 +490,27 @@ const MANIFEST: Manifest = Manifest {
 
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
-#[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library")))]
+#[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library", feature = "receiver")))]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows);
 #[cfg(feature = "library")]
 const LIBRARY_MANIFEST: Manifest = Manifest { net: &["allowed.example"], ..Manifest::new("fm.nori.test") };
 #[cfg(feature = "library")]
 nori_plugin_sdk::plugin!(Test, LIBRARY_MANIFEST, provider, library_index);
+
+#[cfg(feature = "receiver")]
+nori_plugin_sdk::plugin!(Test, MANIFEST, provider, receiver);
+
+#[cfg(feature = "receiver")]
+impl nori_plugin_sdk::Receiver for Test {
+    fn receive(&mut self, input: nori_plugin_sdk::receiver::Event, now_us: i64) -> Vec<nori_plugin_sdk::receiver::Action> {
+        use nori_plugin_sdk::receiver::{Action, Event};
+        match input {
+            Event::Text((_, name)) => self.opened = name,
+            Event::Wake => return vec![Action::Send((1, format!("{}@{now_us}", self.opened)))],
+            // Even a granted import must trap in the isolated receiver.
+            Event::Command(_) => nori_plugin_sdk::session::next(),
+            _ => {}
+        }
+        Vec::new()
+    }
+}

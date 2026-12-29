@@ -145,8 +145,8 @@ val rustEnvironment = listOf("RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CC", "CXX", "CFLA
 val cargoHome = providers.environmentVariable("CARGO_HOME").orElse("${System.getProperty("user.home")}/.cargo")
 val cargoInputs = files(cargoRoot.resolve("Cargo.toml"), cargoRoot.resolve("Cargo.lock"), cargoRoot.resolve(".cargo/config"), cargoRoot.resolve(".cargo/config.toml"), cargoRoot.resolve("rust-toolchain.toml"), cargoRoot.resolve("rust-toolchain"), cargoHome.map { "$it/config" }, cargoHome.map { "$it/config.toml" })
 // Crates nori-android transitively depends on (checked by nori-testdir's android_native_inputs test):
-// edits to desktop, cli, host, web or ios crates do not invalidate Gradle's cargoNdkBuild cache.
-val nativeCrates = listOf("android", "automix", "backup", "beat-model", "cert", "core", "covers", "db", "devices", "engine", "jellyfin", "library", "local", "look", "lyrics", "model", "net", "perf", "player", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "sync", "tasks", "time", "transfers", "uniffi-jni-runtime")
+// Includes optional path dependencies listed in those manifests, even when their features are off.
+val nativeCrates = listOf("android", "automix", "backup", "beat-model", "cert", "core", "covers", "db", "devices", "engine", "host", "http", "jellyfin", "library", "local", "look", "lyrics", "model", "mpris", "net", "output-cpal", "perf", "player", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "sync", "tasks", "time", "transfers", "uniffi-jni-runtime")
 val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
     nativeCrates.forEach { include("$it/**") }
     include("*/Cargo.toml")

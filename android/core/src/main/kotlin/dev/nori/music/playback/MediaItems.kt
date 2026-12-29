@@ -97,6 +97,14 @@ private const val RESTORED = "restored"
 fun MediaItem.isRestored(): Boolean = mediaMetadata.extras?.getBoolean(RESTORED) == true
 fun MediaItem.restored(): MediaItem = withExtra { putBoolean(RESTORED, true) }
 
+/** Android Auto sets a queue and its shuffle mode in one request. A receiver must not
+ * shuffle its old queue while waiting for the new items to arrive. */
+private const val RECEIVER_SHUFFLE = "receiverShuffle"
+internal fun MediaItem.receiverShuffle(): Boolean? =
+    mediaMetadata.extras?.takeIf { it.containsKey(RECEIVER_SHUFFLE) }?.getBoolean(RECEIVER_SHUFFLE)
+internal fun List<MediaItem>.withReceiverShuffle(on: Boolean): List<MediaItem> =
+    toMutableList().also { it[0] = it[0].withExtra { putBoolean(RECEIVER_SHUFFLE, on) } }
+
 private const val KEPT = "kept"
 /**
  * The song playing, in a new queue made around it (a tap on it in its album's list): the player takes

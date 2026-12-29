@@ -20,6 +20,8 @@ pub mod pages;
 pub mod player;
 #[cfg(feature = "plugins")]
 mod plugged;
+#[cfg(feature = "plugins")]
+pub mod receiver;
 pub mod remote;
 mod destination;
 pub mod session;

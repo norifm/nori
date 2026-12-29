@@ -7,10 +7,10 @@ for how the crates work together and [where to change things](../docs/developers
 |---|---|
 | player | Decoding, effects, transitions, AutoMix including the optional beat model, queue order and audio policy without I/O |
 | beat-model | The weights of Nori's networks, apart from the player so its edits don't copy them |
-| engine | Playback thread, sources, demux, output ring, offload and stream cache |
+| engine | Playback thread, sources, demux, timed receiver audio, output ring, offload and stream cache |
 | core | Per-profile Core, Subsonic and Jellyfin clients and other providers |
 | jellyfin | Jellyfin device sessions and API responses for sign-in, library reads and playlist edits |
-| host | Shared sessions, queue persistence, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
+| host | Shared sessions, provider receiver sockets, queue persistence, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
 | model | Records, CoreError and logging |
 | db | SQLite, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |
@@ -26,7 +26,7 @@ for how the crates work together and [where to change things](../docs/developers
 | devices | Outputs, per-device profiles, AutoEQ and the equalizers devices store themselves |
 | covers, look | Artwork cache and decoding, colors, themes and lyric pacing |
 | perf | Performance recorder and reports |
-| plugins | Wasmtime host, stores, settings overrides, sound stages, plugin pages and what plugins may send to USB devices; the LAN cast host and nori's own DLNA and Chromecast casters |
+| plugins | Wasmtime host, isolated receiver workers, stores, settings overrides, sound stages, plugin pages and what plugins may send to USB devices; the LAN cast host and nori's own DLNA and Chromecast casters |
 | plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
 | sink-protocol | Frames exchanged with deep cast speakers |
 | remote | LAN protocol, device rules and jam membership |

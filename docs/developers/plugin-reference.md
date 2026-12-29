@@ -296,6 +296,26 @@ original input.
 | `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 | `listening` | `Listening` | `recent-plays` for a provider's **All devices** stats |
 | `library-index` | `LibraryIndex` | [Index the account's library](#index-the-accounts-library) for offline search |
+| `receiver` | `Receiver` | Control a server queue and play its timestamped audio on this device |
+
+A provider can declare `receiver` to play a server's queue on this device. It needs `server` in
+`net` and both `PlaybackRead` and `PlaybackControl`. Native clients start a separate instance
+for the active online profile. It has no access to the provider instance's state or nori imports.
+An older host ignores this extension, so keep a useful fallback in `source`.
+
+Implement [`receiver.receive`](../../wit/plugin.wit) as an event handler. Open either of two
+WebSockets with a path starting with `/` relative to the profile's server address, including
+any reverse proxy prefix. The host rejects other origins and redirects. Return a one-shot wake
+for the next deadline. Stop scheduling wakes while idle. A disconnect discards both channels.
+On an intentional close, return a single `send` first if the server needs a goodbye.
+The host gives it up to 250 ms to flush. Delivery is best effort. Revoking the plugin or
+blocking the network closes the sockets immediately.
+
+Send the complete queue and its current position together when the order changes. Use queue
+indexes to distinguish repeated songs. The server owns the order even when shuffled.
+For timestamped S16LE stereo PCM at 48 kHz, return the channel, packet tag and clock offset.
+The host sends matching packets straight to the engine. Clear the old timeline at stream
+start and after a seek. End stops accepting packets until the next clear.
 
 A provider that offers recent history without precise dates can implement `Listening` and
 declare `listening` alongside `provider`. Return one song per entry, newest first, including

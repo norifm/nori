@@ -27,6 +27,10 @@ use nori_player::transitions::{TransitionPrefs, WindowSong};
 use nori_player::types::TrackAnalysis;
 use parking_lot::Mutex;
 
+#[cfg(feature = "plugins")]
+#[path = "receiver.rs"]
+mod receiver;
+
 const RATE: u32 = 44_100;
 
 /// Music-like samples unique per seed (partials and noise), made once per length and seed.

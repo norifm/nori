@@ -9,6 +9,8 @@
 //! up once, in the first `create`, on a thread that sees the app's classes; Rust threads calling them stay
 //! attached for life.
 
+pub(crate) mod receiver;
+
 use nori_core::ItemKey;
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -1578,6 +1580,8 @@ fn state_code(s: State) -> i32 {
 }
 
 struct Player {
+    plugins: OnceLock<Arc<nori_plugins::Plugins>>,
+    receiver: Mutex<Option<nori_host::receiver::Receiver>>,
     engine: Engine,
     bridge: Bridge,
     shared: Arc<Shared>,
@@ -1648,7 +1652,7 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
         let app = CoreApp::new(queue.clone(), analyses.clone()).bridging();
         let engine = Engine::start(library, app, CoreQueue(queue.clone()), Box::new(output), offloaded, config, move |e| tell.push(e));
         engine.ask_focus_of(Box::new(PlatformFocus(bridge.clone())));
-        PLAYERS.add(Arc::new(Player { engine, bridge, shared, events, offload, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
+        PLAYERS.add(Arc::new(Player { plugins: OnceLock::new(), receiver: Mutex::default(), engine, bridge, shared, events, offload, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
     })
 }
 
@@ -1657,6 +1661,7 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
 extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = PLAYERS.remove(h) {
+            p.receiver.lock().take();
             // Stop this player's own fetch-ahead (a newer player keeps its own).
             p.ahead.ask(Arc::new(Media3Cache(p.bridge.clone())), Arc::new(AheadBytes(p.bridge.clone())), Vec::new(), None);
             // If the thread fails to start, the closure drops `p` here instead.
@@ -2002,6 +2007,7 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
         // SAFETY: Kotlin passes `Plugins.uniffiCloneHandle()`, once.
         let plugins: Arc<nori_plugins::Plugins> = unsafe { crate::uniffi_object(plugins) };
         let Some(p) = player(h) else { return };
+        let _ = p.plugins.set(plugins.clone());
         let player = Arc::downgrade(&p);
         plugins.set_cards(Box::new(move |to| {
             let Some(p) = player.upgrade() else { return };
