@@ -165,10 +165,14 @@ def main():
         locks.append(lock)
     for lock in locks:
         os.utime(lock.name)  # When a device was last used, for tools/emulator-idle.py.
-    if outer_build and os.environ.get("RUSTC_WRAPPER") != "":
+    if outer_build and not second and os.environ.get("RUSTC_WRAPPER") != "":
         import sccache_roots
         try:
-            sccache_roots.share(root)
+            # Registering a new worktree can restart the server. Keep both places
+            # until registration finishes, or leave it to the next solo build.
+            with open_lock("build-second") as other:
+                if try_lock(other):
+                    sccache_roots.share(root)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"sccache roots: {error}", file=sys.stderr)
     if outer_build and os.environ.get("NORI_COLD_BUILD") != "1":

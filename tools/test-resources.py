@@ -97,7 +97,7 @@ class Resources(unittest.TestCase):
         show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
-    def builds(self, memory):
+    def builds(self, memory, *, registrations=None):
         """Start builds of worktrees by name, on a large machine where a second build needs `memory` free."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -109,6 +109,8 @@ class Resources(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NEXTEST_TEST_THREADS", "NORI_HELD_RESOURCES")}
         env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", NORI_COLD_BUILD="1")
+        if registrations is not None:
+            env.update(RUSTC_WRAPPER="sccache", REGISTRATIONS=str(registrations))
         # nice(0) tries to set the priority, which can fail at the limit inside a queued build.
         show = ("import os,sys; print(os.getpriority(os.PRIO_PROCESS, 0), os.environ['NEXTEST_TEST_THREADS'], "
                 "flush=True); sys.stdin.readline()")
@@ -117,11 +119,36 @@ class Resources(unittest.TestCase):
             script = Path(tmp.name) / worktree / "tools/with-resource.py"
             script.parent.mkdir(parents=True, exist_ok=True)
             script.write_text(text)
+            if registrations is not None:
+                # Never touch the developer's running cache server.
+                script.with_name("sccache_roots.py").write_text(
+                    "import os\n"
+                    "def share(root):\n"
+                    "    with open(os.environ['REGISTRATIONS'], 'a') as log:\n"
+                    "        print(root.name, file=log)\n")
             child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", show], env=env, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.children.append(child)
             return child
         return start
+
+    def test_cache_registration_waits_for_an_idle_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "registrations"
+            start = self.builds(memory=0, registrations=log)
+            first = start("one")
+            self.read(first)
+            second = start("two")
+            self.read(second)
+            first.communicate("\n", timeout=5)
+            # The first place is free again, but the second build is still using the server.
+            third = start("three")
+            self.read(third)
+            self.assertEqual(log.read_text().splitlines(), ["one"])
+            second.communicate("\n", timeout=5)
+            third.communicate("\n", timeout=5)
+            self.read(start("two"))
+            self.assertEqual(log.read_text().splitlines(), ["one", "two"])
 
     def waits(self, child):
         self.assertEqual(self.read(child, waiting=True), "waiting for nori resource: build")
