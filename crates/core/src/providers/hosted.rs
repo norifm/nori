@@ -62,7 +62,7 @@ impl Provider for HostedProvider {
             use crate::settings_pages::SettingsPart;
             // Keep profile management and the controls needed to reach the owner. Only
             // that device can change folders or run a scan.
-            rules.settings.extend([SettingsPart::ServerOptions, SettingsPart::Devices]);
+            rules.settings.extend([SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices]);
             rules.asks = false;
             rules.stars = true;
             rules.playlists = true;

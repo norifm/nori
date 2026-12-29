@@ -4,6 +4,7 @@ import dev.nori.music.text.Fmt
 import android.content.res.Resources
 import dev.nori.music.app.R
 import dev.nori.music.app.ui.say
+import dev.nori.music.ffi.library.ProfileRules
 import dev.nori.music.ffi.library.TextIndex
 import dev.nori.music.ffi.model.MusicFolder
 import dev.nori.music.ffi.settings.EqLevel
@@ -18,7 +19,6 @@ import dev.nori.music.ffi.settings.SettingsAction
 import dev.nori.music.ffi.settings.SettingsClient
 import dev.nori.music.ffi.settings.SettingsLink
 import dev.nori.music.ffi.settings.SettingsNote
-import dev.nori.music.ffi.settings.SettingsPart
 import dev.nori.music.ffi.settings.SettingsState
 import dev.nori.music.ffi.settings.SettingSpec
 import dev.nori.music.app.ui.providerWords
@@ -170,9 +170,9 @@ private val GROUPS = listOf(
     Triple("about", dev.nori.music.ffi.settings.SettingsPage.ABOUT, R.string.settings_group_about to R.string.settings_group_about_summary),
 )
 
-/** The groups the root of Settings lists, in the core's order; those the profile opens ([parts]). */
-fun settingsGroups(res: Resources, parts: List<SettingsPart>): List<SettingsGroup> {
-    val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)
+/** The groups the root of Settings lists, in the core's order; those the profile opens ([rules]). */
+fun settingsGroups(res: Resources, rules: ProfileRules): List<SettingsGroup> {
+    val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, rules.settings)
     return GROUPS.filter { it.second in pages && it.third.second != 0 }.map { (id, _, words) -> SettingsGroup(id, res.getString(words.first), res.getString(words.second)) }
 }
 
@@ -339,8 +339,10 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
 }
 
 /** The core's facts for a page, from this phone's. */
-private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart>) = PageFacts(
-    parts = parts,
+private fun pageFacts(res: Resources, f: SettingsFacts, rules: ProfileRules) = PageFacts(
+    parts = rules.settings,
+    indexed = rules.indexed,
+    subsonic = rules.subsonic,
     car = res.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_CAR,
     folders = f.folders.map { it.id },
     hasDownloads = f.storage.hasDownloads,
@@ -361,12 +363,12 @@ private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart
  * pages have them, so the entry and the row cannot drift apart): titles first, then anything whose words
  * mention the query, each in the order of the pages (the core's `TextIndex`, one call per query).
  */
-class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: SettingsFacts, parts: List<SettingsPart>) {
+class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: SettingsFacts, rules: ProfileRules) {
     private data class Entry(val hit: SettingsHit, val words: List<String>)
 
     private val entries = buildList {
-        val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)
-        val facts = pageFacts(res, f, parts)
+        val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, rules.settings)
+        val facts = pageFacts(res, f, rules)
         fun page(id: String, name: Int, summary: Int) {
             val title = res.getString(name)
             val detail = res.getString(summary)
@@ -432,14 +434,14 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
     fun find(query: String): List<SettingsHit> = text.ranked(query.trim()).map { entries[it.toInt()].hit }
 }
 
-/** One group's page for these settings, facts and the core's state; null for a group there is not, or one the profile does not open ([parts]). */
-fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s: SettingsState, parts: List<SettingsPart>): SettingsPage? {
+/** One group's page for these settings, facts and the core's state; null for a group there is not, or one the profile does not open ([rules]). */
+fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s: SettingsState, rules: ProfileRules): SettingsPage? {
     if (id == "licences" || id == YOUR_DEVICES) return SettingsPage(res.getString(pageTitle(id)!!), emptyList())
     val (_, page, words) = GROUPS.firstOrNull { it.first == id } ?: return null
     // The first run's page is no category of Settings, so the list leaves it out.
-    if (page != dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE && page !in dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)) return null
+    if (page != dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE && page !in dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, rules.settings)) return null
     val b = PageBuilder(res, p, f, s)
-    val sections = dev.nori.music.ffi.settings.settingsPage(page, SettingsClient.PHONE, p, s, pageFacts(res, f, parts))
+    val sections = dev.nori.music.ffi.settings.settingsPage(page, SettingsClient.PHONE, p, s, pageFacts(res, f, rules))
     // A server's libraries are drawn inside the server in use, not as rows of their own.
     val libraries = sections.firstOrNull { it.id == SectionId.MUSIC_FOLDERS }?.rows.orEmpty().filter { it.shown }.mapNotNull { r ->
         val item = r.item as? RowItem.MusicFolder ?: return@mapNotNull null

@@ -1188,6 +1188,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
     let s = settings_model::state(p, settings_model::Output::default());
     let facts = PageFacts {
         parts: f.rules.settings.clone(),
+        indexed: f.rules.indexed,
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
         has_downloads: f.has_downloads,
         syncing: f.syncing,
