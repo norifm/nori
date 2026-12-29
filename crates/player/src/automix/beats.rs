@@ -679,8 +679,44 @@ fn back_on_the_beat(beats: Vec<f64>, downbeats: Vec<f64>) -> (Vec<f64>, Vec<f64>
     (out, bars)
 }
 
+/// Sometimes only the pulse changes count. When the same bar spans two,
+/// four or eight measured attacks, follow the four-count passage if it
+/// covers most of the music. Keep the actual bar starts, including pickups.
+#[cfg(any(test, feature = "neural-beats"))]
+fn steady_bars(beats: &[f64], bars: &[f64], edge: f64) -> Option<Vec<f64>> {
+    if bars.len() < 6 { return None; }
+    let bar = (bars.last()? - bars[0]) / (bars.len() - 1) as f64;
+    let count = bar / edge;
+    if !((count - 2.).abs() < 0.2 || (count - 8.).abs() < 0.8)
+        || bars.windows(2).any(|w| ((w[1] - w[0]) / bar - 1.).abs() > 0.1) { return None; }
+    let beat = bar / 4.;
+    let held = beats.windows(2).map(|w| w[1] - w[0]).filter(|gap| (gap / beat - 1.).abs() <= 0.1).sum::<f64>();
+    if held < (beats.last()? - beats[0]) * 2. / 3. { return None; }
+    // A pickup can begin on the second eighth. Count from a measured
+    // downbeat so deleting alternate attacks never shifts the phase.
+    let mut out = Vec::with_capacity(beats.len());
+    let mut previous = None;
+    for &t in beats {
+        let i = bars.partition_point(|&b| b <= t);
+        let anchor = bars[i.saturating_sub(1)];
+        let phase = (t - anchor) / beat;
+        let offset = (phase - phase.round()).abs();
+        if offset > 0.35 { continue; }
+        if offset > 0.15 { return None; }
+        if let Some(last) = previous {
+            let ratio = (t - last) / beat;
+            if (1.8..=2.2).contains(&ratio) {
+                out.push((last + t) / 2.);
+            } else if !(0.8..=1.2).contains(&ratio) { return None; }
+        }
+        out.push(t);
+        previous = Some(t);
+    }
+    Some(out)
+}
+
 /// The model may count a guitar's opening at half the band's beat, or an ending at twice it. One count all through, the
-/// one nearest the song's start or end, where it is mixed: every other beat of a stretch at twice it left out, one put
+/// one nearest the mix unless the bars span a change of count: every other beat at twice the tempo left out, one put
 /// between two of a stretch at half. Beats, and those of them that start a bar, seconds.
 #[cfg(any(test, feature = "neural-beats"))]
 fn one_count(beats: Vec<f64>, downbeats: Vec<f64>, end: MixEnd) -> (Vec<f64>, Vec<f64>) {
@@ -698,6 +734,9 @@ fn one_count(beats: Vec<f64>, downbeats: Vec<f64>, end: MixEnd) -> (Vec<f64>, Ve
     let flips = beats.windows(COUNT_BEATS).any(|w| (1.85..=2.15).contains(&level(w)) || (0.465..=0.54).contains(&level(w)));
     if !flips {
         return (beats, downbeats);
+    }
+    if let Some(steady) = steady_bars(&beats, &downbeats, beat) {
+        return (steady, downbeats);
     }
     // From the edge inwards, so on a mirrored clock for an ending.
     let sign = if end == MixEnd::Intro { 1.0 } else { -1.0 };
@@ -983,6 +1022,23 @@ mod tests {
         // A tempo that only drifts is left alone.
         let drifts: Vec<f64> = (0..60).scan(0.0, |t, i| { *t += 0.5 + i as f64 * 0.002; Some(*t) }).collect();
         assert_eq!(one_count(drifts.clone(), vec![drifts[0]], MixEnd::Intro), (drifts.clone(), vec![drifts[0]]));
+    }
+
+    #[test]
+    fn a_steady_bar_keeps_the_count_through_a_sparse_intro_and_busy_ending() {
+        let full: Vec<_> = (0..=96).map(|i| i as f64 * 0.4).collect();
+        let bars: Vec<_> = full.iter().step_by(4).copied().collect();
+        let mut heard: Vec<_> = full.iter().enumerate().filter(|(i, _)| *i >= 16 || i % 2 == 0)
+            .map(|(_, t)| *t).collect();
+        heard.extend((0..8).map(|i| full[88 + i] + 0.2));
+        heard.push(full[96] + 0.2);
+        heard.sort_by(f64::total_cmp);
+        for end in [MixEnd::Intro, MixEnd::Outro] {
+            let (times, down) = one_count(heard.clone(), bars.clone(), end);
+            assert_eq!(down, bars);
+            assert_eq!(times.len(), full.len());
+            assert!(times.iter().zip(&full).all(|(a, b)| (a - b).abs() < 1e-6));
+        }
     }
 
     #[test]

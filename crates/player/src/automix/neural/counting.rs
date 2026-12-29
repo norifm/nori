@@ -212,10 +212,23 @@ pub(super) fn beats_and_bars(rows: &[[f32; 2]], fps: f64) -> Option<(Vec<f64>, V
         let left = i == 0 || times[i] - times[i - 1] >= crate::automix::LONGEST_BEAT_MS as f64 / 1_000. || v > scores[i - 1];
         let right = i + 1 == scores.len() || times[i + 1] - times[i] >= crate::automix::LONGEST_BEAT_MS as f64 / 1_000. || v >= scores[i + 1];
         if v > 0.5 && left && right {
-            starts.push(times[i]);
+            starts.push(i);
         }
     }
-    Some((times, starts))
+    // A final backbeat has no following beat to confirm that another
+    // bar began. Keep a strong accent, a lone half bar or a tempo change.
+    if starts.len() >= 6 && starts.last() == Some(&(times.len() - 1)) && scores[times.len() - 1] < 0.9 {
+        let halves = starts.windows(2).rev().take_while(|w| w[1] - w[0] == 2).count();
+        let fours = &starts[..starts.len() - halves];
+        let beat = (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64;
+        if halves >= 3 && halves % 2 == 1 && fours.len() >= 3
+            && fours.windows(2).all(|w| w[1] - w[0] == 4)
+            && times.windows(2).all(|w| ((w[1] - w[0]) / beat - 1.).abs() <= 0.1) {
+            starts.pop();
+        }
+    }
+    let lines = starts.into_iter().map(|i| times[i]).collect();
+    Some((times, lines))
 }
 
 #[cfg(test)]
@@ -299,6 +312,22 @@ mod tests {
         let (times, bars) = beats_and_bars(&rows, 50.).unwrap();
         assert_eq!(times, (0..30).map(|i| i as f64 / 2.).collect::<Vec<_>>());
         assert_eq!(bars, [0., 2., 4., 6.5, 8., 10., 12., 14.]);
+    }
+
+    #[test]
+    fn a_last_backbeat_needs_support_to_begin_another_bar() {
+        let mut rows = [[0.; 2]; 600];
+        for i in 0..=22 {
+            let accent = if i % 4 == 0 { 0.95 } else if i >= 18 && i % 2 == 0 { 0.72 } else { 0.01 };
+            rows[i * 25] = [0.94, accent];
+        }
+        let last = |rows: &[[f32; 2]]| *beats_and_bars(rows, 50.).unwrap().1.last().unwrap();
+        assert_eq!(last(&rows), 10.);
+        rows[23 * 25][0] = 0.94;
+        assert_eq!(last(&rows), 11.);
+        rows[23 * 25][0] = 0.;
+        rows[22 * 25][1] = 0.99;
+        assert_eq!(last(&rows), 11.);
     }
 
     #[test]

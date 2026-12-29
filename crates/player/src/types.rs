@@ -621,6 +621,15 @@ pub struct Roll {
     pub beat_ms: f64,
     /// Of the incoming track, the last bar of its own opening; else of the outgoing one.
     pub incoming: bool,
+    /// Give an outgoing roll the final two beats alone, then open
+    /// the incoming fader in time for the downbeat.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub solo_finish: bool,
+}
+
+impl Roll {
+    /// Fully reopen the incoming fader this far before the grid to preserve the attack.
+    pub(crate) const PICKUP_MS: f64 = 5.0;
 }
 
 /// A brake's read falls as `(1 - t)^(BRAKE_POWER - 1)`: it reaches `len / BRAKE_POWER` of the song.

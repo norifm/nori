@@ -775,8 +775,9 @@ pub(super) fn strain_pct(p: &TransitionPlan) -> f64 {
     inc.chain(out).fold(0.0, f64::max) * 100.0
 }
 
-/// Seconds of `p` in which the beats of the two songs are heard apart, by every mark of either end: from where the next
-/// song is up to where the old one is on its way out. A lock knows only the beats it was made of.
+/// Time without a convincing lock while both decks are up. The last
+/// trusted hit also bounds the evidence: a run of unmatched hits
+/// beyond it costs as much as a run of hits out of time.
 pub(super) fn apart_s(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     let heard = (loop_end(p).max(p.in_heard_ms() as f64) + APART_FROM_MS)..(p.out_fade_start_ms as f64 + 0.7 * (p.out_fade_end_ms - p.out_fade_start_ms) as f64);
     if heard.is_empty() || a.outro_beats.len() < 2 || b.intro_beats.len() < 2 {
@@ -889,6 +890,22 @@ mod tests {
         assert_eq!(mix(&[]), 0.0);
         assert!(mix(&[0.95, 0.97, 1.0]) < 1e-9);
         assert!((mix(&[1.0, 1.02, 1.0]) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_unmeasured_ending_cannot_win_as_a_perfect_lock() {
+        let mut p = super::super::blank(crate::types::TransitionKind::BeatMatched, 0, 0, 30_000, String::new());
+        (p.in_fade_end_ms, p.out_fade_start_ms, p.out_fade_end_ms) = (1000, 24_000, 30_000);
+        let beats = |range: std::ops::Range<i64>, step: i64| range.map(|i| Beat {
+            at_ms: i * step, downbeat: i % 4 == 0, sure: true,
+        }).collect::<Vec<_>>();
+        let mut a = TrackAnalysis { outro_beats: beats(0..60, 500), ..Default::default() };
+        let mut b = TrackAnalysis { intro_beats: beats(0..60, 500), ..Default::default() };
+        assert_eq!(apart_s(&p, &a, &b), 0.0);
+        b.intro_beats.truncate(40);
+        assert!(apart_s(&p, &a, &b) > 5.0);
+        a.outro_beats.truncate(40);
+        assert_eq!(apart_s(&p, &a, &b), 0.0, "no more hits on either deck");
     }
 
     #[test]

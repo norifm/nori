@@ -26,6 +26,13 @@ rate all candidates. Use queue_id for separate draws from the same song.
 Within-queue AUC gives each fully rated queue with
 both outcomes equal weight. Optional outgoing_genre labels break down
 these decisions by the outgoing song's genre without affecting rank.
+
+For selector changes with fixed renders, use replay.tsv --winner-grades grades.tsv.
+List every draw in the replay with group, queue, outgoing, shared (prior winner)
+and candidate (new winner). Repeat those columns only for changed winners in
+grades.tsv, adding before and after (full ratings or B/O/G/F). Optional
+preferred_new is 1, 0, tie or - for no paired vote. The new winner's share
+includes ties in the denominator. No audio is read.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -693,6 +700,122 @@ def compare_choices(ranked):
             f"BAD introduced {introduced}, avoided {avoided}")
 
 
+def winner_rows(path, graded=False):
+    fields = {"group", "queue", "outgoing", "shared", "candidate"}
+    if graded:
+        fields.update(("before", "after"))
+    labels = {grade[0]: grade for grade in RATINGS}
+    result = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, delimiter="\t", strict=True)
+        header = reader.fieldnames or []
+        if not fields.issubset(header) or len(set(header)) != len(header):
+            raise ValueError(f"{path} needs unique columns including {', '.join(sorted(fields))}")
+        for row in reader:
+            where = f"{path}:{reader.line_num}"
+            if None in row or None in row.values():
+                raise ValueError(f"{where} wrong number of columns")
+            row = {k: v.strip() for k, v in row.items()}
+            if not all(row[k] for k in fields):
+                raise ValueError(f"{where} missing winner data")
+            key = row["group"], row["queue"]
+            if key in result:
+                raise ValueError(f"{where} duplicate queue {key}")
+            if row["outgoing"] in (row["shared"], row["candidate"]):
+                raise ValueError(f"{where} outgoing song cannot be a winner")
+            if graded:
+                if row["shared"] == row["candidate"]:
+                    raise ValueError(f"{where} grade only changed winners")
+                for side in ("before", "after"):
+                    row[side] = labels.get(row[side], row[side])
+                    if row[side] not in RATINGS:
+                        raise ValueError(f"{where} unknown {side} rating")
+                if row.get("preferred_new", "-") not in ("1", "0", "tie", "-"):
+                    raise ValueError(f"{where} expected preferred_new of 1, 0, tie or -")
+            result[key] = row
+    return result
+
+
+def paired_rate(values, totals, seed, *, delta=False):
+    """Bootstrap outgoing recordings, keeping every draw and both selectors together."""
+    songs = sorted(totals)
+    if not songs:
+        return "n/a"
+    numerator = np.array([values[s] for s in songs])
+    denominator = np.array([totals[s] for s in songs])
+    rate = 100 * numerator.sum() / denominator.sum()
+    unit = " pp" if delta else "%"
+    point = f"{rate:+.2f}" if delta else f"{rate:.2f}"
+    # One song or a constant observed rate gives no bootstrap variation.
+    if np.all(numerator * denominator[0] == denominator * numerator[0]):
+        return f"{point}{unit} (95% CI n/a)"
+    rng = np.random.default_rng(seed)
+    samples = []
+    for _ in range(100):
+        indices = rng.integers(len(songs), size=(100, len(songs)))
+        samples.append(100 * numerator[indices].sum(axis=1) / denominator[indices].sum(axis=1))
+    low, high = np.percentile(samples, (2.5, 97.5))
+    return f"{point}{unit} (95% CI {low:.2f} to {high:.2f}{unit})"
+
+
+def winner_report(manifest, grades, seed):
+    replay = winner_rows(manifest)
+    rated = winner_rows(grades, graded=True)
+    if not replay:
+        raise ValueError("empty winner replay")
+    queues = defaultdict(Counter)
+    changed = defaultdict(list)
+    for key, row in replay.items():
+        group, _ = key
+        queues[group][row["outgoing"]] += 1
+        if row["shared"] == row["candidate"]:
+            continue
+        pair = rated.pop(key, None)
+        if not pair or any(pair[k] != row[k] for k in ("outgoing", "shared", "candidate")):
+            raise ValueError(f"{grades} missing or mismatched winners for queue {key}")
+        changed[group].append(pair)
+    if rated:
+        raise ValueError(f"{grades} unexpected grades for queue {next(iter(rated))}")
+
+    lines = ["95% bootstrap intervals resample outgoing recordings within each group (10,000 draws)."]
+    for group, totals in queues.items():
+        pairs = changed[group]
+        count = sum(totals.values())
+        songs = {r["outgoing"] for r in pairs}
+        lines.append(f"{group} — queues {count} ({len(totals)} outgoing), {count - len(pairs)} unchanged, "
+                     f"{len(pairs)} changed ({len(songs)} outgoing)")
+        if not pairs:
+            continue
+        transitions = Counter((r["before"], r["after"]) for r in pairs)
+        counts = ["/".join(str(sum(r[side] == g for r in pairs)) for g in reversed(RATINGS))
+                  for side in ("before", "after")]
+        lines.append(f"  Changed FIRE/GOOD/OK/BAD {counts[0]} to {counts[1]}, "
+                     f"FIRE to BAD {transitions['FIRE', 'BAD']}, BAD to FIRE {transitions['BAD', 'FIRE']}")
+        for label, gradeset, up, down in (("FIRE", {"FIRE"}, "gained", "lost"),
+                                          ("GOOD or FIRE", {"GOOD", "FIRE"}, "gained", "lost"),
+                                          ("BAD", {"BAD"}, "introduced", "avoided")):
+            gains = losses = 0
+            net = Counter()
+            for row in pairs:
+                delta = (row["after"] in gradeset) - (row["before"] in gradeset)
+                gains += delta > 0
+                losses += delta < 0
+                net[row["outgoing"]] += delta
+            lines.append(f"  {label} {up} {gains}, {down} {losses}, "
+                         f"all queues {paired_rate(net, totals, seed, delta=True)}")
+        votes = [r for r in pairs if r.get("preferred_new", "-") != "-"]
+        if not votes:
+            lines.append("  No paired preferences")
+            continue
+        ballots = Counter(r["outgoing"] for r in votes)
+        wins = Counter(r["outgoing"] for r in votes if r["preferred_new"] == "1")
+        prior = sum(r["preferred_new"] == "0" for r in votes)
+        ties = sum(r["preferred_new"] == "tie" for r in votes)
+        lines.append(f"  Preferred new {sum(wins.values())}/{len(votes)}, prior {prior}, ties {ties}, "
+                     f"unpaired {len(pairs) - len(votes)}, {paired_rate(wins, ballots, seed)}")
+    return "\n".join(lines)
+
+
 def decisions(ranked):
     # Excluding unrated rows would quietly replace the actual winner.
     groups = [g for g in choices(ranked) if all(r.get("rating") for r in g)]
@@ -957,11 +1080,13 @@ def main():
                         help="hide N extra controls in paired or independent listening")
     mode.add_argument("--compare", action="store_true",
                       help="evaluate candidate_score and blind only queues whose winners change")
+    mode.add_argument("--winner-grades", type=Path, metavar="TSV",
+                      help="compare a full selector replay with grades for its changed winners")
     mode.add_argument("--challenge", action="store_true",
                       help="compare each top pick with the lowest-risk alternative when they disagree")
     mode.add_argument("--matched", action="store_true",
                         help="pair each top choice with another transition from the same outgoing track")
-    parser.add_argument("--seed", type=int, default=0, help="reproduce a blind panel (default 0)")
+    parser.add_argument("--seed", type=int, default=0, help="reproduce a blind panel or bootstrap (default 0)")
     parser.add_argument("--texture", action="store_true",
                         help="derive candidate_score from the rendered tone and attacks for a blind comparison")
     args = parser.parse_args()
@@ -975,6 +1100,14 @@ def main():
         parser.error("--screen requires --blind")
     if args.diverse and not args.blind:
         parser.error("--diverse requires --blind")
+    if args.winner_grades:
+        if args.blind or args.unseen_from:
+            parser.error("--winner-grades cannot be used with --blind or --unseen-from")
+        try:
+            print(winner_report(args.manifest, args.winner_grades, args.seed))
+        except (OSError, ValueError, csv.Error) as error:
+            parser.error(str(error))
+        return
     rows = []
     genres = {}
     queues = {}

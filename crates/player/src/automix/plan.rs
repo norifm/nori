@@ -275,7 +275,8 @@ impl<'a> Bars<'a> {
         if bars == 0 { last } else { self.near(last - (bars * self.meter) as f64 * self.beat) }
     }
 
-    /// The bar start nearest `t`, the later of two as near.
+    /// Round to a beat before choosing the nearest bar. A cue up to
+    /// half a beat before the midpoint can still take the later bar.
     fn near(&self, t: f64) -> f64 {
         let n = ((t - self.offset) / self.beat).round() as i64;
         let ahead = (self.local_phase(t) - n).rem_euclid(self.meter);
@@ -333,9 +334,33 @@ fn other_level(bpm: f64, other: f64) -> Option<Level> {
     }
 }
 
+/// A slow count can mark two pulses per bar, a fast one eight.
+/// If both readings agree on four consecutive bars, keep the grid
+/// that already puts the four beats of each bar in the right place.
+fn confirms_bars(m: &TrackAnalysis, c: &Curve, outro: bool) -> bool {
+    if bar_beats(m) != 4 { return false; }
+    let period = 60_000.0 / m.bpm;
+    let first = m.beat_offset_ms + f64::from(m.downbeat_phase) * period;
+    let mut previous = None;
+    let mut count = 0;
+    for i in 0..c.points.len() {
+        let p = c.points[if outro { c.points.len() - 1 - i } else { i }];
+        if !p.downbeat || !p.sure || p.filled || p.outlier { continue; }
+        let beats = (p.heard_ms - first) / period;
+        let bar = (beats / 4.0).round() as i64;
+        if (beats - 4.0 * bar as f64).abs() > 0.15
+            || previous.is_some_and(|last: i64| last.abs_diff(bar) != 1) { return false; }
+        previous = Some(bar);
+        count += 1;
+        if count > CURVE_GRID_BARS { return true; }
+    }
+    false
+}
+
 /// `a` gridded at one end (`outro`, else its opening). The end's measured grid, unless the beat model's beats, keeping
 /// to one tempo, count it at another level (the model knows which beat better than the classical tracker): then their
-/// curve's grid where it holds; else the measured one when the two only differ by an octave, none at three against
+/// curve's grid where it holds, keeping the measured four-count when both agree on the bars. Otherwise keep the
+/// measured grid when the two only differ by an octave, none at three against
 /// two. Beats that wander off one tempo say nothing of the level. An end without a confident grid takes its curve's
 /// where it holds, or over its steady bars nearest the mix; its beats following none, it has no grid; without beats it
 /// takes the whole song's.
@@ -356,6 +381,7 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
         let level = curve.as_ref().filter(|c| models && c.steady(bars)).and_then(|c| Some((c, other_level(m.bpm, 60_000.0 / c.period(!outro, CURVE_GRID_BARS * bars))?)));
         let (end, by) = match level {
             None => (m, Gridded::Measured),
+            Some((c, Level::Octave)) if confirms_bars(&m, c, outro) => (m, Gridded::Measured),
             Some((c, level)) => match (c.holds(bars).then(|| from_curve(c)).flatten(), level) {
                 (Some(w), _) => (w, Gridded::Beats),
                 (None, Level::Octave) => (m, Gridded::Measured),
@@ -1614,8 +1640,9 @@ impl Alternatives<'_> {
     }
 }
 
-/// Check the same cues and corrections in the same order as playback.
-/// Shuffle can try one alternative per song, only on measured trouble.
+/// Shuffle can try one alternative per song. Once the pair is chosen,
+/// playback can also trade whole phrases without losing the song's
+/// place in the queue just because the new cue has no shared pulse.
 fn planned(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, search: Search) -> (TransitionPlan, Option<Found>) {
     let first = arrange(out, inc, out_duration_ms, in_duration_ms, s);
     if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first; }
@@ -3716,7 +3743,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     windows
 }
 
-pub(super) fn tempo_limit(s: &AutoMixSettings) -> f64 {
+/// Maximum change from a song's own tempo as a fraction, capped at 2% for varispeed.
+pub fn tempo_limit(s: &AutoMixSettings) -> f64 {
     let pct = f64::from(s.max_tempo_change_pct);
     if !pct.is_finite() {
         return 0.0;
@@ -4465,7 +4493,11 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     if apart {
         bits.push("voices kept apart".to_string());
     }
-    if riser {
+    if riser && p.high_pass.is_some_and(|h| {
+        let at = h.end_ms as f64;
+        !arrival::bright_finish(&p, a, b, h.end_ms)
+            && !moves::shared_groove(&p, a, b, at, k.beat / p.out_ratio_at(at))
+    }) {
         // With the sweep, wherever locking the beats has moved it.
         p.noise = p.high_pass.map(|h| {
             let window = crate::types::Window { start_ms: h.start_ms, end_ms: h.end_ms };
@@ -5129,6 +5161,53 @@ mod tests {
         assert!(clean(Some(5.0)) > loud(Some(18.0)));
         assert!(loud(Some(80.0)) >= loud(None) - 0.25);
         assert!(clean(Some(0.0)) <= clean(None) + 0.25);
+    }
+
+    #[test]
+    fn a_singer_can_anticipate_the_first_hit_by_less_than_a_bar() {
+        let n = Edge::LEVELS;
+        let mut b = TrackAnalysis {
+            vocal_start_ms: 8_640, vocal_end_ms: 90_000,
+            head: Some(Edge { parts: vec![160; 4 * n], ..Edge::default() }), ..track(86.0)
+        };
+        let vocal = 3 * n;
+        b.head.as_mut().unwrap().parts[vocal + 43..vocal + 51].fill(32);
+        assert!(moves::enters_mid_line(&b, 9_300.0));
+        assert!(!moves::enters_mid_line(&b, 8_700.0), "the attack belongs on the hit");
+        b.head.as_mut().unwrap().parts[vocal + 43..vocal + 46].fill(160);
+        assert!(!moves::enters_mid_line(&b, 9_300.0), "the voice starts on the hit");
+    }
+
+    #[test]
+    fn a_drop_over_two_already_locked_grooves_needs_no_roll() {
+        let mut a = profiled(track(120.0), band);
+        let mut b = a.clone();
+        a.outro_beats = beats_at(180_120.0, 240_000.0, |_| 0.0);
+        b.intro_beats = beats_at(120.0, 60_000.0, |_| 0.0);
+        let mut p = blank(TransitionKind::BeatMatched, 220_120, 120, 20_000, String::new());
+        p.in_fade_end_ms = 2_000;
+        p.out_fade_start_ms = 12_000;
+        let original = p.clone();
+        assert!(!moves::roll(&mut p, &a, &b, 500.0, false));
+        assert_eq!(p, original, "keep the original handoff and fade");
+        // The BPM tags agree in both cases. Here the new song actually
+        // stops for a bar, so the old kick can supply the missing build.
+        b.intro_beats.retain(|beat| !(10_120..12_120).contains(&beat.at_ms));
+        assert!(moves::roll(&mut p, &a, &b, 500.0, false));
+    }
+
+    #[test]
+    fn a_half_time_count_can_share_the_beat_but_an_offbeat_cannot() {
+        let mut a = profiled(track(120.0), band);
+        let mut b = a.clone();
+        a.outro_beats = beats_at(180_120.0, 240_000.0, |_| 0.0);
+        b.intro_bpm = 60.0;
+        b.intro_beats = beats_at(120.0, 60_000.0, |_| 0.0);
+        b.intro_beats.retain(|beat| beat.at_ms % 1_000 == 120);
+        let p = blank(TransitionKind::BeatMatched, 220_120, 120, 20_000, String::new());
+        assert!(moves::shared_groove(&p, &a, &b, 12_000.0, 500.0));
+        for beat in &mut b.intro_beats { beat.at_ms += 250; }
+        assert!(!moves::shared_groove(&p, &a, &b, 12_000.0, 500.0));
     }
 
     #[test]
@@ -9791,6 +9870,24 @@ mod tests {
         assert!(p.kind.beat_matched() && heard_to(&p) > 221_000.0, "into the fade: {}", p.reason);
         let p = plan(Some(&ending(false)), Some(&b), 240_000, 240_000, &dj());
         assert!(!p.kind.beat_matched() || locked_to(&p) <= 222_000.0, "over bars not measured: {}", p.reason);
+    }
+
+    #[test]
+    fn half_and_double_time_attacks_can_confirm_the_same_four_beat_bars() {
+        for step in [250, 1_000] {
+            let hits = (0..60_000 / step).map(|i| crate::types::Beat {
+                at_ms: 120 + i * step, sure: true, downbeat: (i * step) % 2_000 == 0,
+            }).collect::<Vec<_>>();
+            let mut song = TrackAnalysis {
+                intro_grid_source: crate::automix::beats::GRID_CHECKED,
+                outro_grid_source: crate::automix::beats::GRID_CHECKED,
+                intro_beats: hits.clone(), outro_beats: hits, ..track(120.)
+            };
+            assert_eq!(at_start(&song).1, Gridded::Measured);
+            assert_eq!(at_end(&song).1, Gridded::Measured);
+            for b in &mut song.intro_beats { b.at_ms += 250; }
+            assert_eq!(at_start(&song).1, Gridded::Beats, "the bar lines disagree");
+        }
     }
 
     /// The beat model counts an ending's beats three against two of the measured grid: its beats are mixed on, not the

@@ -1373,8 +1373,8 @@ impl Shelf for StoreShelf {
 /// AutoMix's measuring ahead: upcoming unanalysed songs that are whole on disk are decoded on a
 /// lowest-priority thread and their analysis stored, so a transition knows both songs' tempo and beats.
 /// Songs not on disk yet are looked at again when one arrives ([`Measurer::arrived`]) or the list
-/// changes, never by polling; each is tried once per amount of bytes on disk. The thread lives only
-/// while there is news.
+/// changes, never by polling. Turning AutoMix on also checks the two songs of the next mix.
+/// The thread lives only while there is news.
 ///
 /// With AutoMix on (and the `neural-beats` feature), the same decode keeps the ends of the
 /// current and next song for the rhythm model's intro and outro grids; the model loads when needed and is
@@ -1386,7 +1386,7 @@ pub struct Measurer {
     plan: Mutex<Schedule>,
     /// Signalled when the measuring thread ends, for [`Measurer::wait`].
     idle: Condvar,
-    /// Bumped when the list changes; read per buffer so an unwanted decode stops.
+    /// Bumped when the list changes or beats stop; read per buffer so an unwanted decode stops.
     asked: AtomicU64,
     /// Something was stored since the engine last asked.
     measured: AtomicBool,
@@ -1403,16 +1403,22 @@ pub struct Measurer {
 struct Schedule {
     /// Each recording with its expected length in ms (0 if unknown).
     songs: Vec<(ItemKey, i64)>,
-    /// Bumped on news: a new list, or a song arrived.
-    news: u64,
-    /// The news last looked at.
-    seen: u64,
+    /// A queue change or arrival takes precedence over a check of just the next mix.
+    pending: Option<Look>,
+    /// Whether this queue has been asked for with the beat model.
+    beats: bool,
     running: bool,
     engine: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Expected length, bytes on disk and whether the beat model heard that recording.
     tried: HashMap<ItemKey, (i64, u64, bool)>,
     /// What the log last said of a round: unmeasured, asked, not on the device yet.
     said: Option<(usize, usize, usize)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Look {
+    Queue,
+    Beats,
 }
 
 /// Tried songs remembered before those no longer asked for are dropped.
@@ -1423,7 +1429,7 @@ impl Schedule {
     fn ask(&mut self, songs: Vec<(ItemKey, i64)>) -> bool {
         if songs != self.songs {
             self.songs = songs;
-            self.news += 1;
+            self.pending = Some(Look::Queue);
             if self.tried.len() > TRIED_KEPT {
                 let songs = &self.songs;
                 self.tried.retain(|id, _| songs.iter().any(|(s, _)| s == id));
@@ -1432,14 +1438,26 @@ impl Schedule {
         self.start()
     }
 
+    fn want_beats(&mut self, beats: bool, asked: &AtomicU64) {
+        if self.beats != beats {
+            self.beats = beats;
+            if !beats {
+                asked.fetch_add(1, Ordering::AcqRel);
+            }
+            if !matches!(self.pending, Some(Look::Queue)) {
+                self.pending = beats.then_some(Look::Beats);
+            }
+        }
+    }
+
     /// A song arrived on disk; returns whether a thread should start.
     fn arrived(&mut self) -> bool {
-        self.news += 1;
+        self.pending = Some(Look::Queue);
         self.start()
     }
 
     fn start(&mut self) -> bool {
-        if self.running || self.songs.is_empty() || self.news == self.seen {
+        if self.running || self.songs.is_empty() || self.pending.is_none() {
             return false;
         }
         self.running = true;
@@ -1447,13 +1465,20 @@ impl Schedule {
     }
 
     /// The songs to look at, once per news; None ends the thread.
-    fn next(&mut self) -> Option<Vec<(ItemKey, i64)>> {
-        if self.songs.is_empty() || self.news == self.seen {
+    fn next(&mut self) -> Option<(Look, Vec<(ItemKey, i64)>)> {
+        let Some(look) = self.pending.take().filter(|_| !self.songs.is_empty()) else {
             self.running = false;
             return None;
-        }
-        self.seen = self.news;
-        Some(self.songs.clone())
+        };
+        let n = match look {
+            Look::Queue => self.songs.len(),
+            Look::Beats => self.songs.len().min(LISTEN_AHEAD),
+        };
+        Some((look, self.songs[..n].to_vec()))
+    }
+
+    fn wants_beats(&self, entry: &(ItemKey, i64)) -> bool {
+        self.beats && self.songs.iter().take(LISTEN_AHEAD).any(|s| s == entry)
     }
 
     /// Only whole files reach this point. A smaller one can replace stale bytes after
@@ -1517,7 +1542,9 @@ impl Measurer {
     pub fn ask(self: &Arc<Self>, ids: Vec<ItemKey>) {
         #[cfg(feature = "neural-beats")]
         self.hears();
-        let songs = match self.analyses.client() {
+        let client = self.analyses.client();
+        let beats = !ids.is_empty() && cfg!(feature = "neural-beats") && client.as_ref().is_some_and(|c| beats_enabled(c.core()));
+        let songs = match client {
             Some(client) => client.core().session.durations(ids),
             None => ids.into_iter().map(|id| (id, 0)).collect(),
         };
@@ -1525,6 +1552,7 @@ impl Measurer {
         if songs != plan.songs {
             self.asked.fetch_add(1, Ordering::AcqRel);
         }
+        plan.want_beats(beats, &self.asked);
         let start = plan.ask(songs);
         drop(plan);
         if start {
@@ -1571,21 +1599,58 @@ impl Measurer {
         }
     }
 
+    /// Settings notifications can be coalesced. Remember an off switch the worker saw itself,
+    /// even if the next request already has AutoMix back on.
+    fn beats_stopped(&self, core: &Core) {
+        let mut plan = self.plan.lock();
+        if plan.beats {
+            plan.want_beats(false, &self.asked);
+            // A request to turn it back on may have raced the interrupted read.
+            plan.want_beats(beats_enabled(core), &self.asked);
+        }
+    }
+
+    /// The cache's last event may have found this song still streaming. Check the switch
+    /// under the same lock as ask so a quick re-enable cannot miss the skipped read.
+    fn streamed(self: &Arc<Self>, core: &Core, id: &ItemKey) {
+        let mut plan = self.plan.lock();
+        if !plan.songs.iter().take(LISTEN_AHEAD).any(|(song, _)| song == id) {
+            return;
+        }
+        plan.want_beats(beats_enabled(core), &self.asked);
+        if plan.beats {
+            drop(plan);
+            self.arrived();
+        }
+    }
+
     fn run(&self) {
         crate::arriving::lower_priority();
         let mut model = Model::new(&self.analyses.models);
         loop {
-            let Some(songs) = self.plan.lock().next() else {
+            let Some((look, songs)) = self.plan.lock().next() else {
                 self.idle.notify_all();
                 return;
             };
             let Some(client) = self.analyses.client() else { continue };
             let core = client.core();
-            let missing = core.analysis_missing(songs.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default();
-            let near = listen_to(core, &songs, &missing);
+            // A settings change alone brought no new files. Only check the saved grids.
+            let missing = match look {
+                Look::Queue => core.analysis_missing(songs.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default(),
+                Look::Beats => Vec::new(),
+            };
+            let near = if beats_enabled(core) {
+                listen_to(core, &songs, &missing)
+            } else {
+                self.beats_stopped(core);
+                Vec::new()
+            };
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
             for entry @ (id, _) in todo {
+                if !missing.contains(id) && !self.plan.lock().wants_beats(entry) {
+                    continue;
+                }
                 // Measured as it arrives: that decode's end is news here.
                 if self.analyses.arrivals.lock().has(id) {
                     waiting += 1;
@@ -1603,6 +1668,9 @@ impl Measurer {
                 let listen = model.ready(core, asked_to_listen);
                 if asked_to_listen {
                     core.session.planner.set_beats_read(listen);
+                    if !listen {
+                        self.beats_stopped(core);
+                    }
                 }
                 // Ask again: it may have been measured as it arrived meanwhile.
                 let classical = missing.contains(id) && !core.analysis_missing(vec![id.clone()]).unwrap_or_default().is_empty();
@@ -1611,9 +1679,9 @@ impl Measurer {
                 }
                 self.decoded.fetch_add(1, Ordering::Relaxed);
                 let cpu = crate::arriving::thread_cpu_ms();
-                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.measure(core, entry, song, hint.as_deref(), listen.then_some(&model))));
-                let stored = match measured {
-                    Ok(Some(stored)) => stored,
+                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.measure(core, entry, song, hint.as_deref(), classical, listen.then_some(&model))));
+                let (stored, heard) = match measured {
+                    Ok(Some(result)) => result,
                     Ok(None) => continue,
                     // A song that can't be decoded is not tried again; the ones after it are.
                     Err(p) => {
@@ -1625,8 +1693,8 @@ impl Measurer {
                 if let (Some(a), Some(b)) = (cpu, crate::arriving::thread_cpu_ms()) {
                     nori_core::alog::info(&format!("measuring {id} ahead from the disk took {} ms of CPU", b.saturating_sub(a)));
                 }
-                self.plan.lock().tried(entry, bytes, listen);
-                if stored {
+                self.plan.lock().tried(entry, bytes, heard);
+                if stored && (classical || heard) {
                     self.measured.store(true, Ordering::Release);
                     self.wake_engine();
                     if let Some(told) = &self.told {
@@ -1651,27 +1719,55 @@ impl Measurer {
         Some((Box::new(crate::pieces::Pieces::open(&whole.files).ok()?), whole.hint))
     }
 
-    /// Decodes the recording for the analyser and/or the beat model and stores the results. Returns whether
-    /// anything was stored, or None if abandoned (no longer asked for).
-    fn measure(&self, core: &Core, entry: &(ItemKey, i64), song: Box<dyn MediaSource>, hint: Option<&str>, model: Option<&Model<'_>>) -> Option<bool> {
-        let (id, expected_ms) = (&entry.0, entry.1);
-        let mut asked = self.asked.load(Ordering::Acquire);
-        let Decoded { stream, ends } = decode(id, "measuring ahead", song, hint, expected_ms, model.is_some(), || {
+    /// A song can stay in the lyrics window after its beat-only decode is canceled.
+    fn keep_decoding<'a>(&'a self, entry: &'a (ItemKey, i64), classical: bool) -> impl FnMut() -> bool + 'a {
+        let mut asked = None;
+        move || {
             let now = self.asked.load(Ordering::Acquire);
-            if now != asked {
-                if !self.plan.lock().songs.contains(entry) {
+            if asked != Some(now) {
+                let plan = self.plan.lock();
+                let wanted = if classical { plan.songs.contains(entry) } else { plan.wants_beats(entry) };
+                if !wanted {
                     return false;
                 }
-                asked = now;
+                asked = Some(now);
             }
             true
-        })?;
-        let Some(measured) = stream.and_then(|stream| self.finish(core, id, stream, expected_ms)) else { return Some(false) };
-        if let (Some(model), Some(ends)) = (model, ends) {
-            listen(core, id, model, ends, measured);
+        }
+    }
+
+    /// Returns whether an analysis was stored and whether the model had the song, or None if abandoned.
+    fn measure(&self, core: &Core, entry: &(ItemKey, i64), song: Box<dyn MediaSource>, hint: Option<&str>, classical: bool, model: Option<&Model<'_>>) -> Option<(bool, bool)> {
+        let (id, expected_ms) = (&entry.0, entry.1);
+        let mut wanted = self.keep_decoding(entry, classical);
+        let Decoded { stream, ends } = decode(id, "measuring ahead", song, hint, expected_ms, model.is_some(), &mut wanted)?;
+        if !wanted() {
+            return None;
+        }
+        if !classical && !beats_enabled(core) {
+            self.beats_stopped(core);
+            return None;
+        }
+        let measured = stream.and_then(|stream| self.finish(core, id, stream, expected_ms));
+        let stored = measured.is_some();
+        let mut heard = model.is_some();
+        if let (Some(model), Some(ends), Some(measured)) = (model, ends, measured) {
+            // The classical read can finish after a shuffle moved this song
+            // outside the pair. Save that work but leave the model free.
+            if self.plan.lock().wants_beats(entry) {
+                heard = listen_while(core, id, model, ends, measured, || {
+                    if !beats_enabled(core) {
+                        self.beats_stopped(core);
+                        return false;
+                    }
+                    self.plan.lock().wants_beats(entry)
+                });
+            } else {
+                heard = false;
+            }
             crate::arriving::give_memory_back();
         }
-        Some(true)
+        Some((stored, heard))
     }
 
     /// Stores the analysis of all of `id`; None when it was not stored.
@@ -2052,10 +2148,8 @@ impl Heard for AsItComes {
         analyses.kick();
         for m in measurers {
             if stored {
-                // The cache's last event may have found this song still streaming. Its
-                // analysis is ready now, but the native model still needs the two ends.
-                if !keeps_ends && beats_enabled(&core) && m.plan.lock().songs.iter().take(LISTEN_AHEAD).any(|(song, _)| song == &id) {
-                    m.arrived();
+                if !keeps_ends && cfg!(feature = "neural-beats") {
+                    m.streamed(&core, &id);
                 }
                 m.stored_elsewhere();
             } else {
@@ -2073,11 +2167,8 @@ fn beats_enabled(core: &Core) -> bool {
     beats::AVAILABLE && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false)
 }
 
-/// The songs for the beat model; none when it is off or not built.
+/// The songs for the beat model when it is on.
 fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey]) -> Vec<ItemKey> {
-    if !beats_enabled(core) {
-        return Vec::new();
-    }
     let near = songs.iter().take(LISTEN_AHEAD).map(|(id, _)| id);
     let mut out = core.analysis_neural_missing(near.clone().cloned().collect()).unwrap_or_default();
     // Unmeasured ones: the same decode feeds the model.
@@ -2085,28 +2176,42 @@ fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey]) -> Vec<
     out
 }
 
+// The pair can change while waiting for the download worker or during the intro.
+fn read_ends(mut read: impl FnMut(MixEnd) -> beats::EndRead, wanted: impl Fn() -> bool) -> Option<(beats::EndRead, beats::EndRead)> {
+    if !wanted() {
+        return None;
+    }
+    let intro = read(MixEnd::Intro);
+    if !wanted() {
+        return None;
+    }
+    let outro = read(MixEnd::Outro);
+    Some((intro, outro))
+}
+
 /// Runs the rhythm model over both ends of `id`, just measured, and stores what the song is by them.
-pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, mut ends: Ends, measured: Measured) {
-    let Some(beats_model) = &model.loaded else { return };
+/// Returns false when switching AutoMix off interrupted the read.
+pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: Ends, measured: Measured) -> bool {
+    listen_while(core, id, model, ends, measured, || beats_enabled(core))
+}
+
+fn listen_while(core: &Core, id: &ItemKey, model: &Model, mut ends: Ends, measured: Measured, wanted: impl Fn() -> bool) -> bool {
+    let Some(beats_model) = &model.loaded else { return false };
     let _one = model.models.running.lock();
     // The other worker may have finished this song while we waited.
     if !core.analysis_neural_missing(vec![id.clone()]).is_ok_and(|unread| !unread.is_empty()) {
-        return;
+        return true;
     }
     let t0 = nori_time::Instant::now();
-    let mut read = beats_model.reader(&mut ends, &measured.track);
-    let intro = read(MixEnd::Intro);
-    if !beats_enabled(core) {
-        return;
-    }
-    let outro = read(MixEnd::Outro);
-    drop(read);
+    let read = beats_model.reader(&mut ends, &measured.track);
+    let Some((intro, outro)) = read_ends(read, wanted) else { return false };
     let ms = t0.elapsed().as_millis();
     let stored = core.analysis_read(id, measured, &intro, &outro).ok().flatten();
     nori_core::alog::info(&match &stored {
         Some(t) => format!("beat model on {id} in {ms} ms: {}, intro {}, outro {}", tempo(t), heard(&intro, t.intro_grid_source), heard(&outro, t.outro_grid_source)),
         None => format!("beat model on {id}: not stored"),
     });
+    true
 }
 
 /// What the model read of an end whose grid came from `source`, for the log.
@@ -2443,7 +2548,7 @@ mod tests {
     fn looks() {
         let mut s = Schedule::default();
         assert!(s.ask(ids(&["a", "b", "c"])), "songs to measure: a thread");
-        assert_eq!(s.next(), Some(ids(&["a", "b", "c"])));
+        assert_eq!(s.next(), Some((Look::Queue, ids(&["a", "b", "c"]))));
         assert_eq!(s.next(), None, "nothing new: the thread ends");
         assert!(!s.running);
         // Repeated asks with the same list.
@@ -2456,13 +2561,85 @@ mod tests {
         let mut s = Schedule::default();
         assert!(!s.arrived(), "nothing asked for: nothing to look at");
         assert!(s.ask(ids(&["a", "b"])));
-        assert_eq!(s.next(), Some(ids(&["a", "b"])));
+        assert_eq!(s.next(), Some((Look::Queue, ids(&["a", "b"]))));
         // Arrivals while measuring: no second thread, news kept.
         assert!(!s.arrived());
         assert!(!s.arrived());
-        assert_eq!(s.next(), Some(ids(&["a", "b"])), "one more look for both arrivals");
+        assert_eq!(s.next(), Some((Look::Queue, ids(&["a", "b"]))), "one more look for both arrivals");
         assert_eq!(s.next(), None);
         assert!(s.arrived(), "a later arrival starts a thread again");
+    }
+
+    #[test]
+    fn beat_reads_stop_when_the_pair_changes() {
+        for after in [0, 1, 2] {
+            let plan = Mutex::new(Schedule { beats: true, songs: ids(&["a", "b", "c"]), ..Default::default() });
+            let song = (ItemKey::own("b"), 0);
+            let replace = || plan.lock().songs.swap(1, 2);
+            if after == 0 {
+                replace(); // While waiting for the download worker to release the model.
+            }
+            let mut reads = Vec::new();
+            let result = read_ends(|end| {
+                reads.push(end);
+                if reads.len() == after {
+                    replace();
+                }
+                beats::EndRead::default()
+            }, || plan.lock().wants_beats(&song));
+            assert_eq!(reads, [MixEnd::Intro, MixEnd::Outro][..after]);
+            assert_eq!(result.is_some(), after == 2, "never store a partial grid");
+        }
+    }
+
+    #[test]
+    fn beat_only_work_follows_the_next_pair() {
+        let dir = nori_testdir::TempDir::new("move-beats");
+        let m = Measurer::new(Analyses::new(|| None), Store::open(dir.join("cache"), 16 << 20).unwrap());
+        let entry = (ItemKey::own("b"), 0);
+        let mut lyrics = m.keep_decoding(&entry, true);
+        let mut beats = m.keep_decoding(&entry, false);
+        m.plan.lock().want_beats(true, &m.asked);
+        m.plan.lock().ask(ids(&["a", "b", "c"]));
+        assert!(beats() && lyrics());
+        m.plan.lock().ask(ids(&["a", "c", "b"]));
+        m.asked.fetch_add(1, Ordering::AcqRel);
+        assert!(lyrics());
+        assert!(!beats(), "the song moved beyond the next mix");
+    }
+
+    #[test]
+    fn switching_off_stops_only_the_beat_decode() {
+        let dir = nori_testdir::TempDir::new("stop-beats");
+        let m = Measurer::new(Analyses::new(|| None), Store::open(dir.join("cache"), 16 << 20).unwrap());
+        let id = ItemKey::own("a");
+        let queue = ids(&["a", "b"]);
+        {
+            let mut plan = m.plan.lock();
+            plan.want_beats(true, &m.asked);
+            assert!(plan.ask(queue.clone()));
+            assert_eq!(plan.next(), Some((Look::Queue, queue.clone())));
+        }
+        let mut lyrics = m.keep_decoding(&queue[0], true);
+        assert!(lyrics());
+        let mut beats = m.keep_decoding(&queue[0], false);
+        let mut buffers = 0;
+        let song = std::io::Cursor::new(crate::arriving::tests::wav(44_100));
+        let result = decode(&id, "test", Box::new(song), Some("wav"), 1000, true, || {
+            buffers += 1;
+            if buffers == 2 {
+                m.ask(queue.iter().map(|(id, _)| id.clone()).collect());
+            }
+            beats()
+        });
+        assert!(result.is_none(), "the beat-only decode was abandoned");
+        assert_eq!(buffers, 2);
+        assert!(lyrics(), "the same song is still wanted for lyrics");
+        let mut plan = m.plan.lock();
+        assert!(plan.worth(&queue[0], 1000, true), "the interrupted song can be retried");
+        plan.want_beats(true, &m.asked);
+        assert_eq!(plan.next(), Some((Look::Beats, queue.clone())));
+        assert_eq!(plan.next(), None);
     }
 
     #[test]

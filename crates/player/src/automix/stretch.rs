@@ -134,6 +134,12 @@ impl Vari {
         Vari { buf: vec![0.0; (BLOCK * 2 + 8) * ch], len: 0, pos: 1.0, phase: 0.0 }
     }
 
+    fn reset(&mut self) {
+        self.len = 0;
+        self.pos = 1.0;
+        self.phase = 0.0;
+    }
+
     /// Appends `input`, writes as many frames at `ratio` as the buffer allows. `fade`: (done, total) of the hand-over.
     fn run(&mut self, ch: usize, input: &[f32], ratio: f64, out: &mut [f32], fade: Option<(usize, usize)>) -> usize {
         let n = input.len() / ch;
@@ -255,7 +261,7 @@ impl Stretcher {
                 self.lead = s.output_latency() as u64;
             }
             Engine::Vari(v) => {
-                *v = Vari::new(self.ch);
+                v.reset();
                 (self.drop, self.lead) = (0, 0);
             }
         }
@@ -412,8 +418,11 @@ impl Stretcher {
     fn run_block(&mut self, input: &[f32]) {
         let ch = self.ch;
         let n = input.len() / ch;
-        let r = self.ratio_now();
         let at = self.synthesis_frame();
+        // Using the first speed throughout a block leaves every accelerating beat
+        // a little later. Sample the ramp halfway through the expected output.
+        let half = (0.5 * n as f64 / self.schedule(at)).round() as u64;
+        let r = self.schedule((self.synth + self.lead + half).saturating_sub(self.drop_total));
         // Back at ratio 1 in its own key the vocoder's phases turn to the input's; from `settled` on everything in
         // flight was made at 1.
         let done = (self.hold + self.ramp).max(self.key.end());
@@ -533,7 +542,15 @@ impl Stretcher {
             if made == cap || used == inf {
                 break;
             }
-            let n = BLOCK.min(inf - used);
+            let mut n = BLOCK.min(inf - used);
+            // A late outgoing deck jumps from unity to the current tempo at its first
+            // knot. End the last plain block there so it never straddles the jump.
+            if let Some(&(entry, 1.0)) = self.knots.first() {
+                let left = entry.saturating_sub(self.synthesis_frame());
+                if left > 0 {
+                    n = left.min(n as u64) as usize;
+                }
+            }
             self.run_block(&input[used * ch..(used + n) * ch]);
             used += n;
         }
@@ -590,7 +607,7 @@ impl Stretcher {
                 let n = v.len.saturating_sub(from).min(cap - made);
                 output[made * ch..(made + n) * ch].copy_from_slice(&v.buf[from * ch..(from + n) * ch]);
                 made += n;
-                *v = Vari::new(ch);
+                v.reset();
                 self.state = State::Direct;
             }
         }
@@ -974,6 +991,56 @@ mod tests {
                 }
                 let expect_len = x.len() as f64 / ratio;
                 assert!((y.len() as f64 - expect_len).abs() < 0.01 * expect_len, "{} vs {expect_len}", y.len());
+            }
+        }
+    }
+
+    #[test]
+    fn warped_beats_stay_on_the_mix_clock_with_uneven_buffers() {
+        for rate in [44_100usize, 48_000] {
+            for keep in [true, false] {
+                for late in [false, true] {
+                    let mut s = Stretcher::new(rate as u32, 2, keep);
+                    let entry = if late { s.entry_frames() } else { 0 };
+                    let at = |seconds: usize| (entry + seconds * rate) as u64;
+                    let knots = [(at(0), 1.0), (at(0), 0.94), (at(10), 1.04), (at(16), 0.98)];
+                    if late {
+                        // Entering an outgoing glide already in progress. Cross in at unity, then
+                        // join the current speed at the same frame, as in Engine::bent_out.
+                        s.glide(0.98, entry as u64, 1);
+                        s.along(&knots);
+                        s.warm(&vec![0.0; s.latency_frames() * 2]);
+                    } else {
+                        s.follow(&knots[1..]);
+                    }
+                    // Integrate the two linear ramps independently of the stretcher, then place
+                    // a click in the source wherever a beat should fall on the shared clock.
+                    let mut x = vec![0.0; 17 * rate * 2];
+                    for i in 0..32 {
+                        let t = 0.25 + 0.5 * i as f64;
+                        let song = if t < 10.0 { t * (0.94 + 0.005 * t) } else { 9.9 + (t - 10.0) * (1.04 - 0.005 * (t - 10.0)) };
+                        let f = entry + (song * rate as f64).round() as usize;
+                        x[f * 2..f * 2 + 2].fill(0.8);
+                    }
+                    let mut y = Vec::new();
+                    let mut buf = [0.0; 1024 * 2];
+                    let mut pos = 0;
+                    for (n, cap) in [(1024, 192), (179, 511), (960, 128), (513, 1024), (377, 240)].into_iter().cycle() {
+                        let end = (pos + n * 2).min(x.len());
+                        let (used, made) = s.process(&x[pos..end], &mut buf[..cap * 2]);
+                        assert!(used + made > 0);
+                        y.extend_from_slice(&buf[..made * 2]);
+                        pos += used * 2;
+                        if pos == x.len() {
+                            break;
+                        }
+                    }
+                    let hits = peaks(&y[entry * 2..], rate / 2);
+                    assert_eq!(hits.len(), 32);
+                    let error = hits.iter().enumerate().map(|(i, f)| f.abs_diff(rate / 4 + i * rate / 2)).max().unwrap();
+                    let tolerance = if keep { 6 } else { 1 };
+                    assert!(error <= tolerance, "{rate} Hz, keep_pitch {keep}, late {late}: off by {error} frames");
+                }
             }
         }
     }

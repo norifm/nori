@@ -4022,7 +4022,10 @@ impl App for Measuring {
     }
 
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _songs: &mut S, ids: &[ItemKey]) {
-        let app = self.live.0.lock();
+        let mut app = self.live.0.lock();
+        if ids.is_empty() {
+            app.log.push("measurement window cleared".into());
+        }
         let mut asked = self.asked.lock();
         for id in ids {
             if !app.analyses.contains_key(&id.id) && !asked.contains(&id.id) {
@@ -4111,6 +4114,93 @@ fn mixed(app: &Measuring, from: &str, to: &str) {
 
 fn made_again(app: &Measuring) -> bool {
     app.log().iter().any(|l| l.contains("the ending of a is made again"))
+}
+
+#[test]
+fn automix_refreshes_measurements_without_a_queue_change() {
+    let (a, b) = (music(40.0, 38), music(40.0, 39));
+    let app = Measuring::new(prefs_off());
+    let rig = playing(&[("a", &a), ("b", &b)], app.clone(), Settings::default());
+    let toggle = |auto_mix| {
+        app.live.0.lock().prefs = TransitionPrefs { auto_mix, auto_mix_max_s: 12, ..prefs_off() };
+        rig.engine.set_settings(Settings { auto_mix, ..Settings::default() });
+    };
+    assert!(app.live.0.lock().analyses.is_empty());
+    toggle(true);
+    assert!(rig.wait_for(1, |_| app.live.0.lock().analyses.len() == 2), "{:?}", app.log());
+    toggle(false);
+    assert!(rig.wait_for(1, |_| app.log().iter().any(|l| l == "measurement window cleared")), "{:?}", app.log());
+
+    // The same songs can need another pass when AutoMix returns.
+    app.live.0.lock().analyses.clear();
+    toggle(true);
+    assert!(rig.wait_for(1, |_| app.live.0.lock().analyses.len() == 2), "{:?}", app.log());
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", app.log());
+    mixed(&app, "a", "b");
+    assert!(rig.heard.lock().len() < a.len() + b.len(), "the songs overlap");
+}
+
+#[test]
+fn automix_measurements_follow_a_parked_queue() {
+    let app = Measuring::new(prefs_off());
+    let rig = Rig::with_app(&[("b", &[]), ("c", &[]), ("d", &[]), ("a", &[])], app.clone(), Settings::default());
+    let take_measured = || {
+        let mut ids = app.live.0.lock().analyses.drain().map(|(id, _)| id).collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    let clears = || app.log().iter().filter(|l| *l == "measurement window cleared").count();
+    rig.engine.go_to(3, 0);
+    app.live.0.lock().prefs.auto_mix = true;
+    rig.engine.set_settings(Settings { auto_mix: true, ..Settings::default() });
+    rig.time.clock.settle();
+    assert_eq!(take_measured(), ["a"]);
+
+    rig.engine.go_to(0, 0);
+    rig.time.clock.settle();
+    assert_eq!(take_measured(), ["b", "c", "d"]);
+    rig.queue.lock().set_shuffle(true, 7);
+    assert!(rig.queue.lock().reorder(vec![0, 3, 1, 2]));
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(take_measured(), ["a", "b", "c"]);
+
+    rig.queue.lock().set(vec![ItemKey::own("b")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(take_measured(), ["b"]);
+    assert_eq!(clears(), 0);
+
+    rig.queue.lock().set(Vec::new(), None, false, 0);
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(clears(), 1);
+    app.live.0.lock().prefs.auto_mix = false;
+    rig.engine.set_settings(Settings::default());
+    rig.time.clock.settle();
+    assert_eq!(clears(), 1);
+    assert!(rig.server.requests.lock().is_empty());
+}
+
+#[test]
+fn parked_shuffle_refreshes_the_selected_pair() {
+    let a = music(30.0, 17);
+    let app = Measuring::new(TransitionPrefs { auto_mix: true, ..prefs_off() });
+    let rig = playing(&[("a", &a), ("b", &a), ("c", &a), ("d", &a), ("e", &a), ("f", &a)], app.clone(),
+        Settings { auto_mix: true, ..Settings::default() });
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+    rig.engine.go_to(2, 0);
+    rig.time.clock.settle();
+    assert!(app.live.0.lock().analyses.contains_key("d"));
+    app.live.0.lock().analyses.clear();
+    // The audible reader still has A followed by B. The paused selection is C.
+    rig.queue.lock().set_shuffle(true, 7);
+    assert!(rig.queue.lock().reorder(vec![0, 1, 2, 5, 4, 3]));
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    let live = app.live.0.lock();
+    assert!(live.analyses.contains_key("f") && !live.analyses.contains_key("d"));
 }
 
 #[test]

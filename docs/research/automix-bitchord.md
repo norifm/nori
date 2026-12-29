@@ -1,5 +1,28 @@
 # BitChord's AutoMix, read in depth, and how nori can do it better
 
+## Which implementation to compare
+
+The December 24 [BitChord revision](https://github.com/TeamBitChord/BitChord/tree/7709344e7a1210945693155a7d61649e04b7bb0e)
+uses a different Android playback path from the November study below. To compare nori DJ with
+BitChord Automix, start with the shared [MixPlanner](https://github.com/TeamBitChord/BitChord/blob/7709344e7a1210945693155a7d61649e04b7bb0e/shared/src/commonMain/kotlin/com/music/bitchord/playback/smart/MixPlanner.kt)
+and [MixStrategy](https://github.com/TeamBitChord/BitChord/blob/7709344e7a1210945693155a7d61649e04b7bb0e/shared/src/commonMain/kotlin/com/music/bitchord/playback/smart/MixStrategy.kt).
+The older LoopMix renderer would test a different system.
+
+- Keep both song IDs stable. They enter the choice among eligible styles. Give each planner the
+  full tracks and let it choose the exit, entrance, tempo and overlap. The same incoming recording
+  can enter on its opening notes in one mix and a minute later in the other.
+- On a reliable grid, a key or vocal clash favors a quick exchange or beat echo. Uncertain timing
+  limits the number of bars. Two instrumental solos can compete even if neither singer is active.
+  Check how long both melodies remain audible after gain and EQ, including when one is quieter.
+- Compare complete transitions with a few seconds on either side. Match integrated loudness with
+  one constant gain per excerpt so jumps within a mix remain audible. Randomize the labels per pair.
+  Test changes to queue order separately so a better song choice cannot hide a worse transition.
+- Offline renders can exercise the planner, faders, filters and echo. To test live synchronization,
+  capture the [Android controller](https://github.com/TeamBitChord/BitChord/blob/7709344e7a1210945693155a7d61649e04b7bb0e/app/src/main/java/com/music/bitchord/playback/CrossfadeController.kt)
+  driving both players. Offline clocks omit phase corrections, seek errors and device buffering.
+
+## November 2026 LoopMix study
+
 Source: <https://github.com/kushagrasinghx/BitChord>, shallow clone of commit `acf219a7` (2026-11-06), GPL-3.0
 (several files are AGPL-3.0 ports from Orchard and heydavidf/automix). This note describes algorithms, constants and
 the reasons the code gives for them, in our own words. **No code is to be copied into nori** (MIT). All paths below are

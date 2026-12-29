@@ -60,6 +60,7 @@ pub(super) fn shape(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis
     if m.out_fade_start_ms < swap.at_ms
         || m.in_low_pass.is_some() || m.roll.is_some() || m.brake.is_some() || m.echo.is_some() || m.reverb.is_some()
         || m.out_loop.is_some() || m.in_loop.is_some() || m.held_back.is_some() || m.vocal_duck.is_some() { return; }
+    if roll_into_fill(m, a, b, hit, previous == Some(TransitionKind::BeatMatched)).is_some() { return; }
     if let Some(balance) = balance(m, a, b, hit) {
         match balance {
             Balance::Yield => {
@@ -177,6 +178,8 @@ fn into_drop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: 
     if sings_after(a, outgoing) || sings_before(b, (incoming + 1_000) as f64)
         || !arrives(b, incoming) || moves::lead_from(b, m.in_start_ms).is_some_and(|t| t < incoming) { return; }
     let (Some(tail), Some(head)) = (&a.tail, &b.head) else { return };
+    let beat = 60_000.0 / a.outro_bpm / m.out_ratio_at(hit as f64);
+    if moves::shared_groove(m, a, b, hit as f64, beat) { return; }
     let end = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
     let Some(old) = Levels::ending(a, &tail.highs).db(end - 10 * STEP, 10) else { return };
     let Some(bright) = Levels::starting(&head.highs).db(incoming - 10 * STEP, 10) else { return };
@@ -186,6 +189,148 @@ fn into_drop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: 
     m.high_pass = Some(Sweep { start_ms: start, end_ms: hit, from_hz: RISER_FROM_HZ, to_hz: if strong { 260.0 } else { 155.0 } });
     m.noise = Some(NoiseSweep { window, from_hz: NOISE_FROM_HZ, to_hz: NOISE_TO_HZ, db: if strong { NOISE_DB } else { NOISE_DB - 6.0 } });
     m.reason += ", short build to the new bass line";
+}
+
+/// A recorded buildup can end in a kick or a break. Look for sustained
+/// treble that rises above the preceding percussion and stops on the
+/// downbeat. A single cymbal crash shouldn't qualify.
+pub(super) fn recorded_build(b: &TrackAnalysis, hit: i64) -> Option<bool> {
+    let highs = Levels::starting(&b.head.as_ref()?.highs);
+    let at = (hit + STEP / 2) / STEP * STEP;
+    let peak = highs.db(at - 4 * STEP, 4)?;
+    let before = highs.db(at - 12 * STEP, 5)?;
+    let after = highs.db(at + STEP, 4)?;
+    if peak < b.lufs - 20.0 || peak < before + 4.0 || peak < after + 6.0 { return Some(false); }
+    for i in 1..=4 {
+        if highs.db(at - i * STEP, 1)? < peak - 4.0 { return Some(false); }
+    }
+    Some(true)
+}
+
+/// Drums getting louder right up to a break is a fill
+/// worth keeping. Check each block so an isolated kick cannot pass.
+pub(super) fn drum_finish(a: &TrackAnalysis, at: i64) -> Option<bool> {
+    let drums = Levels::ending(a, a.tail.as_ref()?.part(DRUMS));
+    let peak = drums.db(at - 6 * STEP, 6)?;
+    if peak < a.lufs - 3.0 || peak < drums.db(at - 12 * STEP, 6)? + 2.0
+        || drums.db(at + STEP, 5)? > peak - 10.0 { return Some(false); }
+    for i in 1..=6 {
+        if drums.db(at - i * STEP, 1)? < peak - 6.0 { return Some(false); }
+    }
+    Some(true)
+}
+
+/// Only replace an isolated percussion fill. A singer, riff or bass
+/// pickup must survive even when there are bright hats over it.
+fn percussion_fill(b: &TrackAnalysis, from: i64, down: i64) -> Option<bool> {
+    let edge = b.head.as_ref()?;
+    let at = (down + STEP / 2) / STEP * STEP;
+    let highs = Levels::starting(&edge.highs);
+    let mids = Levels::starting(&edge.mids);
+    if highs.db(at - 4 * STEP, 4)? < mids.db(at - 4 * STEP, 4)? + 8.0 { return Some(false); }
+    for t in (from..at).step_by(STEP as usize) {
+        let drums = Levels::starting(edge.part(DRUMS)).power(t)?;
+        let other = |part| Levels::starting(edge.part(part)).power(t);
+        if drums < 4.0 * (other(VOICE)? + other(BAND)? + other(BASS)?) { return Some(false); }
+    }
+    Some(true)
+}
+
+/// The pickup may already be carrying the build. Inspect both decks
+/// on their own clocks, including loops and tempo changes. A single
+/// kick or cymbal is not a second sustained rhythm.
+pub(super) fn busy_pickup(m: &TransitionPlan, song: &TrackAnalysis, incoming: bool, hit: f64, beat: f64) -> bool {
+    let edge = if incoming { &song.head } else { &song.tail };
+    let Some(edge) = edge else { return false };
+    let levels = |data| if incoming { Levels::starting(data) } else { Levels::ending(song, data) };
+    let drums = levels(edge.part(DRUMS));
+    let highs = levels(&edge.highs);
+    let voice = levels(edge.part(VOICE));
+    let mut busy = 0;
+    for i in 0..4 {
+        let t = hit - (0.25 + 0.5 * i as f64) * beat;
+        let at = if incoming {
+            if t < m.in_heard_ms() as f64 { continue; }
+            m.in_start_ms + m.in_sample_ms(t).round() as i64
+        } else {
+            m.out_start_ms + m.out_heard_ms(t).round() as i64
+        };
+        let loud = |band: &Levels<'_>, db| band.db(at - STEP / 2, 1).is_some_and(|x| x >= song.lufs - db);
+        if loud(&voice, 10.0) { return true; }
+        if loud(&drums, 7.0) || loud(&highs, 14.0) { busy += 1; }
+    }
+    busy >= 3
+}
+
+/// A kick by itself leaves room for a noise sweep. Listen to the
+/// treble in the last second, where the sweep would be brightest.
+pub(super) fn bright_finish(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64) -> bool {
+    let old = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
+    let new = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
+    let bright = |highs: Levels<'_>, at, lufs| {
+        highs.db(at - 5 * STEP, 5).is_some_and(|db| db > lufs - 11.0)
+    };
+    recorded_build(b, new) == Some(true)
+        || a.tail.as_ref().is_some_and(|e| bright(Levels::ending(a, &e.highs), old, a.lufs))
+        || b.head.as_ref().is_some_and(|e| bright(Levels::starting(&e.highs), new, b.lufs))
+}
+
+/// A bar can have a strong pulse while the beat about to be repeated
+/// is actually a vocal, a chord, or just a bass note.
+pub(super) fn roll_source(song: &TrackAnalysis, incoming: bool, attack: f64, length: f64) -> bool {
+    let edge = if incoming { &song.head } else { &song.tail };
+    let Some(edge) = edge else { return true };
+    if edge.parts.is_empty() { return true; }
+    let power = |part, t| {
+        let data = edge.part(part);
+        let band = if incoming { Levels::starting(data) } else { Levels::ending(song, data) };
+        band.power(t)
+    };
+    let sample = |t| (attack + length * t) as i64;
+    let Some(drum) = power(DRUMS, sample(0.15)) else { return false };
+    if drum < 10f64.powf(f64::from(song.lufs - 12.0) / 10.0) { return false; }
+    for t in [sample(0.15), sample(0.5), sample(0.85)] {
+        let Some(vocal) = power(VOICE, t) else { return false };
+        let Some(band) = power(BAND, t) else { return false };
+        if vocal * 16.0 > drum || band * 2.0 > drum { return false; }
+    }
+    true
+}
+
+/// Give the roll the space occupied by the incoming percussion.
+fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64, again: bool) -> Option<()> {
+    if m.out_fade_start_ms != hit || m.high_pass.is_some() || m.noise.is_some()
+        || m.out_eq.is_some() || m.in_eq.is_some() || m.bend.is_some() || m.out_glide.is_some()
+        || !m.in_rates.is_empty() || !m.out_rates.is_empty() || !(118.0..=180.0).contains(&a.outro_bpm)
+        || sings_after(a, m.out_start_ms as f64) { return None; }
+    let beat = 60_000.0 / a.outro_bpm;
+    if ((hit - m.in_fade_end_ms) as f64) < 16.0 * beat { return None; }
+    let cue = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
+    // Allow a slightly early downbeat only once the fader is fully open.
+    // Reserve a millisecond for rounding between the deck and output clocks.
+    let open = hit as f64 - crate::types::Roll::PICKUP_MS + 1.0;
+    let first = m.in_start_ms + m.in_sample_ms(open).ceil() as i64;
+    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && (first..=cue + 35).contains(&x.at_ms))?.at_ms;
+    let head = Levels::intro(b)?;
+    let landing = head.db(down, 5)?;
+    if !recorded_build(b, down)? || landing < b.lufs - 3.0 || landing - head.db(down - 4 * STEP, 4)? < 6.0
+        || !moves::bar_at(&b.intro_bars, down as f64 + beat).is_some_and(moves::kick) { return None; }
+    let end = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
+    if drum_finish(a, end)? { return None; }
+    let from = m.in_start_ms + m.in_sample_ms(hit as f64 - 3.0 * beat).floor() as i64;
+    if !percussion_fill(b, from, down)? { return None; }
+    let mut next = m.clone();
+    if !moves::try_roll(&mut next, a, b, beat, again, moves::RollRoom::Solo) { return None; }
+    let roll = next.roll.as_mut().filter(|r| !r.incoming)?;
+    roll.solo_finish = true;
+    // Keep weight in the roll until its final two beats.
+    let swap = next.bass_swap.as_mut()?;
+    swap.len_ms = swap.len_ms.min((2.0 * beat).round() as i64);
+    swap.at_ms = hit - swap.len_ms;
+    next.out_tail = None;
+    next.reason += ", clearing the incoming fill for the roll";
+    *m = next;
+    Some(())
 }
 
 #[cfg(test)]
@@ -215,6 +360,115 @@ mod tests {
         m.in_fade_end_ms = 2_000;
         m.bass_swap = Some(BassSwap { at_ms: 9_800, len_ms: 200, cut_hz: 180.0 });
         (m, a, b)
+    }
+
+    #[test]
+    fn a_recorded_build_needs_a_sustained_rise_and_a_release() {
+        let (_, _, mut b) = pair();
+        let at = 50;
+        let fill = |b: &mut TrackAnalysis, start, end, value| {
+            b.head.as_mut().unwrap().highs[start..end].fill(value);
+        };
+        fill(&mut b, at - 1, at, 30);
+        assert_eq!(recorded_build(&b, 10_000), Some(false), "single crash");
+        fill(&mut b, at - 4, at, 32);
+        assert_eq!(recorded_build(&b, 10_050), Some(true));
+        fill(&mut b, at, at + 5, 32);
+        assert_eq!(recorded_build(&b, 10_000), Some(false), "continuing hats");
+        assert_eq!(recorded_build(&b, 500), None);
+        b.head.as_mut().unwrap().highs.clear();
+        assert_eq!(recorded_build(&b, 10_000), None);
+    }
+
+    #[test]
+    fn a_running_drum_finish_needs_a_build_and_a_break() {
+        let (_, mut a, _) = pair();
+        let fill = |a: &mut TrackAnalysis, start, end, value| {
+            a.tail.as_mut().unwrap().parts[start..end].fill(value);
+        };
+        fill(&mut a, 194, 200, 26);
+        assert_eq!(drum_finish(&a, 40_000), Some(true));
+        fill(&mut a, 197, 198, 100);
+        assert_eq!(drum_finish(&a, 40_000), Some(false), "separate hits");
+        fill(&mut a, 194, 206, 26);
+        assert_eq!(drum_finish(&a, 40_000), Some(false), "continuing groove");
+    }
+
+    #[test]
+    fn the_drop_path_leaves_a_recorded_fill_alone() {
+        let (mut m, mut a, mut b) = pair();
+        a.bpm = 120.0;
+        a.outro_bpm = 120.0;
+        a.stability = 1.0;
+        b.bpm = 120.0;
+        b.stability = 1.0;
+        a.outro_beats.push(Beat { at_ms: 48_000, downbeat: true, sure: true });
+        a.outro_bars = (0..5).map(|i| BarProfile {
+            start_ms: 42_000 + i * 2_000, pulse: 1.0, ..Default::default()
+        }).collect();
+        a.tail.as_mut().unwrap().parts[240..243].fill(28);
+        assert!(moves::roll(&mut m.clone(), &a, &b, 500.0, false));
+        assert!(!bright_finish(&m, &a, &b, 10_000));
+        // A singer or chord in the first beat would be repeated too.
+        for part in [BAND, VOICE] {
+            let mut sung = a.clone();
+            sung.tail.as_mut().unwrap().parts[part * Edge::LEVELS + 241] = 28;
+            assert!(!moves::roll(&mut m.clone(), &sung, &b, 500.0, false));
+        }
+        m.in_start_ms = 2_000;
+        m.in_delay_ms = 1_000;
+        b.head.as_mut().unwrap().parts[50..55].fill(28);
+        let clean = m.clone();
+        assert!(!moves::roll(&mut m, &a, &b, 500.0, false));
+        assert_eq!(m, clean, "no early cut after rejecting the roll");
+        b.head.as_mut().unwrap().parts[50..55].fill(160);
+        assert!(!bright_finish(&m, &a, &b, 10_000));
+        b.head.as_mut().unwrap().highs[51..55].fill(42);
+        assert!(bright_finish(&m, &a, &b, 10_000));
+        assert!(!moves::roll(&mut m, &a, &b, 500.0, false));
+    }
+
+    #[test]
+    fn a_roll_can_replace_only_an_isolated_percussion_fill() {
+        let (mut m, mut a, mut b) = pair();
+        a.bpm = 120.0;
+        a.outro_bpm = 120.0;
+        a.stability = 1.0;
+        b.bpm = 120.0;
+        b.stability = 1.0;
+        a.outro_beats.push(Beat { at_ms: 48_000, downbeat: true, sure: true });
+        a.outro_bars = (0..5).map(|i| BarProfile {
+            start_ms: 42_000 + i * 2_000, pulse: 1.0, ..Default::default()
+        }).collect();
+        let head = b.head.as_mut().unwrap();
+        head.highs[46..50].fill(42);
+        head.levels[46..50].fill(44);
+        head.mids[46..50].fill(80);
+        head.parts[42..50].fill(44);
+        a.tail.as_mut().unwrap().parts[240..243].fill(28);
+        for part in [BAND, BASS, VOICE] {
+            let mut busy = b.clone();
+            busy.head.as_mut().unwrap().parts[part * Edge::LEVELS + 48] = 40;
+            let mut plain = m.clone();
+            shape(&mut plain, &a, &busy, None);
+            assert!(plain.roll.is_none());
+        }
+        m.bass_swap = Some(BassSwap { at_ms: 8_000, len_ms: 2_000, cut_hz: 180.0 });
+        let mut early = b.clone();
+        early.intro_beats[0].at_ms -= 30;
+        let mut plain = m.clone();
+        shape(&mut plain, &a, &early, None);
+        assert!(plain.roll.is_none(), "the fill would still be muted on the recorded attack");
+        early.intro_beats[0].at_ms += 28;
+        let mut pickup = m.clone();
+        shape(&mut pickup, &a, &early, None);
+        assert!(pickup.roll.is_some(), "the recorded attack is inside the fully open window");
+        shape(&mut m, &a, &b, None);
+        let roll = m.roll.expect("the roll leads into the recorded downbeat");
+        assert!(!roll.incoming && roll.solo_finish);
+        assert_eq!(m.bass_swap.unwrap().at_ms, 9_000);
+        assert_eq!(roll.end_ms, 10_000);
+        assert_eq!(m.out_fade_end_ms, 10_020);
     }
 
     #[test]

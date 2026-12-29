@@ -521,10 +521,14 @@ pub fn breakdown(t: &Tempo, db: &Downbeat, f: &Features, music: (f64, f64), end:
         let k = rows.len().max(1) as f64;
         [0, 1, 2, 3, 4, 5].map(|d| rows.iter().map(|r| r[d]).sum::<f64>() / k)
     };
+    // A final hit can land in the unfinished bar or block. It can rule out an
+    // earlier exit, but a short tail alone cannot establish a breakdown.
+    let tail_db = mean_db(frames_between(f, &f.power, units[n], end));
     let m = (SECTION_SPAN..n).filter(|&m| end - units[m] <= BREAK_MAX_S).find(|&m| {
         let (before, after) = (mean(&v[m - SECTION_SPAN..m]), mean(&v[m..n]));
         after[0] <= before[0] - BREAK_DB
             && (after[1] <= before[1] - BREAK_LOW_DB || after[3] <= before[3] - BREAK_ONSET)
+            && tail_db <= before[0] - BREAK_STAY_DB
             && v[m..n].iter().all(|r| r[0] <= before[0] - BREAK_STAY_DB)
     })?;
     let at = units[m];
@@ -661,6 +665,28 @@ mod tests {
         assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), Some((0.625, 1.5)));
         db.phase = 3;
         assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), None);
+    }
+
+    #[test]
+    fn a_final_hit_after_a_quiet_passage_keeps_the_song_playing() {
+        // Twenty bars of 3/4, four quiet bars, then just one beat of the last bar.
+        let t = Tempo { period_s: 0.5, ..Tempo::default() };
+        let db = Downbeat { beats_per_bar: 3, ..Downbeat::default() };
+        let mut analyzer = crate::automix::analysis::Analyzer::new(8000, 0);
+        for returns in [false, true] {
+            let pcm: Vec<f32> = (0..36 * 8000 + 4000)
+                .map(|i| {
+                    let gain = if i < 30 * 8000 || (returns && i >= 36 * 8000) { 0.25 } else { 0.025 };
+                    gain * (std::f32::consts::TAU * (i % 100) as f32 / 100.0).sin()
+                })
+                .collect();
+            analyzer.feed(&pcm);
+            let f = analyzer.take_features();
+            for grid in [true, false] {
+                let exit = breakdown(&t, &db, &f, (0.0, 36.5), 36.5, grid);
+                assert_eq!(exit, (!returns).then_some(30.0), "grid={grid}, returns={returns}");
+            }
+        }
     }
 
     #[test]

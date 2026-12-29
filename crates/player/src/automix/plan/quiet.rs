@@ -29,8 +29,8 @@ pub(super) fn through_build(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
     let mut bend = m.bend?;
     let ride = m.fader_ride?;
     let swap = m.bass_swap?;
-    if m.kind != TransitionKind::BeatMatched || m.in_delay_ms != 0 || m.in_fade_start_ms != 0 || m.in_start_ms > b.silence_start_ms + 1_500
-        || m.out_tail.is_some() || m.opening.is_some() || m.out_eq.is_some() || m.in_eq.is_some()
+    if m.kind != TransitionKind::BeatMatched || m.in_delay_ms != 0 || m.in_fade_start_ms != 0
+        || m.out_tail.is_some() || m.opening.is_some() || m.in_eq.is_some()
         || m.highs_in.is_some() || m.held_back.is_some() || m.vocal_duck.is_some() || m.out_unsung_from_ms.is_some()
         || m.low_pass.is_some() || m.high_pass.is_some() || m.in_low_pass.is_some() || m.in_high_pass.is_some()
         || m.out_glide.is_some() || m.out_loop.is_some() || m.in_loop.is_some() || !m.in_rates.is_empty() || !m.out_rates.is_empty()
@@ -40,6 +40,9 @@ pub(super) fn through_build(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
         return None;
     }
     let head = Levels::intro(b)?;
+    if m.out_eq.is_some() || m.in_start_ms > b.silence_start_ms + 1_500 {
+        return repeated_build(m, a, b, room, &head);
+    }
     if let Some(answer) = after_riff(m, a, b, room, &head) { return Some(answer); }
     if b.intro_stability < super::MIN_STABILITY || !(60.0..=210.0).contains(&b.intro_bpm) { return None; }
     let cue = m.in_start_ms;
@@ -88,6 +91,66 @@ pub(super) fn through_build(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
     if let Some(key) = m.in_key {
         if !super::in_key(&mut next, key.semitones as i32, b, room.in_dur, MixStyle::Dj) { return None; }
     }
+    Some(next)
+}
+
+/// A very quiet intro can make a long blend turn down the old groove
+/// before the new one can support it. If two recorded swells are a
+/// phrase apart, play that phrase into the old bass line's natural stop.
+fn repeated_build(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, head: &Levels<'_>) -> Option<TransitionPlan> {
+    let swap = m.bass_swap?;
+    let old_hit = swap.at_ms + swap.len_ms;
+    if m.in_key.is_some() || m.tempo_ramp_ms != 0 || m.tempo_ramp_beats != 0
+        || !(0.98..=1.02).contains(&m.tempo_ratio) || !(118.0..=180.0).contains(&a.outro_bpm)
+        || b.intro_stability < super::MIN_STABILITY || bar_beats(a) != 4 || bar_beats(b) != 4
+        || !(-55.0..0.0).contains(&b.lufs) || super::sings_after(a, m.out_start_ms as f64) { return None; }
+    let phrase = 8.0 * 240_000.0 / a.outro_bpm;
+    let hit = phrase.round() as i64;
+    let duration = (2.0 * phrase).round() as i64;
+    if duration >= old_hit || duration > room.max_len || head.db(m.in_start_ms, 10)? > b.lufs - 12.0 { return None; }
+
+    let leave = m.out_start_ms + m.out_heard_ms(old_hit as f64).round() as i64;
+    let bars = a.outro_bars.windows(3).find(|bars| (bars[1].start_ms - leave).abs() <= hit / 2
+        && moves::kick(&bars[0]) && bars[1].low_db < -12.0 && bars[2].low_db < -12.0
+        && super::arrival::drum_finish(a, bars[1].start_ms) == Some(true))?;
+    let start = a.outro_beats.iter().find(|x| x.downbeat && x.sure && (x.at_ms + hit).abs_diff(bars[1].start_ms) <= 35)?.at_ms;
+    if start <= m.out_start_ms || start as f64 + (duration as f64 / m.tempo_ratio.min(1.0)) > room.out_dur as f64
+        || a.vocals.iter().any(|v| v.end_ms > start) { return None; }
+
+    // The tracker can lose the downbeat in a swell. Require several
+    // confirmed downbeats between the two releases on the same grid.
+    let span = phrase * m.tempo_ratio;
+    let builds = |at| super::arrival::recorded_build(b, at) == Some(true);
+    let cue = b.intro_beats.iter().filter(|x| x.downbeat && x.at_ms > m.in_start_ms).find(|x| {
+        let end = x.at_ms + span.round() as i64;
+        builds(x.at_ms) && b.intro_beats.iter().any(|y| y.downbeat && y.at_ms.abs_diff(end) <= 35 && builds(y.at_ms))
+    })?.at_ms;
+    let landing = cue + span.round() as i64;
+    if landing + 1_000 >= room.in_dur || super::sings_before(b, (landing + 1_000) as f64)
+        || b.vocals.iter().any(|v| v.start_ms < landing + 1_000)
+        || !moves::no_drums(b, m.in_start_ms as f64, cue as f64)
+        || moves::lead_from(b, m.in_start_ms).is_some_and(|t| t < landing)
+        || head.db(landing - 4 * STEP, 4)? < head.db(cue - 4 * STEP, 4)?
+        || (1..8).filter(|i| {
+            let at = cue + (span * f64::from(*i) / 8.0).round() as i64;
+            b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(at) <= 35)
+        }).count() < 4 { return None; }
+
+    let mut next = m.clone();
+    next.out_start_ms = start;
+    next.in_start_ms = cue;
+    next.duration_ms = duration;
+    next.in_fade_end_ms = (phrase * 3.0 / 8.0).round() as i64;
+    next.out_fade_start_ms = hit;
+    next.out_fade_end_ms = duration;
+    let len_ms = (phrase / 32.0).round() as i64;
+    next.bass_swap = Some(BassSwap { at_ms: hit - len_ms, len_ms, ..swap });
+    next.bend = Some(crate::types::Bend { start_ms: hit, end_ms: duration });
+    next.fader_ride = None;
+    let window = Window { start_ms: hit - (phrase / 4.0).round() as i64, end_ms: hit };
+    let band = Some(BandMove { window, db: -2.0 });
+    next.out_eq = Some(DeckEq { low: None, mid: band, high: band });
+    next.reason = "beat-matched through the recorded build into the last bass hit".into();
     Some(next)
 }
 
@@ -594,4 +657,49 @@ pub(super) fn under_ending(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         next.reason += ", bringing up the quiet opening under the last phrase";
     }
     Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AutoMixSettings, BarProfile, Beat, Bend};
+
+    #[test]
+    fn let_the_recorded_roll_finish_before_the_quiet_intro_takes_over() {
+        let n = Edge::LEVELS;
+        let mut tail = Edge { parts: vec![160; 4 * n], ..Default::default() };
+        tail.parts[DRUMS * n + 194..DRUMS * n + 200].fill(22);
+        let a = TrackAnalysis {
+            duration_ms: 60_000, lufs: -12.0, outro_bpm: 120.0, outro_stability: 1.0, tail: Some(tail),
+            outro_beats: vec![Beat { at_ms: 24_000, downbeat: true, sure: true }],
+            outro_bars: [38_000, 40_000, 42_000].map(|start_ms| BarProfile {
+                start_ms, pulse: 1.0, low_db: if start_ms < 40_000 { 0.0 } else { -20.0 }, ..Default::default()
+            }).to_vec(), ..Default::default()
+        };
+        let mut head = Edge { levels: vec![60; n], highs: vec![90; n], parts: vec![160; 4 * n], ..Default::default() };
+        for down in [120, 200] { head.highs[down - 4..down].fill(54); }
+        let mut b = TrackAnalysis {
+            duration_ms: 120_000, lufs: -12.0, intro_stability: 1.0, intro_bpm: 120.0, head: Some(head),
+            intro_beats: (12..=20).map(|i| Beat { at_ms: i * 2_000, downbeat: true, sure: i > 12 && i < 20 }).collect(),
+            ..Default::default()
+        };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 4_000, 4_000, 40_000, String::new());
+        m.bass_swap = Some(BassSwap { at_ms: 34_000, len_ms: 2_000, cut_hz: 180.0 });
+        m.bend = Some(Bend { start_ms: 24_000, end_ms: 40_000 });
+        m.fader_ride = Some(FaderRide {
+            outgoing: false, approach: None, window: Window { start_ms: 36_000, end_ms: 40_000 }, db: 4.0,
+        });
+        let mut room = Room::new(Some(&a), Some(&b), 180_000, 120_000, &AutoMixSettings::default());
+        room.max_len = 40_000;
+        let next = through_build(&m, &a, &b, room).unwrap();
+        assert_eq!((next.out_start_ms, next.in_start_ms), (24_000, 24_000));
+        assert_eq!(next.out_fade_start_ms, 16_000);
+        assert!(next.fader_ride.is_none());
+        b.vocal_start_ms = 8_000;
+        b.vocal_end_ms = 16_000;
+        assert!(through_build(&m, &a, &b, room).is_none(), "never skip a verse");
+        b.vocal_end_ms = 0;
+        b.intro_beats.retain(|x| !x.sure);
+        assert!(through_build(&m, &a, &b, room).is_none(), "unconfirmed grid");
+    }
 }

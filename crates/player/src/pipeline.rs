@@ -546,6 +546,8 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     pub tracker: HeardTracker,
     /// Measure upcoming songs whenever the queue moves (with AutoMix on).
     pub measure_on_move: bool,
+    /// The app still has a nonempty window to check when songs arrive on disk.
+    measuring: bool,
     /// ReplayGain off (bit-perfect output). Call [`Player::gain_changed`] after changing it.
     pub gain_off: bool,
     /// Maximum gain: 1 unless float output with the limiter allows boosting (`nori_player::gain`).
@@ -610,6 +612,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             tracks,
             tracker: HeardTracker::new(),
             measure_on_move: true,
+            measuring: false,
             gain_off: false,
             gain_max: 1.0,
             head: Head::Idle,
@@ -1264,13 +1267,32 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// Has the app measure upcoming songs, then replans.
     pub fn measure_ahead(&mut self) {
-        let n = measure_ahead(self.app.auto_mix());
-        let ids: Vec<ItemKey> = self.queue.read(|q| q.upcoming().take(n).map(|i| q.ids()[i].clone()).collect());
-        if ids.is_empty() {
-            return;
+        if self.refresh_measurements() {
+            self.replan();
         }
-        self.app.measure_ahead(&mut self.tracks, &ids);
-        self.replan();
+    }
+
+    /// Sends the current measurement window without replanning. An empty
+    /// window stops earlier work. Returns whether any songs were requested.
+    pub fn refresh_measurements(&mut self) -> bool {
+        let n = measure_ahead(!self.seqs.is_empty() && self.app.auto_mix());
+        let ids = if n == 0 {
+            Vec::new()
+        } else {
+            self.queue.read(|q| q.upcoming().take(n).map(|i| q.ids()[i].clone()).collect())
+        };
+        if self.measuring || !ids.is_empty() {
+            self.app.measure_ahead(&mut self.tracks, &ids);
+        }
+        self.measuring = !ids.is_empty();
+        self.measuring
+    }
+
+    /// A selection or shuffle can change the next pair before playback starts.
+    pub fn refresh_parked_measurements(&mut self) {
+        if self.measuring {
+            self.refresh_measurements();
+        }
     }
 
     /// Song `i` failed where it was read up to.
@@ -1335,6 +1357,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.stop_after = None;
             self.upcoming = None;
             self.fetch_after = None;
+            self.refresh_measurements();
             self.sync_queue();
             self.replan();
             return;
@@ -1377,9 +1400,13 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // the song to start is asked for first: a jump there follows, and the two would share the network.
         if self.follow_order(ahead_of, edited.then_some(&old)) {
             self.fetch_when_free();
-            if self.app.auto_mix() && self.measure_on_move {
+            if self.measure_on_move {
                 self.measure_ahead();
             }
+        } else if self.measuring && (ahead_of.is_none() || self.queue.read(|q| q.current()) != ahead_of) {
+            // A paused selection can have a new successor even when the
+            // audible reader still has the same song prefetched.
+            self.refresh_measurements();
         }
     }
 
@@ -1481,7 +1508,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if let Some(id) = &self.upcoming {
             self.tracks.upcoming(id);
         }
-        if self.app.auto_mix() && self.measure_on_move {
+        if self.measure_on_move {
             self.measure_ahead();
         }
     }

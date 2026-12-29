@@ -595,6 +595,7 @@ struct Flight {
     /// The outgoing deck is gone, but the fader or the room can still be releasing.
     release: Option<MixRelease>,
     peaks: Option<PeakGuard>,
+    peak_history: Option<peak::History>,
     /// Output timestamp the mix is audible from.
     mix_from_us: Option<i64>,
     skip_left: usize,
@@ -1140,6 +1141,7 @@ impl TransitionEngine {
     }
 
     fn apply<D: Downstream>(&mut self, down: &mut D, f: Format) {
+        self.flight.peak_history = None;
         self.out = Some(f);
         down.configure(f);
     }
@@ -1369,6 +1371,13 @@ impl TransitionEngine {
         }
         // Past the start but inside the transition (a seek): hold what is left. At or past its end: nothing to hold.
         let skip_transition = p.is_some_and(|(_, duration_us)| start_frame <= -duration_us * out.rate as i64 / 1_000_000);
+        // Arm the reconstruction filter near the boundary. Record only
+        // accepted frames in pass and drain since pending gain can change.
+        if start_frame >= frames + peak::HALF as i64 || skip_transition || !self.plan().is_some_and(|p| p.guard_peaks(out)) {
+            self.flight.peak_history = None;
+        } else if start_frame > 0 {
+            self.flight.peak_history.get_or_insert_with(Default::default);
+        }
         if start_frame >= frames || skip_transition {
             if matches!(landing, Landing::Mix(_)) || matches!(self.landing, Landing::Track(Some(at)) if pts_us - at >= DRY_US) {
                 self.landing = Landing::None;
@@ -1454,6 +1463,9 @@ impl TransitionEngine {
         } else {
             (false, 0)
         };
+        if let (Some(history), Some(out)) = (&mut self.flight.peak_history, self.out) {
+            history.push(&buffer[..used], out, gain);
+        }
         if !taken {
             let c = self.copy_of(buffer);
             self.enqueue(c, pts_us, Some(self.offset_us), 1.0, gain);
@@ -1487,6 +1499,7 @@ impl TransitionEngine {
             let plan = self.plans.with_ending(host, &id.song, id.seq, self.ending.as_deref());
             self.flight.ending = plan.map_or(Ending::Gapless(now), Ending::Planned);
             if self.flight.plan_for.as_ref() != Some(id) {
+                self.flight.peak_history = None;
                 self.flight.plan_for = Some(id.clone());
             }
         }
@@ -2456,6 +2469,7 @@ impl TransitionEngine {
         self.flight.release = None;
         if !self.queue.iter().any(|c| c.stream_us.is_none()) {
             self.flight.peaks = None;
+            self.flight.peak_history = None;
         }
         self.flight.measure_next = false;
         // The repeats left are dropped, the clock stepping over them; what came after the loop still mixes in.
@@ -2595,9 +2609,11 @@ impl TransitionEngine {
                     // Borrow the start of the next mixed buffer for the
                     // filter. Ask for input while mixing, never on a flush.
                     let next = chunks.take_while(|n| n.stream_us.is_none()).map(|n| n.data.as_slice());
-                    if !guard.process(&mut c.data, next, out, matches!(self.flight.phase, Phase::Mix { .. })) {
+                    let mixing = matches!(self.flight.phase, Phase::Mix { .. });
+                    if !guard.process(&mut c.data, next, out, mixing, self.flight.peak_history.as_ref()) {
                         return true;
                     }
+                    self.flight.peak_history = None;
                 } else if guard.started() && !guard.release(&mut c.data, out) {
                     self.flight.peaks = None;
                 }
@@ -2612,6 +2628,9 @@ impl TransitionEngine {
             down.song_gain(c.gain);
             down.song_facts(&c.song);
             let (taken, used) = down.handle_buffer(&c.data, c.pos, c.pts_us);
+            if let (Some(history), Some(out), Some(_)) = (&mut self.flight.peak_history, self.out, c.stream_us) {
+                history.push(&c.data[c.pos..c.pos + used], out, c.gain);
+            }
             c.pos += used;
             if c.measure {
                 // The output jumps its clock to this chunk's time on taking it; if it refused before
@@ -2963,6 +2982,78 @@ mod tests {
         assert_eq!(t.duration_ms, 2000);
         (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms, t.out_loop) = (start_us / 1000, 0, 1.0, true, 0, None);
         Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false, parted: None }
+    }
+
+    #[test]
+    fn mix_entry_preserves_a_continuous_crest_across_fragmented_writes() {
+        let mut p = fade("b", 1_000);
+        p.mixer.kind = crate::types::TransitionKind::FilterRide;
+        // The 80 Hz outgoing tone crests exactly where the mix starts.
+        let song: Vec<u8> = (-48..96_000).flat_map(|i| {
+            let v = (0.9 * 32768.0 * (std::f64::consts::TAU * i as f64 / 600.0).cos()).round() as i16;
+            [v, v].into_iter().flat_map(i16::to_le_bytes)
+        }).collect();
+        for split in [0, 43, 48] {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            h.plans.insert("a".into(), p.clone());
+            e.configure(&mut d, &mut h, stream("a", F48));
+            let (head, rest) = song.split_at(split * F48.frame_bytes());
+            for (i, frame) in head.chunks_exact(F48.frame_bytes()).enumerate() {
+                feed_in(&mut e, &mut d, &mut h, frame, F48, F48.us(i * F48.frame_bytes()));
+            }
+            feed_in(&mut e, &mut d, &mut h, rest, F48, F48.us(head.len()));
+            e.configure(&mut d, &mut h, stream("b", F48));
+            e.handle_discontinuity(&mut d, &mut h);
+            d.refuse = 1;
+            d.take_only = Some(8);
+            for i in 0..24 {
+                let pts = 2_001_000 + F48.us(i * 12);
+                while !e.handle_buffer(&mut d, &mut h, &[0; 12], pts).0 {}
+            }
+            let heard = d.samples();
+            assert_eq!(&heard[94..96], &[29490, 29490]);
+            assert_eq!(&heard[96..98], &[29491, 29491], "split at frame {split}");
+        }
+    }
+
+    #[test]
+    fn mix_entry_tracks_gain_at_acceptance_across_refused_and_partial_writes() {
+        let f = Format { channels: 1, encoding: Encoding::Float, ..F48 };
+        let mut p = fade("b", 1_000);
+        p.mixer.kind = crate::types::TransitionKind::FilterRide;
+        let song = 0.9f32.to_le_bytes().repeat(48 + 96_000);
+        // A buffer ending at the boundary goes straight to the sink.
+        // One crossing it queues its head and holds its tail.
+        for (split, chain_gain) in [(48 * f.frame_bytes(), None), (song.len(), Some(1.0))] {
+            for accepted in [0, 40, 47] {
+                let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+                h.plans.insert("a".into(), p.clone());
+                e.configure(&mut d, &mut h, stream("a", f));
+                e.set_gain(0.125);
+                d.chain_gain = chain_gain;
+                if accepted == 0 {
+                    d.refuse = 1;
+                } else {
+                    d.take_only = Some(accepted * f.frame_bytes());
+                }
+                assert_eq!(e.handle_buffer(&mut d, &mut h, &song[..split], 0), (true, split));
+                e.rescale(0, 8.0);
+                e.set_gain(1.0);
+                feed_in(&mut e, &mut d, &mut h, &song[split..], f, f.us(split));
+                e.configure(&mut d, &mut h, stream("b", f));
+                e.handle_discontinuity(&mut d, &mut h);
+                feed_in(&mut e, &mut d, &mut h, &[0; 8192], f, f.us(song.len()));
+                let heard: Vec<_> = d.taken.iter().flat_map(|(data, _)| data.as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes)).collect();
+                assert!(heard[..accepted].iter().all(|&x| x == 0.1125));
+                assert!(heard[accepted..48].iter().all(|&x| x == 0.9));
+                if accepted == 47 {
+                    // The real gain step one frame before entry overshoots into the mix.
+                    assert!((0.855..0.865).contains(&heard[48]), "{}", heard[48]);
+                } else {
+                    assert_eq!(heard[48], 0.9);
+                }
+            }
+        }
     }
 
     #[test]

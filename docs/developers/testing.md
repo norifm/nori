@@ -458,6 +458,20 @@ total stays flat. Include `outgoing_genre` to see these swaps by genre.
 Use the complete rated set for overall AUC and top-tenth yield.
 A panel selected for disagreements cannot estimate those figures.
 
+To compare two shuffle selectors on the same renders, run
+`python3 tools/automix-score.py replay.tsv --winner-grades grades.tsv`.
+Include every draw in the replay with columns `group`, `queue`, `outgoing`,
+`shared` (previous winner) and `candidate` (new winner). Copy just the changed
+rows to the grades file and add `before` and `after` ratings. Optionally add
+`preferred_new` with `1`, `0`, `tie` or `-` for no vote. The preference share
+includes ties and excludes missing votes.
+
+Keep development and held-out draws in different groups. The report counts
+gains and losses across all draws in each group. Its bootstrap intervals
+keep repeated draws from one outgoing recording together. Incoming songs
+and listeners can still recur. When the mixer itself changes, compare
+renders even where the same song wins.
+
 For a full evaluation, put labels in a `rating` column of the original manifest and rerun
 to see how many standouts made the top tenth. Keep both songs out of the
 development set when testing on new music. The shortlist gives each ordered pair one slot per queue.

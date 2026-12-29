@@ -155,6 +155,25 @@ pub struct Waiting<'a> {
     pub free: bool,
 }
 
+/// Among strong DJ mixes within a tenth of a point, favor the one
+/// with an easier next transition. Compare the cached ends only.
+/// A due song must follow even if a later one would fit better.
+fn continuation(pick: usize, near: &[Waiting], s: &AutoMixSettings) -> f64 {
+    let Some(end) = near[pick].ends else { return 0.0 };
+    let mut remaining = near.iter().take(LOOK).enumerate().filter(|(i, _)| *i != pick);
+    let Some((i, first)) = remaining.next() else { return 0.0 };
+    let due = first.passed >= LOOK - usize::from(i < pick);
+    let later = remaining.filter(|(_, w)| !due && w.free).map(|(_, w)| w);
+    std::iter::once(first).chain(later).filter_map(|w| {
+        let next = w.ends?;
+        let fit = end.carries(next, s)?;
+        // A change of pace or texture can spoil a good key match.
+        let distance = end.closing.as_ref().zip(next.opening.as_ref())
+            .map_or(0.0, |(a, b)| a.distance(b));
+        Some(fit / (1.0 + distance / 20.0))
+    }).fold(0.0, f64::max)
+}
+
 /// Which of `near`, the next songs in their shuffled order, plays after the song ending in `end`: of the few likeliest to
 /// mix well the one whose mix is worth the most (`worth`, None without a reliable score), else the first in turn. A song
 /// that has waited long enough goes first.
@@ -185,8 +204,14 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
         }
     }
     let shortlist = &fits[..fits.len().min(TRIED)];
-    let winner = shortlist.iter().filter_map(|&(i, ..)| Some((i, worth(i)?)))
-        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+    let winner = shortlist.iter().filter_map(|&(i, ..)| {
+        let score = worth(i)?;
+        let bonus = if s.style == MixStyle::Dj && score >= 1.2 && shortlist.len() > 1 {
+            0.1 * continuation(i, near, s)
+        } else { 0.0 };
+        Some((i, score, score + bonus))
+    }).max_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)).then(b.0.cmp(&a.0)))
+        .map(|(i, score, _)| (i, score));
     // The first song may have a good handoff despite a distant tempo.
     // Before moving it aside for a weak choice, use a vacant audition
     // slot to compare the two finished plans. Keep the same search cap.
@@ -263,6 +288,48 @@ mod tests {
         let tried = std::cell::RefCell::new(Vec::new());
         assert_eq!(next(&out, &near, &s, |i| { tried.borrow_mut().push(i); Some([9.0, 9.0, 1.0, 1.4, 1.2, 9.0][i]) }), 3, "the best of those tried");
         assert_eq!(*tried.borrow(), [2, 3, 4], "in turn; the keys do not matter");
+    }
+
+    #[test]
+    fn similarly_good_dj_openings_leave_a_beat_for_the_next_song() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let steady = TrackAnalysis {
+            duration_ms: 200_000, silence_end_ms: 200_000, mixramp_end_ms: 200_000, lufs: -12.0,
+            bpm: 120., bpm_confidence: 0.9, stability: 0.9, beats_per_bar: 4,
+            intro_bpm: 120., intro_bpm_confidence: 0.9, intro_stability: 0.9,
+            outro_bpm: 120., outro_bpm_confidence: 0.9, outro_stability: 0.9, ..Default::default()
+        };
+        let slows = TrackAnalysis { outro_bpm: 85., ..steady.clone() };
+        let tracks = [&slows, &steady];
+        let songs = tracks.map(Ends::of);
+        let worth = |i: usize| crate::automix::plan::worth(&steady, tracks[i], steady.duration_ms, tracks[i].duration_ms, &s);
+        let matched = |a: &TrackAnalysis, b: &TrackAnalysis| {
+            crate::automix::plan::plan(Some(a), Some(b), a.duration_ms, b.duration_ms, &s).kind.beat_matched()
+        };
+        assert_eq!(worth(0).unwrap(), worth(1).unwrap());
+        assert!(matched(&steady, &steady) && matched(&steady, &slows));
+        assert!(!matched(&slows, &steady));
+        let mut near = waiting(&songs);
+        let out = Ends::of(&steady);
+        assert_eq!(next(&out, &near, &s, worth), 1);
+        assert_eq!(next(&out, &near, &s, |i| Some([1.51, 1.50][i])), 1);
+        assert_eq!(next(&out, &near, &s, |i| Some([1.62, 1.50][i])), 0, "a clearly better opening still wins");
+        near[1].free = false;
+        assert_eq!(next(&out, &near, &s, worth), 0);
+    }
+
+    #[test]
+    fn dj_lookahead_cannot_skip_a_song_due_next_or_reuse_the_pick() {
+        let s = AutoMixSettings { style: MixStyle::Dj, ..Default::default() };
+        let songs = [song(85., 1), song(120., 1), song(120., 1)];
+        let mut near = waiting(&songs);
+        assert!(continuation(1, &near, &s) > 0.0);
+        near[0].passed = LOOK - 1;
+        assert_eq!(continuation(1, &near, &s), 0.0);
+        near[0].passed = 0;
+        near[2].free = false;
+        assert_eq!(continuation(1, &near, &s), 0.0);
     }
 
     #[test]
