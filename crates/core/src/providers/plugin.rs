@@ -507,7 +507,11 @@ impl Provider for PluginProvider {
     }
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
-        self.answer(client, read, None).await
+        self.answer(client, read, None, true).await
+    }
+
+    async fn recording_search(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
+        self.answer(client, read, None, false).await
     }
 
     fn snapshot_index(&self) -> bool {
@@ -555,7 +559,7 @@ impl Provider for PluginProvider {
 
     /// Only show parts that match the current read.
     async fn read_in_parts(&self, client: &Client, read: Read, parts: Parts) -> NetResult<Option<Answer>> {
-        self.answer(client, read, Some(parts)).await
+        self.answer(client, read, Some(parts), true).await
     }
 
     async fn write(&self, client: &Client, c: Write) -> NetResult<()> {
@@ -727,8 +731,8 @@ impl PluginProvider {
     }
 
     /// What the plugin answers to `read`, the parts it shows before the whole sent to `parts`.
-    async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>) -> NetResult<Option<Answer>> {
-        let indexed_search = self.index.is_some() && matches!(read, Read::Search { .. } | Read::SearchMore { .. }) && client.core.rules().indexed;
+    async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>, allow_snapshot: bool) -> NetResult<Option<Answer>> {
+        let indexed_search = allow_snapshot && self.index.is_some() && matches!(read, Read::Search { .. } | Read::SearchMore { .. }) && client.core.rules().indexed;
         let local = |read| Ok(super::local::reads::page(&client.core, read, &[])?.map(|p| Answer::Page(Box::new(p))));
         if indexed_search && (client.offline() || client.offline_mode()) {
             return local(read);

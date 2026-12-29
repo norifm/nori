@@ -287,6 +287,10 @@ mod tests {
         assert!(!block_on(c.sync_asked()));
         let search = |q: &str| Read::Search { query: q.into(), songs: 10, albums: 0, artists: 0 };
         assert!(matches!(block_on(c.read_now(search("Catalog"))).unwrap(), Page::Found { v } if v.songs[0].title == "Catalog"));
+        // Only a catalog answer can rule out a playback copy. Ordinary searches
+        // may still show the indexed library when the same request fails.
+        assert!(block_on(c.core.provider().recording_search(&c, search("brook"))).is_err());
+        assert!(block_on(c.core.provider().recording_search(&c, search("Catalog"))).unwrap().is_some());
         // The device is online, but the service could not be reached.
         assert!(matches!(block_on(c.read_now(search("brook"))).unwrap(), Page::Found { v } if v.songs[0].id == "a"));
         drop(c);

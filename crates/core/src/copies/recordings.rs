@@ -134,7 +134,7 @@ struct Selected {
 
 impl Client {
     pub(super) fn lookup_allowed(&self, member: &str, client: &Arc<Client>) -> bool {
-        !self.offline() && !self.offline_mode() && !client.offline()
+        !self.offline() && !self.offline_mode() && !client.offline() && !client.offline_mode()
             && !(self.metered() && client.wifi_only()) && self.core.still_has(member)
             && self.core.source(member).is_some_and(|open| Arc::ptr_eq(&open, client))
     }
@@ -175,7 +175,7 @@ impl Client {
             return Ok(Some(id.clone()));
         }
         let read = Read::Search { query: format!("{} {}", track.title, track.artist), songs: 8, albums: 0, artists: 0 };
-        let Some(Answer::Page(page)) = self.core.provider().read(self, read).await? else { return Err(nowhere("recording search")) };
+        let Some(Answer::Page(page)) = self.core.provider().recording_search(self, read).await? else { return Err(nowhere("recording search")) };
         let Page::Found { v } = *page else { return Err(nowhere("recording search")) };
         Ok(track.unique(&v.songs))
     }
