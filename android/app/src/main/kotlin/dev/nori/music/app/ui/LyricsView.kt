@@ -471,7 +471,8 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         }
         // A new song gets its own list. Untimed words never have a playback position to scroll to.
         LaunchedEffect(active, plain, lyrics, anchor.browsing, rest) {
-            if (!lyrics.synced || anchor.browsing) return@LaunchedEffect
+            // The outgoing page sees the next song's fresh anchor while it fades.
+            if (!following || !lyrics.synced || anchor.browsing) return@LaunchedEffect
             if (active < 0) {
                 returning = false
                 list.scrollToItem(0)
