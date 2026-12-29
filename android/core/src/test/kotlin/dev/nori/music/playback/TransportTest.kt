@@ -1,10 +1,32 @@
 package dev.nori.music.playback
 
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import dev.nori.music.ffi.model.ButtonAct
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TransportTest {
+    @UnstableApi
+    @Test fun decidedSkipsReachTheSessionControls() {
+        val engine = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            error("${method.name} bypassed the session controls")
+        } as Player
+        val presses = mutableListOf<String>()
+        val controls = object : ForwardingPlayer(engine) {
+            override fun seekToNext() { presses += "next" }
+            override fun seekToPrevious() { presses += "previous" }
+        }
+        controls.applyDecidedButton(ButtonAct.NEXT)
+        controls.applyDecidedButton(ButtonAct.NOTHING)
+        controls.applyDecidedButton(null)
+        controls.applyDecidedButton(ButtonAct.PREVIOUS)
+        assertEquals(listOf("next", "previous"), presses)
+    }
+
     @Test fun onlyConfirmedPlaybackAfterAnEndRestoresIntent() {
         val ended = Want.STOPPED.afterState(EngineState.PLAYING, EngineState.ENDED)
         assertEquals(false, ended.playWhenReady)

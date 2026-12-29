@@ -139,7 +139,7 @@ struct Next {
 /// The song the renderer plays, casting files.
 struct Track {
     /// Keeps the file available until the renderer advances or the cast ends.
-    _file: SongUrl,
+    file: SongUrl,
     /// Its index in nori's queue.
     index: u32,
     /// 0 when unknown.
@@ -340,7 +340,7 @@ impl Casting {
                 }
                 true
             }
-            // It plays from the start.
+            // The renderer's last position still stands.
             Err(e) => {
                 cx.info(&e);
                 false
@@ -374,7 +374,7 @@ impl Casting {
             self.begin(cx)?;
         }
         let from = (from_ms >= 1000).then_some(from_ms);
-        let track = Track { _file: file, index, length_ms, playing: play, heard_ms: from_ms, heard_at: Instant::now(), began: false, from, ended: false, next: None };
+        let track = Track { file, index, length_ms, playing: play, heard_ms: from_ms, heard_at: Instant::now(), began: false, from, ended: false, next: None };
         track.time_end(cx);
         self.feed = Feed::Files(Some(Box::new(track)));
         (self.lost, self.moved, self.resuming) = (0, None, None);
@@ -761,25 +761,34 @@ impl Dlna {
     /// nori moved to `ms` in its song. After an end nori was told of, or the renderer going on by
     /// itself, it is the song nori stayed on (repeat one).
     fn sought(&mut self, cx: &mut Cx, ms: u64) {
-        let Some(Casting { feed: Feed::Files(Some(track)), moved, .. }) = &self.casting else { return };
+        let Some(Casting { feed: Feed::Files(Some(track)), moved, resuming, .. }) = &self.casting else { return };
         if track.ended || moved.is_some() {
             if let Some(index) = cx.now().index {
                 self.load(cx, index, ms);
             }
             return;
         }
-        // Until it plays, it goes there once it does.
-        let waits = !track.began;
+        // Some renderers accept a seek while paused. Those that refuse it until Play get
+        // the same deferred seek as a renderer still loading the file.
+        // A newer seek while resuming must wait for the same file check as the first one.
+        let checking_resume = resuming.is_some() || (track.from.is_some() && track.next.is_some());
+        let mut waits = !track.began || checking_resume;
+        let paused = !track.playing;
         let Some(casting) = &mut self.casting else { return };
         if !waits {
             if let Err(e) = casting.seek(cx, ms) {
+                waits = paused && NOT_NOW.iter().any(|n| e.contains(n));
                 cx.info(&e);
             }
         }
         if let Feed::Files(Some(track)) = &mut casting.feed {
             track.from = waits.then_some(ms);
             track.heard(ms);
-            track.time_end(cx);
+            if checking_resume && track.playing {
+                cx.start_timer(END, SEEK_BEGIN_MS, false);
+            } else {
+                track.time_end(cx);
+            }
         }
         casting.report(cx);
     }
@@ -835,6 +844,11 @@ impl Dlna {
             track.heard(at);
             track.playing = now.playing;
             track.began |= matches!(state.as_deref(), Ok("PLAYING" | "PAUSED_PLAYBACK"));
+            if now.playing && track.from.is_some() && (casting.resuming.is_some() || track.next.is_some()) {
+                // With a next song queued, let watch check which one plays before seeking.
+                cx.start_timer(END, SEEK_BEGIN_MS, false);
+                return;
+            }
             track.time_end(cx);
             if now.playing && state.as_deref() == Ok("PLAYING") {
                 casting.go_on(cx);
@@ -853,7 +867,7 @@ impl Dlna {
             let now = cx.now();
             if let Some(index) = now.index {
                 let from = match &casting.feed {
-                    Feed::Files(Some(track)) if track.index == index => track.heard_ms,
+                    Feed::Files(Some(track)) if track.index == index => track.from.unwrap_or(track.heard_ms),
                     _ => now.position_ms,
                 };
                 self.load(cx, index, from);
@@ -900,6 +914,13 @@ impl Dlna {
         let playing = nori_playing && state.as_deref() == Ok("PLAYING");
         let stopped_on_resume = nori_playing && casting.resuming.is_some() && matches!(state.as_deref(), Ok("STOPPED" | "NO_MEDIA_PRESENT"));
         let (position, uri) = if (playing || stopped_on_resume) && matches!(casting.feed, Feed::Files(Some(_))) { casting.position(cx) } else { (None, None) };
+        // The paused song may have finished between Play and this check. If the renderer
+        // could have advanced, only seek in place when it confirms the requested file.
+        if let Feed::Files(Some(track)) = &casting.feed {
+            if playing && track.from.is_some() && track.next.is_some() && uri.as_ref() != Some(&track.file.url) {
+                return self.reopen(cx);
+            }
+        }
         let check = casting.check(nori_playing, state.as_deref().ok(), failed, position);
         // A renderer still deciding is looked at again soon: one that refused is told apart in seconds.
         if check == Check::Wait && nori_playing && state.is_ok() && casting.resuming.is_none() && !casting.began() {
@@ -930,7 +951,7 @@ impl Dlna {
                 // song after this one should have ended. nori follows it.
                 let over = track.length_ms > 0 && track.at() >= track.length_ms && position.is_some_and(|ms| ms + NEAR_END_MS < track.length_ms);
                 if let Some(next) = track.next.take_if(|n| uri.as_ref() == Some(&n.file.url) || over) {
-                    **track = Track { _file: next.file, index: next.index, length_ms: next.length_ms, playing: true, heard_ms: 0, heard_at: Instant::now(), began: true, from: None, ended: false, next: None };
+                    **track = Track { file: next.file, index: next.index, length_ms: next.length_ms, playing: true, heard_ms: 0, heard_at: Instant::now(), began: true, from: None, ended: false, next: None };
                     casting.moved = Some(next.index);
                     cx.control(Control::Next);
                 }
@@ -1047,7 +1068,7 @@ mod tests {
     }
 
     fn track(heard_ms: u64, began: bool) -> Track {
-        Track { _file: SongUrl::default(), index: 0, length_ms: 60_000, playing: true, heard_ms, heard_at: Instant::now(), began, from: None, ended: false, next: None }
+        Track { file: SongUrl::default(), index: 0, length_ms: 60_000, playing: true, heard_ms, heard_at: Instant::now(), began, from: None, ended: false, next: None }
     }
 
     fn file_at_end() -> Feed {

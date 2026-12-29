@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "a63315f3ec248bb81d7dbc69a0881512ebdd4192a19a8903c633d492ceddecd7");
+const PINNED: (u32, &str) = (10, "e9087e6aa16db05351083fdd8532ba7e7686b001ee0d5ecdf54d06f21289f39a");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {

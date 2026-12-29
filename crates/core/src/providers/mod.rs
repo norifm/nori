@@ -136,6 +136,11 @@ pub trait Provider: Send + Sync {
     /// Sends one change.
     async fn write(&self, client: &Client, w: Write) -> NetResult<()>;
 
+    /// True if the provider applied this occurrence edit itself. Older providers use ordinary writes.
+    async fn edit_playlist_row(&self, _client: &Client, _id: &str, _order: &[String], _from: u32, _to: Option<u32>) -> NetResult<bool> {
+        Ok(false)
+    }
+
     /// Whether this source uses the server queue for offline writes and edits of playlist rows.
     fn queues_writes(&self) -> bool {
         self.subsonic_api()
