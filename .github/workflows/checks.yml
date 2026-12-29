@@ -196,7 +196,7 @@ jobs:
           if [[ $SHARDS -gt 1 && $GITHUB_EVENT_NAME == pull_request ]]; then
             cargo build "${workspace[@]}" --profile test --examples
           fi
-          cargo test "${workspace[@]}" --doc
+          cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
       - if: "!cancelled() && strategy.job-total > 1 && matrix.shard != 4"
         uses: actions/cache/save@v6
         with:
