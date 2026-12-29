@@ -714,10 +714,12 @@ class Nori private constructor(private val context: Context) {
             dev.nori.music.ffi.sync.ActiveProfile.SWITCHED -> {
                 player.clear()
                 imports.close()
-                downloads.switching()
-                // A collector may already have opened the new key when reload emitted it.
+                // A collector may already have opened the new key and claimed its downloads.
                 synchronized(lock) {
-                    if (opened?.key != settings.value.activeServerId) opened = null
+                    if (opened?.key != settings.value.activeServerId) {
+                        downloads.switching()
+                        opened = null
+                    }
                     if (_unopened.value?.key != settings.value.activeServerId) _unopened.value = null
                 }
                 http.configure(settings.value.server)
