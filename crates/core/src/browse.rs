@@ -861,9 +861,8 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
     }
 }
 
-/// Adds `?n` for `v` to `args`, the placeholder naming it.
 /// Album row `i` is of genre `param` (a parameter or a quoted literal): its own tag or one of its songs'.
-fn album_has_genre(param: &str) -> String {
+pub(crate) fn album_has_genre(param: &str) -> String {
     format!(
         "({} OR EXISTS (SELECT 1 FROM items s WHERE s.server=i.server AND s.kind={} AND s.album_id=i.id AND {}))",
         db::items::has_genre(param),
@@ -886,6 +885,7 @@ fn scope_rows(scope: &LibraryFilter, albums: bool) -> String {
     if parts.is_empty() { "1".into() } else { parts.join(" AND ") }
 }
 
+/// Adds `?n` for `v` to `args`, the placeholder naming it.
 fn push(args: &mut Vec<rusqlite::types::Value>, v: rusqlite::types::Value) -> String {
     args.push(v);
     format!("?{}", args.len())

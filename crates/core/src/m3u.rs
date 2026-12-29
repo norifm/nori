@@ -193,9 +193,10 @@ impl Client {
     pub(crate) async fn find_imported_in(&self, e: M3uEntry, search: bool) -> NetResult<Option<Song>> {
         if !e.path.is_empty() && self.core.holds() == nori_library::merged::SourceKind::Device {
             use rusqlite::OptionalExtension;
+            let file = nori_local::playlist::file_uri_path(&e.path);
             let id = self.core.db.lock().query_row(
                 "SELECT rowid FROM local_files WHERE server=sid() AND path=?1 AND gone IS NULL",
-                [&e.path], |r| r.get::<_, i64>(0).map(nori_local::group::song_id),
+                [file.as_deref().unwrap_or(&e.path)], |r| r.get::<_, i64>(0).map(nori_local::group::song_id),
             ).optional()?;
             if let Some(id) = id {
                 if let Page::OneSong { v: Some(song) } = self.read_now(Read::SongById { id }).await? {

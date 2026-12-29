@@ -45,7 +45,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
     let page = match read {
         Read::AlbumList { kind, size, offset, genre } => {
             let v = match (kind, genre) {
-                (_, Some(g)) => albums(c, "AND genre = ?3 COLLATE NOCASE ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset, g])?,
+                (_, Some(g)) => albums(c, &format!("AND {} ORDER BY name_key LIMIT ?1 OFFSET ?2", crate::browse::album_has_genre("?3")), params![size, offset, g])?,
                 (AlbumSort::Recent, None) => played(c, "p.last", size, offset)?,
                 (AlbumSort::Frequent, None) => played(c, "p.plays", size, offset)?,
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
