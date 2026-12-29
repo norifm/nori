@@ -885,7 +885,11 @@ enum Say {
     }
     static func statsDuration(_ ms: Int, estimated: Bool) -> String {
         if estimated && ms <= 0 { return "" }
-        return (estimated ? "≈" : "") + Fmt.clock(ms: ms)
+        let seconds = max(0, ms / 1_000)
+        let duration = Duration.seconds(seconds < 60 ? seconds : seconds / 60 * 60)
+        let units: Set<Duration.UnitsFormatStyle.Unit> = seconds < 60 ? [.seconds] : [.hours, .minutes]
+        let text = duration.formatted(.units(allowed: units, width: .narrow).locale(Locale(identifier: Say.lang)))
+        return (estimated ? "≈" : "") + text
     }
     /// What the server account's figures are, or why they are missing or old (the core's `ServerHistory`).
     static func statsServerNote(_ h: String?) -> String {

@@ -325,32 +325,41 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
         note: if server { words::stats_server_note(server_history) } else { "" }.into(),
         warning: server && !matches!(server_history, Some(ServerHistory::Current) | None),
     });
-    let line = |title: &str, sub: String, plays: u32, art: Option<&str>| crate::RankLine {
+    use crate::Ranking;
+    let line = |title: &str, sub: String, plays: u32, art: Option<&str>, id: &str| crate::RankLine {
         title: title.into(),
         sub: sub.into(),
-        count: plays.to_string().into(),
+        count: words::stats_plays(plays).into(),
         art: art.unwrap_or_default().into(),
+        available: !id.is_empty(),
     };
-    let songs = st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, t.song.cover_art.as_deref()));
-    let artists = st.top_artists.iter().map(|t| {
-        let time = words::stats_duration(t.listened_ms, server);
-        line(&t.name, time, t.plays, None)
-    });
-    let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref()));
-    let genres = st.top_genres.iter().map(|t| line(&t.name, String::new(), t.plays, None));
+    let songs = st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, t.song.cover_art.as_deref(), &t.song.id));
+    let artists = st.top_artists.iter().map(|t| line(&t.name, words::stats_duration(t.listened_ms, server), t.plays, None, &t.id));
+    let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref(), &t.id));
+    let genres = st.top_genres.iter().map(|t| line(&t.name, String::new(), t.plays, None, &t.name));
     let tops = [
-        (words::top_songs(), songs.collect::<Vec<_>>()),
-        (words::top_artists(), artists.collect()),
-        (words::top_albums(), albums.collect()),
-        (words::top_genres(), genres.collect()),
+        (Ranking::Songs, words::top_songs(), songs.collect::<Vec<_>>()),
+        (Ranking::Artists, words::top_artists(), artists.collect()),
+        (Ranking::Albums, words::top_albums(), albums.collect()),
+        (Ranking::Genres, words::top_genres(), genres.collect()),
     ];
-    let tops = tops.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| crate::TopList {
+    let tops = tops.into_iter().filter(|(_, _, rows)| !rows.is_empty()).map(|(kind, title, rows)| crate::TopList {
+        kind,
         title: title.into(),
         artwork: rows.iter().any(|row| !row.art.is_empty()),
         rows: ModelRc::new(VecModel::from(rows)),
     });
     ui.set_stats_tops(ModelRc::new(VecModel::from(tops.collect::<Vec<_>>())));
     ui.set_stats_ready(true);
+}
+
+fn history_date(ms: i64) -> SharedString {
+    if ms <= 0 {
+        return SharedString::default();
+    }
+    let local = ms.saturating_add(nori_core::library::local_offset_s(ms / 1000) * 1000);
+    let (year, month, day, _) = nori_core::smart::civil_from_ms(local);
+    format!("{year:04}-{month:02}-{day:02}").into()
 }
 
 /// Fixed words as a model.
@@ -1313,6 +1322,7 @@ pub struct App {
     stats_period: nori_core::browse::StatsPeriod,
     stats_source: nori_core::browse::StatsSource,
     stats_server: Option<nori_core::browse::ServerHistory>,
+    stats_page: Option<Box<nori_core::browse::StatsPage>>,
     /// The player pill and the top pill: windows of their own, laid over the blurred page.
     player: Option<PlayerBar>,
     top: Option<TopBar>,
@@ -2139,6 +2149,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             stats_period: nori_core::browse::StatsPeriod::OPENED,
             stats_source: nori_core::browse::StatsSource::Device,
             stats_server: None,
+            stats_page: None,
             album_order: AlbumOrder { sort: AlbumSort::ByName, reversed: false },
             albums_favorites: false,
             albums_filter: LibraryFilter::default(),
@@ -3181,6 +3192,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_downloads_chip_picked, h, |a, i| a.downloads_chip_picked(i as usize));
     on!(ui.on_clear_history, h, |a| a.clear_history());
     on!(ui.on_open_stats, h, |a| a.go(View::Stats));
+    on!(ui.on_stats_activate, h, |a, kind, i| a.open_ranked(kind, i as usize));
     on!(ui.on_stats_source_chosen, h, |a, at| {
         a.stats_source = nori_core::browse::StatsSource::ALL[at as usize];
         a.read_stats();
@@ -3693,6 +3705,8 @@ impl App {
                 self.known.retain(|c| c.kind != 2);
                 self.lists = Lists::default();
                 self.library.clear();
+                self.stats_page = None;
+                ui.set_history_dates(ModelRc::default());
                 self.songs = Rc::default();
                 self.chosen_artist_source = None;
                 ui.set_artist_chosen("".into());
@@ -5075,11 +5089,20 @@ impl App {
                     self.songs = Rc::default();
                 }
                 ui.set_more_songs(self.history_pages.more());
+                // Keep one date per song, also across page boundaries. Song indices stay unchanged.
+                let dates = ui.get_history_dates();
+                let more = page.entries.iter().map(|e| history_date(e.started_ms));
+                if let Some(rows) = dates.as_any().downcast_ref::<VecModel<SharedString>>().filter(|_| after.is_some()) {
+                    rows.extend(more);
+                } else {
+                    ui.set_history_dates(ModelRc::new(VecModel::from(more.collect::<Vec<_>>())));
+                }
                 self.add_songs(self.songs.len(), page.entries.into_iter().map(|e| e.song));
             }
             Data::Page(PageGot::Stats { page, server }) if shown && ui.get_view() == View::Stats => {
                 self.stats_server = server.or(self.stats_server);
                 show_stats(&ui, &page, self.stats_server);
+                self.stats_page = Some(page);
             }
             Data::Downloads(d, failures, mode, automatic) if ui.get_view() == View::Downloads => {
                 let (allowed, explanation) = crate::settings::library_download(mode);
@@ -6264,6 +6287,26 @@ impl App {
         ui.set_stats_period(nori_core::browse::StatsPeriod::ALL.iter().position(|p| *p == period).unwrap_or(0) as i32);
         let sync = source == nori_core::browse::StatsSource::ServerAccount && self.stats_server.is_none();
         Req::Page(PageAsk::Stats { period, source, sync })
+    }
+
+    fn open_ranked(&mut self, kind: crate::Ranking, i: usize) {
+        use crate::Ranking;
+        let Some(page) = &self.stats_page else { return };
+        let st = &page.stats;
+        let ask = match kind {
+            Ranking::Songs => {
+                if let Some(t) = st.top_songs.get(i).filter(|t| !t.song.id.is_empty()) {
+                    self.on_session(|s| s.play(vec![t.song.clone()], 0, false, None));
+                }
+                return;
+            }
+            Ranking::Artists => st.top_artists.get(i).filter(|t| !t.id.is_empty()).map(|t| PageAsk::Artist(t.id.clone(), t.source.clone())),
+            Ranking::Albums => st.top_albums.get(i).filter(|t| !t.id.is_empty()).map(|t| PageAsk::Album(t.id.clone(), t.source.clone())),
+            Ranking::Genres => st.top_genres.get(i).map(|t| PageAsk::Genre(t.name.clone())),
+        };
+        if let Some(ask) = ask {
+            self.open_page(ask);
+        }
     }
 
     fn read_stats(&mut self) {
@@ -22148,7 +22191,10 @@ pub(crate) mod tests {
 
         ui.set_view(View::History);
         ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
-        settled(&ui);
+        ui.set_history_dates(words_model(["2026-03-14", "2026-03-14"]));
+        keep_shot(&settled(&ui), "history");
+        assert_eq!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "2026-03-14").count(), 1);
+        assert!(history_date(0).is_empty());
         assert!(middle(&ui, "Glass Harbour").unwrap().1 < middle(&ui, "Paper Moon").unwrap().1, "the newest first");
         click(&ui, "Clear history");
 
@@ -22180,7 +22226,7 @@ pub(crate) mod tests {
     /// A year of listening, as the core counts it.
     fn stats_sample(source: nori_core::browse::StatsSource) -> nori_core::browse::StatsPage {
         use nori_core::{ListeningStats, TopEntry, TopSong};
-        let song = |title: &str, artist: &str, plays| TopSong { song: Song { title: title.into(), artist: artist.into(), cover_art: Some(format!("c-{title}")), ..Default::default() }, plays, listened_ms: plays as i64 * 210_000 };
+        let song = |title: &str, artist: &str, plays| TopSong { song: Song { id: title.into(), title: title.into(), artist: artist.into(), cover_art: Some(format!("c-{title}")), ..Default::default() }, plays, listened_ms: plays as i64 * 210_000 };
         let entry = |name: &str, plays, ms| TopEntry { name: name.into(), cover_art: Some(format!("c-{name}")), plays, listened_ms: ms, ..Default::default() };
         let mut hours = vec![0u32; 24];
         for (h, n) in [(7, 18), (8, 42), (9, 30), (12, 25), (13, 20), (17, 36), (18, 51), (19, 64), (20, 88), (21, 97), (22, 70), (23, 31), (0, 9)] {
@@ -22193,7 +22239,7 @@ pub(crate) mod tests {
             distinct_songs: 642,
             distinct_artists: 118,
             distinct_albums: 203,
-            top_songs: vec![song("Glass Harbour", "Alpha Waves", 41), song("Paper Moon", "Lumen", 33), song("Second Wind", "Alpha Waves", 29), song("Low Tide", "Marrow", 24), song("Northern Lights", "Kestrel", 21)],
+            top_songs: vec![song("Glass Harbour", "Alpha Waves", 41), song("Paper Moon", "Lumen", 33), song("Second Wind", "Alpha Waves", 29), song("Low Tide", "Marrow", 24), song("Northern Lights", "Kestrel", 21), song("Sunlit", "Lumen", 15)],
             top_artists: vec![entry("Alpha Waves", 188, 39_480_000), entry("Lumen", 121, 25_410_000), entry("Marrow", 96, 20_160_000), entry("Kestrel", 74, 15_540_000), entry("Fen", 52, 10_920_000)],
             top_albums: vec![entry("Second Wind", 97, 0), entry("Night Swim", 81, 0), entry("Blue Hour", 66, 0), entry("Copper", 43, 0), entry("Salt", 38, 0)],
             top_genres: vec![entry("Electronic", 402, 0), entry("Indie", 311, 0), entry("Jazz", 164, 0), entry("Ambient", 120, 0), entry("Folk", 71, 0)],
@@ -22229,6 +22275,8 @@ pub(crate) mod tests {
         let did = Rc::new(RefCell::new(Vec::<String>::new()));
         let seen = did.clone();
         ui.on_open_stats(move || seen.borrow_mut().push("stats".into()));
+        let seen = did.clone();
+        ui.on_stats_activate(move |k, i| seen.borrow_mut().push(format!("{k:?} {i}")));
         let seen = did.clone();
         ui.on_stats_source_chosen(move |i| seen.borrow_mut().push(format!("source {i}")));
         let seen = did.clone();
@@ -22275,10 +22323,18 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "stats-mixed");
         ui.window().set_size(slint::LogicalSize::new(1280.0, 2400.0));
         settled(&ui);
-        let (songs, artists, albums) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "Top artists").unwrap(), middle(&ui, "Top albums").unwrap());
-        assert!(artists.0 > songs.0 && artists.1 == songs.1 && albums.1 > songs.1, "the top lists two across");
         let left = |label| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap().absolute_position().x;
         assert_eq!(left("Glass Harbour"), left("Paper Moon"));
+        assert!(middle(&ui, "Sunlit").is_none());
+        click(&ui, "Show all");
+        settled(&ui);
+        click(&ui, "Sunlit");
+        click(&ui, "Show less");
+        settled(&ui);
+        assert!(middle(&ui, "Sunlit").is_none());
+        click(&ui, "Top albums");
+        settled(&ui);
+        assert!(middle(&ui, "Glass Harbour").is_none());
         assert_eq!(left("Night Swim"), left("Blue Hour"));
         assert_eq!(ui.get_stats_tops().iter().map(|top| top.artwork).collect::<Vec<_>>(), [true, false, true, false]);
         assert!(middle(&ui, "21:00").is_none() && middle(&ui, "06").is_none());
@@ -22293,10 +22349,10 @@ pub(crate) mod tests {
         ui.set_stats_period(0);
         keep_shot(&settled(&ui), "stats-server");
         let (songs, day, artists) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "When you listen").unwrap(), middle(&ui, "Top artists").unwrap());
-        assert!(songs.1 < day.1 && day.1 < artists.1, "narrow: songs, day, then the remaining lists");
+        assert!(songs.1 == artists.1 && songs.1 < day.1, "narrow: one ranking above the day");
         assert!(middle(&ui, "214 active days  ·  19-day streak").is_some());
-        assert_eq!(ui.get_stats_summary().time, "≈77:38:00 listened");
-        assert_eq!(ui.get_stats_tops().row_data(1).unwrap().rows.row_data(0).unwrap().sub, "≈10:58:00");
+        assert_eq!(ui.get_stats_summary().time, "≈77h 38m listened");
+        assert_eq!(ui.get_stats_tops().row_data(1).unwrap().rows.row_data(0).unwrap().sub, "≈10h 58m");
         let mut song = stats_sample(StatsSource::ServerAccount).stats.top_songs.remove(0).song;
         song.id = "track".into();
         song.duration = 200;
@@ -22304,13 +22360,13 @@ pub(crate) mod tests {
         let page = nori_core::browse::StatsPage::recent(nori_core::browse::ServerHistory::Recent, Some(recent));
         show_stats(&ui, &page, page.server);
         keep_shot(&settled(&ui), "stats-recent");
-        assert_eq!(ui.get_stats_summary().time, "≈6:40 listened");
+        assert_eq!(ui.get_stats_summary().time, "≈6m listened");
         assert!(middle(&ui, "Year").is_none() && middle(&ui, "When you listen").is_none());
         choose_option(&ui, "All devices", 0);
         show_stats(&ui, &stats_sample(StatsSource::Device), None);
         settled(&ui);
         click(&ui, "Year");
-        assert_eq!(*did.borrow(), ["stats", "source 1", "period 0", "source 0", "period 2"]);
+        assert_eq!(*did.borrow(), ["stats", "Songs 5", "source 1", "period 0", "source 0", "period 2"]);
 
         ui.set_stats_source(0);
         ui.set_stats_period(2);

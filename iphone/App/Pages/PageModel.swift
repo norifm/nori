@@ -254,6 +254,26 @@ final class PageModel {
         answers = []
     }
 
+    /// Keep the original song indices. Adjacent pages of the same local day join in appended(_:).
+    private func rows(_ answer: PageAnswer) -> [Section] {
+        let incoming = answer.sections.filter { !$0.items.isEmpty }
+        guard kind == NORI_PAGE_HISTORY, let songs = incoming.first?.items,
+              let times = answer.raw["started"] as? [Int64], times.count == songs.count else { return incoming }
+        let calendar = Calendar.current
+        let date = Date.FormatStyle().weekday(.wide).day().month(.abbreviated).year().locale(Locale(identifier: Say.lang))
+        var days: [Section] = []
+        var previous: Date?
+        for (song, ms) in zip(songs, times) {
+            let day = ms > 0 ? calendar.startOfDay(for: Date(timeIntervalSince1970: Double(ms) / 1000)) : nil
+            if days.isEmpty || day != previous {
+                days.append(Section(key: "songs", grid: false, items: [], title: day?.formatted(date) ?? ""))
+                previous = day
+            }
+            days[days.count - 1].items.append(song)
+        }
+        return days
+    }
+
     private func took(_ a: PageAnswer) {
         defer { finish() }
         guard a.raw["closed"] == nil else { return }
@@ -265,7 +285,7 @@ final class PageModel {
         failure = nil
         extended = false
         lists()
-        let incoming = a.sections.filter { !$0.items.isEmpty }
+        let incoming = rows(a)
         let put = {
             self.sections = incoming
             self.head = a.head
@@ -306,7 +326,7 @@ final class PageModel {
         extended = true
         more = a.raw["more"] as? Bool ?? false
         if a.list != 0 { list = a.list }
-        var extra = a.sections.filter { !$0.items.isEmpty }
+        var extra = rows(a)
         if let last = sections.last, let first = extra.first, first.key == last.key, first.title == last.title {
             // A page can answer twice (stored, then the server's): it replaces what it sent before.
             let from = sections.count == 1 ? min(a.raw["from"] as? Int ?? last.items.count, last.items.count) : last.items.count
