@@ -123,7 +123,13 @@ fun SongMenu(
             val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); l.now.shownFor(song.key) != null } == true
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
-            val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page) }
+            val original = if (player == null) null else androidx.compose.runtime.key(song.key) {
+                remember { actions.originalAction(song.key) }.collectAsState(null).value
+            }
+            val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page, original) {
+                val menu = dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
+                if (original != null) dev.nori.music.ffi.library.offerOriginal(menu) else menu
+            }
             val labels = remember(items, say) { items.map { say.songAction(it.action) } }
             val at = { place: dev.nori.music.ffi.library.SongMenuPlace -> items.indices.filter { items[it].place == place } }
             @Composable fun titleGlyph(n: Int) = when (val a = items[n].action) {
@@ -140,6 +146,7 @@ fun SongMenu(
                 }
             }
             @Composable fun line(n: Int, divider: Boolean) = when (val a = items[n].action) {
+                dev.nori.music.ffi.library.SongAction.PlayOriginal -> Item(labels[n], Iconoir.Play, divider = divider) { original?.invoke(); onDismiss() }
                 dev.nori.music.ffi.library.SongAction.PlayNext -> Item(labels[n], Iconoir.PlaylistPlay, divider = divider) { actions.playNext(listOf(song)); onDismiss() }
                 dev.nori.music.ffi.library.SongAction.AddToQueue -> Item(labels[n], Iconoir.Playlist, divider = divider) { actions.enqueue(listOf(song)); onDismiss() }
                 dev.nori.music.ffi.library.SongAction.AddToPlaylist -> Item(labels[n], Iconoir.PlusCircle, divider = divider) { stage = MenuStage.PLAYLIST }

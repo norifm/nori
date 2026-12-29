@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -250,6 +252,27 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val current = song.copy(userRating = nori.core.itemRating(song.id, song.userRating))
         nori.plugins.songInfo(current)
     }.getOrDefault(emptyList())
+
+    /** The same song can occur twice. Only restart the local entry that opened this menu. */
+    fun originalAction(id: ItemKey) = flow<(() -> Unit)?> {
+        val client = nori.clientNow ?: return@flow
+        val opened = nori.player.state.value
+        fun stillHere(): Boolean {
+            val now = nori.player.state.value
+            return nori.clientNow === client && now.playingOn == null && !now.jamGuest &&
+                now.origin == opened.origin && now.index == opened.index && now.current?.key == id
+        }
+        if (!stillHere() || !client.originalAvailable(id)) return@flow
+        emit {
+            starts {
+                if (!stillHere()) return@starts
+                val index = withContext(Dispatchers.IO) { client.playOriginal(id) }?.toInt()
+                if (index == opened.index && stillHere()) nori.player.skipTo(index)
+            }
+        }
+        nori.player.state.first { !stillHere() }
+        emit(null)
+    }.flowOn(Dispatchers.IO)
 
     /** [song] with the actual file quality of what is playing or downloaded, probing an unprobed download off the UI thread. */
     suspend fun songShown(song: Song): Song = withContext(Dispatchers.IO) {
