@@ -68,9 +68,19 @@ pub fn file_uri_path(line: &str) -> Option<String> {
     }
     let path = std::str::from_utf8(&decoded).ok()?;
     #[cfg(windows)]
-    let path = path.strip_prefix('/')?;
+    let path = windows_drive_path(path)?;
     let path = Path::new(path);
     path.is_absolute().then(|| normal(path))
+}
+
+/// Windows also considers UNC and device paths absolute. A local file URI must name a drive.
+#[cfg(any(windows, test))]
+fn windows_drive_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/')?;
+    match path.as_bytes() {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => Some(path),
+        _ => None,
+    }
 }
 
 /// A song's path from the playlist's folder, resolved without opening the song.
@@ -103,6 +113,22 @@ mod tests {
         assert_eq!(m.name, "Road trip");
         assert_eq!(m.paths, ["/m/lists/First/01.flac", "/m/Other/02.mp3", "/m/lists/sub/03.mp3", "/abs/04.ogg"]);
         assert_eq!(parse("/m/Chill.m3u", "a.mp3").name, "Chill");
+    }
+
+    #[test]
+    fn windows_file_uris_require_a_local_drive() {
+        assert_eq!(windows_drive_path("/C:/Music/song.flac"), Some("C:/Music/song.flac"));
+        assert_eq!(windows_drive_path(r"/c:\Music\song.flac"), Some(r"c:\Music\song.flac"));
+        for path in [r"/\\nas\music\song.flac", r"/\/nas/music/song.flac", r"/\\.\C:\song.flac", "/C:song.flac", "/music/song.flac"] {
+            assert_eq!(windows_drive_path(path), None, "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playlist_keeps_only_drive_uris() {
+        let text = "file:///C:/Music/one.flac\nfile://localhost/D%3A/two.flac\nfile:///\\\\nas\\music\\three.flac\nfile:/\\/nas/music/four.flac\n";
+        assert_eq!(parse("C:/mix.m3u", text).paths, [r"C:\Music\one.flac", r"D:\two.flac"]);
     }
 
     #[cfg(unix)]
