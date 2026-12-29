@@ -32,10 +32,10 @@ pub(crate) struct RowEdit {
 struct Place {
     after: Option<(String, u32)>,
     at: u32,
-    /// Order sent in a replacement whose reply was lost. Moving across another copy
+    /// Orders before and after a move whose reply was lost. Crossing another copy
     /// changes which row the original occurrence number identifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sent_order: Option<u64>,
+    sent_order: Option<(u64, u64)>,
 }
 
 /// Row `at` of `ids` as its song and which of that song's rows it is.
@@ -65,17 +65,44 @@ impl RowEdit {
         Some(RowEdit { song, nth: n, of, to })
     }
 
+    pub(crate) fn remember_move(&mut self, ids: &[String], from: u32, to: u32) {
+        let Some(place) = &mut self.to else { return };
+        let (from, to) = (from as usize, to as usize);
+        let crossed = if from < to { &ids[from + 1..=to] } else { &ids[to..from] };
+        if crossed.contains(&self.song) {
+            let mut moved: Vec<_> = ids.iter().map(String::as_str).collect();
+            let before = PlaylistRow::order(moved.iter().copied());
+            crate::menus::move_row(&mut moved, from, to);
+            place.sent_order = Some((before, PlaylistRow::order(moved.into_iter())));
+        }
+    }
+
+    /// Only retry against the order we actually saw. A third order leaves the copy ambiguous.
+    pub(crate) fn checked(&self, ids: &[String]) -> NetResult<Option<(u32, Option<u32>)>> {
+        if let Some((before, after)) = self.to.as_ref().and_then(|p| p.sent_order) {
+            let order = PlaylistRow::order(ids.iter().map(String::as_str));
+            if order == after {
+                return Ok(None);
+            }
+            if order != before {
+                return Err(NetError::PlaylistChanged);
+            }
+        }
+        Ok(self.locate(ids))
+    }
+
+    pub(crate) fn within(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
+        self.checked(ids).ok().flatten()
+    }
+
     /// The same change in the list as it is now, `ids`: the row, and the one it moves to. None once there is
     /// nothing left to do: the song is not there, or has a row less than when it was to be taken out.
-    pub(crate) fn within(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
+    fn locate(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
         let from = row_of(ids, &self.song, self.nth)?;
         let Some(place) = &self.to else {
             let left = ids.iter().filter(|id| **id == self.song).count() as u32;
             return (left >= self.of).then_some((from as u32, None));
         };
-        if place.sent_order.is_some_and(|order| order == PlaylistRow::order(ids.iter().map(String::as_str))) {
-            return None;
-        }
         let mut others = ids.to_vec();
         others.remove(from);
         let to = match &place.after {
@@ -106,7 +133,7 @@ fn rows_out(edits: &[RowEdit], ids: &[String]) -> Vec<(usize, RowEdit)> {
 }
 
 /// The playlist and row a queued [`ROW`] keeps.
-fn kept_params(id: &str, edit: &RowEdit) -> Vec<(String, String)> {
+pub(crate) fn kept_params(id: &str, edit: &RowEdit) -> Vec<(String, String)> {
     vec![("playlistId".to_string(), id.to_string()), ("row".to_string(), serde_json::to_string(edit).expect("a plain record"))]
 }
 
@@ -240,23 +267,20 @@ impl Client {
     pub(super) async fn row_sent(&self, queued: &mut Vec<(String, String)>) -> NetResult<()> {
         let Some((id, mut edit)) = parsed(queued) else { return Ok(()) };
         let ids = self.server_rows(&id).await?;
-        let write = match edit.within(&ids) {
+        let write = match edit.checked(&ids)? {
             None => return Ok(()),
             Some((index, None)) => Write::RemoveFromPlaylist { id: id.clone(), index: index as i32 },
-            Some((from, Some(to))) => match crate::menus::playlist_move_write(id.clone(), ids, from, to) {
-                Some(w) => w,
-                None => return Ok(()),
-            },
+            Some((from, Some(to))) => {
+                edit.remember_move(&ids, from, to);
+                let Some(write) = crate::menus::playlist_move_write(id.clone(), ids, from, to) else { return Ok(()) };
+                write
+            }
         };
         let repeatable = write.repeatable();
         let (endpoint, params) = request(write).expect("a playlist's change");
         let sent = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await);
         if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
-            if let Some(place) = &mut edit.to {
-                let songs = params.iter().filter(|(k, _)| k == "songId").map(|(_, v)| v.as_str());
-                place.sent_order = Some(PlaylistRow::order(songs));
-                *queued = kept_params(&id, &edit);
-            }
+            *queued = kept_params(&id, &edit);
         }
         sent
     }
@@ -355,6 +379,9 @@ mod tests {
         let mut reverse = RowEdit::new(&ids("baca"), 3, Some(0)).unwrap();
         reverse.remember_move(&ids("baca"), 3, 0);
         assert_eq!(reverse.within(&ids("abac")), None, "moved past another copy already");
+        assert!(matches!(reverse.checked(&ids("abacx")), Err(NetError::PlaylistChanged)));
+        assert_eq!(reverse.within(&ids("abacx")), None, "a later edit must not move another copy");
+        assert_eq!(reverse.within(&ids("baca")), Some((3, Some(0))));
         assert_eq!(made("baca", 3, Some(0), "baxca"), "abaxc", "another copy stays after the insertion");
         assert_eq!(RowEdit::new(&ids("ab"), 2, None), None);
         assert_eq!(RowEdit::new(&ids("ab"), 0, Some(2)), None);

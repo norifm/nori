@@ -201,7 +201,7 @@ impl Provider for Jellyfin {
 
     fn queues_writes(&self) -> bool { true }
 
-    async fn send_pending(&self, client: &Client, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
+    async fn send_pending(&self, client: &Client, endpoint: &str, params: &mut Vec<(String, String)>) -> NetResult<()> {
         self.retry_change(client, endpoint, params).await
     }
 
