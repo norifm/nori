@@ -1228,8 +1228,9 @@ struct Foreseen {
 enum Change {
     /// Plays or pauses at `ms`, as of `at` (this device's clock).
     Playing { playing: bool, ms: i64, at: i64 },
-    /// Goes to list index `index` at `ms`, as of `at`.
-    Place { index: Option<u32>, ms: i64, at: i64 },
+    /// A skip or jump at `at`. An unknown target still supersedes earlier moves once accepted.
+    /// For Previous, keep the current index and position in case the song restarts.
+    Place { index: Option<u32>, at: i64, restart: Option<(u32, i64)> },
     /// A seek changes only the position. The phone can acknowledge it before its player moves.
     Seek { index: Option<u32>, ms: i64, at: i64 },
     Shuffle(bool),
@@ -1247,14 +1248,24 @@ impl Change {
     /// Whether the device's `state` shows what this changed. A device says it carried a command out in
     /// the next state it publishes, which may be before its player has played or paused.
     fn shown_in(&self, state: &DeviceState, arrived: i64) -> bool {
+        // Allow for decoder rounding and playback since the request.
+        const ROUNDING_MS: i64 = 250;
+        let ran = |at: i64| ((arrived - at).max(0) as f64 / 1000.0 * nori_remote::pace(state)) as i64;
         match *self {
             Change::Playing { playing, .. } => state.playing == playing,
-            Change::Place { index, .. } => state.index == index,
+            Change::Place { index, at, restart } => {
+                // Previous can cross the restart threshold in transit. A restart loses at
+                // least that much progress, while an early acknowledgment keeps it.
+                index.is_none() || state.index == index || restart.is_some_and(|(from, ms)| {
+                    let expected = ms.saturating_add(ran(at));
+                    // A predicted restart may instead skip if the player overrides Previous.
+                    (index == Some(from) && ms > PREVIOUS_RESTARTS_MS)
+                        || (state.index == Some(from) && expected.saturating_sub(state.position_ms) >= PREVIOUS_RESTARTS_MS - ROUNDING_MS)
+                })
+            }
             Change::Seek { index, ms, at } => {
-                // Allow for decoder rounding and playback since the request, in either seek direction.
-                let ran = ((arrived - at).max(0) as f64 / 1000.0 * nori_remote::pace(state)) as i64;
                 let delta = state.position_ms.saturating_sub(ms);
-                state.index == index && (-250..=ran.saturating_add(250)).contains(&delta)
+                state.index == index && (-ROUNDING_MS..=ran(at).saturating_add(ROUNDING_MS)).contains(&delta)
             }
             Change::Handed { state: ref handed, .. } => {
                 // The same song can occur more than once. Only a queue shortened
@@ -1644,11 +1655,12 @@ impl Mirrored {
                 st.buffering &= playing;
                 (st.index, ms, at)
             }
-            Change::Place { index, ms, at } => {
+            Change::Place { index: None, .. } => return,
+            Change::Place { index, at, .. } => {
                 if index != st.index {
                     (st.mix_in_ms, st.mix_out) = (None, None);
                 }
-                (index, ms, at)
+                (index, 0, at)
             }
             Change::Seek { index, ms, at } => {
                 if index != st.index {
@@ -1858,24 +1870,37 @@ impl Mirrored {
     fn foresee(&mut self, id: u64, op: &Op, here: i64) {
         let Some(st) = &self.shown else { return };
         let now = nori_remote::position_now(st, self.age_ms(here));
-        // The list indexes in play order, as [`Mirrored::rows`] has them.
-        let whole = self.whole();
-        let index_at = |k: usize| if whole { self.pages.get(k)?.as_ref().map(|e| e.index) } else { st.entries.get(k).map(|e| e.index) };
-        let len = if whole { self.pages.len() } else { st.entries.len() };
-        let at = (0..len).find(|&k| index_at(k) == st.index && st.index.is_some());
-        let to = |k: Option<usize>| k.and_then(index_at);
-        let place = |index: Option<u32>, ms: i64| Change::Place { index, ms, at: here };
+        let restart = st.index.zip(matches!(op, Op::Previous).then_some(now));
+        let place = |index| Change::Place { index, at: here, restart };
         let change = match *op {
             Op::Play => Change::Playing { playing: true, ms: now, at: here },
             Op::Pause => Change::Playing { playing: false, ms: now, at: here },
             Op::Seek { ms } => Change::Seek { index: st.index, ms, at: here },
-            Op::Next => match to(at.map(|a| a + 1)).or_else(|| (st.repeat != 0).then(|| to(Some(0))).flatten()) {
-                Some(i) => place(Some(i), 0),
-                None => return,
-            },
-            Op::Previous if now > PREVIOUS_RESTARTS_MS => place(st.index, 0),
-            Op::Previous => place(to(at.and_then(|a| a.checked_sub(1))).or(st.index), 0),
-            Op::Jump { index, .. } => place(Some(index), 0),
+            // The previous skip may have gone outside our window or restarted instead.
+            // Wait for the player before using that row to predict another relative move.
+            Op::Next | Op::Previous if self.skip_uncertain() => place(None),
+            Op::Previous if now > PREVIOUS_RESTARTS_MS => place(st.index),
+            // On repeat-one the engine can resume the same song when skipping from pause.
+            Op::Next | Op::Previous if !st.playing && st.repeat == nori_player::playlist::REPEAT_ONE => place(None),
+            Op::Next | Op::Previous => {
+                // An accepted skip waits for this index. Never wrap within a partial window.
+                let whole = self.whole();
+                let index_at = |k: usize| if whole { self.pages.get(k)?.as_ref().map(|e| e.index) } else { st.entries.get(k).map(|e| e.index) };
+                let len = if whole { self.pages.len() } else { st.entries.len() };
+                let at = (0..len).find(|&k| index_at(k) == st.index && st.index.is_some()).map(|k| k as u32);
+                let (next, previous) = skips(at, len as u32, st.len, st.repeat);
+                let current = at.map(|k| if whole { k } else { st.entries[k as usize].turn });
+                // A no-op at either end must not cancel an earlier move still in flight.
+                if st.repeat == nori_player::playlist::REPEAT_OFF {
+                    let boundary = if matches!(op, Op::Next) { st.len.checked_sub(1) } else { Some(0) };
+                    if current.is_some() && current == boundary {
+                        return;
+                    }
+                }
+                let turn = if matches!(op, Op::Next) { next } else { previous };
+                place(turn.and_then(|k| index_at(k as usize)))
+            }
+            Op::Jump { index, .. } => place(Some(index)),
             Op::Shuffle { on } => Change::Shuffle(on),
             Op::Repeat { mode } => Change::Repeat(mode),
             Op::QueueMode { ref name, ref value } => Change::Mode { auto_mix: name == "autoMix", value: value.clone() },
@@ -1885,6 +1910,13 @@ impl Mirrored {
         };
         self.put(&change);
         self.foreseen.push(Foreseen { id, until: Some(here + FORESEEN_US), change });
+    }
+
+    fn skip_uncertain(&self) -> bool {
+        self.foreseen.iter().rev().find_map(|f| match f.change {
+            Change::Place { index, restart, .. } => Some(index.is_none() || restart.is_some()),
+            _ => None,
+        }).unwrap_or(false)
     }
 
     fn view(&mut self, name: String, kind: DeviceKind, refused: Option<Refusal>) -> Option<(Mirror, MirrorRows)> {
@@ -7504,7 +7536,9 @@ fn songs_of_guest_state(s: &mut DeviceState) {
             }
         }
     }
-    s.entries.iter_mut().for_each(entry_of_guest);
+    // Guests match pending requests to library rows by the ID that includes the source.
+    let pending = s.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
+    s.entries.iter_mut().chain(pending).filter(|e| e.source.is_some()).for_each(entry_of_guest);
 }
 
 fn entry_of_guest(e: &mut Entry) {
@@ -7935,6 +7969,25 @@ mod tests {
         let Op::Add { songs, .. } = super::songs_of_host(Op::Add { songs: vec![guest], next: false }) else { panic!("an add") };
         assert_eq!(songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect::<Vec<_>>(), [("1", Some("al"), Some("a"))]);
         assert_eq!(songs[0].artists, [credit("x"), credit("y"), credit("")]);
+    }
+
+    #[test]
+    fn a_jam_guest_can_request_the_same_id_from_two_sources() {
+        let mut jam = Jam::new("j".into(), "k".into(), "host".into(), "Host".into());
+        jam.present(&[Member { id: "gus".into(), ..Default::default() }]);
+        let (first, second) = ("42\u{1f}a", "42\u{1f}b");
+        for id in [first, second, first] {
+            let op = songs_of_host(Op::Request { song: Song::only_id(id.into()) });
+            jam.apply(By::Member("gus"), op).unwrap();
+        }
+
+        let mut state = DeviceState { jam: Some(jam.state()), ..Default::default() };
+        songs_of_guest_state(&mut state);
+        let pending = state.jam.unwrap().pending;
+        let ids = pending.iter().map(|p| (p.song.id.as_str(), p.song.source.as_deref())).collect::<Vec<_>>();
+        assert_eq!(ids, [(first, None), (second, None)]);
+        let song = jam.apply(By::Host, Op::Decide { request: pending[1].request, accept: true }).unwrap().unwrap();
+        assert_eq!((song.id.as_str(), song.source.as_deref()), ("42", Some("b")));
     }
 
     #[test]
@@ -9560,6 +9613,157 @@ mod tests {
         m.foresee(3, &Op::Seek { ms: 5_000 }, 50_000);
         m.heard(&DeviceState { seq: 5, obeyed: vec![Obeyed { from: "me".into(), id: 3 }], ..accepted }, 60_000, "me", None);
         assert!(m.forget(None, FORESEEN_US + 50_000), "an unfulfilled seek expires");
+    }
+
+    #[test]
+    fn mirrored_skips_wrap_only_across_the_whole_play_order() {
+        // The shuffled queue starts at list index 1 and ends at index 0.
+        let entries = |turns: Range<u32>| turns.map(|turn| Entry { turn, index: (turn + 1) % 100, ..Default::default() }).collect();
+        for (op, from, to, window, after) in [(Op::Next, 0, 1, 89..100, 0..41), (Op::Previous, 1, 0, 0..41, 89..100)] {
+            let old = DeviceState { seq: 1, playing: true, shuffle: true, repeat: nori_player::playlist::REPEAT_ALL, index: Some(from), len: 100, entries: entries(window), ..Default::default() };
+            let wrapped = DeviceState { seq: 2, index: Some(to), entries: entries(after), obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old.clone() };
+            for whole in [false, true] {
+                let mut m = Mirrored::new("desk".into(), 0);
+                m.heard(&old, 0, "me", None);
+                if whole {
+                    m.page(old.rev, 0, entries(0..100), None, None, 0);
+                }
+                m.foresee(1, &op, 0);
+                assert_eq!(m.shown.as_ref().unwrap().index, Some(if whole { to } else { from }));
+                m.heard(&wrapped, 1, "me", None);
+                assert_eq!(m.shown.as_ref().unwrap().index, Some(to), "a prediction cannot hide the song the player reached");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deferred_skip_supersedes_an_unheard_skip() {
+        let entries = |turns: Range<u32>| turns.map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(98), len: 100, entries: entries(88..100), playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Next, 0);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(99));
+        m.foresee(2, &Op::Next, 10_000);
+        // Both presses landed in one fade. The player never reported index 99.
+        let wrapped = DeviceState { seq: 2, index: Some(0), entries: entries(0..41), obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+        m.heard(&wrapped, 100_000, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(0));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn reversing_a_deferred_skip_uses_the_players_position() {
+        let entries = (89..100).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(99), len: 100, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Next, 0);
+        m.foresee(2, &Op::Previous, 10_000);
+        // The player wrapped to zero and back in one fade, without ever reporting zero.
+        let back = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+        m.heard(&back, 100_000, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(99));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn previous_can_leave_a_partial_window_without_repeat() {
+        let entries = (50..100).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(60), len: 100, entries, playing: true, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Jump { index: 50, rev: old.rev }, 0);
+        m.foresee(2, &Op::Previous, 10_000);
+        let entries = (39..90).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let before = DeviceState { seq: 2, index: Some(49), entries, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+        m.heard(&before, 100_000, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(49));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn previous_can_skip_instead_of_restarting() {
+        let entries = (0..2).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(1), position_ms: 10_000, len: 2, entries, playing: true, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Previous, 0);
+        // A plugin on the player can set queue.previousAlwaysSkips.
+        let before = DeviceState { seq: 2, index: Some(0), position_ms: 0, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old };
+        m.heard(&before, 100_000, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(0));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn a_skip_past_the_end_does_not_cancel_a_move_still_in_flight() {
+        for (first, beyond, back, end) in [(Op::Next, Op::Next, Op::Previous, 2), (Op::Jump { index: 0, rev: 0 }, Op::Previous, Op::Next, 0)] {
+            let entries = (0..3).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+            let old = DeviceState { seq: 1, index: Some(1), len: 3, entries, playing: true, ..Default::default() };
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&old, 0, "me", None);
+            m.foresee(1, &first, 0);
+            m.foresee(2, &beyond, 10_000);
+            let early = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+            m.heard(&early, 20_000, "me", None);
+            assert_eq!(m.shown.as_ref().unwrap().index, Some(end));
+            m.foresee(3, &back, 30_000);
+            let returned = DeviceState { seq: 3, obeyed: vec![Obeyed { from: "me".into(), id: 3 }], ..early.clone() };
+            m.heard(&returned, 100_000, "me", None);
+            assert!(!m.heard(&early, 110_000, "me", None));
+            m.forget(None, FORESEEN_US * 2);
+            assert_eq!(m.shown.as_ref().unwrap().index, Some(1));
+            assert!(m.foreseen.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_second_previous_can_follow_a_restart_in_transit() {
+        let entries = (0..3).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Previous, 2_950_000);
+        m.foresee(2, &Op::Previous, 2_980_000);
+        let restarted = DeviceState { seq: 2, position_ms: 20, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old };
+        m.heard(&restarted, 3_050_000, "me", None);
+        let before = DeviceState { seq: 3, index: Some(2), obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..restarted.clone() };
+        m.heard(&before, 3_100_000, "me", None);
+        assert!(!m.heard(&restarted, 3_110_000, "me", None));
+        m.forget(None, FORESEEN_US * 3);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(2));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn previous_can_cross_the_restart_threshold_in_transit() {
+        let entries = (0..2).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let old = DeviceState { seq: 1, index: Some(0), len: 2, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Previous, 2_950_000);
+        let accepted = DeviceState { seq: 2, position_ms: 3_050, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old };
+        m.heard(&accepted, 3_050_000, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(1), "the player has yet to act");
+        m.heard(&DeviceState { seq: 3, position_ms: 25, ..accepted }, 3_100_000, "me", None);
+        let shown = m.shown.as_ref().unwrap();
+        assert_eq!((shown.index, shown.position_ms), (Some(0), 25));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn a_paused_mirror_waits_for_the_player_to_skip_on_repeat_one() {
+        let entries = (0..2).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
+        let paused = DeviceState { seq: 1, index: Some(0), len: 2, entries, repeat: nori_player::playlist::REPEAT_ONE, ..Default::default() };
+        let resumed = DeviceState { seq: 2, playing: true, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..paused.clone() };
+        for op in [Op::Next, Op::Previous] {
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&paused, 0, "me", None);
+            m.foresee(1, &op, 0);
+            m.heard(&resumed, 1, "me", None);
+            assert_eq!(m.shown.as_ref().unwrap().index, Some(0), "the player resumed the repeated song");
+        }
     }
 
     #[test]

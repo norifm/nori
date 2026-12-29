@@ -185,8 +185,8 @@ impl Driven {
     }
 
     /// What the reader found ([`Analyses::end_read`]).
-    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: EndRead) {
-        self.analyses.end_read(id, end, read);
+    pub fn end_read(&self, request: u64, end: MixEnd, read: EndRead) {
+        self.analyses.end_read(request, end, read);
     }
 
     /// Has `worker` place the words of the lyrics shown whose words have no times (`nori_engine::words_elsewhere`); `wake`
@@ -766,7 +766,15 @@ impl Session {
         #[cfg(feature = "desktop")]
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
-        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
+        let active = heard.clone();
+        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(),
+            Box::new(move || pictured(Said::Pictured)),
+            Box::new(move || {
+                if let Some(parts) = active.get().and_then(std::sync::Weak::upgrade) {
+                    Handle(parts).sync_when_due();
+                }
+            }),
+        );
         core.watch_rules(Some(Arc::new(Ruled(o.out.clone()))));
         let parts = Parts {
             account,
@@ -1178,7 +1186,7 @@ impl Handle {
         } else {
             save(&self.core, &self.engine);
         }
-        if k.push && self.rules().account {
+        if k.push && self.rules().subsonic {
             let (client, st) = (self.client.clone(), self.engine.status());
             self.run(async move {
                 let _ = client.playlist_push(st.id.clone(), st.position_now().max(0)).await;
@@ -1964,6 +1972,9 @@ impl Handle {
         let (before, remote_before) = (self.core.session.settings.prefs(|p| p.auto_mix), self.core.session.settings.in_effect(remote));
         let change = self.core.session.settings.edit_by_name(name, value)?;
         self.took(&change);
+        if name == "musicFolders" && change.server {
+            self.sync_when_due();
+        }
         if self.core.session.settings.in_effect(remote) != remote_before {
             self.follow_remote();
         }
@@ -2379,7 +2390,12 @@ impl Handle {
         }
         let member = self.client.in_source(&Some(profile.into())).ok()?;
         let out = self.out.clone();
-        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured))))
+        let active = self.weak();
+        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured)), Box::new(move || {
+            if let Some(parts) = active.upgrade() {
+                Handle(parts).sync_when_due();
+            }
+        })))
     }
 
     /// What the app offers over the profile (a guest's: the host's library, read only), as the core
@@ -2527,7 +2543,7 @@ impl Handle {
             }
             _ => None,
         };
-        if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some()) {
+        if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some() || s.skipped.is_some()) {
             let client = self.client.clone();
             self.run(async move { client.scrobble(send).await });
         }
@@ -4007,10 +4023,10 @@ mod tests {
         s.close();
     }
 
-    /// A profile saved with another address has its emptied index filled at once, not as the app next comes
-    /// into sight, though the pages open have left a few songs in it before the server answers.
+    /// Changing the address or music folders refreshes the index while the profile stays open,
+    /// even if a page left a song in the empty index before the server answered.
     #[test]
-    fn a_profile_saved_with_another_address_has_its_index_filled() {
+    fn changing_a_profiles_address_or_music_folders_refreshes_its_index() {
         /// Its first answer comes after a page's song, put into the index at the path.
         struct Server(Arc<parking_lot::Mutex<Option<String>>>);
         #[async_trait::async_trait]
@@ -4024,7 +4040,13 @@ mod tests {
                     r#","scanStatus":{"scanning":false,"count":3,"lastScan":"monday"}"#
                 } else if url.contains("getAlbumList2") {
                     r#","albumList2":{"album":[{"id":"al","name":"N"}]}"#
-                } else if url.contains("search3") && url.contains("songOffset=0") {
+                } else if url.contains("getPlaylists") {
+                    r#","playlists":{}"#
+                } else if url.contains("search3") && !url.contains("songOffset=0") {
+                    r#","searchResult3":{}"#
+                } else if url.contains("search3") && url.contains("musicFolderId=2") {
+                    r#","searchResult3":{"song":[{"id":"c","title":"C"}]}"#
+                } else if url.contains("search3") {
                     r#","searchResult3":{"song":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}]}"#
                 } else {
                     ""
@@ -4070,11 +4092,20 @@ mod tests {
         settings.put(prefs);
         *asked.lock() = Some(db_path(dir));
         assert!(s.profile_saved("own"));
-        // A sync says it starts and that it ended.
-        for _ in 0..2 {
-            syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
-        }
-        assert_eq!(s.core.index_size().unwrap().songs, 3);
+        let indexed = || {
+            // A sync says it starts and that it ended.
+            for _ in 0..2 {
+                syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
+            }
+            s.core.index_size().unwrap().songs
+        };
+        assert_eq!(indexed(), 3);
+
+        // The server's scan did not change. The profile now asks for a different library.
+        s.setting("musicFolders", "2").unwrap();
+        assert_eq!(indexed(), 1);
+        s.setting("musicFolders", "").unwrap();
+        assert_eq!(indexed(), 3);
         s.close();
     }
 
@@ -4519,7 +4550,18 @@ mod tests {
         tasks.settle();
         assert!((card.last_second_hz() - 440.0).abs() < 5.0);
         assert_eq!(requests(), 1);
-        assert!(http.urls.lock().iter().any(|url| url.ends_with("&id=a&submission=false")));
+        let announcements = || http.urls.lock().iter().filter(|url| url.ends_with("&id=a&submission=false")).count();
+        assert_eq!(announcements(), 1);
+
+        // The last entry plays again without a song change.
+        assert!(time.until(Duration::from_secs(12), || s.engine.status().state == State::Ended));
+        tasks.settle();
+        card.heard.lock().clear();
+        s.resume();
+        assert!(time.until(Duration::from_secs(5), || card.secs() >= 1.0));
+        tasks.settle();
+        assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+        assert_eq!(announcements(), 2);
         s.close();
     }
 

@@ -14,7 +14,12 @@ runs:
       env:
         NAME: ${{ inputs.name }}
       run: |
-        prefix="cargo-$NAME-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)"
+        suffix="$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)"
+        prefix="cargo-$NAME-$suffix"
+        # Seed a new or evicted shard from the integration tests before starting cold.
+        if [[ $NAME == workspace-engine || $NAME == workspace-lib ]]; then
+          echo "fallback=cargo-workspace-test-$suffix-" >> "$GITHUB_OUTPUT"
+        fi
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "NORI_CARGO_CACHE_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
         {
@@ -31,20 +36,9 @@ runs:
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
-        restore-keys: ${{ steps.key.outputs.prefix }}-
-    # An existing combined archive can seed the split caches on the first run.
-    - if: "!steps.compiled.outputs.cache-matched-key"
-      uses: actions/cache/restore@v6
-      with:
-        path: |
-          target
-          !target/plugin-fixture/out
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ~/.cache/nori-ci-mtimes
-        key: ${{ env.NORI_CARGO_CACHE_KEY }}
-        restore-keys: ${{ steps.key.outputs.prefix }}-
+        restore-keys: |
+          ${{ steps.key.outputs.prefix }}-
+          ${{ steps.key.outputs.fallback }}
     # Unpack target/ while Actions restores the separate Linux registry cache.
     - if: runner.os == 'Linux'
       shell: bash
@@ -67,6 +61,8 @@ runs:
     - shell: bash
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
+        CACHE_HIT: ${{ steps.compiled.outputs.cache-hit }}
+        NAME: ${{ inputs.name }}
       run: |
         python=$(command -v python3 || command -v python)
         if [[ $RUNNER_OS == Linux ]]; then
@@ -75,11 +71,16 @@ runs:
           bash "$TOOLS/ci-target.sh" restore
         fi
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
-        # Windows does not record reads by default, and the sweep needs them.
-        if [[ $RUNNER_OS == Windows ]]; then fsutil behavior set disablelastaccess 0 || true; fi
-        "$python" "$TOOLS/ci-sweep.py" mark
-        # A fingerprint newer than this was written by this job's build.
-        touch "$RUNNER_TEMP/nori-cargo-restored"
+        # Exact keys are immutable. Only a job that can save needs to track fingerprint reads and writes.
+        save=
+        if [[ $CACHE_HIT != true && ( $GITHUB_REF == refs/heads/master || $GITHUB_REF == refs/heads/candidate/* ) ]]; then
+          # Windows does not record reads by default, and the sweep needs them.
+          if [[ $RUNNER_OS == Windows ]]; then fsutil behavior set disablelastaccess 0 || true; fi
+          "$python" "$TOOLS/ci-sweep.py" mark
+          touch "$RUNNER_TEMP/nori-cargo-restored"
+          save=$NAME
+        fi
+        echo "NORI_CARGO_CACHE_TO_SAVE=$save" >> "$GITHUB_ENV"
         # Checks the generated desktop interface on every core. Cargo does not rebuild for another wrapper.
         # Windows cannot run a shell script as one.
         if [[ $RUNNER_OS != Windows ]]; then

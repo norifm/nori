@@ -104,10 +104,12 @@ def package_client(binaries, output, version, system, arch, work, client):
             archive_f = pool.submit(make_archive)
             deb_f = pool.submit(build_deb, binary, stage, work, output, version, arch, client)
             return [archive_f.result(), deb_f.result()]
-    archive = make_archive()
     if system == "windows" and arch == "x86_64" and client == "desktop":
-        return [archive, windows_setup(stage, output, version)]
-    return [archive]
+        # Both packagers only read the completed stage, including the signed executable and runtime DLLs.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            setup = pool.submit(windows_setup, stage, output, version)
+            return [make_archive(), setup.result()]
+    return [make_archive()]
 
 
 def package(binaries, output, version, system, arch):

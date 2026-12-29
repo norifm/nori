@@ -3730,7 +3730,7 @@ impl App {
                     }
                     None => {}
                 }
-                if !self.account() {
+                if self.guest() {
                     // A jam guest's: the host's library, and the jam in the queue panel.
                     ui.set_inspector(Panel::Queue);
                 }
@@ -6935,7 +6935,7 @@ impl App {
             SongGo { title: words::song_action(&m.action).into(), kind, id: id.into(), place, enabled: m.enabled, filled, ..Default::default() }
         });
         let rating = s.core.rating(&song_id, listed_rating) as i32;
-        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, account)).map(|(i, e)| SongGo {
+        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, s.rules().subsonic)).map(|(i, e)| SongGo {
             title: e.label.as_str().into(),
             kind: PLUGIN_MENU + i as i32,
             id: SharedString::default(),
@@ -7648,7 +7648,7 @@ impl App {
             return;
         }
         let Some(p) = self.page_playlist().cloned() else { return };
-        let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
+        let songs = nori_core::sources::playlist_row_ids(&p, self.page_songs.iter());
         let change = PlaylistChange::Changed(playlist_ask(&p));
         let edit = nori_core::sources::PlaylistChange::Move { songs, from, to };
         // The dropped row stays where it was let go: the page takes the new order now, before the
@@ -7668,7 +7668,7 @@ impl App {
         }
         let Some(p) = self.page_playlist().cloned() else { return };
         let Some((own, index)) = self.own_songs(row) else { return };
-        let songs = own.into_iter().map(|s| s.id.clone()).collect();
+        let songs = nori_core::sources::playlist_row_ids(&p, own);
         let done = words::removed_from_playlist(&p.name);
         let change = PlaylistChange::Changed(playlist_ask(&p));
         let edit = nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
@@ -8424,8 +8424,8 @@ impl App {
 
     /// The plugins' actions on the menu of card `items` (`Card::kind` `kind`).
     fn card_plugin_entries<'a>(&'a self, kind: i32, items: &'a nori_plugins::Items) -> impl Iterator<Item = &'a nori_plugins::MenuEntry> {
-        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
-        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, account))
+        let subsonic = self.session.as_ref().is_some_and(|s| s.rules().subsonic);
+        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, subsonic))
     }
 
     /// The lines of card `id`'s menu (`Card::kind` `kind`) that plugins add.
@@ -8936,8 +8936,13 @@ impl App {
         ui.set_signin_link_note("".into());
         ui.set_signin_code_first(info.as_ref().is_some_and(|i| i.sign_in.first() == Some(&nori_core::providers::SignIn::Code)));
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
-        ui.set_signin_code_words(words::code_words(&service));
-        ui.set_signin_paste_steps(words::paste_steps(&service).into());
+        let mut code = words::code_words(&service);
+        if profile.kind == nori_core::settings::ServerKind::Jellyfin {
+            code.how = crate::i18n_gen::tr("In Jellyfin, open Quick Connect and enter this code.").into();
+        }
+        ui.set_signin_code_words(code);
+        let paste = info.as_ref().is_some_and(|i| i.sign_in.contains(&nori_core::providers::SignIn::Paste));
+        ui.set_signin_paste_steps(if paste { words::paste_steps(&service).into() } else { Default::default() });
         ui.set_signin_service(service.into());
         ui.set_signin_pasting(false);
         self.identities.clear();
@@ -21197,6 +21202,60 @@ pub(crate) mod tests {
         send(PointerReleased { position: inside(250.), button: Left });
         settled(&ui);
         assert!(scroll.get_at() < back, "the content follows the mouse down");
+    }
+
+    #[test]
+    fn a_mixed_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(true);
+    }
+
+    #[test]
+    fn a_server_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(false);
+    }
+
+    fn check_playlist_menu_refresh(mixed: bool) {
+        use slint::platform::{Key, PointerEventButton::Right};
+        let ui = shown_window(1120., 760.);
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_playlist(true);
+        ui.set_page_mixed(mixed);
+        ui.set_page_editable(true);
+        let song = |id: &str, source: &str| Song { id: id.into(), source: mixed.then(|| source.into()), title: format!("Track {source}"), ..Default::default() };
+        let songs = [song("x", "X"), song("7", "A"), song(if mixed { "7" } else { "8" }, "B")];
+        let show = |songs: &[Song]| {
+            let marks = (0..songs.len() as u32).map(|index| Mark { index, ..Default::default() }).collect();
+            let rows = Rows { songs: Songs::Listed(Rc::new(songs.to_vec())), marks };
+            ui.set_playlist_revision(ui.get_playlist_revision() + 1);
+            show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+            settled(&ui);
+        };
+        ui.on_song_menu(|_, _, _| ModelRc::new(VecModel::from(vec![SongGo {
+            kind: 18, title: "Remove from playlist".into(), place: SongPlace::Main, enabled: true, ..Default::default()
+        }])));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        ui.on_song(move |_, i, _, kind| seen.borrow_mut().push((i, kind)));
+        ui.show().unwrap();
+        let popups = || i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
+        let open = || {
+            let (x, y) = middle(&ui, "Track A").unwrap();
+            press(ui.window(), x, y, Right);
+            settled(&ui);
+            assert_eq!(popups(), 1);
+        };
+        show(&songs);
+        open();
+        show(&songs[1..]);
+        assert_eq!(popups(), 0, "B now occupies the row where A's menu opened");
+        open();
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*actions.borrow(), [(0, 18)], "a fresh menu removes A at its new position");
     }
 
     #[test]

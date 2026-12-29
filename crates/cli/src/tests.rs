@@ -1898,9 +1898,11 @@ fn a_refused_login_asks_to_sign_in_again() {
 }
 
 fn account(user: &str, why: SignInWhy) -> Overlay {
+    use nori_core::providers::SignIn;
     let mut flow = nori_core::providers::flow::SignInFlow::default();
     flow.on(nori_core::providers::flow::SignInEvent::Offer { why });
-    Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways: Vec::new(), user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
+    let ways = vec![SignIn::WebPage { start_url: "https://a.example/sign-in".into() }];
+    Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways, user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
 }
 
 /// The account sheet signs in with the provider's page, or with cookies pasted; an ended session's can
@@ -1943,6 +1945,25 @@ fn the_account_sheet_signs_in_and_out() {
     assert!(matches!(a.cmds.last(), Some(Cmd::SignOut)) && a.overlay.is_none());
 }
 
+#[test]
+fn jellyfin_quick_connect_keeps_pasted_cookies_out_of_search() {
+    let mut a = app();
+    a.view = View::Home;
+    let mut sheet = account("", SignInWhy::Asked);
+    let Overlay::Account { kind, ways, .. } = &mut sheet else { unreachable!() };
+    *kind = nori_core::settings::ServerKind::Jellyfin;
+    *ways = vec![nori_core::providers::SignIn::Code];
+    a.overlay = Some(sheet);
+
+    key(&mut a, KeyCode::Char('p'));
+    a.handle(Msg::Paste("SID=x; SAPISID=y".into()));
+    assert!(matches!(&a.overlay, Some(Overlay::Account { pasting: false, text, .. }) if text.is_empty()));
+    assert_eq!(a.view, View::Home);
+    assert!(a.search.text.is_empty() && !a.cmds.iter().any(|c| matches!(c, Cmd::SearchTyped(_))));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::SignInCode)));
+}
+
 /// A provider offering a code first: enter asks for one, the sheet shows it with its page while it is
 /// checked, and once it expired enter asks for a new one; signed in, the sheet closes.
 #[test]
@@ -1983,11 +2004,9 @@ fn the_account_sheet_signs_in_with_a_code() {
 #[test]
 fn cookie_paste_keeps_the_link_when_the_window_fails() {
     use nori_core::providers::flow::SignInEvent;
-    use nori_core::providers::SignIn;
     let mut a = app();
     let mut sheet = account("", SignInWhy::Asked);
-    let Overlay::Account { ways, flow, .. } = &mut sheet else { unreachable!() };
-    ways.push(SignIn::WebPage { start_url: "https://a.example/sign-in".into() });
+    let Overlay::Account { flow, .. } = &mut sheet else { unreachable!() };
     flow.on(SignInEvent::Open { start: Some("https://a.example/continue".into()) });
     flow.on(SignInEvent::Sent);
     a.overlay = Some(sheet);
@@ -2147,6 +2166,34 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     a.prefs.list_prefs.insert(kept.key, kept.value);
     let reopened = crate::app::Page::playlist(pl.clone(), Default::default(), &a.prefs.list_prefs);
     assert!(matches!(reopened, crate::app::Page::Playlist { order, .. } if order == PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: true }));
+}
+
+#[test]
+fn a_playlist_refresh_retires_a_menu_held_over_duplicate_songs() {
+    use crate::menu::{MenuAct, MenuLine};
+    use nori_core::menus::PlaylistEdit;
+    let pl = nori_core::Playlist { id: "own-1".into(), name: "Rain".into(), ..Default::default() };
+    let mut a = app();
+    a.open_playlist(&pl);
+    let load = |songs| {
+        let detail = nori_core::PlaylistDetail::new(pl.clone(), songs);
+        Msg::Data(Req::Playlist(pl.id.clone(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true)))
+    };
+    let apple = song("a", "Apple", 300);
+    let banana = song("b", "Banana", 200);
+    a.handle(load(vec![apple.clone(), apple.clone(), banana.clone()]));
+    key(&mut a, KeyCode::Char('S'));
+    let remove = |a: &mut App| {
+        key(a, KeyCode::Char('m'));
+        let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
+        sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::Edit(PlaylistEdit::Remove))).unwrap();
+    };
+    remove(&mut a);
+    a.handle(load(vec![apple, banana]));
+    assert!(a.overlay.is_none(), "the remaining copy occupies the same row");
+    remove(&mut a);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::EditPlaylist { change: nori_host::session::PlaylistChange::Edit { index: 0, songs, .. }, .. }) if songs == &["a", "b"]));
 }
 
 /// A playlist of one song offers no order to change to: S leaves it as it is.
@@ -2524,6 +2571,26 @@ fn search_results_list() {
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Load(Req::Album("al-1".into(), None))), "{:?}", a.cmds);
     assert!(a.cmds.contains(&Cmd::SearchUsed), "and one whose result is opened");
+}
+
+#[test]
+fn a_double_clicked_search_result_takes_the_keys() {
+    let mut a = app();
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "blue");
+    let found = nori_core::SearchResult { albums: vec![album("al-blue", "Blue")], ..Default::default() };
+    a.handle(Msg::Search(answered("blue", found, None)));
+    draw(&mut a, 120, 36);
+    let row = hit_rect(&a, Hit::Row(ListRef::Search, 1));
+    click(&mut a, row.x, row.y);
+    click(&mut a, row.x, row.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Album("al-blue".into(), None))));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert!(a.cmds.is_empty(), "the hidden search keeps its query and kind");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.selected(), Some(Item::Album(album)) if album.id == "al-blue"));
+    assert_eq!(a.search.text, "blue");
 }
 
 /// The plugins' groups stand below the server's answer whatever became of it, and a selection moved into one
@@ -5066,6 +5133,12 @@ fn the_kind_chosen_reaches_its_form() {
     assert!(s.contains("Choose a provider") && s.contains("OpenSubsonic") && s.contains("Navidrome and other servers") && s.contains("Test") && !s.contains("Server address"), "{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
+    assert_eq!(a.login.flow.kind(), Some(&ServerKind::Jellyfin));
+    let jellyfin = draw(&mut a, 100, 40);
+    assert!(jellyfin.contains("Server address") && jellyfin.contains("Quick Connect") && !jellyfin.contains("Navidrome"), "{jellyfin}");
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
     assert_eq!(a.login.flow.kind(), Some(&ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }));
     let s = draw(&mut a, 100, 40);
     dump("login-plugin-kind", &s);
@@ -5075,6 +5148,7 @@ fn the_kind_chosen_reaches_its_form() {
     assert!(a.cmds.is_empty() && a.login.flow.failure().is_some() && !a.login_choosing());
     key(&mut a, KeyCode::Esc);
     assert_eq!((a.login.flow.clone(), a.quit), (Default::default(), false), "back chooses again");
+    key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Up);
     a.login.focus = LoginLine::Field(nori_core::providers::FormField::Password);
     key(&mut a, KeyCode::Enter);
@@ -5442,6 +5516,16 @@ fn the_account_pages_keys_say_how_it_goes_on() {
     }
 }
 
+/// From the top of the provider list, move down to the requested offer and choose it.
+fn choose_provider_offer(a: &mut App, id: &str) {
+    let lines = a.provider_lines();
+    let at = lines.iter().position(|line| matches!(line, crate::app::ProviderLine::Offered { id: offered, .. } if offered == id)).unwrap_or_else(|| panic!("{id} missing from {lines:?}"));
+    for _ in 0..at {
+        key(a, KeyCode::Down);
+    }
+    key(a, KeyCode::Enter);
+}
+
 /// With every plugin off a provider is still listed, and choosing it leads to the switch.
 #[test]
 fn every_plugin_off_leads_a_provider_to_the_switch() {
@@ -5449,14 +5533,15 @@ fn every_plugin_off_leads_a_provider_to_the_switch() {
     let mut a = app();
     let repo = nori_plugins::Repo { url: nori_plugins::OFFICIAL.into(), official: true, name: None };
     let offer = nori_plugins::Offer { repo, id: "a.new".into(), name: "New".into(), about: None, source: None, readme: None, icon: None, points: vec!["provider".into()], category: nori_plugins::Category::Service, versions: Vec::new(), installed: None, state: nori_plugins::OfferState::New };
+    let mut expected = a.provider_lines();
+    expected.push(crate::app::ProviderLine::Offered { id: offer.id.clone(), name: offer.name.clone() });
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![offer], failed: Vec::new() });
-    assert_eq!(a.provider_lines().len(), 2);
+    assert_eq!(a.provider_lines(), expected);
     a.prefs.plugins_off = true;
-    assert_eq!(a.provider_lines().len(), 2);
+    assert_eq!(a.provider_lines(), expected);
     a.view = View::Login;
     with_profile(&mut a);
-    key(&mut a, KeyCode::Down);
-    key(&mut a, KeyCode::Enter);
+    choose_provider_offer(&mut a, "a.new");
     assert_eq!(a.settings.alone, crate::settings_view::Alone::Plugins, "the plugins' page, not the offer's");
 }
 
@@ -5475,15 +5560,20 @@ fn a_form_is_titled_with_its_provider() {
 fn the_first_screen_lists_offers_quietly() {
     use crate::app::ProviderLine;
     use crate::settings_view::Shelf;
+    use nori_core::settings::ServerKind;
     let dir = nori_testdir::TempDir::new("cli-login-offers");
     let mut a = app_with_provider(&dir);
     with_profile(&mut a);
     let sound = offer("Sound", &official(), None);
     let source = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![sound, source], failed: Vec::new() });
-    let lines = a.provider_lines();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    assert_eq!(lines[2..], [ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() }, ProviderLine::NewGroup]);
+    assert_eq!(a.provider_lines(), [
+        ProviderLine::Kind(ServerKind::Subsonic),
+        ProviderLine::Kind(ServerKind::Jellyfin),
+        ProviderLine::Kind(ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }),
+        ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() },
+        ProviderLine::NewGroup,
+    ]);
     let s = draw(&mut a, 100, 40);
     dump("login-providers", &s);
     let ink_of = |word: &str| {
@@ -5518,9 +5608,7 @@ fn choosing_an_offer_installs_or_turns_it_on() {
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio], failed: Vec::new() });
     let id = "dev.example.radio".to_string();
-    a.login.choice.at = 2;
-
-    key(&mut a, KeyCode::Enter);
+    choose_provider_offer(&mut a, &id);
     assert_eq!((a.view, a.settings.alone.clone()), (View::Settings, crate::settings_view::Alone::Offer(id.clone())), "its page");
     let s = draw(&mut a, 140, 40);
     assert!(s.contains("Radio about"), "{s}");
@@ -6028,15 +6116,16 @@ fn the_welcome_picks_where_the_music_is() {
         a.prefs_changed(p.clone(), p);
         let s = draw(&mut a, 90, 30);
         assert!(s.contains(crate::text::welcome_title()) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
-        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
-        assert_eq!(marks(&s), [(true, false), (true, false)], "nothing picked:\n{s}");
+        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Jellyfin") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
+        assert_eq!(marks(&s), [(true, false), (true, false), (true, false)], "nothing picked:\n{s}");
         key(&mut a, KeyCode::Char('c'));
         assert_eq!(a.welcome.page, WelcomePage::Picking, "no Continue before a pick");
+        key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Enter);
         let s = draw(&mut a, 90, 30);
         dump(&format!("welcome-{name}"), &s);
-        assert_eq!(marks(&s), [(true, false), (false, true)], "Test picked:\n{s}");
+        assert_eq!(marks(&s), [(true, false), (true, false), (false, true)], "Test picked:\n{s}");
         let buf = LAST.with(|l| l.borrow().clone()).unwrap();
         let at = s.lines().position(|l| l.contains('●')).unwrap() as u16;
         let x = (0..buf.area.width).find(|&x| buf[(x, at)].symbol() == "●").unwrap();
@@ -6089,7 +6178,7 @@ fn several_sources_sign_in_from_a_list() {
     let mut a = app_with_provider(&dir);
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio.clone()], failed: Vec::new() });
-    for _ in 0..3 {
+    for _ in 0..4 {
         key(&mut a, KeyCode::Enter);
         key(&mut a, KeyCode::Down);
     }
@@ -6102,7 +6191,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.welcome.page, WelcomePage::SigningIn);
     let s = draw(&mut a, 90, 30);
     dump("welcome-sign-in", &s);
-    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 2, "{s}");
+    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 3, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.welcome.page, WelcomePage::SigningIn, "no Continue before a profile is in");
     key(&mut a, KeyCode::Enter);
@@ -6114,7 +6203,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.view, View::Login, "the other sign-ins stay over the app");
     let s = draw(&mut a, 90, 30);
     dump("welcome-signed-in", &s);
-    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::welcome_connect()).count() == 1, "{s}");
+    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::welcome_connect()).count() == 2, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert!(a.setup.is_some() && a.view == View::Home, "the questions");
 }
@@ -6539,6 +6628,7 @@ fn a_genres_page_without_an_index_lists_its_songs_alone() {
 /// them, the decades; each opens what it names.
 #[test]
 fn an_empty_search_browses_genres_and_decades() {
+    use nori_core::browse::SongsView;
     let mut a = app();
     key(&mut a, KeyCode::Char('/'));
     assert!(a.cmds.contains(&Cmd::Load(Req::Browse)), "{:?}", a.cmds);
@@ -6562,7 +6652,13 @@ fn an_empty_search_browses_genres_and_decades() {
     };
     line(&mut a, 3);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Jazz".into()))));
-    a.pages.clear();
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(jazz_page(Some(jazz_summary()))))));
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(view_of(&a), Some(SongsView::Artists));
+    key(&mut a, KeyCode::Char('['));
+    assert_eq!(view_of(&a), Some(SongsView::Albums));
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.selected(), Some(Item::Genre(g)) if g.name == "Jazz"));
     line(&mut a, 6);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Decade(1990))));
     a.pages.clear();

@@ -20,7 +20,8 @@ UNREAD_NS = 946_684_800_000_000_000  # 2000-01-01. Linux records a read when the
 
 def units(target):
     """Cargo's units and their fingerprint files, for the host and for --target (Cargo 1.100's layout)."""
-    for pattern in ("*/build/*/*/fingerprint", "*/*/build/*/*/fingerprint"):
+    # The last one is for a target folder inside this one (web/build.sh).
+    for pattern in ("*/build/*/*/fingerprint", "*/*/build/*/*/fingerprint", "*/*/*/build/*/*/fingerprint"):
         for fingerprint in target.glob(pattern):
             yield fingerprint.parent, [file for file in fingerprint.iterdir() if file.is_file()]
 
@@ -44,13 +45,26 @@ def records_reads(target):
         probe.unlink()
 
 
-def sweep(target):
+def sweep(target, *, by_profile=False):
     found = list(units(target))
     if not found:
         return
     if not records_reads(target):
         print(f"ci-sweep: this file system does not record reads; keeping {len(found)} units")
         return
+    if by_profile:
+        # A task satisfied by Gradle never calls Cargo. Apply the no-reads safeguard to each
+        # <profile>/build/<crate>/<hash> tree separately, including the host and cross builds.
+        profiles = {}
+        for unit, files in found:
+            profiles.setdefault(unit.parents[2], []).append((unit, files))
+        for group in profiles.values():
+            sweep_units(group)
+    else:
+        sweep_units(found)
+
+
+def sweep_units(found):
     unread = [unit for unit, files in found if all(file.stat().st_atime_ns <= UNREAD_NS for file in files)]
     # Nothing was built since the restore.
     if len(unread) == len(found):
@@ -62,6 +76,10 @@ def sweep(target):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["mark"], ["sweep"]):
-        sys.exit("usage: ci-sweep.py mark|sweep")
-    {"mark": mark, "sweep": sweep}[sys.argv[1]](Path(os.environ.get("CARGO_TARGET_DIR") or "target"))
+    if sys.argv[1:] not in (["mark"], ["sweep"], ["sweep-profiles"]):
+        sys.exit("usage: ci-sweep.py mark|sweep|sweep-profiles")
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or "target")
+    if sys.argv[1] == "mark":
+        mark(target)
+    else:
+        sweep(target, by_profile=sys.argv[1] == "sweep-profiles")

@@ -21,7 +21,7 @@
     <div class="radios" role="radiogroup" aria-label={W.profileIcon}>
       {#each shown as icon (icon)}
         {@const on = icon === profile.icon}
-        {@const called = icon === "Provider" && profile.kind !== "subsonic" ? (profile.kind === "local" ? W.local : profile.label) : (W.profileIcons[icon] ?? icon)}
+        {@const called = icon === "Provider" && profile.kind !== "subsonic" ? (["local", "jellyfin"].includes(profile.kind) ? W.provider(profile.kind) : profile.label) : (W.profileIcons[icon] ?? icon)}
         <div class="tile">
           <button
             class="pick"

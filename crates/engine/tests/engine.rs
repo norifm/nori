@@ -958,6 +958,22 @@ fn long_mp3(copies: usize) -> Vec<u8> {
     mp3
 }
 
+/// Jellyfin can send the header while FFmpeg is still encoding the song. The
+/// frame and byte counts in the first response are placeholders.
+#[test]
+fn mp3_transcode_plays_before_the_xing_count_is_known() {
+    let mut mp3 = long_mp3(4);
+    let tag = mp3.windows(4).position(|w| w == b"Info").unwrap();
+    mp3[tag..tag + 4].copy_from_slice(b"Xing");
+    mp3[tag + 8..tag + 16].fill(0);
+    for from in [0, 1_000] {
+        let extra = Extra { hint: Some("mp3"), ..Extra::default() };
+        let rig = Rig::build(vec![("a".into(), mp3.clone(), 4_000)], sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, from);
+        assert!(rig.wait_for(10, |r| r.heard.lock().iter().any(|s| s.unsigned_abs() > 100)), "silent from {from} ms");
+    }
+}
+
 /// An MP3 not here yet, started mid-way (music handed over from another device, or a seek past what
 /// came): its bytes are asked for from about there, not read from the start up to there.
 #[test]

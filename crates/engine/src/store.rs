@@ -728,6 +728,11 @@ impl Store {
     fn finished(&self, key: &str, part: &Path, len: u64) -> bool {
         {
             let mut h = self.held.lock();
+            // A song larger than the cache would evict every other song and then itself.
+            if len > h.limit {
+                let _ = fs::remove_file(part);
+                return false;
+            }
             // Count first, so the new entry is counted once.
             self.count(&mut h);
             let entry = self.stream_path(key);
@@ -786,7 +791,7 @@ impl Writer {
         true
     }
 
-    /// The song ended at `len` bytes; kept if all of it was written.
+    /// The song ended at `len` bytes. Kept if all of it was written and it fits in the cache.
     pub fn finish(mut self, len: u64) -> bool {
         let Some(mut f) = self.file.take() else { return false };
         if self.at != len || f.flush().is_err() || f.seek(SeekFrom::End(0)).map_or(true, |e| e != len) {
@@ -994,6 +999,23 @@ mod tests {
             put(&s, key, bytes);
         }
         assert!(s.peek("b:0").is_some(), "three songs fit");
+    }
+
+    #[test]
+    fn an_oversized_stream_leaves_cached_songs_playable() {
+        let d = dir("store-oversized");
+        let s = Store::open(d.path(), 100).unwrap();
+        put(&s, "a:0", 100);
+        s.on_whole(Box::new(|key| panic!("{key} was reported as cached despite exceeding the limit")));
+        // A new song and a replacement for the one already cached.
+        for key in ["b:0", "a:0"] {
+            let mut w = s.writer(key).unwrap();
+            assert!(w.write(0, &[1; 101]));
+            assert!(!w.finish(101));
+            assert_eq!(fs::read(s.cached("a:0").unwrap()).unwrap(), [7; 100]);
+            assert_eq!(s.cache_bytes(), 100);
+        }
+        assert_eq!(fs::read_dir(s.dir.join(STREAM)).unwrap().count(), 1, "no parts left behind");
     }
 
     #[cfg(feature = "core")]

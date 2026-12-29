@@ -100,7 +100,13 @@ pub fn record(c: &mut Connection, song: &Song, started_ms: i64, heard_ms: i64, t
     Ok(true)
 }
 
-fn tally(map: &mut HashMap<String, TopEntry>, key: String, id: &str, name: &str, cover: impl Fn() -> Option<String>, heard: &Heard) {
+fn tally(map: &mut HashMap<ItemKey, TopEntry>, source: Option<&str>, id: Option<&str>, name: &str, by_name: impl FnOnce() -> String, cover: impl Fn() -> Option<String>, heard: &Heard) {
+    if name.is_empty() && id.is_none() {
+        return;
+    }
+    // IDs belong to one member. Names without an ID, including genres, span the profile.
+    let id = id.unwrap_or("");
+    let key = if id.is_empty() { ItemKey::own(by_name()) } else { ItemKey { source: source.map(str::to_owned), id: id.to_owned() } };
     let t = map.entry(key).or_insert_with(|| TopEntry { id: id.to_string(), name: name.to_string(), ..Default::default() });
     // Songs arrive most played first, so the first cover seen is the one of the entry's top song.
     if t.cover_art.is_none() {
@@ -111,13 +117,13 @@ fn tally(map: &mut HashMap<String, TopEntry>, key: String, id: &str, name: &str,
 }
 
 /// (how many there are, the first `top` of them)
-fn ranked(map: HashMap<String, TopEntry>, top: usize) -> (u32, Vec<TopEntry>) {
+fn ranked(map: HashMap<ItemKey, TopEntry>, top: usize) -> (u32, Vec<TopEntry>) {
     let n = map.len() as u32;
-    let mut l: Vec<(String, TopEntry)> = map.into_iter().collect();
+    let mut l: Vec<_> = map.into_iter().collect();
     // The key last, so equals keep one order from look to look.
     l.sort_unstable_by(|(ak, a), (bk, b)| b.plays.cmp(&a.plays).then(b.listened_ms.cmp(&a.listened_ms)).then_with(|| a.name.cmp(&b.name)).then_with(|| ak.cmp(bk)));
     l.truncate(top);
-    (n, l.into_iter().map(|(_, e)| e).collect())
+    (n, l.into_iter().map(|(key, entry)| TopEntry { source: key.source, ..entry }).collect())
 }
 
 /// The plays a summary reads, of every source of the profile, between ?1 and ?2: an order, the rows the
@@ -255,16 +261,10 @@ fn summarize(c: &Connection, source: StatsSource, p: &[&dyn rusqlite::ToSql], to
             let song = left.kept(whole.query_row([server, id], |r| db::items::song(r, 0)))?;
             out.top_songs.extend(song.map(|song| TopSong { song, plays: heard.plays, listened_ms: heard.ms }));
         }
-        if !artist.is_empty() || artist_id.is_some() {
-            let id = artist_id.unwrap_or("");
-            tally(&mut artists, if id.is_empty() { artist.to_lowercase() } else { id.to_string() }, id, artist, cover, &heard);
-        }
-        if !album.is_empty() || album_id.is_some() {
-            let id = album_id.unwrap_or("");
-            tally(&mut albums, if id.is_empty() { format!("{artist}\0{album}").to_lowercase() } else { id.to_string() }, id, album, cover, &heard);
-        }
-        if let Some(g) = genre.filter(|g| !g.is_empty()) {
-            tally(&mut genres, g.to_lowercase(), "", g, cover, &heard);
+        tally(&mut artists, source, artist_id, artist, || artist.to_lowercase(), cover, &heard);
+        tally(&mut albums, source, album_id, album, || format!("{artist}\0{album}").to_lowercase(), cover, &heard);
+        if let Some(g) = genre {
+            tally(&mut genres, None, None, g, || g.to_lowercase(), cover, &heard);
         }
     }
     (out.distinct_artists, out.top_artists) = ranked(artists, top);
@@ -317,16 +317,10 @@ fn rank_songs(out: &mut ListeningStats, mut songs: Vec<TopSong>, top: usize) {
         let s = &t.song;
         let cover = || s.cover_art.clone();
         let heard = Heard { plays: t.plays, ms: t.listened_ms, ..Default::default() };
-        if !s.artist.is_empty() || s.artist_id.is_some() {
-            let id = s.artist_id.as_deref().unwrap_or("");
-            tally(&mut artists, if id.is_empty() { s.artist.to_lowercase() } else { id.to_string() }, id, &s.artist, cover, &heard);
-        }
-        if !s.album.is_empty() || s.album_id.is_some() {
-            let id = s.album_id.as_deref().unwrap_or("");
-            tally(&mut albums, if id.is_empty() { format!("{}\0{}", s.artist, s.album).to_lowercase() } else { id.to_string() }, id, &s.album, cover, &heard);
-        }
-        if let Some(g) = s.genre.as_deref().filter(|g| !g.is_empty()) {
-            tally(&mut genres, g.to_lowercase(), "", g, cover, &heard);
+        tally(&mut artists, s.source.as_deref(), s.artist_id.as_deref(), &s.artist, || s.artist.to_lowercase(), cover, &heard);
+        tally(&mut albums, s.source.as_deref(), s.album_id.as_deref(), &s.album, || format!("{}\0{}", s.artist, s.album).to_lowercase(), cover, &heard);
+        if let Some(g) = s.genre.as_deref() {
+            tally(&mut genres, None, None, g, || g.to_lowercase(), cover, &heard);
         }
     }
     (out.distinct_artists, out.top_artists) = ranked(artists, top);

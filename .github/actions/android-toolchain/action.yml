@@ -7,10 +7,15 @@ inputs:
   ndk:
     description: Install the NDK. An app around an already built core doesn't need it.
     default: 'true'
+  prebuilt-bindings:
+    description: Use Kotlin bindings supplied by another job. Without the NDK this skips Rust entirely.
+    default: 'false'
 runs:
   using: composite
   steps:
     - name: Install Rust targets while preparing the Android SDK and Gradle
+      id: rust
+      if: inputs.ndk == 'true' || inputs.prebuilt-bindings != 'true'
       shell: bash
       env:
         TARGETS: ${{ inputs.targets }}
@@ -57,11 +62,16 @@ runs:
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
         echo "NORI_NDK_PENDING=${pending:-false}" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
+      with:
+        # Release searches can test older source. Let pushes seed the debug APK cache.
+        cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || (inputs.prebuilt-bindings == 'true' && github.event_name != 'push') }}
     - name: Wait for Rust before installing cargo-ndk
+      if: steps.rust.outcome == 'success'
       shell: bash
       run: |
         "$GITHUB_ACTION_PATH/../background.sh" wait android-rust
         if [[ "$NORI_NDK_PENDING" == true ]]; then "$GITHUB_ACTION_PATH/../background.sh" wait ndk; fi
     - uses: taiki-e/install-action@v2
+      if: steps.rust.outcome == 'success'
       with:
         tool: cargo-ndk@4.1.2

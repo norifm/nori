@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
+export enum MarkGlyph { none, server, jellyfin, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
 // A profile's place in its group, or the state of an expandable settings link.
 export enum Fold { loose, open, shut, member }
@@ -2336,7 +2336,7 @@ component PluginTile inherits Rectangle {
         colorize: Theme.text;
     }
     if root.glyph != MarkGlyph.none: Icon {
-        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : Icons.server;
+        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
         colour: Theme.text;
         width: root.side * 0.6;
         height: root.side * 0.6;
@@ -5719,6 +5719,17 @@ component SongPopup inherits PopupWindow {
 
 component SongLine inherits ResultFace {
     in property <SongRow> song;
+    // A refresh can reuse this row for another source's song with the same ID.
+    in property <int> playlist-revision;
+    property <int> menu-revision;
+    changed playlist-revision => {
+        if song-menu.is-open && root.menu-revision != root.playlist-revision { song-menu.close(); }
+    }
+    function open-menu() {
+        root.menu-revision = root.playlist-revision;
+        root.lines = root.menu();
+        song-menu.show();
+    }
     in property <bool> movable;
     in property <bool> lifted;
     callback drag-event(PointerEvent, length);
@@ -5754,10 +5765,9 @@ component SongLine inherits ResultFace {
     changed menu-asked => {
         if root.picked {
             root.menu-x = 44px;
-            root.lines = root.menu();
             root.menu-y = root.height;
             root.menu-at = self.absolute-position.y + root.height;
-            song-menu.show();
+            root.open-menu();
         }
     }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
@@ -5768,10 +5778,9 @@ component SongLine inherits ResultFace {
             if root.movable { root.drag-event(e, self.absolute-position.y + self.mouse-y); }
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                 root.menu-x = self.mouse-x + Chrome.menu-flip(self.absolute-position.x + self.mouse-x, MenuShape.width);
-                root.lines = root.menu();
                 root.menu-y = self.mouse-y;
                 root.menu-at = self.absolute-position.y + self.mouse-y;
-                song-menu.show();
+                root.open-menu();
             }
         }
     }
@@ -5787,9 +5796,9 @@ component SongLine inherits ResultFace {
         line: root.song.album != "" ? root.song.artist + " · " + root.song.album : root.song.artist;
         source: root.song.source;
         lines <=> root.lines;
-        play => { root.play(); }
+        play => { if root.menu-revision == root.playlist-revision { root.play(); } }
         menu => { return root.menu(); }
-        act(kind, id) => { root.act(kind, id); }
+        act(kind, id) => { if root.menu-revision == root.playlist-revision { root.act(kind, id); } }
     }
     HorizontalLayout {
         padding-left: 8px;
@@ -18053,6 +18062,7 @@ export component AppWindow inherits Window {
                                         height: song-rows.row-h;
                                         if self.i >= 0 && self.i < root.page-songs.length: SongLine {
                                             width: parent.width;
+                                            playlist-revision: root.page-editable ? root.playlist-revision : 0;
                                             movable: root.page-reorderable;
                                             lifted: parent.held;
                                             drag-event(e, y) => { song-rows.drag(i, e, y); }
@@ -22293,7 +22303,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.signin-user == "" && !root.signin-code-step: Text {
-                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : root.signin-blocked ? L10n.f("{name} is blocking playback without an account.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
+                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : root.signin-code-first && !root.signin-window-too && root.signin-paste-steps == "" ? L10n.t("Sign in to see your own Home, your library and your likes.") : root.signin-blocked ? L10n.f("{name} is blocking playback without an account.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
                 color: Theme.dim;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -22329,7 +22339,7 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             // Pasting, the advanced way in: a quiet link until asked for.
-            if root.signin-user == "" && !root.signin-pasting && !root.signin-code-step: HorizontalLayout {
+            if root.signin-user == "" && !root.signin-pasting && !root.signin-code-step && root.signin-paste-steps != "": HorizontalLayout {
                 alignment: center;
                 ShowAllLink {
                     text: L10n.t("Paste cookies instead");

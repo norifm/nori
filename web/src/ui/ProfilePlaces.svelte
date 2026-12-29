@@ -11,7 +11,7 @@
     dialog?.showModal();
   });
 
-  const labelOf = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const labelOf = (p: Profile) => p.label || W.provider(p.kind);
 </script>
 
 <dialog class="menu card" id="profile-places" bind:this={dialog} onclose={close}>

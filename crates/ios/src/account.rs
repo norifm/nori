@@ -399,7 +399,7 @@ fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String>
     let login = p.proxy.as_ref().and_then(|x| x.login.clone()).unwrap_or_default();
     Ok(Some(serde_json::json!({
         "id": p.id, "kind": p.kind.id(), "url": p.url, "user": p.user, "password": p.password, "name": p.name,
-        "alt": p.alt_url, "key": p.api_key, "headers": nori_core::settings::server_headers_text(p.headers.clone()),
+        "alt": p.alt_url, "key": if p.kind == ServerKind::Jellyfin { "" } else { &p.api_key }, "headers": nori_core::settings::server_headers_text(p.headers.clone()),
         "legacyAuth": p.legacy_auth, "selfSigned": p.allow_self_signed, "wifiOnly": p.wifi_only, "clientCert": p.client_cert,
         "clientCertPassword": p.client_cert_password, "proxy": proxy_address(p.proxy.clone()),
         "proxyUser": login.user, "proxyPassword": login.password,
@@ -1208,6 +1208,20 @@ mod tests {
     }
 
     #[test]
+    fn editing_jellyfin_keeps_the_device_session_out_of_the_form() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-jellyfin-form");
+        let saved = SavedServer { kind: ServerKind::Jellyfin, api_key: "private".into(), ..profile("one", "ada") };
+        keep(dir.path(), saved).unwrap();
+        let json = saved_form(dir.path(), "one").unwrap().unwrap().to_string();
+        assert!(!json.contains("private"));
+        let form = Form::parse(&json);
+        assert!(form.key.is_empty());
+        assert_eq!(form.kind, ServerKind::Jellyfin);
+        assert_eq!(form.user, "ada");
+    }
+
+    #[test]
     fn a_server_picked_on_the_welcome_shows_its_form_then_the_questions() {
         let read = |flow: *const WelcomeFlow| -> serde_json::Value {
             let raw = unsafe { nori_ios_welcome(flow) };
@@ -1438,6 +1452,7 @@ mod tests {
         let shown = |json: &str| -> Vec<String> { fields(json).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
         let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "wifiOnly", "headers", "proxy"];
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
+        assert_eq!(shown(r#"{"kind":"jellyfin"}"#), all.iter().filter(|w| !["key", "legacyAuth"].contains(w)).copied().collect::<Vec<_>>());
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
         let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();
         assert_eq!(folded, ["profile", "server", "account", "account", "security", "security", "network", "network"], "Advanced in its parts");

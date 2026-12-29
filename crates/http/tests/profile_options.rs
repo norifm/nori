@@ -23,14 +23,15 @@ const CLIENT_CA: &[u8] = include_bytes!("../../cert/tests/data/client-ca.der");
 const CLIENT_CERT: &[u8] = include_bytes!("../../cert/tests/data/client-cert.der");
 const OK: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
 
-/// What a server heard of one request: its request line and headers (names in lower case).
+/// What a server heard of one request, with header names in lower case.
 #[derive(Debug)]
 struct Heard {
     line: String,
     headers: HashMap<String, String>,
+    body: Vec<u8>,
 }
 
-/// Reads a request's head off `s` and answers it with `answer(what was heard)`, a whole response.
+/// Reads a request off `s` and answers it with `answer(what was heard)`, a whole response.
 fn answer(s: &mut (impl Read + Write), answer: &dyn Fn(&Heard) -> String) -> Heard {
     let mut reader = BufReader::new(s);
     let mut line = String::new();
@@ -42,7 +43,9 @@ fn answer(s: &mut (impl Read + Write), answer: &dyn Fn(&Heard) -> String) -> Hea
         let Some((name, value)) = h.trim_end().split_once(':') else { break };
         headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
     }
-    let heard = Heard { line: line.trim_end().to_string(), headers };
+    let mut body = vec![0; headers.get("content-length").map_or(0, |s| s.parse().unwrap())];
+    reader.read_exact(&mut body).unwrap();
+    let heard = Heard { line: line.trim_end().to_string(), headers, body };
     let response = answer(&heard);
     let s = reader.into_inner();
     s.write_all(response.as_bytes()).unwrap();
@@ -175,6 +178,27 @@ fn a_redirect_takes_the_headers_only_to_the_server() {
     }
     assert_eq!(at_third_party.recv_timeout(STUCK).unwrap().headers.get("x-token"), None);
     assert_eq!(at_second.recv_timeout(STUCK).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"), "redirected to the server, carried");
+}
+
+#[test]
+fn jellyfin_sign_in_follows_a_local_redirect_but_never_posts_to_another_port() {
+    let (other, away) = server(|_| "unexpected".into());
+    for status in [307, 308] {
+        let other = other.clone();
+        let (url, heard) = responding(move |request| {
+            let to = if request.line.starts_with("POST /Users/AuthenticateByName ") { "/next" } else { &other };
+            format!("HTTP/1.1 {status} Redirect\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        });
+        let p = SavedServer { kind: ServerKind::Jellyfin, url, user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let result = block_on(nori_core::providers::Kinds::builtin().check_profile(Http::new(), p));
+        assert!(matches!(result, Err(nori_core::transport::NetError::Http { status: s }) if s == status));
+        let first = heard.recv_timeout(STUCK).unwrap();
+        let second = heard.recv_timeout(STUCK).unwrap();
+        assert!(second.line.starts_with("POST /next "));
+        assert!(!first.body.is_empty());
+        assert_eq!(second.body, first.body);
+        assert!(away.try_recv().is_err());
+    }
 }
 
 /// A self-signed certificate is refused unless the profile accepts one, and then only its server's.

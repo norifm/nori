@@ -12,7 +12,7 @@ use nori_core::remote::wire::Op;
 use nori_core::providers::flow::{AddDo, AddEvent, SignInEvent, SignInWhy};
 use nori_core::providers::AfterAdding;
 use nori_core::remote::JamStart;
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, ServerKind};
 use nori_host::player::{Playback, QueueShown};
 use nori_host::remote::Elsewhere;
 use nori_plugins::ItemKind;
@@ -287,8 +287,20 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         prefs = root.app.settings.current().unwrap_or_default();
     }
     crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
-    // A server given on the command line is added (or found) and made active.
-    if let Some((url, user, password)) = o.login.clone() {
+    // A server given on the command line is added (or found) and made active. Jellyfin
+    // exchanges the password for a session before anything is kept. Offline, use a saved one.
+    if o.provider == Some(ServerKind::Jellyfin) {
+        if let Some((url, user, password)) = o.login.clone().filter(|_| !o.offline) {
+            let draft = SavedServer { id: nori_core::settings::new_server_id(), kind: ServerKind::Jellyfin, url, user, password, ..Default::default() };
+            crate::backend::check_login(root, draft, nori_core::settings::SignIn::Added)?;
+        } else {
+            let saved = prefs.servers.iter().find(|s| s.kind == ServerKind::Jellyfin && o.login.as_ref().is_none_or(|(url, user, _)| {
+                s.url.trim_end_matches('/') == url.trim_end_matches('/') && s.user.eq_ignore_ascii_case(user)
+            })).ok_or("no saved Jellyfin profile, sign in with --url and --user first")?;
+            nori_host::profile_picked(&root.app.settings, &saved.id);
+        }
+        prefs = root.app.settings.current().unwrap_or_default();
+    } else if let Some((url, user, password)) = o.login.clone() {
         nori_host::server_given(&root.app.settings, &nori_host::GivenServer { url, user, password });
         prefs = root.app.settings.current().unwrap_or_default();
     }
@@ -296,7 +308,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         root.install_plugin(file)?;
     }
     // A provider given on the command line: its saved profile, or a new one, made active.
-    if let Some(kind) = o.provider.clone() {
+    if let Some(kind) = o.provider.clone().filter(|k| *k != ServerKind::Jellyfin && !(*k == ServerKind::Subsonic && o.login.is_some())) {
         let saved = prefs.servers.iter().find(|s| s.kind == kind).cloned();
         let profile = saved.unwrap_or_else(|| SavedServer { id: nori_core::settings::new_server_id(), kind, ..Default::default() });
         prefs = nori_core::providers::profile_activated(prefs, profile);

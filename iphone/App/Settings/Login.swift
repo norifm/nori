@@ -63,7 +63,7 @@ struct LoginPage: View {
     private var fields: [[String: Any]] { takenJSON(nori_ios_form_fields(form.json)) as? [[String: Any]] ?? [] }
 
     var body: some View {
-        let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !["subsonic", "local", "group"].contains(form["kind"]) ? words.about : words.note
+        let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !Sources.builtIn(form["kind"]) ? words.about : words.note
         // An account's provider asks nothing but who signs in.
         let accounts = step == "Account"
         let folded = all.filter { $0["advanced"] as? Bool == true }
@@ -186,7 +186,7 @@ struct LoginPage: View {
     /// Whether there is enough to sign in with.
     private var ready: Bool {
         let asks = Set(fields.compactMap { $0["what"] as? String })
-        return (!asks.contains("url") || !form["url"].trimmingCharacters(in: .whitespaces).isEmpty) && (!asks.contains("user") || !form["user"].isEmpty || !form["key"].isEmpty)
+        return (!asks.contains("url") || !form["url"].trimmingCharacters(in: .whitespaces).isEmpty) && (!asks.contains("user") || !form["user"].isEmpty || !form["key"].isEmpty || (form["kind"] == "jellyfin" && form["password"].isEmpty))
     }
 
     @ViewBuilder private func row(_ what: String) -> some View {
@@ -348,7 +348,7 @@ struct ProvidersPage: View {
             Group {
                 ForEach(kinds, id: \.self) { k in
                     let words = Sources.words(k)
-                    line(id: ["subsonic", "local"].contains(k) ? "" : k, glyph: Sources.glyph(k), words.name, ["subsonic", "local"].contains(k) ? words.about : "") { choose(k) } end: { if adding == k { LoadingDots(dot: 5) } }
+                    line(id: Sources.builtIn(k) ? "" : k, glyph: Sources.glyph(k), words.name, Sources.builtIn(k) ? words.about : "") { choose(k) } end: { if adding == k { LoadingDots(dot: 5) } }
                 }
                 ForEach(more.indices, id: \.self) { i in
                     let o = more[i]

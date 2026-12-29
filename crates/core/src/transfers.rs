@@ -295,10 +295,11 @@ impl Core {
 
     /// Every song of this profile's index, in index order.
     pub(crate) fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
-        let c = self.db.lock();
-        let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
-        let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
-        Ok(crate::db::decoded(rows, "songs")?)
+        self.read_index(|c| {
+            let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
+            let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
+            Ok(crate::db::decoded(rows, "songs")?)
+        })
     }
 }
 
@@ -1053,7 +1054,7 @@ impl Client {
         }
         // The open screen can reuse the answer unless a pending write or a plugin's account
         // may still show the old rows. A plugin's next edit uses the kept page (Client::kept_row).
-        let save_page = c.core.provider().subsonic_api() && !c.core.pending_any()?;
+        let save_page = c.core.provider().queues_writes() && !c.core.pending_any()?;
         let songs = c.playlist_songs_answered(id, save_page).await?;
         let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
         Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)

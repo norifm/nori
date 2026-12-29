@@ -25,7 +25,7 @@ class Scrobbler(private val nori: Nori, private val scope: CoroutineScope) {
     }
 
     private fun dispatch(send: dev.nori.music.ffi.queue.ScrobbleSend) {
-        if (send.counted == null && send.playing == null) return
+        if (send.counted == null && send.playing == null && send.skipped == null) return
         scope.launch(Dispatchers.IO) { dev.nori.music.logged("scrobble") { nori.client.scrobble(send) } }
     }
 }

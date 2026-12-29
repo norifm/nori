@@ -1,0 +1,45 @@
+name: Subsonic servers
+on:
+  pull_request:
+    paths:
+      - 'crates/core/src/providers/subsonic/**'
+      - 'crates/core/src/providers/mod.rs'
+      - 'crates/core/src/client.rs'
+      - 'crates/core/src/cache_policy.rs'
+      - 'crates/core/src/stream.rs'
+      - 'crates/net/src/**'
+      - 'crates/model/src/model.rs'
+      - 'Cargo.lock'
+      - 'crates/http/Cargo.toml'
+      - 'crates/http/src/**'
+      - 'crates/http/tests/main.rs'
+      - 'crates/http/tests/subsonic.rs'
+      - 'tools/subsonic/**'
+      - '.github/workflows/subsonic.yml'
+  schedule:
+    - cron: '37 4 * * 1'
+  workflow_dispatch:
+concurrency:
+  group: subsonic-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  servers:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUSTC_WRAPPER: ''
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
+      - name: Install stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Check nori against each server
+        run: python3 tools/subsonic/run.py

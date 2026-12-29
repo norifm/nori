@@ -3387,6 +3387,7 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let mut y = inner.y + 1;
     let about = match info.as_ref().map(|i| &i.kind) {
         Some(nori_core::settings::ServerKind::Plugin { id }) => app.settings.own.plugins.iter().find(|c| c.id == *id).and_then(|c| c.about.as_deref()).unwrap_or(crate::text::from_a_plugin()),
+        Some(nori_core::settings::ServerKind::Jellyfin) => tr("Music on your Jellyfin server"),
         _ => tr("Navidrome, octo-fiesta or any Subsonic server"),
     };
     text(f, Rect { x: inner.x + 2, y, width: inner.width.saturating_sub(4), height: 1 }, about, t.dim());
@@ -3466,6 +3467,8 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             };
             // What the line's name doesn't say, before its keys.
             let hint = match l.focus {
+                LoginLine::Field(nori_core::providers::FormField::Address | nori_core::providers::FormField::User | nori_core::providers::FormField::Password)
+                    if l.typed.kind == nori_core::settings::ServerKind::Jellyfin => tr("Leave user and password blank for Quick Connect."),
                 LoginLine::Field(what) if !account => crate::text::login_hint(what),
                 _ => "",
             };
@@ -3954,7 +3957,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 match code {
                     None => said.push((crate::text::code_asking().into(), t.dim())),
                     Some(c) => {
-                        said.push((crate::text::code_how(&name), Style::default().fg(t.ink)));
+                        let how = if *kind == nori_core::settings::ServerKind::Jellyfin { tr("In Jellyfin, open Quick Connect and enter this code.").into() } else { crate::text::code_how(&name) };
+                        said.push((how, Style::default().fg(t.ink)));
                         said.push((c.url.clone(), Style::default().fg(t.ink)));
                         said.push((c.code.clone(), bold().fg(t.ink)));
                         said.push(((if *expired { crate::text::code_expired() } else { crate::text::code_waiting() }).into(), t.dim()));
@@ -3977,12 +3981,14 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let line = match why {
                     _ if busy => crate::text::signing_in().into(),
                     SignInWhy::Ended => crate::text::signed_out_again(&name),
+                    _ if *kind == nori_core::settings::ServerKind::Jellyfin => tr("Sign in to see your own Home, your library and your likes.").into(),
                     SignInWhy::Blocked => crate::text::account_needed(&name),
                     SignInWhy::Asked => crate::text::sign_in_why().into(),
                 };
                 said.push((line, Style::default().fg(t.ink)));
                 let code = ways.first() == Some(&nori_core::providers::SignIn::Code);
                 let keys = match (code, ended) {
+                    (true, _) if ways.as_slice() == [nori_core::providers::SignIn::Code] => tr("enter new code · esc close"),
                     (true, true) => crate::text::sign_in_code_keys_ended(),
                     (true, false) => crate::text::sign_in_code_keys(),
                     (false, true) => crate::text::sign_in_keys_ended(),

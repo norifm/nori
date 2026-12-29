@@ -334,6 +334,15 @@ const DATA: &[Entry] = &[
         Some("OFL-1.1"),
     ),
     entry(WINDOWED, &[], "Iconoir", "The icons", "Copyright (c) 2021 Luca Burgio", "MIT", MIT),
+    entry(
+        WINDOWED,
+        &[],
+        "Jellyfin",
+        "The source icon, scaled to the icon grid and tinted with the theme",
+        "Jellyfin Project (https://github.com/jellyfin/jellyfin-ux)",
+        "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)",
+        None,
+    ),
     // The third-party data and services.
     entry(
         EVERY,

@@ -2,3 +2,4 @@
 
 mod profile_options;
 mod socks_proxy;
+mod subsonic;

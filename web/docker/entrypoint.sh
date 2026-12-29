@@ -135,6 +135,11 @@ fi
 if [ "$SKIP_WELCOME" = "true" ]; then
   config_parts="${config_parts:+$config_parts,}\"skipWelcome\":true"
 fi
+case "${NORI_SERVER_KIND:-subsonic}" in
+  jellyfin) config_parts="${config_parts:+$config_parts,}\"serverKind\":\"jellyfin\"" ;;
+  subsonic) ;;
+  *) fail "NORI_SERVER_KIND must be subsonic or jellyfin" ;;
+esac
 if [ -n "$SERVER_URL" ]; then
   config_parts="${config_parts:+$config_parts,}\"server\":$(json_quote "$SERVER_URL")"
 fi

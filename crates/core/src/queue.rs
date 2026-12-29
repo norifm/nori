@@ -38,7 +38,8 @@ impl Core {
     pub(crate) fn queue_save(&self, queue: &QueueTaken, position_ms: u64) -> crate::Result<()> {
         let mut saved = self.saved_queue.lock();
         if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
-            if save_place(&self.db.lock(), s.place(queue.index), position_ms, &s.stamp, &s.stamp)? {
+            let (index, position) = s.place(queue.index, position_ms);
+            if save_place(&self.db.lock(), index, position, &s.stamp, &s.stamp)? {
                 return Ok(());
             }
         }
@@ -55,11 +56,12 @@ impl Core {
             }
         };
         let mut s = SavedQueue::of(queue.at, whole);
+        let (index, position) = s.place(queue.index, position_ms);
         let marked = |by: fn(Hand) -> bool| whole.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| s.kept_at(i)).collect();
         let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
         let list = QueueList {
-            index: s.place(queue.index),
-            position: position_ms,
+            index,
+            position,
             origin: whole.origin.as_ref(),
             list: whole.list.as_ref().map(ListAsked::of),
             order: whole.order.as_ref().map(|o| o.iter().filter_map(|&i| s.kept_at(i)).collect()),
@@ -156,7 +158,7 @@ impl Core {
         if saved.as_ref().is_some_and(|s| s.stamp == stamp) {
             return;
         }
-        *saved = Some(SavedQueue { at: QueueAt::LOADED, len: songs.len() as u32, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
+        *saved = Some(SavedQueue { at: QueueAt::LOADED, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
     }
 }
 
@@ -353,27 +355,41 @@ pub(crate) struct SavedQueue {
     pub(crate) at: QueueAt,
     /// The songs stored, shared with the session, and the row each has.
     songs: Vec<(Arc<Song>, u32)>,
-    /// The list indexes of the songs left out, in order.
-    dropped: Vec<u32>,
-    len: u32,
+    /// Each omitted list index and the next kept one in play order, sorted by omitted index.
+    dropped: Vec<(u32, u32)>,
     /// The stamp written with them.
     stamp: String,
 }
 
 impl SavedQueue {
     fn of(at: QueueAt, whole: &QueueWhole) -> SavedQueue {
-        let dropped = whole.songs.iter().zip(0..).filter(|(s, _)| s.is_none()).map(|(_, i)| i).collect();
-        SavedQueue { at, songs: Vec::new(), dropped, len: whole.songs.len() as u32, stamp: String::new() }
+        let mut dropped = Vec::new();
+        if whole.songs.iter().any(Option::is_none) {
+            // Work backward so adjacent stations share a successor. Wrap as when loading without a source.
+            let plays = (0..whole.songs.len()).map(|i| whole.order.as_ref().map_or(i as u32, |o| o[i]));
+            let mut next = plays.clone().find(|&i| whole.songs[i as usize].is_some()).unwrap_or(0);
+            for i in plays.rev() {
+                if whole.songs[i as usize].is_some() {
+                    next = i;
+                } else {
+                    dropped.push((i, next));
+                }
+            }
+            dropped.sort_unstable();
+        }
+        SavedQueue { at, songs: Vec::new(), dropped, stamp: String::new() }
     }
 
-    /// `index` among the kept songs.
-    fn place(&self, index: u32) -> u32 {
-        let before = index - self.dropped.partition_point(|&d| d < index) as u32;
-        before.min((self.len - self.dropped.len() as u32).saturating_sub(1))
+    /// Only the entry that played can resume at its elapsed time.
+    fn place(&self, index: u32, position_ms: u64) -> (u32, u64) {
+        match self.dropped.binary_search_by_key(&index, |d| d.0) {
+            Ok(at) => (self.kept_at(self.dropped[at].1).unwrap_or(0), 0),
+            Err(before) => (index - before as u32, position_ms),
+        }
     }
 
     /// List index `i`'s place among the kept songs; None for one dropped.
     fn kept_at(&self, i: u32) -> Option<u32> {
-        self.dropped.binary_search(&i).err().map(|before| i - before as u32)
+        self.dropped.binary_search_by_key(&i, |d| d.0).err().map(|before| i - before as u32)
     }
 }

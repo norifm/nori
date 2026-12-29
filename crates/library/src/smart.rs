@@ -63,7 +63,7 @@ enum Kind {
     Num,
     /// Epoch milliseconds from `song_stats`; 0 is never.
     DateMs,
-    /// ISO-8601 string from the song JSON; compares as text. Missing is ''.
+    /// ISO-8601 server timestamp. Julian day 0 precedes every supported date.
     DateIso,
     Flag,
 }
@@ -124,7 +124,8 @@ impl Field {
             SkipCount => ("skipCount", Kind::Num, "coalesce(s.skips,0)"),
             ServerPlayCount => ("serverPlayCount", Kind::Num, "coalesce(i.play_count,0)"),
             LastPlayed => ("lastPlayed", Kind::DateMs, "coalesce(s.last_played_ms,0)"),
-            Added => ("added", Kind::DateIso, "coalesce(i.created,'')"),
+            // Offsets and optional fractions make the server's timestamps sort out of order as written.
+            Added => ("added", Kind::DateIso, "coalesce(julianday(i.created),0)"),
             Starred => ("starred", Kind::Flag, "i.starred"),
             IsDownloaded => ("isDownloaded", Kind::Flag, ""),
             ExcludedFromMixes => ("excludedFromMixes", Kind::Flag, ""),
@@ -198,9 +199,9 @@ enum Val {
     Text(String),
     Num(i64),
     Range(i64, i64),
-    /// A point in time, both as the text `added` compares with and the milliseconds `lastPlayed` compares with.
-    Date(String, i64),
-    DateRange((String, i64), (String, i64)),
+    /// UTC milliseconds since the epoch.
+    Date(i64),
+    DateRange(i64, i64),
 }
 
 /// One rule of a definition: a field, how it compares and with what.
@@ -220,10 +221,8 @@ impl Rule {
             && match (self.op, &self.value) {
                 (Op::WithinDays, _) => true,
                 (Op::Is, Val::Num(v)) => *v > 0,
-                (Op::Greater, Val::Num(v)) => *v >= 0,
-                (Op::Between, Val::Range(low, _)) => *low > 0,
-                (Op::Greater, Val::Date(_, ms)) => *ms >= 0,
-                (Op::Between, Val::DateRange(from, _)) => from.1 > 0,
+                (Op::Greater, Val::Num(v) | Val::Date(v)) => *v >= 0,
+                (Op::Between, Val::Range(low, _) | Val::DateRange(low, _)) => *low > 0,
                 _ => false,
             }
     }
@@ -327,7 +326,7 @@ pub fn civil_from_ms(ms: i64) -> (i64, i64, i64, i64) {
     (y, m, d, rest)
 }
 
-/// "YYYY-MM-DDTHH:MM:SS", the prefix every ISO-8601 UTC timestamp shares, so it compares against them as text.
+/// "YYYY-MM-DDTHH:MM:SS" in UTC.
 pub fn iso_from_ms(ms: i64) -> String {
     let (y, m, d, rest) = civil_from_ms(ms);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
@@ -335,7 +334,7 @@ pub fn iso_from_ms(ms: i64) -> String {
 
 /// A date like "2024-05-31" or "2024-05-31T18:00:00"; `end` makes a bare date mean the last instant of
 /// its day.
-fn date(v: &Value, end: bool, path: &str) -> Parsed<(String, i64)> {
+fn date(v: &Value, end: bool, path: &str) -> Parsed<i64> {
     let not_date = || bad(path, SmartProblem::NotDate);
     let Some(s) = v.as_str().map(str::trim) else { return not_date() };
     let num = |r: std::ops::Range<usize>| s.get(r).and_then(|p| p.parse::<i64>().ok());
@@ -346,14 +345,13 @@ fn date(v: &Value, end: bool, path: &str) -> Parsed<(String, i64)> {
     }
     let day = days_from_civil(y, m, d) * DAY_MS;
     if b.len() == 10 {
-        // Second 60 sorts after every timestamp of the day whatever its precision ("...59Z", "...59.999Z").
-        return Ok(if end { (format!("{s}T23:59:60"), day + DAY_MS - 1) } else { (s.to_string(), day) });
+        return Ok(if end { day + DAY_MS - 1 } else { day });
     }
     let (Some(h), Some(mi), Some(sec)) = (num(11..13), num(14..16), num(17..19)) else { return not_date() };
     if b[10] != b'T' || h > 23 || mi > 59 || sec > 60 {
         return not_date();
     }
-    Ok((s[..19].to_string(), day + ((h * 60 + mi) * 60 + sec) * 1000))
+    Ok(day + ((h * 60 + mi) * 60 + sec) * 1000)
 }
 
 fn rule(o: &Map<String, Value>, path: &str) -> Parsed<Rule> {
@@ -387,7 +385,7 @@ fn rule(o: &Map<String, Value>, path: &str) -> Parsed<Rule> {
         Op::Between if is_date => {
             let (a, b) = pair()?;
             let (a, b) = (date(a, false, &at(0))?, date(b, true, &at(1))?);
-            if a.1 > b.1 {
+            if a > b {
                 return bad(&vpath, SmartProblem::Backwards);
             }
             Val::DateRange(a, b)
@@ -401,10 +399,7 @@ fn rule(o: &Map<String, Value>, path: &str) -> Parsed<Rule> {
             Val::Range(a, b)
         }
         // "after" a bare date means after that day is over
-        Op::Greater | Op::Less if is_date => {
-            let (text, ms) = date(need()?, op == Op::Greater, &vpath)?;
-            Val::Date(text, ms)
-        }
+        Op::Greater | Op::Less if is_date => Val::Date(date(need()?, op == Op::Greater, &vpath)?),
         _ if field.kind() == Kind::Num => Val::Num(integer(need()?, &vpath)?),
         _ => match need()?.as_str() {
             Some(s) => Val::Text(s.to_string()),
@@ -498,6 +493,11 @@ impl Compiler {
         format!("?{}", self.args.len())
     }
 
+    fn date_arg(&mut self, kind: Kind, ms: i64) -> String {
+        let p = self.arg(Sql::Integer(ms));
+        if kind == Kind::DateIso { format!("julianday({p} / 1000.0, 'unixepoch')") } else { p }
+    }
+
     pub fn node(&mut self, n: &Node) -> String {
         let mut remaining_nodes = 128;
         self.compile(n, n.can_share_genres(&mut remaining_nodes))
@@ -582,7 +582,7 @@ impl Compiler {
                 let cutoff = self.now_ms - days * DAY_MS;
                 let within = r.op == Op::WithinDays;
                 // Never played is 0 and must stay "not within" however far back the cutoff goes.
-                let p = if kind == Kind::DateMs { self.arg(Sql::Integer(cutoff.max(1))) } else { self.arg(Sql::Text(iso_from_ms(cutoff))) };
+                let p = self.date_arg(kind, if kind == Kind::DateMs { cutoff.max(1) } else { cutoff });
                 format!("{x}{}{p}", if within { ">=" } else { "<" })
             }
             (Val::Num(v), _) => {
@@ -597,14 +597,11 @@ impl Compiler {
             (Val::Range(a, b), _) => {
                 format!("{x} BETWEEN {} AND {}", self.arg(Sql::Integer(*a)), self.arg(Sql::Integer(*b)))
             }
-            (Val::Date(text, ms), _) => {
-                let p = if kind == Kind::DateMs { self.arg(Sql::Integer(*ms)) } else { self.arg(Sql::Text(text.clone())) };
+            (Val::Date(ms), _) => {
+                let p = self.date_arg(kind, *ms);
                 format!("{x}{}{p}", if r.op == Op::Greater { ">" } else { "<" })
             }
-            (Val::DateRange(a, b), _) => {
-                let (a, b) = if kind == Kind::DateMs { (Sql::Integer(a.1), Sql::Integer(b.1)) } else { (Sql::Text(a.0.clone()), Sql::Text(b.0.clone())) };
-                format!("{x} BETWEEN {} AND {}", self.arg(a), self.arg(b))
-            }
+            (Val::DateRange(a, b), _) => format!("{x} BETWEEN {} AND {}", self.date_arg(kind, *a), self.date_arg(kind, *b)),
             (Val::None, _) => {
                 let yes = r.op == Op::IsTrue;
                 match r.field {
@@ -796,13 +793,41 @@ mod tests {
     }
 
     #[test]
+    fn added_matches_and_sorts_in_utc() {
+        let mut c = db::open("", "t").unwrap();
+        let dated = |id: &str, created: &str| Song { created: Some(created.into()), ..song(id, "", "", "", "", 0) };
+        let songs = [
+            dated("yesterday", "2026-08-29T00:30:00+02:00"),
+            dated("newest", "2026-08-28T23:30:00-02:00"),
+            dated("midnight", "2026-08-29T00:00:00Z"),
+            dated("fraction", "2026-08-29T00:00:00.500Z"),
+            song("unknown", "", "", "", "", 0),
+        ];
+        db::index(&mut c, &[], &[], &songs).unwrap();
+        let now = db::iso_ms("2026-08-30T00:00:00.500Z");
+        let check = |op: &str, value: Value, expected: &[&str]| {
+            let rule = json!({"field": "added", "op": op, "value": value});
+            let def = parse(&json!({"match": {"rules": [rule]}, "sort": {"field": "added", "descending": true}}).to_string()).unwrap();
+            let (page, _) = run(&c, &def, 0, 10, false, now).unwrap();
+            assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected, "{op}");
+            assert_eq!(run(&c, &def, 0, 0, true, now).unwrap().1, expected.len());
+        };
+        check("greater", json!("2026-08-28"), &["newest", "fraction", "midnight"]);
+        check("greater", json!("2026-08-29T00:00:00"), &["newest", "fraction"]);
+        check("less", json!("2026-08-29"), &["yesterday", "unknown"]);
+        check("between", json!(["2026-08-28", "2026-08-29T00:00:00"]), &["midnight", "yesterday"]);
+        check("withinDays", json!(1), &["newest", "fraction"]);
+        check("notWithinDays", json!(1), &["midnight", "yesterday", "unknown"]);
+    }
+
+    #[test]
     fn dates_convert_both_ways() {
         assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00");
         assert_eq!(iso_from_ms(1_709_251_199_000), "2024-02-29T23:59:59");
         assert_eq!(iso_from_ms(NOW), "2026-08-29T10:40:00");
-        assert_eq!(date(&json!("2024-02-29T23:59:59.123Z"), false, "").unwrap(), ("2024-02-29T23:59:59".to_string(), 1_709_251_199_000));
-        assert_eq!(date(&json!("1970-01-01"), false, "").unwrap().1, 0);
-        assert_eq!(date(&json!("1970-01-01"), true, "").unwrap(), ("1970-01-01T23:59:60".to_string(), DAY - 1));
+        assert_eq!(date(&json!("2024-02-29T23:59:59.123Z"), false, "").unwrap(), 1_709_251_199_000);
+        assert_eq!(date(&json!("1970-01-01"), false, "").unwrap(), 0);
+        assert_eq!(date(&json!("1970-01-01"), true, "").unwrap(), DAY - 1);
         for bad in ["2024", "2024/01/01", "2024-00-10", "2024-01-01T25:00:00", "2024-01-01 10:00:00", "ünï-cö-dé"] {
             assert!(date(&json!(bad), false, "").is_err(), "{bad}");
         }

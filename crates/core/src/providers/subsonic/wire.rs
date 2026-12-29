@@ -46,7 +46,7 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
     Ok(match parser {
         Parser::AlbumList => Page::Albums { v: r.album_list2.unwrap_or_default().album },
         Parser::Artists => Page::Artists { v: r.artists.unwrap_or_default().artists() },
-        Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().artists() },
+        Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().folders() },
         Parser::Album => Page::AlbumPage { v: r.album.unwrap_or_default().into() },
         Parser::AlbumSongs => Page::Songs { v: r.album.unwrap_or_default().song },
         Parser::Artist => Page::ArtistPage { v: r.artist.unwrap_or_default().into() },
@@ -177,15 +177,42 @@ struct StarredWire {
     song: Vec<Dated<Song>>,
 }
 
+/// Subtidal 1.2.0 repeats `starred` on favorite artists and albums. Ask the flattened map
+/// for just that field before the item reads the rest, preserving its duplicate checks.
+fn favorite_date<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+
+    struct Date;
+    impl<'de> Visitor<'de> for Date {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a favorite's starred date")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Self::Value, M::Error> {
+            let Some((_, date)) = map.next_entry::<IgnoredAny, Option<String>>()? else { return Ok(None) };
+            while let Some((_, repeated)) = map.next_entry::<IgnoredAny, Option<String>>()? {
+                if repeated != date {
+                    return Err(M::Error::duplicate_field("starred"));
+                }
+            }
+            Ok(date)
+        }
+    }
+
+    d.deserialize_struct("Date", &["starred"], Date)
+}
+
 /// An item and its `starred` date, which the record itself keeps only as a flag. Only the favorites and
 /// a playlist's songs are read this way: the flattened record is buffered first, too slow for a library
 /// walk. A playlist of 1000 songs takes about 2 ms longer to read in a release build.
 #[derive(Deserialize)]
 struct Dated<T> {
+    #[serde(flatten, deserialize_with = "favorite_date")]
+    starred: Option<String>,
     #[serde(flatten)]
     item: T,
-    #[serde(default)]
-    starred: Option<String>,
 }
 
 /// Songs read with their `starred` date. The wrapper takes the `starred` key from the song's own flag,
@@ -260,6 +287,7 @@ struct Index {
 #[serde(default)]
 struct Artists {
     index: Vec<Index>,
+    shortcut: Option<Vec<Artist>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -406,7 +434,7 @@ struct Envelope {
     response: Option<Response>,
 }
 
-pub(crate) fn parse(body: &[u8]) -> Result<Response> {
+fn envelope(body: &[u8]) -> Result<Response> {
     let start = body.trim_ascii_start();
     let html = start.first() == Some(&b'<') && !start.windows(b"subsonic-response".len()).take(512).any(|w| w == b"subsonic-response");
     let r = serde_json::from_slice::<Envelope>(body)
@@ -423,11 +451,32 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
     if !matches!(r.status.as_str(), "ok" | "failed") {
         return Err(CoreError::Parse { reason: "missing or invalid Subsonic response status".into() });
     }
-    if r.status != "ok" {
-        let e = r.error.unwrap_or_default();
-        return Err(CoreError::Api { code: e.code, reason: e.reason() });
-    }
     Ok(r)
+}
+
+impl Response {
+    fn checked(self) -> Result<Self> {
+        if self.status == "ok" {
+            return Ok(self);
+        }
+        let e = self.error.unwrap_or_default();
+        Err(CoreError::Api { code: e.code, reason: e.reason() })
+    }
+}
+
+pub(crate) fn parse(body: &[u8]) -> Result<Response> {
+    envelope(body)?.checked()
+}
+
+/// The server's name matters on failed sign-ins too. Read it before turning the reply into an error.
+pub(super) fn login_reply(body: &[u8]) -> (NetResult<()>, String) {
+    match envelope(body) {
+        Ok(mut r) => {
+            let name = std::mem::take(&mut r.kind);
+            (r.checked().map(drop).map_err(Into::into), name)
+        }
+        Err(e) => (Err(e.into()), String::new()),
+    }
 }
 
 /// Whether an answer, a refusal too, names Navidrome as its server.
@@ -483,6 +532,18 @@ impl Response {
 impl Artists {
     fn artists(self) -> Vec<Artist> {
         self.index.into_iter().flat_map(|i| i.artist).collect()
+    }
+
+    /// `getIndexes` can list a folder as a shortcut, in the alphabetical index, or both.
+    fn folders(mut self) -> Vec<Artist> {
+        let shortcuts = self.shortcut.take().unwrap_or_default();
+        let mut folders = self.artists();
+        for shortcut in shortcuts {
+            if !folders.iter().any(|f| f.id == shortcut.id) {
+                folders.push(shortcut);
+            }
+        }
+        folders
     }
 }
 
@@ -694,6 +755,22 @@ mod tests {
         // What nori stores comes back as it was.
         let kept = Song { id: "t1".into(), starred: true, starred_at: at, ..Default::default() };
         assert_eq!(serde_json::from_str::<Song>(&serde_json::to_string(&kept).unwrap()).unwrap().starred_at, at);
+    }
+
+    #[test]
+    fn subtidal_favorites_with_the_same_date_twice() {
+        let body = r#"{"subsonic-response":{"status":"ok","type":"Subtidal","serverVersion":"1.2.0","starred2":{
+            "artist":[{"id":"ar9","name":"Artist A","starred":"2023-01-15T10:00:00.000Z","starredAt":"2023-01-15T10:00:00.000Z","starred":"2023-01-15T10:00:00.000Z"}],
+            "album":[{"id":"al456","name":"Album One","starred":"2023-01-15T10:00:00.000Z","starred":"2023-01-15T10:00:00.000Z"}]}}}"#;
+        let Page::StarredPage { v } = page(Parser::Starred, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
+        assert_eq!((v.artists[0].starred_at, v.albums[0].starred_at), (Some(1_673_776_800_000), Some(1_673_776_800_000)));
+        let undated = body.replace("2023-01-15T10:00:00.000Z", "not a date");
+        let Page::StarredPage { v } = page(Parser::Starred, parse(undated.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
+        assert!(v.artists[0].starred && v.artists[0].starred_at.is_none());
+        for conflicting in [r#""starred":"2024-01-15T10:00:00.000Z""#, r#""starred":false"#, r#""id":"other""#] {
+            let invalid = body.replacen(r#""starred":"2023-01-15T10:00:00.000Z""#, conflicting, 1);
+            assert!(parse(invalid.as_bytes()).is_err());
+        }
     }
 
     #[test]

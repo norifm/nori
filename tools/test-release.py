@@ -10,6 +10,7 @@ import plistlib
 import re
 import runpy
 import sys
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -171,6 +172,42 @@ class Release(unittest.TestCase):
         return subprocess.run(["bash", str(self.root / "tools/release.sh"), "--build", "--from", str(self.output),
                                *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "Linux release runner")
+    def test_release_cache_restores_dependencies_without_an_old_executable(self):
+        env = dict(os.environ, RUNNER_TEMP=str(self.root / "runner"))
+        env.pop("CARGO_TARGET_DIR", None)
+        Path(env["RUNNER_TEMP"]).mkdir()
+
+        def cache(command):
+            subprocess.run([ROOT / "tools/host-release/dist-cache.sh", command], check=True,
+                           cwd=self.root, env=env, capture_output=True)
+
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"], cwd=self.root, check=True)
+        cache("restore")
+        target = self.root / "target"
+        unit = target / "dist/build/dep/1234"
+        (unit / "fingerprint").mkdir(parents=True)
+        (unit / "fingerprint/lib-dep").touch()
+        os.utime(Path(env["RUNNER_TEMP"]) / "nori-dist-restored", (1, 1))
+        (unit / "libdep.rlib").write_bytes(b"dependency")
+        binary = target / "dist/nori-cli"
+        binary.write_bytes(b"old executable")
+        cache("save")
+        shutil.rmtree(target)
+        cache("restore")
+        self.assertEqual((unit / "libdep.rlib").read_bytes(), b"dependency")
+        self.assertFalse(binary.exists())
+
+        shutil.rmtree(target)
+        bundle = Path(env["RUNNER_TEMP"]) / "nori-dist"
+        bundle.mkdir()
+        (bundle / "state.json").write_text("{}")
+        (bundle / "target.tar.zst").write_bytes(b"truncated")
+        cache("restore")
+        self.assertFalse(target.exists())
 
     def test_stage_iphone_ipa_and_altstore_source(self):
         ipa = self.output / f"nori-iphone-{VERSION}.ipa"
@@ -446,6 +483,8 @@ class WindowsPackaging(unittest.TestCase):
             for client in ("desktop", "cli"):
                 (root / f"nori-{client}.exe").write_bytes(client.encode())
 
+            installer_files = {}
+
             def compile_setup(command, *, check):
                 self.assertTrue(check)
                 self.assertEqual(command[-1], tools / "windows.iss")
@@ -454,9 +493,7 @@ class WindowsPackaging(unittest.TestCase):
                 name = next(arg[2:] for arg in command[1:-1] if arg.startswith("/F"))
                 self.assertEqual(name, f"nori-desktop-{VERSION}-windows-x86_64-setup")
                 self.assertIn(f"/O{root.resolve()}", command)
-                with zipfile.ZipFile(root / f"{stage.name}.zip") as portable:
-                    self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()},
-                                     {Path(n).name: portable.read(n) for n in portable.namelist()})
+                installer_files.update({p.name: p.read_bytes() for p in stage.iterdir()})
                 self.assertEqual((stage / "nori-desktop.exe").read_bytes(), b"desktop")
                 self.assertEqual((stage / "vcruntime140.dll").read_bytes(), b"runtime")
                 (root / f"{name}.exe").write_bytes(b"setup")
@@ -468,6 +505,8 @@ class WindowsPackaging(unittest.TestCase):
                   patch.object(Path, "write_text", windows_text)):
                 packager["package"](root, root, VERSION, "windows", "x86_64")
             compiler.assert_called_once()
+            with zipfile.ZipFile(root / f"nori-desktop-{VERSION}-windows-x86_64.zip") as portable:
+                self.assertEqual(installer_files, {Path(n).name: portable.read(n) for n in portable.namelist()})
             artifacts = [*root.glob("*.zip"), *root.glob("*-setup.exe")]
             self.assertEqual(len(artifacts), 3)
             expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in artifacts]
@@ -677,10 +716,40 @@ class NixPackaging(unittest.TestCase):
             (root / "a.txt").chmod(0o755)
             self.assertNotEqual(self.nix["nar_sri_hash"](root), base)
 
+    def test_skia_vendor_hash_uses_the_published_crates_lockfile(self):
+        dependency = b"dependency"
+        lock = (
+            '[[package]]\nname = "skia-bindings"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "cc"\nversion = "1.0.0"\n'
+            f'source = "{flatpak.CRATES_IO}"\nchecksum = "{hashlib.sha256(dependency).hexdigest()}"\n'
+        ).encode()
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            info = tarfile.TarInfo("skia-bindings-0.1.0/Cargo.lock")
+            info.size = len(lock)
+            archive.addfile(info, io.BytesIO(lock))
+        crate = {
+            "name": "skia-bindings",
+            "version": "0.1.0",
+            "checksum": hashlib.sha256(payload.getvalue()).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.lock").write_bytes(lock)
+            (root / "tarballs").mkdir()
+            (root / "tarballs/cc-1.0.0.tar.gz").write_bytes(dependency)
+            expected = self.nix["nar_sri_hash"](root)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(dependency)]):
+            self.assertEqual(self.nix["skia_cargo_hash"](crate), expected)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(b"corrupt")]):
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                self.nix["skia_cargo_hash"](crate)
+
     def test_check_sources_catches_drift(self):
         with tempfile.TemporaryDirectory(prefix="nori-nix-check-") as temporary:
             root = Path(temporary)
             lock = root / "Cargo.lock"
+            checksum = "00" * 32
             lock.write_text(
                 '[[package]]\n'
                 'name = "uniffi"\n'
@@ -689,9 +758,10 @@ class NixPackaging(unittest.TestCase):
                 '[[package]]\n'
                 'name = "skia-bindings"\n'
                 'version = "0.153.3"\n'
+                f'checksum = "{checksum}"\n'
             )
             sources = root / "sources.json"
-            sri = self.nix["hex_to_sri"]("00" * 32)
+            sri = self.nix["hex_to_sri"](checksum)
             sources.write_text(
                 '{\n'
                 '  "cargoGit": {\n'
@@ -699,14 +769,30 @@ class NixPackaging(unittest.TestCase):
                 '  },\n'
                 '  "skia": {\n'
                 '    "version": "0.153.2",\n'
-                '    "binaries": {}\n'
+                '    "darwinBinaries": {}\n'
                 '  }\n'
                 '}\n'
             )
             errors = self.nix["check_sources"](lock, sources)
             self.assertTrue(any("not in Cargo.lock" in e for e in errors), errors)
             self.assertTrue(any("skia.version" in e for e in errors), errors)
-            self.assertTrue(any("x86_64-linux" in e for e in errors), errors)
+            self.assertTrue(any("aarch64-darwin" in e for e in errors), errors)
+
+    def test_linux_skia_pins_follow_the_crate_and_flatpak_sources(self):
+        data = json.loads(self.nix["SOURCES"].read_text())
+        skia = data["skia"]
+        skia["crateHash"] = self.nix["hex_to_sri"]("00" * 32)
+        skia["cargoHash"] = "invalid"
+        skia["sources"]["skia"]["rev"] = "0" * 40
+        del skia["sources"]["wuffs"]
+        skia["sources"]["vulkanmemoryallocator"]["hash"] = "invalid"
+        skia["darwinBinaries"]["x86_64-linux"] = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sources.json"
+            path.write_text(json.dumps(data))
+            errors = self.nix["check_sources"](ROOT / "Cargo.lock", path)
+        for field in ("crateHash", "cargoHash", "sources.skia", "wuffs", "vulkanmemoryallocator", "darwinBinaries"):
+            self.assertTrue(any(field in e for e in errors), errors)
 
     def test_repo_nix_sources_and_files_stay_in_sync(self):
         errors = self.nix["check_sources"](

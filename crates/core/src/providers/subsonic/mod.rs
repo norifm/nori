@@ -164,6 +164,14 @@ impl Provider for Subsonic {
         client.subsonic_write(w).await
     }
 
+    fn takes_playlist_covers(&self, client: &Client) -> bool {
+        client.takes_playlist_covers()
+    }
+
+    async fn upload_playlist_cover(&self, client: &Client, id: &str, png: &[u8]) -> NetResult<()> {
+        client.upload_playlist_cover(id, png).await
+    }
+
     async fn sync(&self, client: &Client) -> NetResult<crate::IngestStats> {
         let songs = *self.songs.lock();
         let synced = client.subsonic_sync(songs, &|p| *self.progress.lock() = p).await;

@@ -156,15 +156,22 @@ pub fn gapless(r: &mut (impl Read + Seek)) -> io::Result<Option<Gapless>> {
     }
     let Some(track) = audio_track(r, &moov)? else { return Ok(None) };
     let Some((segment, media_time)) = track.edit.filter(|e| e.1 >= 0) else { return Ok(None) };
-    let movie_scale = find(&moov, b"mvhd").map(|a| header_times(r, a)).transpose()?.map_or(1, |t| t.0.max(1));
-    let scale = track.timescale.max(1);
+    let movie_scale = find(&moov, b"mvhd").map(|a| header_times(r, a)).transpose()?.map_or(1, |t| t.0.max(1)) as u128;
+    let scale = track.timescale.max(1) as u128;
     // As media3's AtomParsers: the edit's start is the delay, past its end the padding.
     let start = media_time as u64;
-    let end = start + segment * scale / movie_scale;
-    if end > track.duration || (start == 0 && end == track.duration) {
+    let Some(available) = track.duration.checked_sub(start) else { return Ok(None) };
+    let frames = match segment as u128 * scale / movie_scale {
+        n if n <= available as u128 => n as u64,
+        // The muxer can round the duration up to a whole movie tick. Keep the delay
+        // and use the exact sample count from mdhd when that explains the overrun.
+        _ if segment as u128 == (available as u128 * movie_scale).div_ceil(scale) => available,
+        _ => return Ok(None),
+    };
+    if start == 0 && frames == track.duration {
         return Ok(None);
     }
-    Ok(Some(Gapless { delay: start, frames: Some(end - start), total: track.duration }))
+    Ok(Some(Gapless { delay: start, frames: Some(frames), total: track.duration }))
 }
 
 struct Track {
@@ -245,6 +252,15 @@ mod tests {
         let g = gapless(&mut Cursor::new(file(Some((2200, 1024)), Some(c)))).unwrap();
         assert_eq!(g, Some(Gapless { delay: 0x840, frames: Some(102_400 - 0x840 - 0x1CA), total: 102_400 }));
         assert_eq!(smpb(" 00000000 00000840 000001CA 0000000000059E36"), Some((2112, 458)));
+    }
+
+    #[test]
+    fn a_rounded_up_edit_keeps_the_encoder_delay() {
+        // After priming, 101,376 samples at 44.1 kHz last 2298.776 ms. Rounding
+        // to 2299 ms puts the edit's end nine samples past the last frame.
+        let read = |ms| gapless(&mut Cursor::new(file(Some((ms, 1024)), None))).unwrap();
+        assert_eq!(read(2299), Some(Gapless { delay: 1024, frames: Some(101_376), total: 102_400 }));
+        assert_eq!(read(2300), None, "more than a rounding error");
     }
 
     /// Reads, remembering the furthest byte any of them reached.

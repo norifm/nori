@@ -3677,6 +3677,10 @@ impl App {
             self.cmds.push(Cmd::Load(Req::ArtistAbout(id.clone(), source.clone())));
         }
         self.cmds.extend(page.req().map(Cmd::Load));
+        // A double-click can open a result while the search field still has the keys.
+        if self.view == View::Search {
+            self.search.editing = false;
+        }
         self.pages.push(page);
         self.focus = Focus::Main;
         self.full = false;
@@ -4704,6 +4708,7 @@ impl App {
             (req, r) => {
                 // A genre's or a decade's page read: the list it shows, read with it.
                 let mut scoped = None;
+                let depth = self.pages.len();
                 for (at, page) in self.pages.iter_mut().enumerate().rev() {
                     if page.req().as_ref() != Some(&req) {
                         continue;
@@ -4728,6 +4733,13 @@ impl App {
                             *detail = Load::Ready(d);
                         }
                         (Page::Playlist { detail, editable, order, places, .. }, Ok(Data::Playlist(d, may))) => {
+                            // A duplicate may now occupy the same row, even with the same source and ID.
+                            use crate::menu::{MenuAct, MenuLine};
+                            let row_menu = matches!(&self.overlay, Some(Overlay::Menu { lines, .. })
+                                if lines.iter().any(|line| matches!(line, MenuLine::Act(MenuAct::Edit(_)))));
+                            if at + 1 == depth && row_menu {
+                                self.overlay = None;
+                            }
                             *places = nori_core::browse::playlist_songs_in_order(&d.songs, *order).places;
                             (*detail, *editable) = (Load::Ready(d), may);
                         }
@@ -4949,6 +4961,10 @@ impl App {
     fn paste(&mut self, text: &str) {
         if self.download_location_work.is_some() || matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. })) {
             self.dirty = false;
+            return;
+        }
+        // A paste intended for sign-in must never reach the search field behind it.
+        if matches!(self.overlay, Some(Overlay::Account { pasting: false, .. })) {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -6084,7 +6100,7 @@ impl App {
                         self.cmds.push(Cmd::SignInWindow);
                     }
                 }
-                KeyCode::Char('p') if user.is_empty() => *pasting = true,
+                KeyCode::Char('p') if user.is_empty() && ways.as_slice() != [nori_core::providers::SignIn::Code] => *pasting = true,
                 KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended }) => {
                     self.cmds.push(Cmd::StopReminding);
                     self.overlay = None;
@@ -6450,7 +6466,7 @@ impl App {
                 let last = crate::settings_view::groups().count() as isize - 1;
                 self.settings.jump(g.clamp(0, last) as usize);
             }
-            Action::GroupBack | Action::GroupOn if self.view == View::Search && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
+            Action::GroupBack | Action::GroupOn if self.view == View::Search && self.pages.is_empty() && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
                 Some(kind) => {
                     self.cmds.push(Cmd::SearchPick(kind));
                     self.search.sel = Sel::default();

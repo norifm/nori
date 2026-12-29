@@ -87,7 +87,7 @@ pub type CallResult<T> = wasmtime::Result<T>;
 /// The plugin API's generated types and calls, for the core's side of an extension point.
 pub mod wit {
     pub use crate::runtime::points::{lifecycle, provider};
-    pub use crate::runtime::{types, Exports};
+    pub use crate::runtime::{library_index, types, Exports};
 }
 
 use nori_player::stage::StageSpec;
@@ -114,6 +114,10 @@ impl Installed {
     /// Built for an API this host speaks. One left by an older nori runs nothing until its update.
     pub fn runs_here(&self) -> bool {
         nori_plugin_index::section::runs(self.manifest.api)
+    }
+
+    fn hears_songs(&self) -> bool {
+        self.manifest.extends("preparation") || self.manifest.extends("automix")
     }
 }
 
@@ -428,7 +432,7 @@ impl Plugins {
     /// None, with nothing made, while there are none.
     pub(crate) fn preparation(&self) -> Option<Arc<prepare::Preparation>> {
         let since = self.pipes.now();
-        let hearing: Vec<Installed> = self.running().into_iter().filter(|i| i.manifest.extends("preparation") || i.manifest.extends("automix")).collect();
+        let hearing: Vec<Installed> = self.running().into_iter().filter(Installed::hears_songs).collect();
         if hearing.is_empty() {
             return None;
         }
@@ -602,14 +606,17 @@ impl Plugins {
             None => list.push(Installed { manifest: manifest.clone(), enabled: false, repo, held: standing.held, key, crashed: false }),
         }
         self.keep(&list);
-        let on = list.iter().any(|i| i.manifest.id == manifest.id && i.enabled);
+        let layer_changed = had.is_some_and(|h| h.on) || list.iter().any(|i| i.manifest.id == manifest.id && i.enabled);
         drop(list);
         drop(swapped);
-        self.forget_made();
+        // Updating a disabled plugin leaves the others' song preparation in use.
+        if layer_changed {
+            self.forget_made();
+        }
         // One made while it was put in place read the manifest before.
         self.stop(&manifest.id);
         assets::prune(&self.folder(&manifest.id), &manifest.assets);
-        if on || had.is_some_and(|h| h.on) {
+        if layer_changed {
             self.side.laid(&manifest.id);
         }
         self.refresh();
@@ -988,13 +995,19 @@ impl Plugins {
     /// plugins hear and want is read again. Off, every plugin stops as turning it off stops it, its pipes
     /// closed.
     pub fn switched(&self) {
-        if self.side.all_off() {
+        let off = self.side.all_off();
+        if off {
             self.forget_made();
             self.installed().iter().for_each(|i| self.stop(&i.manifest.id));
         }
         self.refresh();
+        let laying = self.laying();
+        if !off && laying.iter().any(Installed::hears_songs) {
+            // Settings only hold a weak reference to the preparation we dropped on disable.
+            self.side.laid("");
+        }
         // Their shelves came or went with the switch.
-        if self.laying().iter().any(|i| i.manifest.puts_shelves()) {
+        if laying.iter().any(|i| i.manifest.puts_shelves()) {
             self.home_moved();
         }
     }

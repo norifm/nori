@@ -587,6 +587,9 @@ fn lists_provider_items(page: &Page) -> bool {
 impl Client {
     /// Keeps `page`'s library items in the index; `folders` when it lists folders, not artists.
     fn index(&self, page: &Page, folders: bool) -> NetResult<()> {
+        if self.core.provider().snapshot_index() {
+            return Ok(());
+        }
         let none: (&[Artist], &[Album], &[Song]) = (&[], &[], &[]);
         let (artists, albums, songs) = match page {
             _ if folders => none,
@@ -672,7 +675,7 @@ impl Client {
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
             // Without the songs taken out here that the server still has, in the order made here.
-            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().queues_writes() => {
                 if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
                     v.playlist.song_count = Some(v.songs.len() as u32);
                     v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
@@ -681,7 +684,7 @@ impl Client {
                 }
                 Page::PlaylistPage { v }
             }
-            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().queues_writes() => {
                 self.core.rows_edited(id, &mut v, |s| &s.id);
                 Page::Songs { v }
             }
@@ -866,7 +869,7 @@ impl Client {
     /// holds their songs; a library of files reads its playlists from the index itself.
     fn indexes_playlists(&self) -> bool {
         let rules = self.core.rules();
-        rules.indexed && rules.playlists && !rules.rescans
+        rules.indexed && rules.playlists && !rules.rescans && !self.core.provider().snapshot_index()
     }
 
     /// Keeps each of the source's own playlists' page for the offline index, as any page opened is kept
