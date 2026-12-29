@@ -468,6 +468,41 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_local_playlist_leaves_the_others_searchable() {
+        let dir = TempDir::new("local-playlist-damage");
+        library(&dir);
+        let db = dir.join("profile.db");
+        let open = || opened_at(db.to_str().unwrap(), &dir, Arc::new(nori_local::Disk::folders()));
+        let c = open();
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { mut v } = read(&c, Read::PlaylistList) else { panic!() };
+        let file = v.remove(0);
+        block(c.write(Write::RenamePlaylist { id: file.id.clone(), name: "Road".into() })).unwrap();
+        block(c.clone().playlist_create("Trip".into(), vec![song(&c, "Up")])).unwrap();
+        let key = format!("local_list/{}", file.id);
+        let edit = c.core.kv_get(&key).unwrap();
+        let damage = |c: &Client, key: &str| {
+            assert_eq!(c.core.db.lock().execute("UPDATE kv SET value=x'ff' WHERE server=sid() AND key=?1", [key]).unwrap(), 1);
+        };
+        damage(&c, &key);
+        drop(c);
+
+        let c = open();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        assert_eq!(v.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Trip"], "the damaged edit still hides the original file");
+        assert!(block(c.write(Write::RenamePlaylist { id: file.id, name: "New".into() })).is_err());
+        let Page::Found { v } = read(&c, Read::Search { query: "Trip".into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
+        assert_eq!(v.playlists[0].name, "Trip");
+
+        c.core.kv_put(&key, &edit);
+        damage(&c, scan::PLAYLISTS);
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let mut names: Vec<_> = v.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Road", "Trip"], "saved playlists are independent of the scanned listing");
+    }
+
+    #[test]
     fn first_edit_of_a_scanned_playlist_keeps_songs_on_a_missing_drive() {
         use crate::sources::PlaylistChange;
         let dir = TempDir::new("local-playlist-drive");

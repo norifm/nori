@@ -21,7 +21,7 @@ fn corrupt(e: serde_json::Error) -> CoreError {
     CoreError::Db { reason: format!("local playlist: {e}") }
 }
 
-fn scanned(c: &Connection) -> Result<impl Iterator<Item = (String, List)>> {
+fn scanned(c: &Connection) -> rusqlite::Result<impl Iterator<Item = (String, List)>> {
     let files: Vec<scan::Playlist> = db::kv_get(c, scan::PLAYLISTS)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     Ok(files.into_iter().map(|p| (p.id.unwrap_or_else(|| nori_local::playlist::id(&p.path)), List { name: p.name, songs: p.songs })))
 }
@@ -37,17 +37,19 @@ pub(super) fn all(c: &Connection) -> Result<Vec<(String, List)>> {
     let mut st = c.prepare_cached("SELECT key, value FROM kv WHERE server=sid() AND key GLOB ?1")?;
     let mut rows = st.query([format!("{PREFIX}*")])?;
     let mut saved = BTreeMap::new();
+    let mut decoded = db::Undecodable::new("local playlists");
     while let Some(row) = rows.next()? {
-        let key: String = row.get(0)?;
-        let value: String = row.get(1)?;
-        let list = serde_json::from_str::<Option<List>>(&value).unwrap_or_else(|e| {
+        let Some(key) = decoded.kept(row.get::<_, String>(0))? else { continue };
+        // Even an unreadable edit hides the older playlist from the file.
+        let list = saved.entry(key[PREFIX.len()..].to_owned()).or_default();
+        let Some(value) = decoded.kept(row.get::<_, String>(1))? else { continue };
+        *list = serde_json::from_str::<Option<List>>(&value).unwrap_or_else(|e| {
             crate::alog::info(&format!("local playlist left out: {e}"));
             None
         });
-        saved.insert(key[PREFIX.len()..].to_owned(), list);
     }
     let mut out = Vec::new();
-    for (id, list) in scanned(c)? {
+    for (id, list) in decoded.kept(scanned(c))?.into_iter().flatten() {
         if let Some(list) = saved.remove(&id).unwrap_or(Some(list)) {
             out.push((id, list));
         }
