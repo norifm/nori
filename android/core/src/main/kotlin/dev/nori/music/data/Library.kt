@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import dev.nori.music.ffi.Page
 import dev.nori.music.ffi.PageShown
+import dev.nori.music.ffi.PlaylistChange
+import dev.nori.music.ffi.PlaylistChanged
 import dev.nori.music.ffi.SearchObserver
 import dev.nori.music.ffi.SearchSession
 import dev.nori.music.ffi.library.SearchView
@@ -420,7 +422,7 @@ class Library(
         }
     }
 
-    /** Bumped when a playlist is made, added to or deleted, so the lists of playlists read again (the core has dropped the stale answer). */
+    /** Playlist lists and pages read again as edits appear, settle or roll back. */
     private val _playlistsVersion = MutableStateFlow(0)
     val playlistsVersion: StateFlow<Int> = _playlistsVersion.asStateFlow()
 
@@ -460,20 +462,33 @@ class Library(
         syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED)
     }
 
-    /**
-     * [change] made to [playlist] where it is kept: nori's own on this device, a source's in that source
-     * (`Client::playlist_change`); what it changed of a playlist kept downloaded follows.
-     */
-    suspend fun playlistChange(playlist: Playlist, change: dev.nori.music.ffi.PlaylistChange): dev.nori.music.ffi.PlaylistChanged {
-        val (owner, changed) = withContext(Dispatchers.IO) {
-            val c = client
-            c to lifted { c.playlistChange(playlist, change) }
+    // Build row IDs and reserve each edit in tap order. The server wait leaves this dispatcher
+    // free to prepare later edits, including edits to the rows the first one just changed.
+    private val playlistEdits = Dispatchers.IO.limitedParallelism(1)
+
+    suspend fun playlistChange(playlist: Playlist, change: () -> PlaylistChange): PlaylistChanged {
+        val opened = clientNow()
+        return withContext(playlistEdits) {
+            val owner = opened ?: client
+            var refresh = false
+            try {
+                owner.preparePlaylistChange(playlist, change()).use { write ->
+                    if (write.preview()) {
+                        refresh = true
+                        _playlistsVersion.update { it + 1 }
+                    }
+                    val changed = withContext(Dispatchers.IO) { lifted { write.send() } }
+                    if (changed is PlaylistChanged.Done) {
+                        refresh = true
+                        keptChanged(owner, changed.kept)
+                    }
+                    changed
+                }
+            } finally {
+                // Release the write before reading again, including when a preview was cancelled.
+                if (refresh) _playlistsVersion.update { it + 1 }
+            }
         }
-        if (changed is dev.nori.music.ffi.PlaylistChanged.Done) {
-            _playlistsVersion.update { it + 1 }
-            keptChanged(owner, changed.kept)
-        }
-        return changed
     }
 
     /** The playlists [songs] can go into, each with the ones it lacks (the core's `playlist_choices`). */
