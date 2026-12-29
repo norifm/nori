@@ -2,19 +2,46 @@ package dev.nori.music.data
 
 import android.app.Activity
 import android.app.ActivityManager
-import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.util.LruCache
+import androidx.collection.LruCache
 import dev.nori.music.SafeHandler
 import dev.nori.music.look.CoverLook
 import dev.nori.music.look.CoverPixels
 import java.io.File
+
+/** Count from app startup. A worker can attach the loader between any two activity callbacks. */
+internal class CoverVisibility {
+    private var started = 0
+    private var show: ((Boolean) -> Unit)? = null
+
+    @Synchronized fun attach(show: (Boolean) -> Unit) {
+        this.show = show
+        show(started > 0)
+    }
+
+    @Synchronized fun start() {
+        if (started++ == 0) show?.invoke(true)
+    }
+
+    @Synchronized fun stop() {
+        if (--started == 0) show?.invoke(false)
+    }
+}
+
+/** Decoded covers, counted in bytes. Widgets and requests already in flight can add more after the last activity stops. */
+internal abstract class CoverMemory<V : Any>(private val visibleBytes: Int, hiddenShare: Double) : LruCache<Long, V>(visibleBytes) {
+    private val hiddenBytes = (visibleBytes * hiddenShare).toInt().coerceAtLeast(1)
+
+    fun show(shown: Boolean) = resize(if (shown) visibleBytes else hiddenBytes)
+
+    // A UI_HIDDEN callback can follow the activity stop. Don't halve the hidden budget again.
+    fun runningLow() = trimToSize(visibleBytes / 2)
+}
 
 /**
  * The app's covers. The core fetches them (through the app's own transport, so they ride the API's
@@ -48,8 +75,13 @@ class CoverLoader private constructor(context: Context) {
     internal val handle: Long get() = loader
 
     /** By [key], so a cover asked for through the server's other address is the one already kept. */
-    private val memory = object : LruCache<Long, Kept>(memoryBytes(app)) {
+    private val memory = object : CoverMemory<Kept>(memoryBytes(app), Covers.rules.hiddenShare) {
         override fun sizeOf(key: Long, value: Kept): Int = value.bitmap.allocationByteCount
+    }
+
+    private fun show(shown: Boolean) {
+        CoverPixels.show(loader, shown)
+        memory.show(shown)
     }
 
     init {
@@ -60,7 +92,7 @@ class CoverLoader private constructor(context: Context) {
             override fun onTrimMemory(level: Int) {
                 @Suppress("DEPRECATION")
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) memory.evictAll()
-                else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) memory.trimToSize(memory.maxSize() / 2)
+                else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) memory.runningLow()
                 @Suppress("DEPRECATION")
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) CoverPixels.rest(loader)
             }
@@ -72,35 +104,6 @@ class CoverLoader private constructor(context: Context) {
                 memory.evictAll()
                 CoverPixels.rest(loader)
             }
-        })
-        // Whether any screen is in sight, for the loader to rest when none is (the screen off, another
-        // app). Not from onTrimMemory: while music plays the service keeps the process important, and
-        // Android sends no UI_HIDDEN.
-        val state = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
-        CoverPixels.show(loader, state.importance == IMPORTANCE_FOREGROUND || state.importance == IMPORTANCE_VISIBLE)
-        (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            private var started = 0
-
-            override fun onActivityStarted(activity: Activity) {
-                if (started++ == 0) CoverPixels.show(loader, true)
-            }
-
-            override fun onActivityStopped(activity: Activity) {
-                // The loader may have been made after an activity started, which is then not counted.
-                started = maxOf(0, started - 1)
-                if (started == 0) {
-                    CoverPixels.show(loader, false)
-                    // Only the most recent covers are kept while nothing is drawn (`cover_rules`' hidden share):
-                    // those still on the page left are held by their views anyway; the pages scrolled past go.
-                    memory.trimToSize((memory.maxSize() * Covers.rules.hiddenShare).toInt())
-                }
-            }
-
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityResumed(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
         })
     }
 
@@ -332,9 +335,29 @@ class CoverLoader private constructor(context: Context) {
         /** [key] of an address the core could not key (`CoverPixels.key` failed): nothing is kept under it. */
         const val NO_KEY = 0L
 
+        private val visibility = CoverVisibility()
+
+        /** Playback can keep the process important even with no visible activities. */
+        fun trackActivities(app: Application) {
+            app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) = visibility.start()
+                override fun onActivityStopped(activity: Activity) = visibility.stop()
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityResumed(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {}
+            })
+        }
+
         @Volatile private var one: CoverLoader? = null
 
-        fun get(context: Context): CoverLoader = one ?: synchronized(this) { one ?: CoverLoader(context).also { one = it } }
+        fun get(context: Context): CoverLoader = one ?: synchronized(this) {
+            one ?: CoverLoader(context).also {
+                visibility.attach(it::show)
+                one = it
+            }
+        }
 
         /** The core's share (`cover_rules`) of the memory class the app runs in, in bytes. */
         private fun memoryBytes(context: Context): Int {

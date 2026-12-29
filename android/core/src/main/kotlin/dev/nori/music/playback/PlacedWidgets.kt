@@ -4,31 +4,34 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 
 /**
- * Whether any of the app's home-screen widgets is placed. The service's announcement
- * ([PlaybackService.ACTION_STATE]) is for those alone, and each one starts every widget receiver in turn.
+ * The providers with home-screen widgets placed. Each handles all its instances in one announcement.
  * Asked of the system the first time it matters in a process, then kept by the widgets' own enabling
  * and disabling. Main thread.
  */
-class PlacedWidgets(private val context: Context) {
-    private var known: Boolean? = null
+class PlacedWidgets internal constructor(private val read: () -> Set<String>) {
+    constructor(context: Context) : this({ placedProviders(context) })
+
+    private var known: Set<String>? = null
 
     /** The service's announcement while it runs, so a widget just placed is told the song at once. */
     var onPlaced: (() -> Unit)? = null
 
-    val any: Boolean get() = known ?: count().also { known = it }
+    internal val providers: Set<String> get() = known ?: read().also { known = it }
 
     /** A kind of widget was placed for the first time. */
-    fun enabled() {
-        known = true
+    fun enabled(provider: String) {
+        known = providers + provider
         onPlaced?.invoke()
     }
 
     /** A kind of widget lost its last one; one of another kind may still be placed. */
-    fun disabled() { known = null }
+    fun disabled(provider: String) { known = known?.minus(provider) }
+}
 
-    private fun count(): Boolean {
-        // Null where the device has no home-screen widgets (a car's own screen).
-        val m = AppWidgetManager.getInstance(context) ?: return false
-        return m.getInstalledProvidersForPackage(context.packageName, null).any { m.getAppWidgetIds(it.provider).isNotEmpty() }
+private fun placedProviders(context: Context): Set<String> {
+    // Null where the device has no home-screen widgets (a car's own screen).
+    val manager = AppWidgetManager.getInstance(context) ?: return emptySet()
+    return manager.getInstalledProvidersForPackage(context.packageName, null).mapNotNullTo(mutableSetOf()) { info ->
+        if (manager.getAppWidgetIds(info.provider).isEmpty()) null else info.provider.className
     }
 }
