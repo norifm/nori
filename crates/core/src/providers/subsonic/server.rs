@@ -1019,7 +1019,7 @@ impl Client {
         if self.serves(url) {
             return self.me.upgrade();
         }
-        signed_for(self.core.others().into_iter().map(|(_, c)| c), url)
+        signed_for(self.core.all_sources().into_iter().map(|(_, c)| c), url)
     }
 
     async fn answered(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
@@ -1231,7 +1231,7 @@ impl Client {
 
     /// Boxed: a member's choice is the same function as the group's.
     fn members_addressed(&self) -> futures_util::future::BoxFuture<'_, bool> {
-        let members = self.core.others();
+        let members = self.core.all_sources();
         Box::pin(async move { futures_util::future::join_all(members.iter().map(|(_, c)| c.choose_address())).await.contains(&true) })
     }
 
