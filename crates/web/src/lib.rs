@@ -136,6 +136,9 @@ pub struct Nori {
     search: Arc<nori_core::search::SearchSession>,
     /// The folder a local profile reads, as the page handed it this visit.
     files: Arc<files::WebFiles>,
+    /// A folder selection made during the opening scan must check the index again after it finishes.
+    /// Each profile has its own lock so a slow server cannot hold up the next profile.
+    indexing: std::cell::RefCell<std::rc::Rc<futures_util::lock::Mutex<()>>>,
     /// What the page's plugins add to Home and Search.
     companions: companions::PagePlugins,
     #[cfg(not(feature = "engine"))]
@@ -222,6 +225,7 @@ impl Nori {
             stored,
             search: nori_core::search::SearchSession::new(),
             files: Arc::default(),
+            indexing: Default::default(),
             companions,
             #[cfg(not(feature = "engine"))]
             client: Default::default(),
@@ -1218,8 +1222,13 @@ impl Nori {
 
     /// Fills the offline index when the profile (or a merged source) keeps one and it is empty or behind the
     /// server's library (`Client::sync_due`), and reads a library of files again, as the session does. Whether
-    /// it did; not while a server's is being filled already. Files handed meanwhile are still read.
+    /// it did. A second request waits for the current scan before checking what is still due.
     pub async fn sync_index(&self) -> Result<bool, JsValue> {
+        let indexing = self.indexing.borrow().clone();
+        let _scan = indexing.lock().await;
+        if !std::rc::Rc::ptr_eq(&indexing, &self.indexing.borrow()) {
+            return Ok(false);
+        }
         let Some(client) = self.client() else { return Ok(false) };
         if client.syncing() && !client.core().any_rescans() {
             return Ok(false);
@@ -2234,6 +2243,7 @@ impl Nori {
 
     fn leave(&self) {
         *self.client.borrow_mut() = None;
+        self.indexing.replace(Default::default());
         // One profile's answers are not another's.
         self.search.typed(String::new());
     }
