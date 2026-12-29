@@ -26,9 +26,13 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Draws missing or outdated mixes, in row order.
+    /// Draws missing or outdated mixes in row order when listening history is enabled.
     pub fn mix_warm(&self, today_epoch_day: i64) -> MixWarm {
         let mut out = MixWarm { changed: false, needs_fallback: vec![] };
+        // Home still shows favorites with history off. Skip both indexed draws and server fallbacks.
+        if !self.session.settings.in_effect(|p| p.taste_model) {
+            return out;
+        }
         for spec in &MIXES {
             match self.mix_draw(spec.id.into(), today_epoch_day, false, None) {
                 MixDraw::Drawn => out.changed = true,
