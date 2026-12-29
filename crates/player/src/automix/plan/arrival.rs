@@ -306,9 +306,11 @@ fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
     let beat = 60_000.0 / a.outro_bpm;
     if ((hit - m.in_fade_end_ms) as f64) < 16.0 * beat { return None; }
     let cue = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
-    // The incoming fader only reaches full gain at the planned hit.
-    // Leave an early attack and its recorded pickup together.
-    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && (cue..=cue + 35).contains(&x.at_ms))?.at_ms;
+    // Allow a slightly early downbeat only once the fader is fully open.
+    // Reserve a millisecond for rounding between the deck and output clocks.
+    let open = hit as f64 - crate::types::Roll::PICKUP_MS + 1.0;
+    let first = m.in_start_ms + m.in_sample_ms(open).ceil() as i64;
+    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && (first..=cue + 35).contains(&x.at_ms))?.at_ms;
     let head = Levels::intro(b)?;
     let landing = head.db(down, 5)?;
     if !recorded_build(b, down)? || landing < b.lufs - 3.0 || landing - head.db(down - 4 * STEP, 4)? < 6.0
@@ -457,6 +459,10 @@ mod tests {
         let mut plain = m.clone();
         shape(&mut plain, &a, &early, None);
         assert!(plain.roll.is_none(), "the fill would still be muted on the recorded attack");
+        early.intro_beats[0].at_ms += 28;
+        let mut pickup = m.clone();
+        shape(&mut pickup, &a, &early, None);
+        assert!(pickup.roll.is_some(), "the recorded attack is inside the fully open window");
         shape(&mut m, &a, &b, None);
         let roll = m.roll.expect("the roll leads into the recorded downbeat");
         assert!(!roll.incoming && roll.solo_finish);

@@ -1230,8 +1230,10 @@ impl Chop {
     fn incoming_gain(self, p: f64, rate: f64) -> f64 {
         let left = self.end as f64 - p;
         if !self.solo_finish || left <= 0.0 || left >= 3.0 * self.period { return 1.0; }
+        let pickup = crate::types::Roll::PICKUP_MS * rate / 1_000.0;
+        if left <= pickup { return 1.0; }
         let release = (0.010 * rate).min(self.period);
-        if left < release { return raised_cos(1.0 - left / release); }
+        if left < pickup + release { return raised_cos(1.0 - (left - pickup) / release); }
         raised_cos((left / self.period - 2.0).max(0.0))
     }
 
@@ -3364,6 +3366,7 @@ mod tests {
         let gains = deck_gains(&p);
         assert_eq!(gains(500.0).1, 1.0);
         assert_eq!(gains(1_200.0).1, 0.0);
+        assert_eq!(gains(2_096.0).1, 1.0, "the attack can precede the grid by a few ms");
         assert_eq!(gains(2_100.0).1, 1.0);
         for rate in [44_100, 48_000] {
             let mut mixer = Mixer::new(rate, 2);
@@ -3375,7 +3378,8 @@ mod tests {
                 mixer.process(block, &inc[..block.len()]);
             }
             assert!(out[at(500)] > 0.25);
-            assert!(out[at(1_101)..at(2_089)].iter().all(|v| *v == 0.0));
+            assert!(out[at(1_101)..at(2_084)].iter().all(|v| *v == 0.0));
+            assert_eq!(out[at(2_096)], out[at(2_100)]);
             assert!(out[at(2_100)] > 0.25);
             assert!(out[at(2_080)..at(2_100)].windows(3).all(|w| (w[2] - w[0]).abs() < 0.005));
             mixer.seek(at(1_200) as u64 / 2);
