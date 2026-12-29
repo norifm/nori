@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Checks built widgets ($1) for one architecture ($2): what they contain and their signatures' hashes."""
 import platform
-import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -17,11 +16,7 @@ binaries = {host: host / "Contents/MacOS/NoriWidgetHost", extension: extension /
 for bundle, binary in binaries.items():
     assert app.macho_arch(binary) == arch, f"{binary.name} is not {arch}"
     app.verify_signature(binary, bundle if bundle.is_dir() else None)
-info = plistlib.loads((host / "Contents/Info.plist").read_bytes())
-assert info["CFBundleIconName"] == "Nori", "widget host must use the app icon catalog"
-assert info["CFBundleIconFile"] == "nori", "widget host must keep the fallback icon"
-catalog = (host / "Contents/Resources/Assets.car").read_bytes()
-assert catalog and catalog == (app.ROOT / "macos/Assets.car").read_bytes(), "missing or mismatched widget host icon catalog"
+app.verify_widget_icon(host, app.ROOT / "macos/Assets.car")
 resources = extension / "Contents/Resources"
 for path in (resources / "Fonts/literata.ttf", resources / "Fonts/inter.ttf",
              resources / "Metadata.appintents/extract.actionsdata", host / "Contents/Resources/nori.icns"):
