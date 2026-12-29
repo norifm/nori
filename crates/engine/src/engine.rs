@@ -236,6 +236,8 @@ pub struct Status {
     /// The audible song: queue index and id, and the position in it at `at`, ms.
     pub index: Option<usize>,
     pub id: Option<ItemKey>,
+    /// The entry that owns this position, until a jump requests a new one.
+    pub seq: Option<u64>,
     pub position_ms: i64,
     /// On the clock music plays by: the place runs on through the device's sleep, as the music does.
     pub at: Moment,
@@ -288,6 +290,7 @@ impl Default for Status {
             state: State::Idle,
             index: None,
             id: None,
+            seq: None,
             position_ms: 0,
             at: Moment::now(),
             fading_until: None,
@@ -683,6 +686,7 @@ impl Engine {
                 s.file_quality = None;
             }
             s.index = Some(index);
+            s.seq = None;
             s.position_ms = ms.max(0);
             s.at = Moment::now();
             // Where it lands stands: a pause's fade still heard is of the music before it.
@@ -3867,6 +3871,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 s.id = id.cloned();
                 s.file_quality = None;
             }
+            s.seq = self.seqs.get(i).copied();
             s.position_ms = ms;
             s.at = at;
             // The pause was announced at the start of the fade. Remotes need the final position too.
