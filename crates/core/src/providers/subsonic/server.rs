@@ -787,7 +787,7 @@ impl Client {
 
     /// The server's library now: its scan status, and the newest album. gonic dates an album by its
     /// files' creation, so files copied in or moved from another disk make a new newest album where the
-    /// count of songs stays the same; a move on the same disk can go unseen until the daily walk.
+    /// count of songs stays the same; a move on the same disk can go unseen until a refresh.
     pub(crate) async fn subsonic_library_state(&self) -> NetResult<(LibraryState, Option<u32>)> {
         let Some((scan, songs)) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok((LibraryState::Scanning, None)) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
@@ -2558,7 +2558,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_without_a_scan_timestamp_is_found_on_the_daily_walk() {
+    fn a_move_without_a_scan_timestamp_is_found_when_refreshing_an_old_index() {
         let (c, fake) = client(NetProfile { url: "h".into(), music_folder_ids: vec!["1".into(), "2".into()], ..Default::default() });
         let page = |id: &str| {
             library_now(&fake, "newest");
@@ -2568,15 +2568,18 @@ mod tests {
         page("old");
         block(c.sync_library()).unwrap();
         library_now(&fake, "newest");
-        assert!(!block(c.sync_due()), "a recent walk still counts");
+        assert!(!block(c.sync_asked()), "a recent walk still counts");
 
         c.core.kv_put("index.synced_at", "1");
         crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+        library_now(&fake, "newest");
+        assert!(!block(c.sync_due()), "an unchanged summary still suffices in the background");
         *fake.metered.lock() = true;
-        assert!(!block(c.sync_due()));
+        library_now(&fake, "newest");
+        assert!(!block(c.sync_asked()), "no extra walk on mobile data");
         *fake.metered.lock() = false;
         library_now(&fake, "newest");
-        assert!(block(c.sync_due()));
+        assert!(block(c.sync_asked()));
         page("new");
         block(c.sync_automatic(false)).unwrap();
         let moved = c.core.local_search("Moved".into(), 10).unwrap().songs;

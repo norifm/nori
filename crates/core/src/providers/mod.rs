@@ -1876,8 +1876,11 @@ impl Client {
         let (Some(text), LibraryState::At { holds, scanned }) = (state.text(), &state) else { return false };
         let changed = match synced {
             // gonic can change song IDs on a same-disk move without changing either
-            // the count or newest album. With no scan timestamp, age out that summary.
-            Some((synced, at)) if synced == text && scanned.is_empty() && self.core.kind() == ServerKind::Subsonic => crate::db::now_ms() - at >= RESCANNED_KEPT_MS,
+            // the count or newest album. Recheck an old index on a refresh or playback
+            // failure without turning every background check into a daily walk.
+            Some((synced, at)) if now && synced == text && scanned.is_empty() && self.core.kind() == ServerKind::Subsonic => {
+                self.transport.network() != crate::transport::Network::Metered && crate::db::now_ms() - at >= RESCANNED_KEPT_MS
+            }
             // Jellyfin has no scan revision. Even an identical count and newest song can
             // hide edits to older tracks. Use the daily or explicitly requested walk below.
             Some((synced, _)) if synced == text && self.core.kind() != ServerKind::Jellyfin => false,
