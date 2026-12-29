@@ -114,7 +114,7 @@
     }
     if (setting === "season" || setting === "theme" || setting === "motion" || setting === "playlistNotes") await refreshTheme();
     if (setting === "language") await refreshLanguage();
-    if (setting === "musicFolders" && inUse?.kind === "jellyfin") void syncIndex();
+    if (setting === "musicFolders") void syncIndex();
     rev++;
     ui.settingsRev++;
   }

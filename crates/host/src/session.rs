@@ -1972,7 +1972,7 @@ impl Handle {
         let (before, remote_before) = (self.core.session.settings.prefs(|p| p.auto_mix), self.core.session.settings.in_effect(remote));
         let change = self.core.session.settings.edit_by_name(name, value)?;
         self.took(&change);
-        if name == "musicFolders" && change.prefs.active_server().is_some_and(|s| s.kind == nori_core::settings::ServerKind::Jellyfin) {
+        if name == "musicFolders" && change.server {
             self.sync_when_due();
         }
         if self.core.session.settings.in_effect(remote) != remote_before {

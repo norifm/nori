@@ -396,17 +396,21 @@ pub(crate) mod tests {
         let nav = shared(&navidrome("a1", "https://music.example"), &phone());
         assert!(!LOCAL.iter().any(|k| nav.profile.contains_key(*k)));
         assert_eq!(nav.profile["password"], "pw", "a server's sign-in is copied");
-        let jellyfin = SavedServer { kind: ServerKind::Jellyfin, api_key: "session".into(), ..navidrome("j", "https://music.example") };
-        assert!(browser().plays.plays(&jellyfin.kind));
-        let music = shared(&jellyfin, &phone());
-        assert!(!SIGN_IN.iter().any(|k| music.profile.contains_key(*k)));
-        assert!(music.plugin.is_none());
         let yt = shared(&SavedServer { user: "Ann".into(), ..youtube("b2") }, &phone());
         assert!(!yt.profile.contains_key("apiKey"), "a plugin that says nothing is signed in on each device");
         assert!(!yt.profile.contains_key("user"), "and the account's name stays with its sign-in");
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));
         let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
         assert_eq!(shared(&youtube("b2"), &copied).profile["apiKey"], "cookie", "a plugin that lets it go");
+    }
+
+    #[test]
+    fn jellyfin_profiles_travel_but_each_device_signs_in() {
+        let jellyfin = SavedServer { kind: ServerKind::Jellyfin, api_key: "session".into(), ..navidrome("j", "https://music.example") };
+        assert!(browser().plays.plays(&jellyfin.kind));
+        let music = shared(&jellyfin, &phone());
+        assert!(!SIGN_IN.iter().any(|k| music.profile.contains_key(*k)));
+        assert!(music.plugin.is_none());
     }
 
     #[test]
