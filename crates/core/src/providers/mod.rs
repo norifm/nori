@@ -1550,7 +1550,14 @@ impl Client {
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
-            let changed = c.library_changed(now).await;
+            // Pull-to-refresh can still read Jellyfin pages if the newest-song probe fails.
+            let changed = if asked && c.core.kind() == ServerKind::Jellyfin {
+                c.sync_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.sync_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            } else {
+                c.library_changed(now).await
+            };
             (changed, !changed || !metered || c.first_sync_is_small().await)
         });
         let answers = futures_util::future::join_all(asks).await;

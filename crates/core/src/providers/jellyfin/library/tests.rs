@@ -51,6 +51,17 @@ fn a_complete_walk_of_selected_music_prunes_only_after_the_last_page() {
     c.core.kv_put(crate::providers::SYNCED_AT, "1");
     c.core.kv_put(crate::providers::STATE_CHECKED, "1");
     assert!(block(c.sync_due()));
+
+    // The latest-item query can time out even when ordinary library pages work.
+    wire.unroute("sortBy=DateCreated");
+    wire.answers.lock().push_back(Ok((504, Vec::new())));
+    assert!(block(c.sync_asked()));
+    wire.answer(first);
+    wire.answer(r#"{"Items":[{"Id":"b","Name":"Recovered","Type":"Audio","AlbumId":"al"}],"StartIndex":1,"TotalRecordCount":2}"#);
+    block(c.sync_automatic(false)).unwrap();
+    assert_eq!(c.core.indexed_song("b").unwrap().title, "Recovered");
+    wire.route("sortBy=DateCreated", first);
+
     wire.answer(r#"{"Items":[{"Id":"other-song","Type":"Audio","Name":"Different folder"},
         {"Id":"a","Type":"Audio","Name":"One"},{"Id":"b","Type":"Audio","Name":"Two"}],"TotalRecordCount":3}"#);
     let mix = block(c.read_now(Read::SimilarSongs { id: "a".into(), count: 10 })).unwrap().songs();
