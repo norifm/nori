@@ -415,7 +415,7 @@
         onpointerdown={(e) => press(e, p.id)}
       >
         {#if profiles?.picks}
-          <button class="mark" aria-label={W.profileIcon} title={W.profileIcon} onclick={() => (picking = p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /></button>
+          <button class="mark" aria-label={W.profileIcon} data-hint onclick={() => (picking = p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /></button>
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
         {/if}
@@ -423,10 +423,10 @@
         {#if p.on}<span class="in-use">{W.inUse}</span>{/if}
         {#if isGroup(p)}
           {@const shut = folded.includes(p.id)}
-          <button class="glyph fold" aria-label={shut ? W.showProfiles : W.hideProfiles} title={shut ? W.showProfiles : W.hideProfiles} aria-expanded={!shut} onclick={() => fold(p.id)}><Icon name={shut ? "nav-arrow-right" : "nav-arrow-down"} /></button>
+          <button class="glyph fold" aria-label={shut ? W.showProfiles : W.hideProfiles} data-hint aria-expanded={!shut} onclick={() => fold(p.id)}><Icon name={shut ? "nav-arrow-right" : "nav-arrow-down"} /></button>
         {/if}
         {#if profiles?.picks}
-          <button class="glyph" aria-label="{W.remove} · {named(p)}" title={W.remove} onclick={() => void remove(p)}><Icon name="trash" /></button>
+          <button class="glyph" aria-label="{W.remove} · {named(p)}" data-hint={W.remove} onclick={() => void remove(p)}><Icon name="trash" /></button>
         {/if}
       </div>
     {/each}

@@ -74,7 +74,7 @@
     <button
       class="close"
       aria-label={W.close}
-      title={W.close}
+      data-hint
       onclick={(e) => {
         e.stopPropagation();
         done();

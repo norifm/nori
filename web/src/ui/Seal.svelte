@@ -22,7 +22,7 @@
   class="glyph seal"
   class:on
   class:stamp
-  title={on ? W.removeFromFavorites : W.addToFavorites}
+  data-hint
   aria-label={on ? W.removeFromFavorites : W.addToFavorites}
   aria-pressed={on}
   onclick={(e) => {

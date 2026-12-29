@@ -63,7 +63,7 @@
       {#snippet actions()}
         {#if data}
           <PageTools tools={data.tools} {songs} share={{ kind: "Album", id: data.album.id, source: data.album.source ?? undefined, title: data.album.name, line: data.album.artist, cover: data.album.cover ?? "" }} />
-          <button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>
+          <button class="glyph" aria-label={W.more} data-hint onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>
         {/if}
       {/snippet}
     </Hero>

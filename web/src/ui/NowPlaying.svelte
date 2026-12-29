@@ -76,7 +76,7 @@
   <!-- The next song's wash fades in over the last one's, as the desktop's two layers cross; the same
        cover's dyed on new paper crosses as the colors do. -->
   {#key look?.wash}{#if look?.wash}<canvas class="wash" use:paint={look.wash} transition:fade={{ duration: still() ? 0 : recolored ? RECOLOR_MS : 800 }} aria-hidden="true"></canvas>{/if}{/key}
-  <button class="close" aria-label={W.back} title={W.back} onclick={close}><Icon name="arrow-left" /></button>
+  <button class="close" aria-label={W.back} data-hint onclick={close}><Icon name="arrow-left" /></button>
   {#if ui.wide}
     <section class="left">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -134,13 +134,13 @@
           {#if s.albumId}<a class="album clip" href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else if s.album}<span class="album clip">{s.album}</span>{/if}
         </div>
         {#if !s.unsealed && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
-        <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
+        <button class="glyph" aria-label={W.more} data-hint onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
       <Seek />
       <div class="pane-tabs">
-        <button class="glyph quiet" class:on={pane === "lyrics"} aria-pressed={pane === "lyrics"} aria-label={W.lyrics} title={W.lyrics} data-pane="lyrics" onclick={() => ui.show("lyrics")}><Icon name="quote-message" /></button>
+        <button class="glyph quiet" class:on={pane === "lyrics"} aria-pressed={pane === "lyrics"} aria-label={W.lyrics} data-hint data-pane="lyrics" onclick={() => ui.show("lyrics")}><Icon name="quote-message" /></button>
         <Controls big ends={false} />
-        <button class="glyph quiet" class:on={pane === "queue"} aria-pressed={pane === "queue"} aria-label={W.queue} title={W.queue} data-pane="queue" onclick={() => ui.show("queue")}><Icon name="playlist" /></button>
+        <button class="glyph quiet" class:on={pane === "queue"} aria-pressed={pane === "queue"} aria-label={W.queue} data-hint data-pane="queue" onclick={() => ui.show("queue")}><Icon name="playlist" /></button>
       </div>
       <div class="badges">
         <OutputButton named />

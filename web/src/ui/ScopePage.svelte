@@ -94,7 +94,7 @@
 </Page>
 
 <!-- Its songs into a playlist, a new one or another, as an album's ⋯ offers. -->
-{#snippet more()}<button class="glyph" aria-label={W.more} title={W.more} disabled={!count} onclick={() => void save().catch((e) => ui.say(W.pageFailed(e)))}><Icon name="more-horiz" /></button>{/snippet}
+{#snippet more()}<button class="glyph" aria-label={W.more} data-hint disabled={!count} onclick={() => void save().catch((e) => ui.say(W.pageFailed(e)))}><Icon name="more-horiz" /></button>{/snippet}
 
 <!-- Without lists to choose, the head the page always had over its songs. -->
 {#snippet songsHead()}

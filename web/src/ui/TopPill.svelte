@@ -35,6 +35,7 @@
   import { W } from "../words";
   import { folder } from "../state/folder.svelte";
   import AddProfile from "./AddProfile.svelte";
+  import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
   import ProfileMark from "./ProfileMark.svelte";
   import SearchBox from "./SearchBox.svelte";
@@ -91,7 +92,7 @@
 </script>
 
 <header class="top chrome" id="nav">
-  <button class="glyph back" aria-label={W.back} title={W.back} disabled={route.top === "home"} onclick={() => history.state?.back ? history.back() : go("home")}><Icon name="arrow-left" /></button>
+  <button class="glyph back" aria-label={W.back} data-hint disabled={route.top === "home"} onclick={() => history.state?.back ? history.back() : go("home")}><Icon name="arrow-left" /></button>
   <nav class="tabs" aria-label={W.library}>
     <a class="tab" class:on={on("home", "row", "mix")} href={href("home")} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
     {#if hasLibrary}
@@ -103,11 +104,11 @@
   </nav>
   <SearchBox />
   {#if hostConfig.navidromeUi}
-    <a class="glyph quiet gear" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
+    <a class="glyph quiet gear" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} data-hint><Icon name="server" /></a>
   {/if}
-  <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
+  <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-label={W.settings} data-hint data-top="settings" href={href("settings")}><Icon name="settings" /></a>
   {#if inUse}
-    <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
+    <button class="profile" id="profile-mark" aria-label={W.profiles} {...describedHint(named(inUse))} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}
 </header>
 {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}

@@ -552,7 +552,7 @@
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
           <button class="opens" disabled={p.on || busy} onclick={() => void openOther(p)}><span class="words"><span>{gateName(p)}</span>{#if gateLine(p)}<span class="sub">{gateLine(p)}</span>{/if}</span></button>
           {#if p.on}
-            <span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>
+            <span class="in-use" data-hint aria-label={W.inUse}><Icon name="check" /></span>
             <button class="text-action" id="profile-remove" disabled={busy} onclick={() => void removeUnopened(p)}>{W.remove}</button>
           {/if}
         </div>
@@ -635,12 +635,12 @@
 {#if repaired}
   <div class="standing" bind:offsetHeight={noticeHeight} class:under-bar={phase === "in"} role="status">
     <span>{W.repaired(repaired)}</span>
-    <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
+    <button class="glyph quiet" aria-label={W.close} data-hint onclick={repairClosed}><Icon name="xmark" /></button>
   </div>
 {:else if phase === "in" && sync.view?.unpairedBy}
   <div class="standing under-bar" bind:offsetHeight={noticeHeight} role="status" id="unpaired-notice">
     <span>{W.syncEvent({ kind: "Unpaired", name: sync.view.unpairedBy })}</span>
-    <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
+    <button class="glyph quiet" aria-label={W.close} data-hint onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
   </div>
 {/if}
 {#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice showSteps={publicApp && phase === "login"} />{/if}

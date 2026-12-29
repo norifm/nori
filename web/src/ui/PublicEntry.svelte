@@ -4,6 +4,7 @@
   import { sync } from "../state/sync.svelte";
   import { W } from "../words";
   import AddProfile from "./AddProfile.svelte";
+  import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
   import JoinJam from "./JoinJam.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
@@ -44,7 +45,7 @@
 <main aria-label={W.appName} inert={dialog === "jam"}>
   <div class="entry">
     <h1 aria-label={W.appName}>{@html wordmark}</h1>
-    <button class="pill quiet" id="entry-source" aria-haspopup="dialog" title={W.serverSignIn} disabled={busy} onclick={() => (dialog = "server")}>
+    <button class="pill quiet" id="entry-source" aria-haspopup="dialog" {...describedHint(W.serverSignIn)} disabled={busy} onclick={() => (dialog = "server")}>
       <Icon name="server" />{W.entryServer}
     </button>
     <div class="group">

@@ -38,8 +38,8 @@
             {#if p.provider && j.hosting}<span class="sub">{W.jamWillDownload}</span>{/if}
           </div>
           {#if j.hosting}
-            <button class="glyph" aria-label={W.decline} title={W.decline} onclick={() => decide(p.request, false)}><Icon name="xmark" /></button>
-            <button class="glyph solid" aria-label={W.accept} title={W.accept} onclick={() => decide(p.request, true)}><Icon name="check" /></button>
+            <button class="glyph" aria-label={W.decline} data-hint onclick={() => decide(p.request, false)}><Icon name="xmark" /></button>
+            <button class="glyph solid" aria-label={W.accept} data-hint onclick={() => decide(p.request, true)}><Icon name="check" /></button>
           {/if}
         </div>
       {/each}

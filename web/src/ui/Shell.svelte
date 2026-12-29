@@ -153,7 +153,7 @@
         <div class="waiting-jam">
           <Icon name="community" />
           <span class="clip">{remote.jam?.host ? W.jamOf(remote.jam.host) : W.jam}</span>
-          <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
+          <button class="glyph" aria-label={W.jamLeave} data-hint onclick={() => void remote.leave()}><Icon name="log-out" /></button>
         </div>
         <hr />
       {/if}

@@ -29,7 +29,7 @@
             role="radio"
             aria-checked={on}
             aria-label={called}
-            title={called}
+            data-hint
             data-icon={icon}
             onclick={() => {
               if (!on) pick(icon);
@@ -41,7 +41,7 @@
               class="remove"
               id="remove-picture"
               aria-label={W.removePicture}
-              title={W.removePicture}
+              data-hint
               onclick={() => {
                 pick("Letter");
                 close();
@@ -50,7 +50,7 @@
         </div>
       {/each}
     </div>
-    <button type="button" class="pick add" id="choose-picture" aria-label={W.choosePicture} title={W.choosePicture} onclick={() => file?.click()}><Icon name="media-image-plus" /></button>
+    <button type="button" class="pick add" id="choose-picture" aria-label={W.choosePicture} data-hint onclick={() => file?.click()}><Icon name="media-image-plus" /></button>
   </div>
   <input
     type="file"

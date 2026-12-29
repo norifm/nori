@@ -85,7 +85,7 @@
   {:else}
     <header>
       <h2 id="jam-sheet-title">{j.hosting ? W.jamYours : j.host ? W.jamOf(j.host) : W.jam}</h2>
-      <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
+      <button class="glyph quiet" aria-label={W.close} data-hint onclick={close}><Icon name="xmark" /></button>
     </header>
     <div class="body">
       <JamNotes />
@@ -99,8 +99,8 @@
               <span class="face">{[...m.name.trim()][0]?.toUpperCase() ?? "?"}</span>
               <span class="who"><span class="clip">{m.name}</span><span class="sub">{W.roles[m.role] ?? m.role}</span></span>
               {#if j.hosting}
-                <button class="glyph" class:on={m.role === "Admin"} class:quiet={m.role !== "Admin"} aria-pressed={m.role === "Admin"} aria-label={m.role === "Admin" ? W.jamMakeGuest : W.jamMakeAdmin} title={m.role === "Admin" ? W.jamMakeGuest : W.jamMakeAdmin} onclick={() => act(() => ask("jam_promote", m.id, m.role !== "Admin"))}><Icon name="key" /></button>
-                <button class="glyph quiet" aria-label={W.jamSendOut} title={W.jamSendOut} onclick={() => act(() => ask("jam_kick", m.id))}><Icon name="xmark" /></button>
+                <button class="glyph" class:on={m.role === "Admin"} class:quiet={m.role !== "Admin"} aria-pressed={m.role === "Admin"} aria-label={m.role === "Admin" ? W.jamMakeGuest : W.jamMakeAdmin} data-hint onclick={() => act(() => ask("jam_promote", m.id, m.role !== "Admin"))}><Icon name="key" /></button>
+                <button class="glyph quiet" aria-label={W.jamSendOut} data-hint onclick={() => act(() => ask("jam_kick", m.id))}><Icon name="xmark" /></button>
               {/if}
             </li>
           {:else}

@@ -61,7 +61,7 @@
       <button class="text-action" disabled={!typed}>{W.save}</button>
     {:else}
       {@const label = typed ? W.newPlaylistNamed(typed) : W.newPlaylist}
-      <button class="text-action" aria-label={label} title={label}>{W.newPlaylist}</button>
+      <button class="text-action" aria-label={label} data-hint>{W.newPlaylist}</button>
     {/if}
   </form>
   {#if !naming && found.length}

@@ -27,7 +27,7 @@
   </button>
   {#if j.hosting}
     <button class="pill small" id="jam-invite" onclick={() => (ui.jam = "invite")}>{W.jamInvite}</button>
-    <button class="glyph" id="jam-more" aria-label={W.more} title={W.more} onclick={() => (ui.jam = "jam")}><Icon name="more-horiz" /></button>
+    <button class="glyph" id="jam-more" aria-label={W.more} data-hint onclick={() => (ui.jam = "jam")}><Icon name="more-horiz" /></button>
   {:else}
     <button class="pill small quiet" onclick={() => void remote.leave()}>{W.leave}</button>
   {/if}

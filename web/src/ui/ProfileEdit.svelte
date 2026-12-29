@@ -163,7 +163,7 @@
   {#if page.data}
     {@const p = page.data.profile}
     <div class="head">
-      <button class="mark" id="profile-head" aria-label={W.profileIcon} title={W.profileIcon} onclick={() => pick(p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} side={88} /></button>
+      <button class="mark" id="profile-head" aria-label={W.profileIcon} data-hint onclick={() => pick(p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} side={88} /></button>
       <button class="text-action" id="edit-picture" onclick={() => pick(p)}>{W.editPicture}</button>
     </div>
     {#if p.kind !== "group"}
@@ -249,7 +249,7 @@
         <label class="group-row" data-scrobbler={a.id}>
           <span class="words"><span>{W.scrobbler(a.kind)}</span><span class="sub">{[a.user, a.host].filter(Boolean).join(" · ")}</span></span>
           <input type="checkbox" class="switch" aria-label={W.scrobbler(a.kind)} checked={a.on} onchange={(e) => void change("scrobbler_switch", a.id, e.currentTarget.checked)} />
-          <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => ui.drop(e, [{ label: W.remove, run: () => change("scrobbler_remove", a.id) }])}><Icon name="more-horiz" /></button>
+          <button class="glyph" aria-label={W.more} data-hint onclick={(e) => ui.drop(e, [{ label: W.remove, run: () => change("scrobbler_remove", a.id) }])}><Icon name="more-horiz" /></button>
         </label>
       {/each}
       <button class="group-row" id="add-scrobbler-row" onclick={() => (adding = true)}>

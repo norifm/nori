@@ -6,6 +6,7 @@
   import { href } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
 
   let { version }: { version: string } = $props();
@@ -31,7 +32,7 @@
 
 <div class="group-label">nori</div>
 <div class="group" id="about">
-  <button class="group-row" data-row="version" title={build} onclick={() => void copy()}
+  <button class="group-row" data-row="version" {...describedHint(build)} onclick={() => void copy()}
     ><span class="words"><span>{title}</span><span class="sub">{W.creditGroups.web}</span></span><span class="value">{W.copyIt}</span></button
   >
 </div>

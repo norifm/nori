@@ -27,8 +27,8 @@
         {#if more}<span class="more">+{more}</span>{/if}
       </button>
     {/key}
-    <button class="glyph" aria-label={W.decline} title={W.decline} onclick={() => remote.answer(c, false)}><Icon name="xmark" /></button>
-    <button class="glyph solid" aria-label={c.song ? W.accept : W.jamLetIn} title={c.song ? W.accept : W.jamLetIn} onclick={() => remote.answer(c, true)}><Icon name="check" /></button>
+    <button class="glyph" aria-label={W.decline} data-hint onclick={() => remote.answer(c, false)}><Icon name="xmark" /></button>
+    <button class="glyph solid" aria-label={c.song ? W.accept : W.jamLetIn} data-hint onclick={() => remote.answer(c, true)}><Icon name="check" /></button>
   </div>
 {/if}
 

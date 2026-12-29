@@ -66,7 +66,7 @@
           </button>
           {#if !scope}
             <div class="list-tools">
-              <button aria-label={W.shuffle} title={W.shuffle} class="glyph bar-glyph" onclick={() => void player.shuffleLibrary()}><Icon name="shuffle" /></button>
+              <button aria-label={W.shuffle} data-hint class="glyph bar-glyph" onclick={() => void player.shuffleLibrary()}><Icon name="shuffle" /></button>
             </div>
           {/if}
           {#if favorites}

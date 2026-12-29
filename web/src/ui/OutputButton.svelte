@@ -23,7 +23,7 @@
   class:lit={!!there}
   aria-pressed={ui.output}
   aria-label={label}
-  title={label}
+  data-hint
   data-pane="devices"
   onclick={(e) => {
     e.stopPropagation();

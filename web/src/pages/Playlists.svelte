@@ -67,9 +67,9 @@
 <Page bind:find section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error} again={page.again}>
   <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   <CollectionOrder {page}>
-    <button aria-label={W.importPlaylist} title={W.importPlaylist} class="chip list-action import" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>
+    <button aria-label={W.importPlaylist} data-hint class="chip list-action import" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>
     <div class="list-tools">
-      <button aria-label={W.newPlaylist} title={W.newPlaylist} class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" /><span>{W.newPlaylist}</span></button>
+      <button aria-label={W.newPlaylist} data-hint class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" /><span>{W.newPlaylist}</span></button>
     </div>
   </CollectionOrder>
   {#if !kept.rows.length}
