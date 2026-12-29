@@ -2501,6 +2501,17 @@ fn skipped_explicit_song_never_heard() {
     assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
     assert!(*rig.heard.lock() == [a.clone(), b.clone()].concat(), "a joined straight to b");
     assert!(!server.requests.lock().iter().any(|(u, _)| u == "x"), "x not even fetched");
+
+    // When every song is explicit, Repeat One stays on the selected song.
+    let extra = Extra { skip: vec!["a".into(), "x".into()], ..Extra::default() };
+    let rig = Rig::build(files(&songs[..2]), sim::App::new(), Settings::default(), extra);
+    rig.queue.lock().set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(15, |r| r.heard.lock().len() >= 2 * a.len()));
+    assert!(rig.heard.lock().starts_with(&a.repeat(2)), "a plays twice");
+    assert!(!rig.server.requests.lock().iter().any(|(u, _)| u == "x"), "x never fetched on repeat");
+    assert_eq!(*rig.server.ahead.lock(), None);
 }
 
 #[test]

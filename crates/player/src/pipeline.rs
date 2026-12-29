@@ -256,7 +256,8 @@ impl<Q: Queue> Known<Q> {
             }
             match self.list.next_of(at, self.list.walk_repeat()) {
                 Some(n) if n != i => at = n,
-                _ => return at,
+                Some(_) => return i, // All skipped. Keep Repeat One on the original entry.
+                None => return at,
             }
         }
         at
