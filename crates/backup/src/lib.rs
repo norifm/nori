@@ -141,16 +141,14 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
 }
 
-/// Restores the backup `file` with `password`: the sound profiles (each replacing one of its name), the
-/// settings, the favorites kept on this device, then the plugins, fetched through the open profile's
-/// connection. Nothing changes when the file can't be opened.
+/// Restores the settings and sound profiles together, then the favorites kept on this device and
+/// the plugins, fetched through the open profile's connection. Nothing changes when the file can't be opened.
 pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str) -> Result<Restored, BackupError> {
     restore_selected(settings, plugins, file, password, true).await
 }
 
 async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str, restore_plugins: bool) -> Result<Restored, BackupError> {
     let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
-    settings.restore_sound_profiles(&contents.sound_profiles).map_err(database)?;
     // Before the profiles that use them open.
     let dir = settings.data_dir();
     if let Some(dir) = &dir {
@@ -161,7 +159,7 @@ async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], p
         }
     }
     let backed = backed_prefs(&contents.settings).servers;
-    let change = settings.restore(&contents.settings, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored));
+    let change = settings.restore(&contents.settings, &contents.sound_profiles, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored)).map_err(database)?;
     // A backup from before pins were seals: its pinned playlists are sealed here.
     let pinned = pins_sealed(&backed_pins(&contents.settings), nori_db::now_ms()).into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f));
     let kept: Vec<KeptFavorite> = contents.favorites.iter().cloned().chain(pinned).collect();
