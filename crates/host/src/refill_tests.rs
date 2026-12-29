@@ -52,7 +52,7 @@ fn caught_up(s: &Session) {
 
 #[test]
 fn late_autofill_respects_playback_and_new_queues() {
-    for action in ["ended", "paused", "repeat", "replaced", "stale_resume", "canceled", "sleep", "replay"] {
+    for action in ["ended", "paused", "next_then_pause", "repeat", "replaced", "stale_resume", "canceled", "sleep", "next_then_sleep", "replay"] {
         let dir = nori_testdir::TempDir::new("host-refill");
         let prefs = nori_core::settings_store::Settings::new();
         let mut p = prefs.open(&dir.join("app.db").to_string_lossy()).unwrap();
@@ -82,15 +82,21 @@ fn late_autofill_respects_playback_and_new_queues() {
         let previous_end = end.after.unwrap();
         if action == "repeat" {
             s.repeat(nori_core::rules::REPEAT_ALL);
-        } else if action == "paused" {
-            time.run(Duration::from_millis(1_200));
+        } else if matches!(action, "paused" | "next_then_pause") {
+            assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.2 && s.core.session.playlist(|p| p.current()) == Some(1)));
+            if action == "next_then_pause" {
+                s.next();
+            }
             s.engine.pause();
             assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
             // The pause fades out before the sound stops.
             time.run(Duration::from_millis(500));
         } else {
-            if matches!(action, "sleep" | "canceled" | "replay") {
+            if matches!(action, "sleep" | "next_then_sleep" | "canceled" | "replay") {
                 assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.3));
+                if action == "next_then_sleep" {
+                    s.next();
+                }
                 let timer = nori_core::menus::SleepChoice { minutes: 0, end_of_track: true, songs: 0 };
                 s.sleep_pick(timer);
                 if action == "canceled" {
@@ -138,14 +144,17 @@ fn late_autofill_respects_playback_and_new_queues() {
                 let hz = card.last_second_hz();
                 assert!((hz - 660.0).abs() <= 1.0, "{action}: expected the appended song, heard {hz} Hz");
             }
-            "sleep" => {
+            "sleep" | "next_then_sleep" => {
                 assert_eq!(s.sleep(), nori_core::sleep::Sleep::Off);
                 assert_eq!(heard, 0, "a late refill must not undo the sleep timer");
                 s.next();
                 assert!(time.until(Duration::from_secs(2), || card.heard.lock().len() >= before + 88_200));
                 assert!((card.last_second_hz() - 660.0).abs() <= 1.0, "Next plays the appended song");
             }
-            "paused" => assert_eq!(heard, 0, "autoplay preserves an explicit pause"),
+            "paused" | "next_then_pause" => {
+                assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")]);
+                assert_eq!(heard, 0, "{action}: autoplay preserves an explicit pause");
+            }
             "repeat" => assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("b")], "repeat all keeps the original album"),
             "replaced" => assert_eq!(ids, [nori_core::ItemKey::own("d")], "the old album's refill leaves the new queue alone"),
             "stale_resume" => assert_eq!(heard, 0, "the same song in a new queue has a different entry"),

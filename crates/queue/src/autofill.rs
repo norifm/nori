@@ -6,6 +6,8 @@
 //! played within [`LATELY_MS`] come first (the first drawn from the top few), the rest by least recent use.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use nori_library::mixes::Rng;
 use nori_model::{ItemKey, Keyed, Song};
@@ -118,10 +120,16 @@ impl Session {
         self.queue.lock().start_refill(auto)
     }
 
+    /// A pause cancels the press without waiting for the queue or stopping its fetch.
+    pub fn next_cancelled(&self) -> Arc<AtomicBool> {
+        self.next_cancelled.clone()
+    }
+
     fn autofill_next_at(&self, now_ms: i64) -> FillNext {
         let auto = self.settings.in_effect(|p| p.auto_fill.is_some());
         let mut q = self.queue.lock();
         let (has_next, can_refill, current) = (q.list.next().is_some(), q.can_refill(auto), current_entry(&q.list));
+        self.next_cancelled.store(false, Ordering::Relaxed);
         if q.refill.next(has_next, can_refill, current, now_ms) {
             FillNext::Skip
         } else if q.start_refill(auto) {
@@ -178,7 +186,7 @@ impl Session {
         self.register(songs.clone());
         q.list.insert(at, songs.iter().map(Keyed::key).collect(), nori_player::playlist::Hand::Auto);
         let current = current_entry(&q.list);
-        let skip = q.refill.landed(current, true, now_ms());
+        let skip = q.refill.landed(current, true, now_ms()) && !self.next_cancelled.load(Ordering::Relaxed);
         Some((at as u32, skip))
     }
 }
@@ -585,6 +593,20 @@ mod tests {
         let played = s.queue_end();
         assert_eq!(append(&s, &restored, &["old"], 0), None, "the restored queue's songs stay out");
         assert_eq!(append(&s, &played, &["new"], 0), Some(false));
+    }
+
+    #[test]
+    fn a_pause_cancels_only_the_next_already_waiting() {
+        for press_again in [false, true] {
+            let s = crate::playlist::tests::session(&["last"], 0);
+            assert_eq!(s.autofill_next_at(1_000), FillNext::Fetch);
+            let end = s.queue_end();
+            s.next_cancelled().store(true, Ordering::Relaxed);
+            if press_again {
+                assert_eq!(s.autofill_next_at(1_200), FillNext::Wait, "reuse the request");
+            }
+            assert_eq!(append(&s, &end, &["new"], 1_500), Some(press_again));
+        }
     }
 
     #[test]

@@ -203,3 +203,45 @@ fn played_and_moved_at_once_after_a_faded_pause_is_heard() {
     let loudest = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     assert!(heard.len() > RATE as usize / 4 && loudest > 0.1, "{} samples heard, the loudest {loudest}", heard.len());
 }
+
+/// A refill can land between a press and the worker's next turn. Only a newer Next may play it.
+#[cfg(feature = "core")]
+#[test]
+fn only_a_newer_next_can_skip_after_an_interruption() {
+    use nori_core::{autofill::FillNext, queue::Session, Song};
+    use nori_player::focus::Focus;
+    let mut skipped = Vec::new();
+    for action in ["pause", "again", "sleep", "call", "loss", "duck"] {
+        let session = Arc::new(Session::default());
+        session.set(vec![ItemKey::own("last")], Some(0), false, None);
+        let queue = nori_engine::core::CoreQueue(session.clone());
+        let songs = Songs { bytes: Arc::default() };
+        let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue, Box::new(Card::new()), Config::default(), Virtual::default(), || {}, |_| {});
+        engine.play_at(0, 0);
+        driven.turn();
+        if matches!(action, "call" | "loss" | "duck") {
+            engine.pause_now();
+            driven.turn();
+        }
+        assert_eq!(session.autofill_next(), FillNext::Fetch);
+        let end = session.queue_end();
+        match action {
+            "pause" => engine.pause(),
+            "again" => {
+                engine.pause_now();
+                assert_eq!(session.autofill_next(), FillNext::Wait);
+                driven.turn();
+            }
+            "sleep" => engine.pause_at_end(true),
+            _ => {
+                engine.focus(match action { "call" => Focus::LostTransient, "loss" => Focus::Lost, _ => Focus::Duck });
+                driven.turn();
+            }
+        }
+        let mut fresh = vec![Song::only_key(ItemKey::own("new"))];
+        if session.append_refill(&end, &mut fresh, None).unwrap().1 {
+            skipped.push(action);
+        }
+    }
+    assert_eq!(skipped, ["again", "duck"]);
+}

@@ -54,6 +54,10 @@ impl Queue for CoreQueue {
         self.0.moved_to(index as i32);
     }
 
+    fn next_cancelled(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.0.next_cancelled())
+    }
+
     /// An explicit song with "skip explicit songs" on.
     fn skips(&self, list: &Playlist, index: usize) -> bool {
         self.0.skips(list, index)

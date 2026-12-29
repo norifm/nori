@@ -13,7 +13,7 @@
 use nori_player::key::ItemKey;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -546,6 +546,7 @@ struct Dip {
 
 /// The handle: every call sends a command, wakes the engine's thread and returns at once.
 pub struct Engine {
+    next_cancelled: Option<Arc<AtomicBool>>,
     tx: Sender<Command>,
     /// The thread, and what tells its end: its sender goes with the thread, unwound too.
     join: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
@@ -609,6 +610,7 @@ impl Engine {
         E: FnMut(Event) + Send + 'static,
         C: Clock + Sync,
     {
+        let next_cancelled = queue.next_cancelled();
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let pressed = Arc::new(AtomicU32::new(0));
@@ -623,7 +625,7 @@ impl Engine {
         });
         let thread = join.thread().clone();
         let wake = Box::new(move || hook.wake(&thread));
-        Engine { tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
+        Engine { next_cancelled, tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
     }
 
     /// The engine on the caller's thread, for a platform without threads (the web): the caller runs
@@ -637,6 +639,7 @@ impl Engine {
         E: FnMut(Event) + Send + 'static,
         C: Clock + Sync,
     {
+        let next_cancelled = queue.next_cancelled();
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let pressed = Arc::new(AtomicU32::new(0));
@@ -644,11 +647,18 @@ impl Engine {
         let timer = clock.clone();
         let mut w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
         w.p.tracks.turns = Some(Default::default());
-        let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Box::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
+        let engine = Engine { next_cancelled, tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Box::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
         (engine, Driven(w))
     }
 
     fn send(&self, c: Command) {
+        // The refill can land before the worker takes Pause. Cancel here, once, so a
+        // subsequent Next is honored even when both presses precede the same turn.
+        if matches!(c, Command::Pause(_) | Command::ParkAt(..) | Command::Release | Command::PauseAtEnd(true)) {
+            if let Some(cancelled) = &self.next_cancelled {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        }
         if self.tx.send(c).is_ok() {
             (self.wake)();
         }
@@ -2077,7 +2087,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
             Command::ParkAt(..) if self.led().is_none() => self.focus_paused(),
-            Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
+            Command::Toggle if !self.toggles_to_play() => {
+                self.p.queue.live.cancel_waiting_next();
+                self.focus_paused();
+            }
             _ => {}
         }
         // Following another device, its place rules: this one's own skips and seeks do nothing (counted
@@ -3449,6 +3462,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Played to the end of song `i`, where the sleep timer stops: paused on the next song's start
     /// (fetched on play), or ended.
     fn stopped_after(&mut self, i: usize) {
+        self.p.queue.live.cancel_waiting_next();
         let next = self.p.queue.read(|q| q.next_of(i, q.repeat()));
         if let Some(n) = next {
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));

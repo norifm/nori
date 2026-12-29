@@ -35,6 +35,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if granted {
             self.say_hold();
         } else {
+            self.p.queue.live.cancel_waiting_next();
             self.cancel_continuation();
             self.focus.said = self.focus.state.hold;
             (self.events)(Event::Focus { hold: self.focus.said, plays: self.plays });
@@ -75,6 +76,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let app = &mut self.p.app;
         let step = self.focus.state.changed(change, wants_play, |f, nori| app.audio_focus(f, nori));
         self.p.app.log(&format!("audio focus {change:?}: {step:?}, {:?}", self.focus.state.hold));
+        // A paused or exhausted player may still be waiting for Next. Losing focus
+        // then needs no audible pause, but the reply must not start playback.
+        if step == Step::Pause || (!wants_play && matches!(change, Focus::Lost | Focus::LostTransient)) {
+            self.p.queue.live.cancel_waiting_next();
+            self.cancel_continuation();
+        }
         match step {
             Step::Pause => match self.following.as_mut() {
                 Some(f) => {
