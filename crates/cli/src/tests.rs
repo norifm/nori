@@ -2168,6 +2168,34 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     assert!(matches!(reopened, crate::app::Page::Playlist { order, .. } if order == PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: true }));
 }
 
+#[test]
+fn a_playlist_refresh_retires_a_menu_held_over_duplicate_songs() {
+    use crate::menu::{MenuAct, MenuLine};
+    use nori_core::menus::PlaylistEdit;
+    let pl = nori_core::Playlist { id: "own-1".into(), name: "Rain".into(), ..Default::default() };
+    let mut a = app();
+    a.open_playlist(&pl);
+    let load = |songs| {
+        let detail = nori_core::PlaylistDetail::new(pl.clone(), songs);
+        Msg::Data(Req::Playlist(pl.id.clone(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true)))
+    };
+    let apple = song("a", "Apple", 300);
+    let banana = song("b", "Banana", 200);
+    a.handle(load(vec![apple.clone(), apple.clone(), banana.clone()]));
+    key(&mut a, KeyCode::Char('S'));
+    let remove = |a: &mut App| {
+        key(a, KeyCode::Char('m'));
+        let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
+        sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::Edit(PlaylistEdit::Remove))).unwrap();
+    };
+    remove(&mut a);
+    a.handle(load(vec![apple, banana]));
+    assert!(a.overlay.is_none(), "the remaining copy occupies the same row");
+    remove(&mut a);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::EditPlaylist { change: nori_host::session::PlaylistChange::Edit { index: 0, songs, .. }, .. }) if songs == &["a", "b"]));
+}
+
 /// A playlist of one song offers no order to change to: S leaves it as it is.
 #[test]
 fn a_playlist_of_one_song_has_no_order_to_pick() {
