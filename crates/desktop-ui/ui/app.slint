@@ -3587,19 +3587,20 @@ component RowSlide inherits Rectangle {
 
 // At the end of a list losing a row, the viewport moves too. Apply that
 // correction on the same curve as the rows, so a song at the bottom stays put.
-struct ListPosition { count: int, y: length }
+struct ListPosition { count: int, y: length, request: int }
 component ListEnd inherits RowSlide {
     in property <int> count;
     in property <length> extent;
     in property <length> viewport;
     in-out property <length> scroll;
-    property <ListPosition> now: { count: root.count, y: root.scroll };
+    in property <int> request;
+    property <ListPosition> now: { count: root.count, y: root.scroll, request: root.request };
     property <ListPosition> last;
     visible: false;
     init => { root.last = root.now; }
     changed now => {
         let bottom = min(0px, root.viewport - root.extent);
-        if root.last.count > root.count && root.count > 0 && root.last.y < bottom {
+        if root.last.request == root.request && root.last.count > root.count && root.count > 0 && root.last.y < bottom {
             root.scroll = bottom;
             if bottom - root.last.y < root.viewport {
                 root.slide(root.last.y - bottom);
@@ -4296,6 +4297,7 @@ export global Scroll {
 // A quiet overlay scroll bar for scrollable lists: no track background on hover or drag, only a thin
 // rounded pill thumb inside a comfortable invisible grab target.
 component SlimScrollBar inherits Rectangle {
+    callback user-scrolled();
     in property <length> content-height;
     in property <length> visible-height;
     in-out property <length> content-y;
@@ -4359,11 +4361,13 @@ component SlimScrollBar inherits Rectangle {
                     self.anchor();
                 }
                 let next = clamp(self.start-scroll + (self.at - self.start-y) * (root.max-scroll / root.travel), 0px, root.max-scroll);
+                root.user-scrolled();
                 root.content-y = -next;
             }
         }
         scroll-event(e) => {
             if e.delta-y != 0px {
+                root.user-scrolled();
                 root.content-y = clamp(root.content-y + e.delta-y, -root.max-scroll, 0px);
                 return accept;
             }
@@ -4453,8 +4457,35 @@ component LyricScroll inherits Rectangle {
     }
 }
 
-// A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
-// fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
+// A new page always starts at the top, even when shorter than the window. Back may
+// need to wait for more rows. Never leave the previous page's offset in place meanwhile.
+component PageScroll inherits ListEnd {
+    in property <bool> remember: true;
+    in-out property <bool> placed;
+    request: root.remember ? Scroll.asked : 0;
+    // A ListView can receive its model before it measures its rows.
+    in property <length> measured: root.extent;
+    property <length> maximum: max(0px, min(root.extent, root.measured) - root.viewport);
+    function restore() {
+        if root.remember && !root.placed {
+            // Reaching the end of the rows already loaded requests the next page.
+            root.scroll = -clamp(Scroll.want, 0px, root.maximum);
+            root.placed = root.maximum >= Scroll.want;
+        }
+    }
+    init => { root.restore(); }
+    changed request => {
+        root.placed = false;
+        root.restore();
+    }
+    changed maximum => { root.restore(); }
+    changed scroll => {
+        if root.remember && root.placed {
+            Scroll.at = -root.scroll;
+        }
+    }
+}
+
 component Remembered inherits Rectangle {
     in property <length> content-height;
     in-out property <length> content-y <=> page.content-y;
@@ -4462,27 +4493,9 @@ component Remembered inherits Rectangle {
     in property <bool> mouse-drag-pan-enabled: true;
     in property <bool> remember: true;
     in property <bool> scroll-bar: true;
-    property <bool> placed;
-    property <int> asked: Scroll.asked;
-    function place() {
-        if root.remember && !root.placed && root.content-height - root.height >= Scroll.want {
-            root.content-y = -Scroll.want;
-            root.placed = true;
-        }
-    }
-    init => { root.place(); }
-    changed asked => {
-        root.placed = false;
-        root.place();
-    }
-    changed content-height => { root.place(); }
-    changed content-y => {
-        if root.remember && root.placed {
-            Scroll.at = -root.content-y;
-        }
-    }
     in property <int> row-count;
-    end-motion := ListEnd {
+    end-motion := PageScroll {
+        remember: root.remember;
         count: root.row-count;
         extent: root.content-height;
         viewport: root.height;
@@ -4493,7 +4506,7 @@ component Remembered inherits Rectangle {
         content-height: root.content-height;
         interactive: root.interactive;
         mouse-drag-pan-enabled: root.mouse-drag-pan-enabled;
-        flicked => { root.placed = true; }
+        flicked => { end-motion.placed = true; }
         zone := TouchArea {
             y: end-motion.offset;
             width: page.content-width;
@@ -4512,6 +4525,7 @@ component Remembered inherits Rectangle {
         visible-height: root.height;
         content-y <=> root.content-y;
         shown: zone.has-hover;
+        user-scrolled => { end-motion.placed = true; }
     }
     // Scrolls as little as it takes for the stretch of its content `h` high at `top` to show whole, clear of
     // `over` at its top (the top pill, or a page's head that stays) and the player pill. Not before that stretch
@@ -4521,7 +4535,7 @@ component Remembered inherits Rectangle {
             return;
         }
         root.content-y = KeyPick.shown-at(root.content-y, root.height, root.content-height, top, h, over, Chrome.bottom-room);
-        root.placed = true;
+        end-motion.placed = true;
     }
 }
 
@@ -16587,6 +16601,12 @@ export component AppWindow inherits Window {
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: chosen.preferred-height;
+                        flicked => { artist-scroll.placed = true; }
+                        artist-scroll := PageScroll {
+                            extent: root.artist-shelves.length == 0 ? 0px : chosen-flick.content-height;
+                            viewport: chosen-flick.height;
+                            scroll <=> chosen-flick.content-y;
+                        }
                         chosen := VerticalLayout {
                             width: parent.width;
                             padding-left: 30px;
@@ -16719,13 +16739,15 @@ export component AppWindow inherits Window {
                             }
                             songs-zone := TouchArea {
                                 // Notes where the pointer is, for the scroll bar; the rows take every event as before.
-                                songs-end := ListEnd {
+                                songs-end := PageScroll {
                                     count: root.songs.length;
                                     extent: self.count * 56px;
+                                    measured: songs-list.content-height;
                                     viewport: songs-list.visible-height;
                                     scroll <=> songs-list.content-y;
                                 }
                                 songs-list := ListView {
+                                    scrolled => { songs-end.placed = true; }
                                     // The row the keys chose comes into view.
                                     property <int> picked: KeyPick.at;
                                     changed picked => {
@@ -16781,6 +16803,7 @@ export component AppWindow inherits Window {
                                 visible-height: songs-list.visible-height;
                                 content-y <=> songs-list.content-y;
                                 shown: songs-zone.has-hover;
+                                user-scrolled => { songs-end.placed = true; }
                             }
                         }
                     }
@@ -17193,7 +17216,8 @@ export component AppWindow inherits Window {
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: folder-pane.preferred-height;
-                        folder-end := ListEnd {
+                        flicked => { folder-end.placed = true; }
+                        folder-end := PageScroll {
                             count: root.folder-songs.length + root.folder-children.length;
                             extent: folder-flick.content-height;
                             viewport: folder-flick.height;
@@ -17434,13 +17458,15 @@ export component AppWindow inherits Window {
                             }
                             history-zone := TouchArea {
                                 // Notes where the pointer is, for the scroll bar; the rows take every event as before.
-                                history-end := ListEnd {
+                                history-end := PageScroll {
                                     count: root.songs.length;
                                     extent: self.count * 56px;
+                                    measured: history-list.content-height;
                                     viewport: history-list.visible-height;
                                     scroll <=> history-list.content-y;
                                 }
                                 history-list := ListView {
+                                    scrolled => { history-end.placed = true; }
                                     // The row the keys chose comes into view.
                                     property <int> picked: KeyPick.at;
                                     changed picked => {
@@ -17500,6 +17526,7 @@ export component AppWindow inherits Window {
                                 visible-height: history-list.visible-height;
                                 content-y <=> history-list.content-y;
                                 shown: history-zone.has-hover;
+                                user-scrolled => { history-end.placed = true; }
                             }
                         }
                     }

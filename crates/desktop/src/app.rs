@@ -2815,12 +2815,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_take_offer, h, |a| a.close_offer(true));
     on!(ui.on_dismiss_offer, h, |a| a.close_offer(false));
     on!(ui.on_more, h, |a| a.more_songs());
-    on!(ui.on_search_edited, h, |a, t| a.search_edited(&t));
+    on!(ui.on_search_edited, h, |a, t| a.search_edited(&t, Spot::default()));
     on!(ui.on_search_step, h, |a, by| a.search_step(by));
     on!(ui.on_search_accepted, h, |a| a.search_accepted());
     on!(ui.on_search_preview_pick, h, |a, i| a.search_pick(i as usize));
     on!(ui.on_search_preview_changed, h, |a| a.mirror());
-    on!(ui.on_search_again, h, |a, t| a.search_again(&t));
+    on!(ui.on_search_again, h, |a, t| a.search_again(&t, Spot::default()));
     on!(ui.on_search_escaped, h, |a| a.search_escaped());
     on!(ui.on_home_filter_picked, h, |a, i| a.select_home(i as usize));
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
@@ -3139,6 +3139,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         // Initial selection when the list loads is not a navigation step, nor one on a genre's or decade's page.
         if a.scope.is_none() {
             a.moved(Where::Artist { id: id.to_string(), source: source.clone() });
+        }
+        if a.ui().get_artist_chosen() != id || a.chosen_artist_source != source {
+            a.start_at(Spot::default());
         }
         a.choose_artist(id.to_string(), source);
     });
@@ -3757,7 +3760,7 @@ impl App {
                     top.set_search_text("".into());
                 }
                 ui.set_search_preview_open(false);
-                self.search_edited("");
+                self.search_edited("", Spot::default());
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
                 self.song_shown(None);
@@ -4080,7 +4083,7 @@ impl App {
             Where::Search(query, kind) => {
                 self.show_view(View::Search, at);
                 if ui.get_search_query().as_str() != query {
-                    self.search_again(&query);
+                    self.search_again(&query, at);
                 }
                 if self.search_kind() != kind {
                     if let Some(s) = &self.session {
@@ -4107,6 +4110,8 @@ impl App {
             Where::Folder((source, id)) => {
                 if self.ui().get_view() != View::Folders {
                     self.show_view(View::Folders, at);
+                } else {
+                    self.start_at(at);
                 }
                 self.choose_folder(id, source, None);
             }
@@ -4168,7 +4173,7 @@ impl App {
             ui.invoke_take_keys();
         }
         if view == View::Search && self.top.as_ref().is_none_or(|t| t.get_search_text().trim().is_empty()) {
-            self.search_edited("");
+            self.search_edited("", at);
         }
         // These views draw one list: the last view's goes.
         if matches!(view, View::Songs | View::Favorites | View::History | View::Downloads) {
@@ -6595,7 +6600,12 @@ impl App {
     /// Goes to folder `id` in the explorer ([`Self::choose_folder`]): a step Back returns from, to the folder
     /// shown before.
     fn go_folder(&mut self, id: String, source: Option<String>, from_parent: Option<FolderKey>) {
-        self.moved(Where::Folder((source.clone(), id.clone())));
+        let key = (source.clone(), id.clone());
+        let changed = self.folders.selected() != Some(&key);
+        self.moved(Where::Folder(key));
+        if changed {
+            self.start_at(Spot::default());
+        }
         self.choose_folder(id, source, from_parent);
     }
 
@@ -6640,12 +6650,16 @@ impl App {
         }
     }
 
-    fn search_edited(&mut self, text: &str) {
+    fn search_edited(&mut self, text: &str, at: Spot) {
         let Some(s) = &self.session else { return };
         let ui = self.ui();
         // Typed on, Enter sends the search again rather than opening the line chosen for the words before.
         ui.set_search_preview_at(-1);
         let query = text.trim().to_string();
+        // Editing the preview over another page must leave that page in place.
+        if ui.get_view() == View::Search && ui.get_search_query().as_str() != query {
+            at.start(&ui);
+        }
         match s.search_typed_soon(text) {
             Some(view) => self.show_search(view),
             // The index is busy: its answer replaces what is shown (`Msg::Search`).
@@ -6663,11 +6677,11 @@ impl App {
     }
 
     /// A recent search clicked: it is typed in the top pill's field and searched again.
-    fn search_again(&mut self, text: &str) {
+    fn search_again(&mut self, text: &str, at: Spot) {
         if let Some(top) = &self.top {
             top.set_search_text(text.into());
         }
-        self.search_edited(text);
+        self.search_edited(text, at);
     }
 
     /// The page of the kind picked nears its end: the server's next page of it, if it has one.
@@ -6821,7 +6835,7 @@ impl App {
             if let Some(top) = &self.top {
                 top.set_search_text("".into());
             }
-            self.search_edited("");
+            self.search_edited("", Spot::default());
             return;
         } else {
             self.back();
@@ -19775,6 +19789,127 @@ pub(crate) mod tests {
             assert!(shown("Glass Harbour") && shown("Mira Vale") && shown("2019 · 12 songs · 48:10"), "{theme}");
             assert_eq!(ui.get_page_sub_artist(), "ar", "the artist links to their page");
         }
+    }
+
+    #[test]
+    fn the_next_list_starts_at_the_top_and_back_restores_the_previous_list() {
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_artists(cards(["First", "Next"].into_iter().map(|name| Card { id: name.into(), title: name.into(), kind: 1, ..Default::default() })));
+        ui.set_folder_tree(ModelRc::new(VecModel::from(["First", "Next"].map(|name| FolderNode { id: name.into(), name: name.into(), ..Default::default() }).to_vec())));
+        ui.show().unwrap();
+        let songs = |name: &str, count| ModelRc::new(VecModel::from((0..count).map(|i| SongRow {
+            title: format!("{name} {i}").into(), index: i, ..Default::default()
+        }).collect::<Vec<_>>()));
+        for view in [View::Artists, View::Folders, View::Songs, View::History, View::Search] {
+            ui.set_view(view);
+            let show = |name: &str| match view {
+                View::Artists => {
+                    ui.set_artist_chosen(name.into());
+                    ui.set_artist_name(name.into());
+                    let albums = cards((0..40).map(|i| Card { title: format!("{name} {i}").into(), ..Default::default() }));
+                    ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![Shelf { cards: albums, loaded: true, ..Default::default() }])));
+                }
+                View::Folders => {
+                    ui.set_folder_chosen(name.into());
+                    ui.set_folder_songs(songs(name, 40));
+                }
+                View::Search => {
+                    ui.set_search_blank(false);
+                    ui.set_search_query(name.into());
+                    ui.set_search_picked(0);
+                    ui.set_search_songs(songs(name, 40));
+                }
+                _ => ui.set_songs(songs(name, 40)),
+            };
+            Spot::default().start(&ui);
+            show("First");
+            settled(&ui);
+            let top = middle(&ui, "First 0").expect("first row");
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(840.0, 450.0), delta_x: 0.0, delta_y: -540.0,
+            });
+            settled(&ui);
+            let left = Spot::of(&ui);
+            let row = if view == View::Artists { "First 15" } else { "First 10" };
+            let before = middle(&ui, row).expect("row in the scrolled list");
+            Spot::default().start(&ui);
+            show("Next");
+            settled(&ui);
+            assert_eq!(middle(&ui, "Next 0"), Some(top), "{view:?} opens at the top");
+            assert!(left.scroll > 0.0, "{view:?} recorded the scroll");
+            left.start(&ui);
+            // The previous list is read again. Its empty state can occupy a whole frame.
+            match view {
+                View::Artists => ui.set_artist_shelves(ModelRc::default()),
+                View::Folders => ui.set_folder_songs(ModelRc::default()),
+                View::Search => ui.set_search_songs(ModelRc::default()),
+                _ => ui.set_songs(ModelRc::default()),
+            }
+            settled(&ui);
+            if matches!(view, View::Songs | View::History) {
+                ui.set_songs(songs("First", 16));
+                settled(&ui);
+                settled(&ui);
+                assert!(middle(&ui, "First 15").is_some_and(|(_, y)| y < 820.0), "{view:?} reached the end of the first batch");
+            }
+            show("First");
+            settled(&ui);
+            settled(&ui);
+            assert_eq!(middle(&ui, row), Some(before), "{view:?} on Back");
+        }
+    }
+
+    #[test]
+    fn a_short_album_opens_at_the_top_from_a_scrolled_artist() {
+        let ui = shown_window(1280.0, 900.0);
+        ui.on_art(|id, _, _| sample_cover(&id));
+        let albums = cards((0..30).map(|i| Card {
+            id: i.to_string().into(), title: format!("Release {i}").into(), art: format!("art{i}").into(),
+            artist: "Mira Vale".into(), count: 1, ..Default::default()
+        }));
+        let shelves = ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: albums, loaded: true, ..Default::default() }]));
+        let artist = || {
+            ui.set_page_kind(PageLayout::Artist);
+            ui.set_page_title("Mira Vale".into());
+            ui.set_page_sub("".into());
+            ui.set_page_art("artist".into());
+            ui.set_page_songs(ModelRc::default());
+            ui.set_page_shelves(shelves.clone());
+        };
+        ui.set_view(View::Page);
+        artist();
+        ui.show().unwrap();
+        settled(&ui);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(640.0, 450.0), delta_x: 0.0, delta_y: -580.0,
+        });
+        settled(&ui);
+        let left = Spot::of(&ui);
+        assert!(left.scroll > 400.0, "scrolled past the header: {left:?}");
+        let release = middle(&ui, "Release 12").unwrap();
+        let opened = Rc::new(RefCell::new(None));
+        let seen = opened.clone();
+        ui.on_open_album(move |c| *seen.borrow_mut() = Some(c));
+        press(ui.window(), release.0, release.1 - 60.0, slint::platform::PointerEventButton::Left);
+        let album = opened.borrow_mut().take().expect("the album cover opens its page");
+        Spot::default().start(&ui);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_shelves(ModelRc::default());
+        known_head(&ui, &album);
+        ui.set_page_art(album.art);
+        // Lay out the shorter page before Slint handles the pending scroll request.
+        ui.window().take_snapshot().unwrap();
+        settled(&ui);
+        let title = middle(&ui, "Release 12").expect("the album title is visible while the song loads");
+        ui.set_page_songs(song_rows(&["Low Tide"]));
+        settled(&ui);
+        assert_eq!(middle(&ui, "Release 12"), Some(title));
+        assert!(middle(&ui, "Low Tide").is_some());
+
+        left.start(&ui);
+        artist();
+        settled(&ui);
+        assert_eq!(middle(&ui, "Release 12"), Some(release));
     }
 
     /// An artist page shows its about part, as Android's does: the biography four lines long until More, the
