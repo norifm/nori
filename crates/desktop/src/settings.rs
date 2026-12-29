@@ -1002,12 +1002,15 @@ impl ProfilePart {
     }
 }
 
-/// The rows of profile `sv`'s Edit page under its form, as Android's: its account where its provider signs
-/// in to one, then where its plays go: its own server first where it takes them (`itself`, the core's
-/// rules), each scrobbling account with its switch and a menu removing it, then adding one; then Sync this
-/// profile. `signed_out`: the open profile's account is signed out here, though the profile names one (it
-/// came by sync without its sign-in).
-pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, itself: bool, signed_out: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+/// The open session can know more than the saved profile about its account.
+#[derive(Default)]
+pub struct ProfileAccount {
+    pub scrobbles: bool,
+    pub signed_out: bool,
+}
+
+/// The profile editor below the sign-in form, or the members and roles of a group.
+pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, account: ProfileAccount, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     // A group's members sign in and scrobble on their own.
     if sv.is_group() {
         return model(group_rows(plugged, kinds, sv, p, f), p, f, today);
@@ -1026,7 +1029,7 @@ pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, itself: 
         groups.push((String::new(), vec![Row { kind: LINK, title: tr("Move to group").into(), detail, name: format!("move:{}", sv.id), enabled: true, ..Default::default() }]));
     }
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {
-        let signed = !sv.user.is_empty() && !signed_out;
+        let signed = !sv.user.is_empty() && !account.signed_out;
         let account = Row {
             kind: ACTION,
             name: ProfilePart::Account.name(),
@@ -1039,7 +1042,7 @@ pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, itself: 
         groups.push((tr("Account").to_string(), vec![account]));
     }
     let mut rows = Vec::new();
-    if itself {
+    if account.scrobbles {
         let name = words::provider_of(kinds, &sv.kind).name;
         rows.push(Row { kind: TOGGLE, name: ProfilePart::ServerScrobbles.name(), title: name, detail: tr("Built in").into(), on: !sv.scrobble_off, enabled: true, ..Default::default() });
     }
@@ -1053,7 +1056,7 @@ pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, itself: 
         options: vec![(tr("Remove").to_string(), ProfilePart::RemoveScrobbler(a.id.clone()).name())],
         ..Default::default()
     }));
-    let hint = if sv.scrobblers.is_empty() && !itself { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
+    let hint = if sv.scrobblers.is_empty() && !account.scrobbles { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
     rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     groups.push((tr("Scrobbling").to_string(), rows));
     let sync = Row { kind: TOGGLE, name: ProfilePart::Sync.name(), title: words::sync_this_profile().into(), on: !sv.sync_off, enabled: true, ..Default::default() };
@@ -2944,7 +2947,7 @@ mod tests {
         let account = SavedScrobbler { id: "a".into(), kind: ScrobblerKind::ListenBrainz, on: true, user: "me".into(), ..Default::default() };
         let sv = SavedServer { id: "p".into(), scrobblers: vec![account], scrobble_off: true, ..Default::default() };
         let shown = |sv: &SavedServer, itself: bool| -> Vec<(i32, String, bool, Vec<String>, String)> {
-            profile_rows(&Plugged::default(), &kinds, sv, itself, false, &StoredPrefs::default(), &Facts::default(), OCTOBER)
+            profile_rows(&Plugged::default(), &kinds, sv, ProfileAccount { scrobbles: itself, signed_out: false }, &StoredPrefs::default(), &Facts::default(), OCTOBER)
                 .iter()
                 .map(|r| (r.kind, r.name.to_string(), r.on, r.values.iter().map(|v| v.to_string()).collect(), r.detail.to_string()))
                 .collect()
@@ -3050,7 +3053,7 @@ mod tests {
         let plugged = Plugged::default();
         let saved = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
         let studio = SavedServer { kind: ServerKind::Plugin { id: "studio".into() }, playback_provider: true, ..saved("studio") };
-        let names = |p: &StoredPrefs| profile_rows(&plugged, &kinds, &studio, false, false, p, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
+        let names = |p: &StoredPrefs| profile_rows(&plugged, &kinds, &studio, ProfileAccount::default(), p, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
         let mut prefs = StoredPrefs { servers: vec![studio.clone()], ..Default::default() };
         assert!(names(&prefs).iter().any(|n| n == ADD_SERVER), "no library yet");
         prefs.servers.extend([saved("a"), saved("b")]);

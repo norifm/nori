@@ -9357,11 +9357,14 @@ impl App {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)).cloned() else { return };
         // The open profile's rules as its session has them; another's as the core reads the saved profile.
-        let (itself, signed_out) = match &self.session {
-            Some(s) if prefs.active_server_id == profile.id => (s.rules().scrobbles, s.client.account() == nori_core::providers::AccountState::SignedOut),
-            _ => (self.kinds().rules_of(profile.clone(), false).scrobbles, false),
+        let account = match &self.session {
+            Some(s) if prefs.active_server_id == profile.id => crate::settings::ProfileAccount {
+                scrobbles: s.rules().scrobbles,
+                signed_out: s.client.account() == nori_core::providers::AccountState::SignedOut,
+            },
+            _ => crate::settings::ProfileAccount { scrobbles: self.kinds().rules_of(profile.clone(), false).scrobbles, signed_out: false },
         };
-        let rows = crate::settings::profile_rows(&self.plugged, self.kinds(), &profile, itself, signed_out, &prefs, &self.facts, crate::look::Today::now());
+        let rows = crate::settings::profile_rows(&self.plugged, self.kinds(), &profile, account, &prefs, &self.facts, crate::look::Today::now());
         self.ui().set_profile_rows(rows);
     }
 
@@ -23030,7 +23033,7 @@ pub(crate) mod tests {
         ui.set_login_form(LoginKind { name: "Everything".into(), asks_name: true, ..Default::default() });
         ui.set_login_mark(crate::settings::profile_mark(&plugged, &prefs.servers[0], "Everything"));
         let facts = crate::settings::Facts::default();
-        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &prefs.servers[0], false, false, &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &prefs.servers[0], Default::default(), &prefs, &facts, today));
         keep_shot(&settled(&ui), "group-editor");
         let roles = |ui: &AppWindow| ui.get_profile_rows().iter().flat_map(|row| row.values.iter().collect::<Vec<_>>()).filter_map(|v| crate::settings::ProfilePart::of(&v)).filter(|part| !matches!(part, crate::settings::ProfilePart::Leaves(_))).collect::<Vec<_>>();
         use crate::settings::ProfilePart::{InLibrary, PlaybackOnly};
@@ -23047,7 +23050,7 @@ pub(crate) mod tests {
         assert_eq!(typed.borrow().first(), Some(&(crate::settings::PROFILE_NAME.to_string(), "Everything".to_string())));
         let mut copy = prefs.servers[0].clone();
         copy.playback_only.push("local".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &copy, false, false, &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &copy, Default::default(), &prefs, &facts, today));
         keep_shot(&settled(&ui), "group-editor-local");
         assert_eq!(roles(&ui), [InLibrary("local".into())], "the last library has no other role");
         // What a playback-only profile can be used with.

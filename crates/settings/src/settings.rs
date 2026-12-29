@@ -4044,12 +4044,12 @@ mod tests {
         let audio = SavedServer { playback_provider: true, ..profile("audio") };
         let list = servers_signed_in(ServerList { servers: vec![music.clone()], active_server_id: "music".into() }, audio.clone(), SignIn::Added);
         assert_eq!(list.active_server_id, "music");
-        assert_eq!(library_profiles(list.servers.clone()), [music.clone()]);
+        assert_eq!(library_profiles(list.servers.clone()), std::slice::from_ref(&music));
         assert_eq!(profile_rows(&list.servers, &[]).len(), 2);
         let mut g = group("g", &["audio", "music"]);
         g.playback_only.push(music.id.clone());
         let all = vec![audio.clone(), music, g.clone()];
-        assert_eq!(library_profiles(all.clone()), [g.clone()]);
+        assert_eq!(library_profiles(all.clone()), std::slice::from_ref(&g));
         let choices = group_playback_choices(all, g.clone());
         assert_eq!(choices.iter().map(|c| (c.on, c.enabled)).collect::<Vec<_>>(), [(true, false), (false, false)]);
         assert!(library_profiles(vec![g, audio]).is_empty());
