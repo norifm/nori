@@ -3733,6 +3733,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 if let Some((playing, _)) = there {
                     s.state = if playing { State::Playing } else { State::Paused };
                     s.buffering = false;
+                    // The device's clock runs at real time again after a seek.
+                    s.pace = 1.0;
                 }
                 // The mixes of the song before are not this one's.
                 if other {
