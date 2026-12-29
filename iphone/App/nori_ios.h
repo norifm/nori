@@ -657,8 +657,14 @@ char *nori_ios_playlist_matches(const char *names, const char *query);
 uint64_t nori_ios_keep_queue(void);
 /// A negative index selects a whole list. Blocks.
 char *nori_ios_playlist_choices(uint64_t list, int32_t index);
-/// The choice is the picker row's `choice`. Blocks, JSON action result to free.
-char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *choice);
+/// Prepare edits in gesture order, then send each reservation exactly once on a worker.
+/// Preview is true if a page read will include the edit before the service responds.
+typedef struct PlaylistPress PlaylistPress;
+bool nori_ios_playlist_preview(const PlaylistPress *press);
+/// A profile switch during preparation cancels the reservation with commit=false.
+char *nori_ios_playlist_send(PlaylistPress *press, bool commit);
+/// The choice is the picker row's `choice`.
+PlaylistPress *nori_ios_playlist_add(uint64_t list, int32_t index, const char *choice);
 char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
 /// An import under review (import.rs). A Spotify playlist's or album's link read and kept: blocks, JSON action
 /// result to free, its value `{ kind }`: `list`, `notAList` or `unreadable`.
@@ -691,8 +697,8 @@ char *nori_ios_import_done(void);
 #define NORI_EDIT_MOVE_DOWN 2
 #define NORI_EDIT_REMOVE 4
 int32_t nori_ios_playlist_edits(uint64_t list, int32_t index);
-char *nori_ios_playlist_move(uint64_t list, int32_t from, int32_t to);
-char *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
+PlaylistPress *nori_ios_playlist_move(uint64_t list, int32_t from, int32_t to);
+PlaylistPress *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
 /// A tap on a song row, as the settings have it: plays the list from it, or keeps the playing song going (1: open
 /// the player); plays it alone, or queues it.
 int32_t nori_ios_tap_song(uint64_t list, int32_t index);
@@ -705,8 +711,8 @@ int32_t nori_ios_album_row(uint64_t list);
 #define NORI_SWIPE_UNFAVORITE 3
 #define NORI_SWIPE_DOWNLOAD 4
 int32_t nori_ios_row_swipe(int32_t left, int32_t starred);
-char *nori_ios_playlist_save(const char *playlist, const char *old, const char *name, const uint8_t *image, size_t len);
-char *nori_ios_playlist_delete(const char *playlist);
+PlaylistPress *nori_ios_playlist_save(const char *playlist, const char *old, const char *name, const uint8_t *image, size_t len);
+PlaylistPress *nori_ios_playlist_delete(const char *playlist);
 /// Radio stations: whether what is typed makes one, one added, and row `index` of the stations' list deleted.
 int32_t nori_ios_station_ready(const char *name, const char *url);
 char *nori_ios_station_create(const char *name, const char *url);

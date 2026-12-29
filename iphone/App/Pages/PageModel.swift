@@ -105,8 +105,17 @@ final class PageModel {
     var ofPlaylist: Bool { kind == NORI_PAGE_PLAYLIST || kind == NORI_PAGE_DOWNLOADED_PLAYLIST }
     var numbered: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
 
+    private static let followsPlaylists: Set<Int32> = [NORI_PAGE_PLAYLISTS, NORI_PAGE_PLAYLIST, NORI_PAGE_LIBRARY, NORI_PAGE_SMARTS, NORI_PAGE_HOME, NORI_PAGE_HOME_ROW]
+    @ObservationIgnored private var readPlaylists = 0
+
+    /// A page behind the current one can miss both a pending edit and its confirmation or rollback.
+    func appeared() {
+        if !answered || (PageModel.followsPlaylists.contains(kind) && readPlaylists != Nori.shared.changes.playlists) { reload() }
+    }
+
     func reload() {
         guard Nori.shared.stage == .open else { return }
+        readPlaylists = Nori.shared.changes.playlists
         letGo()
         // What its sources narrow Home by is theirs to answer.
         if kind == NORI_PAGE_HOME, Setting.offline { arg = "" }
@@ -213,7 +222,7 @@ final class PageModel {
             guard extended, offline == Setting.offline else { return reload() }
             remark()
         }
-        if was.playlists != now.playlists, [NORI_PAGE_PLAYLISTS, NORI_PAGE_PLAYLIST, NORI_PAGE_LIBRARY, NORI_PAGE_SMARTS, NORI_PAGE_HOME, NORI_PAGE_HOME_ROW].contains(kind) { return reload() }
+        if was.playlists != now.playlists, PageModel.followsPlaylists.contains(kind) { return reload() }
         if was.favorites != now.favorites, !extended, PageModel.followsHearts.contains(kind) || kind == NORI_PAGE_MIX && head["n"] as? Int == 0 { return reload() }
         if was.devices != now.devices, PageModel.library.contains(kind), waits != nori_ios_library_waits() { reload() }
     }
@@ -316,21 +325,24 @@ final class PageModel {
         sections += extra
     }
 
-    /// A song dragged from `source` to `to` in its playlist: moved here at once, then on the server.
-    func move(from source: Int, to: Int) {
-        guard let at = sections.firstIndex(where: { $0.key == "songs" }), source != to else { return }
-        let had = sections[at], held = list
-        // The page read again meanwhile can hold fewer songs than the row was dragged over.
+    /// Re-read service edits as complete pages: the displayed rows, their sort order,
+    /// the held list for playback and the menu indices must always change together.
+    func move(in held: UInt64, from source: Int, to: Int) {
+        guard held == list, let at = sections.firstIndex(where: { $0.key == "songs" }), source != to else { return }
+        let had = sections[at]
         guard had.items.indices.contains(source), had.items.indices.contains(to) else { return }
-        var items = had.items
-        items.insert(items.remove(at: source), at: to)
-        sections[at] = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
-        off({ takeAction(nori_ios_playlist_move(held, Int32(source), Int32(to))) }) { (r: Result<Bool, BridgeFailure>) in
+        let index = Int32(had.items[source].index), target = Int32(had.items[to].index)
+        PlaylistEdits.send({ nori_ios_playlist_move(held, index, target) }, ready: { preview in
+            // Other libraries have no projected page. Preserve their existing drag feedback.
+            guard !preview, held == self.list, self.sections.indices.contains(at) else { return }
+            var items = had.items
+            items.insert(items.remove(at: source), at: to)
+            self.sections[at] = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
+        }) { (r: Result<Bool, BridgeFailure>, preview) in
             if case .failure(let e) = r {
-                if held == self.list, self.sections.indices.contains(at) { self.sections[at] = had }
+                if !preview, held == self.list, self.sections.indices.contains(at) { self.sections[at] = had }
                 Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
             }
-            self.reload()
         }
     }
 

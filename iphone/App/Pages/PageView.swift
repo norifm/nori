@@ -89,7 +89,7 @@ struct PageView<Top: View, Lead: View>: View {
         .toolbar(.hidden, for: .navigationBar)
         .environment(\.colorScheme, look.dark ? .dark : .light)
         .sheet(item: $sheet) { SheetView(sheet: $0, page: page, push: push).environment(\.look, look) }
-        .onAppear { if !page.answered { page.reload() } }
+        .onAppear { page.appeared() }
         .readsAgain(page, shows: shows)
         .onChange(of: Nori.shared.changes) { if shows { page.changed($0, $1) } }
         .onChange(of: Theme.shared.look) { page.redye() }
@@ -327,6 +327,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     private func rows(_ s: Section, last: Bool) -> some View {
+        let held = page.list
         let reorders = page.head["reorderable"] as? Bool == true && s.key == "songs" && narrowed.isEmpty
         // "More" opens what the title's arrow does.
         let all = s.items.filter { $0.kind != "more" || opensWhole(s, "") == nil }, items = songsWhole ? all : Array(all.prefix(s.raw["shown"] as? Int ?? all.count))
@@ -335,14 +336,14 @@ struct PageView<Top: View, Lead: View>: View {
             ItemRow(item: item, numbered: page.numbered, featured: page.kind == NORI_PAGE_SEARCH && s.key == "top", artist: page.numbered ? page.head["s"] as? String : nil, owned: s.key == "sharedPlaylists", listed: page.kind == NORI_PAGE_ARTISTS || scoped && s.key == "artists" || item.kind == "downloadedArtist", menu: hasMenu(item) ? { hold(item)?() } : nil, playing: page.numbered && item.index == streaming, plain: page.kind == NORI_PAGE_STARRED && item.kind != "song", gripped: reorders)
                 .accessibilityElement(children: .combine)
                 .held(tap: { tapped(item, s) }, hold: hold(item))
-                .overlay(alignment: .trailing) { if reorders { Grip(row: line.id, at: i, count: items.count) { page.move(from: $0, to: $1) }.padding(.trailing, ItemRow.menuRoom) } }
+                .overlay(alignment: .trailing) { if reorders { Grip(row: line.id, at: i, count: items.count) { page.move(in: held, from: $0, to: $1) }.padding(.trailing, ItemRow.menuRoom) } }
                 .disabled(item.disabled)
                 .modifier(Swipes(item: item, page: page, list: source, offered: item.kind == "song" && !item.disabled))
                 .listRowBackground(Lifted.shared.row == line.id && reorders ? (page.dyed ?? Theme.shared.look)[.containerHigh] : Color.clear)
                 .onAppear { if last, i >= s.items.count - 10 { page.loadMore() } }
         }
         .onMove(perform: reorders ? { from, to in
-            if let source = from.first { page.move(from: source, to: to > source ? to - 1 : to) }
+            if let source = from.first { page.move(in: held, from: source, to: to > source ? to - 1 : to) }
         } : nil)
     }
 
