@@ -132,12 +132,11 @@ cp strings/en.toml package/strings/
 ```
 
 Run `ls -R package` to check for `plugin.wasm` and `strings/en.toml`.
-Run `pwd` in the crate root and append `/package` to get the full path.
 
 ## 6. Install it in the desktop app
 
-1. Open **Settings › Plugins › Get plugins › Install from file**.
-2. Enter the full path to the `package` folder.
+1. Open **Settings › Plugins › Get plugins › More (⋯) › Install from folder**.
+2. Choose the `package` folder.
 3. Check that the installer identifies **Balance 0.1.0** as an unsigned sound effect.
 4. Click **Install**. Balance should appear in **Plugins** with its switch on.
 

@@ -1274,6 +1274,7 @@
     "Install %1$s to listen from another network": "Instala %1$s para escuchar desde otra red",
     "Install from a file": "Instalar desde un archivo",
     "Install from file": "Instalar desde archivo",
+    "Install from folder": "Instalar desde carpeta",
     "Install {name} {version}?": "¿Instalar {name} {version}?",
     "Install {plugin} to listen from another network": "Instala {plugin} para escuchar desde otra red",
     "Installed": "Instalados",

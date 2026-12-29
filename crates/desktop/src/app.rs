@@ -8904,7 +8904,24 @@ impl App {
                 self.pipes_shown = Some((id.clone(), package, c.pipes_asked.clone()));
                 return self.confirm(&title, &note, words::allow(), PluginAct::AllowPipes(id));
             }
-            PluginAct::Install => return ask(words::plugin_path(), PluginAct::Install.name(), false),
+            PluginAct::Install | PluginAct::InstallFolder => {
+                let tx = self.tx.clone();
+                nori_host::spawn("nori-plugin-preview", move || {
+                    let dialog = rfd::AsyncFileDialog::new();
+                    let picked = if act == PluginAct::InstallFolder {
+                        pollster::block_on(dialog.set_title(tr("Install from folder")).pick_folder())
+                    } else {
+                        pollster::block_on(dialog.set_title(tr("Install from file")).add_filter("nori", &["noriplugin"]).pick_file())
+                    };
+                    let Some(file) = picked else { return };
+                    let preview = match file.path().to_str() {
+                        Some(path) => host.preview_file(path.into(), crate::i18n_gen::language().into()),
+                        None => Err(nori_plugins::Refusal::Unreadable("Non-UTF-8 plugin path".into())),
+                    };
+                    tx.send(Msg::PluginPreview(preview));
+                });
+                return;
+            }
             PluginAct::AddRepo => {
                 self.ask_sheet(words::add_repo(), words::trust_repo(), &PluginAct::AddRepo.name(), words::add(), Some(""), false);
                 let ui = self.ui();
@@ -8974,19 +8991,14 @@ impl App {
         self.plugins_read();
     }
 
-    /// What the ask sheet took for `act`: a plugin's text, a path to install, a repo's address (the
-    /// sheet stays while it is looked for) or name.
+    /// What the ask sheet took for `act`: a plugin's text, a repo's address (the sheet stays while it
+    /// is looked for) or name, or a confirmation.
     fn plugin_typed(&mut self, act: crate::settings::PluginAct, text: String) {
         use crate::settings::PluginAct;
         let host = self.plugin_host().clone();
         match act {
             PluginAct::Row(id, row) => {
                 host.set(id, row, nori_plugins::Value::Text(text));
-            }
-            PluginAct::Install => {
-                let (tx, path) = (self.tx.clone(), text.trim().to_string());
-                nori_host::spawn("nori-plugin-preview", move || tx.send(Msg::PluginPreview(host.preview_file(path, crate::i18n_gen::language().into()))));
-                return;
             }
             // One asking to connect to any website installs once the sheet after this one allows it.
             PluginAct::InstallPreview if self.preview.as_ref().is_some_and(|p| p.card.any_host.is_some()) => {
