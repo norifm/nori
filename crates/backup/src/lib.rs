@@ -14,7 +14,7 @@ use nori_model::{alog, SoundProfile, Starrable};
 use nori_plugins::{KeptPlugins, PluginRestored, Plugins};
 use nori_settings::pictures;
 use nori_settings::settings::{restored_profile, SavedServer, SettingChange};
-use nori_settings::settings_store::{backed_pins, backed_prefs, pins_sealed, Settings};
+use nori_settings::settings_store::{backed_pins, backed_prefs, pins_sealed, BackupSettings, Settings};
 use serde::{Deserialize, Serialize};
 
 /// Why a backup couldn't be made or restored.
@@ -133,11 +133,11 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     if password.is_empty() {
         return Err(BackupError::NoPassword);
     }
-    let (backed, servers) = settings.backed_up_profiles();
+    let BackupSettings { values: backed, servers, sound_profiles } = settings.backed_up_profiles().map_err(database)?;
     let dir = settings.data_dir();
     let certificates = dir.as_ref().map(|dir| nori_cert::client_cert_files(dir, &servers)).unwrap_or_default();
     let pictures = dir.as_ref().map(|dir| pictures::picture_files(dir, &servers)).unwrap_or_default();
-    let contents = Contents { settings: backed, sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures, paired: nori_sync::paired(settings) };
+    let contents = Contents { settings: backed, sound_profiles, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures, paired: nori_sync::paired(settings) };
     seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
 }
 

@@ -258,6 +258,7 @@ impl Core {
     /// Undoes an auto-applied curve: unbinds, deletes the profile if `created` and unused, restores
     /// `before`, and stops offering this device curves.
     pub fn device_undo(&self, output: String, curve: String, created: bool, before: SoundSettings) -> DeviceEffect {
+        let _change = self.session.settings.output_change();
         let unbind = || -> Result<(), CoreError> {
             self.profile_bind(output.clone(), None)?;
             if created && self.profiles()?.iter().any(|p| p.name == curve && p.outputs.is_empty()) {
@@ -266,13 +267,14 @@ impl Core {
             Ok(())
         };
         let _ = unbind();
-        self.set_playing(None);
+        self.set_playing(None, Some(&before));
         let effect = DeviceEffect { refresh: true, apply: Some(before), ..DeviceEffect::none() };
         self.settle(&output, Step { quiet: Some(true), loose: LooseChange::Clear, effect })
     }
 
     /// A device list choice (curves go through `device_adopt`); `live` loads it now.
     pub fn device_assign(&self, output: String, choice: ChoiceKind, profile: String, live: bool) -> Result<DeviceEffect, SoundError> {
+        let _change = self.session.settings.output_change();
         let step = self.assign_as(&output, choice, profile, live, &Now::read(&self.session.settings))?;
         Ok(self.settle(&output, step))
     }
@@ -345,6 +347,7 @@ impl Core {
     }
 
     fn arrive_as(&self, output: String, now: &Now) -> DeviceEffect {
+        let _change = self.session.settings.output_change();
         self.keep_edits(now);
         let bound = self.profile_decided(&output);
         alog::info(&format!("device sound: {output} -> {}", bound.as_ref().map_or("nothing chosen", |p| p.name.as_str())));
@@ -358,18 +361,19 @@ impl Core {
                 playing = Some(name);
             }
         }
-        self.set_playing(playing.as_deref());
         if plan.restore {
             if let Some(json) = loose {
                 step.loose = LooseChange::Clear;
                 step.effect.apply = sound_from(&json);
             }
         }
+        self.set_playing(playing.as_deref(), step.effect.apply.as_ref());
         self.settle(&output, step)
     }
 
     fn adopt_as(&self, output: &str, name: &str, preset: &str, how: Adoption, now: Now) -> Result<DeviceCurve, SoundError> {
         let sound = settings::import(now.sound.clone(), preset)?;
+        let _change = self.session.settings.output_change();
         let live = match how {
             Adoption::Automatic => true,
             Adoption::Explicit { live } => live,
@@ -381,7 +385,7 @@ impl Core {
         self.profile_bind(output.to_string(), Some(name.clone()))?;
         let (apply, loose) = if live { loaded(sound, &now.sound, now.per_output, self.loose().is_some()) } else { (None, LooseChange::Keep) };
         if live {
-            self.set_playing(Some(&name));
+            self.set_playing(Some(&name), apply.as_ref());
             alog::info(&format!("device sound: applied AutoEQ {name} to {output}"));
         }
         let effect = DeviceEffect { refresh: true, apply, arrive: false, created };
@@ -416,7 +420,7 @@ impl Core {
             if let Some(sound) = self.profiles()?.into_iter().find(|p| p.name == name).and_then(|p| sound_from(&p.json)) {
                 self.keep_edits(now);
                 (step.effect.apply, step.loose) = loaded(sound, &now.sound, now.per_output, self.loose().is_some());
-                self.set_playing(Some(&name));
+                self.set_playing(Some(&name), step.effect.apply.as_ref());
             }
         }
         Ok(step)
@@ -470,7 +474,8 @@ impl Core {
         }
     }
 
-    fn set_playing(&self, profile: Option<&str>) {
+    fn set_playing(&self, profile: Option<&str>, sound: Option<&SoundSettings>) {
+        self.session.settings.loading_sound(sound);
         self.set_kv(PLAYING, profile);
     }
 
@@ -672,6 +677,78 @@ pub(crate) mod tests {
                 assert_eq!(arrive(&c, "USB: K3"), edited);
             }
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_backup_keeps_headphone_edits_with_their_profile() {
+        const HEADPHONES: &str = "Bluetooth: Buds";
+        let dir = nori_testdir::TempDir::new("profile-backup");
+        let path = dir.join("nori.db").display().to_string();
+        let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let settings = &c.session.settings;
+        let initial = settings.open(&path).unwrap();
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), std::sync::Arc::new(nori_plugins::testing::Quiet));
+        settings.put(StoredPrefs { profile_per_output: true, eq_enabled: true, eq_preamp_db: Some(-1.0), ..initial });
+        let speaker = arrive(&c, SPEAKER);
+        let warm = SoundSettings { eq_preamp_db: Some(-4.0), ..speaker.clone() };
+        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+
+        // Android can start a backup after deviceArrive returns and before DeviceSound.perform.
+        let switch = |output: &str, before: &SoundSettings, headphones: &SoundSettings| {
+            let incoming = c.device_arrive(output.into()).apply.unwrap();
+            assert_eq!(&settings.prefs(StoredPrefs::sound), before);
+            let during = settings.backed_up_profiles().unwrap();
+            assert_eq!(crate::settings_store::backed_prefs(&during.values).sound(), speaker);
+            assert_eq!(&sound_from(&during.sound_profiles[0].json).unwrap(), headphones);
+            settings.put(settings.current().unwrap().with_sound(incoming));
+        };
+        switch(HEADPHONES, &speaker, &warm);
+        assert_eq!(settings.prefs(StoredPrefs::sound), warm);
+        settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        let edited = SoundSettings { eq_preamp_db: Some(-2.0), ..warm };
+
+        // No output change has saved the edit to Warm yet.
+        let file = crate::backup::make(settings, &plugins, "pw").unwrap();
+        assert_eq!(settings.prefs(StoredPrefs::sound), edited);
+        nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+        assert_eq!(arrive(&c, HEADPHONES), edited);
+        switch(SPEAKER, &edited, &edited);
+        assert_eq!(settings.prefs(StoredPrefs::sound), speaker);
+
+        // Deleting Warm while it plays must leave the speaker fallback in the backup.
+        assert_eq!(arrive(&c, HEADPHONES), edited);
+        c.profile_delete("Warm".into()).unwrap();
+        let file = crate::backup::make(settings, &plugins, "pw").unwrap();
+        assert_eq!(settings.prefs(StoredPrefs::sound), edited);
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+        nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
+        assert!(c.profiles().unwrap().is_empty());
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+    }
+
+    #[test]
+    fn a_backup_keeps_sound_edits_after_a_canceled_undo() {
+        let dir = nori_testdir::TempDir::new("profile-undo-backup");
+        let path = dir.join("nori.db").display().to_string();
+        let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let settings = &c.session.settings;
+        let initial = settings.open(&path).unwrap();
+        settings.put(StoredPrefs { eq_mode: settings::EqMode::Parametric, eq_preamp_db: Some(-1.0), ..initial });
+        let applied = c.adopt_as("Bluetooth: Buds", "Buds", PRESET, Adoption::Automatic, Now::read(settings)).unwrap();
+        settings.put(settings.current().unwrap().with_sound(applied.effect.apply.unwrap()));
+        let Some(CurveNotice::Applied { output, curve, created, before }) = applied.notice else { panic!("expected automatic AutoEQ") };
+
+        // Android can cancel the refresh before it applies Undo's sound.
+        c.device_undo(output, curve, created, before);
+        assert_eq!(settings.prefs(|p| p.eq_preamp_db), Some(-6.2));
+        let backed = || crate::settings_store::backed_prefs(&settings.backed_up_profiles().unwrap().values);
+        settings.update(|p| p.crossfade_sec = 4).unwrap();
+        let during = backed();
+        assert_eq!((during.crossfade_sec, during.eq_preamp_db), (4, Some(-1.0)), "crossfade leaves Undo pending");
+        settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        assert_eq!(backed().eq_preamp_db, Some(-2.0));
     }
 
     #[cfg(feature = "plugins")]
