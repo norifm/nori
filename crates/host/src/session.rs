@@ -1316,7 +1316,7 @@ impl Handle {
         });
     }
 
-    /// Adds songs after the current one (`next`) or at the end, on the device playing.
+    /// On the device playing, adds songs right after the current one (`next`) or after the pending hand-added songs.
     pub fn enqueue(&self, songs: Vec<Song>, next: bool) {
         let plays = self.plays.lock();
         if !plays.closed {
@@ -3066,9 +3066,8 @@ impl Handle {
         let hand = if next { Hand::Next } else { Hand::Last };
         let ids: Vec<ItemKey> = songs.iter().map(Keyed::key).collect();
         q.drop_auto(ids.clone(), vec![hand; n]);
-        let (len, current) = q.playlist(|p| (p.len(), p.current()));
-        let at = if next { current.map_or(len, |c| c + 1) } else { len };
-        q.take(at as u32, ids, vec![hand; n]);
+        let len = q.playlist(|p| p.len());
+        q.take(len as u32, ids, vec![hand; n]);
         self.edited();
         if len == 0 {
             self.engine.go_to(0, 0);

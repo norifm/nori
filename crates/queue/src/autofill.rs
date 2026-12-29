@@ -440,8 +440,9 @@ mod tests {
         assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd3", "sd2"]);
         s.take(4, vec![ItemKey::own("sd-auto1"), ItemKey::own("sd-auto2")], vec![Hand::Auto; 2]);
         assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd3", "sd2"], "never autofill's own");
+        s.moved_to(2);
         s.take(6, vec![ItemKey::own("sd-mine")], vec![Hand::Last]);
-        assert_eq!(keys(s.autofill_seeds()), ["sd-mine", "sd4", "sd3"], "added by hand");
+        assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd-mine", "sd3"], "added by hand");
     }
 
     #[test]
