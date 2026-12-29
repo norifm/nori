@@ -34,6 +34,7 @@ struct Range {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Grant {
+    serial: u64,
     ticket: String,
     key: String,
     total: Option<u64>,
@@ -76,6 +77,26 @@ impl Audio {
 
 impl Remote {
     pub(super) async fn relay_read(&self, room: &Weak<dyn JamRoom>, seq: u64, start: u64) -> Option<(Vec<u8>, Option<u64>)> {
+        let mut stale = None;
+        loop {
+            let (url, grant) = self.relay_grant(room, seq, start, stale).await?;
+            let key = JamEpoch::from_text(&grant.key)?;
+            let answer = self.client.transport.send(request(url, &grant.ticket)).await.ok()?;
+            if answer.status == 404 && stale.is_none() {
+                // A restart or eviction invalidates only this upload. Never echo a read ticket.
+                stale = Some(grant.serial);
+                continue;
+            }
+            if answer.status != 200 { return None }
+            let bytes = key.open(&answer.body)?;
+            if bytes.len() > super::peer::PART || grant.total.is_some_and(|n| start.checked_add(bytes.len() as u64).is_none_or(|end| end > n)) { return None }
+            let i = self.inner.lock();
+            if i.listening() != crate::remote::Listening::Playing || !i.room_jam.as_ref().is_some_and(|r| r.inside && Weak::ptr_eq(room, &Arc::downgrade(&r.room))) { return None }
+            return Some((bytes, grant.total));
+        }
+    }
+
+    async fn relay_grant(&self, room: &Weak<dyn JamRoom>, seq: u64, start: u64, stale: Option<u64>) -> Option<(String, Grant)> {
         let id = self.next_id();
         let (reply, answered) = oneshot::channel();
         let url = {
@@ -88,20 +109,12 @@ impl Remote {
             if pending.len() >= 4 { return None }
             pending.insert(id, reply);
             let url = url.clone();
-            self.say_in(r, Some(host), &JamSaid::NeedAudio { id, seq, start }, &[]);
+            self.say_in(r, Some(host), &JamSaid::NeedAudio { id, seq, start, stale }, &[]);
             url
         };
         let Either::Left((Ok(bytes), _)) = select(answered, self.tasks.sleep(super::READ_WAIT)).await else { return None };
         let grant: Grant = serde_json::from_slice(&bytes).ok()?;
-        if !valid(&grant.ticket) { return None }
-        let key = JamEpoch::from_text(&grant.key)?;
-        let answer = self.client.transport.send(request(url, &grant.ticket)).await.ok()?;
-        if answer.status != 200 { return None }
-        let bytes = key.open(&answer.body)?;
-        if bytes.len() > super::peer::PART || grant.total.is_some_and(|n| start.checked_add(bytes.len() as u64).is_none_or(|end| end > n)) { return None }
-        let i = self.inner.lock();
-        if i.listening() != crate::remote::Listening::Playing || !i.room_jam.as_ref().is_some_and(|r| r.inside && Weak::ptr_eq(room, &Arc::downgrade(&r.room))) { return None }
-        Some((bytes, grant.total))
+        valid(&grant.ticket).then_some((url, grant))
     }
 
     pub(super) fn relay_reply(&self, id: u64, tail: &[u8]) {
@@ -110,7 +123,7 @@ impl Remote {
         }
     }
 
-    pub(super) fn relay_request(self: &Arc<Self>, from: u32, member: String, id: u64, seq: u64, start: u64) {
+    pub(super) fn relay_request(self: &Arc<Self>, from: u32, member: String, id: u64, seq: u64, start: u64, stale: Option<u64>) {
         let uploads = {
             let mut i = self.inner.lock();
             if !i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some()) { return }
@@ -123,7 +136,7 @@ impl Remote {
         };
         let me = self.clone();
         self.spawn(async move {
-            let grant = uploads.range(&me, from, &member, seq, start).await;
+            let grant = uploads.range(&me, from, &member, seq, start, stale).await;
             let mut i = me.inner.lock();
             let allowed = i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some());
             let Some(r) = i.room_jam.as_mut().filter(|r| matches!(&r.audio, Audio::Host(current) if Arc::ptr_eq(current, &uploads))) else { return };
@@ -138,7 +151,7 @@ impl Remote {
 
 impl Uploads {
     // Serialize cache misses so listeners requesting the same range concurrently share one upload.
-    async fn range(&self, remote: &Remote, from: u32, member: &str, seq: u64, start: u64) -> Option<Grant> {
+    async fn range(&self, remote: &Remote, from: u32, member: &str, seq: u64, start: u64, stale: Option<u64>) -> Option<Grant> {
         let mut recent = self.recent.lock().await;
         let allowed = || {
             let i = remote.inner.lock();
@@ -151,7 +164,7 @@ impl Uploads {
         let key = allowed()?;
         let access = nori_sync::jam_audio_access(&remote.client.core.session.settings, &self.server)?;
         let now = remote.now();
-        recent.retain(|part| now - part.at < REUSE_US);
+        recent.retain(|part| now - part.at < REUSE_US && !(part.seq == seq && part.start == start && Some(part.grant.serial) == stale));
         if let Some(part) = recent.iter().find(|p| p.seq == seq && p.start == start) { return Some(part.grant.clone()) }
         let (bytes, total) = super::peer::read_part(&remote.client, key.clone(), start).await.ok()?;
         if allowed()? != key { return None }
@@ -164,7 +177,7 @@ impl Uploads {
         if answer.status != 201 || allowed()? != key { return None }
         let ticket = String::from_utf8(answer.body).ok()?;
         if !valid(&ticket) { return None }
-        let grant = Grant { ticket, key: secret.text(), total };
+        let grant = Grant { serial: remote.next_id(), ticket, key: secret.text(), total };
         if recent.len() >= MAX_RECENT { recent.pop_front(); }
         recent.push_back(Range { seq, start, at: now, grant: grant.clone() });
         Some(grant)

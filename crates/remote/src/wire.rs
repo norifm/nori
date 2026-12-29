@@ -949,7 +949,7 @@ pub enum JamSaid {
     /// The listener has no usable account. Only now does the host need to publish music.
     NeedShare,
     NeedAccount,
-    NeedAudio { id: u64, seq: u64, start: u64 },
+    NeedAudio { id: u64, seq: u64, start: u64, stale: Option<u64> },
     /// A sealed read ticket and range key for one listener.
     Audio { to: String, id: u64 },
     NeedPeer { on: bool },

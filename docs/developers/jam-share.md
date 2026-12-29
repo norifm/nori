@@ -10,17 +10,17 @@ Both devices wait for permission before discovering addresses. Joining and reque
 - A listener without access can request a share. Navidrome can share a playlist or individual tracks.
   Airsonic-Advanced can expose a signed stream in a track’s public player. A public web page alone is
   insufficient. Older listeners still get a share without requesting it.
+- The local network can carry audio when both devices can reach each other.
+- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can relay encrypted
+  audio if its operator enables it. The host uploads a range when a listener asks for it. Listeners
+  asking for the same range within 30 seconds can reuse that upload. The host sends each admitted
+  listener a read ticket and a key in a private message. The server sees sizes, timing and addresses.
 - For Subsonic or Jellyfin, edit the host’s profile and open **Advanced** to provide a separate Jam guest
   username and password. Leave both blank to disable this fallback. Use a restricted account with its own
   password and an HTTPS server address. The credentials stay on this hosting device during profile sync.
   An admitted listener can request a reusable Subsonic token or Jellyfin session. Removing someone from
   a Jam cannot revoke access they already received. Disable the guest account and revoke its sessions on
   the server to cut off access.
-- The local network can carry audio when both devices can reach each other.
-- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can relay encrypted
-  audio if its operator enables it. The host uploads a range when a listener asks for it. Listeners
-  asking for the same range within 30 seconds can reuse that upload. The host sends each admitted
-  listener a read ticket and a key in a private message. The server sees sizes, timing and addresses.
 - With WebRTC, each listener requests byte ranges from the host over a separate data channel.
   Each active listener costs host upload. The two devices can see each other’s IP addresses.
 

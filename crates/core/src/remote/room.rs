@@ -1590,7 +1590,7 @@ impl Remote {
         }
         let Some(member) = self.inner.lock().room_jam.as_ref().and_then(|r| r.guests.get(&from).map(|g| g.member.id.clone())).filter(|m| m == id) else { return };
         match said {
-            JamSaid::NeedAudio { id, seq, start } => self.relay_request(from, member, id, seq, start),
+            JamSaid::NeedAudio { id, seq, start, stale } => self.relay_request(from, member, id, seq, start, stale),
             JamSaid::NeedAccount => self.give_account(from, member),
             JamSaid::NeedPeer { on } => self.requested_peer(from, &member, on),
             JamSaid::NeedShare => {
@@ -2001,8 +2001,8 @@ impl Remote {
         // A server stream costs the host no upload. Retain the local-first behavior of LAN-only clients.
         let local_first = at_door && !music.relay && !music.ask_peer && music.peer.is_none() && !music.account;
         local_first.then_some(Way::Door).into_iter().chain(own).chain(Way::addresses(music, state))
-            .chain(account.then_some(Way::Account)).chain(lookup.then_some(Way::Lookup)).chain((at_door && !local_first).then_some(Way::Door))
-            .chain(relay.then_some(Way::Relay)).chain(peer.then_some(Way::Peer)).filter(|way| r.allows(id, way)).collect()
+            .chain(lookup.then_some(Way::Lookup)).chain((at_door && !local_first).then_some(Way::Door))
+            .chain(relay.then_some(Way::Relay)).chain(account.then_some(Way::Account)).chain(peer.then_some(Way::Peer)).filter(|way| r.allows(id, way)).collect()
     }
 
     /// A timeout can be temporary. Leave the last route available for normal loader retries.

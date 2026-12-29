@@ -122,11 +122,12 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
     let most = x.most.unwrap_or(MAX_ANSWER).min(MAX_ANSWER) as usize;
     // A Jam host asks for a bounded byte range. If the origin ignores Range, discard the
     // prefix as it streams past. Keeping the prefix in WASM would allocate up to the seek offset.
-    let slice = (status == 200 && x.most.is_some()).then(|| {
+    let range = (matches!(status, 200 | 206) && x.most.is_some()).then(|| {
         let (start, end) = x.headers.get("Range")?.strip_prefix("bytes=")?.split_once('-')?;
         let (start, end) = (start.parse::<u64>().ok()?, end.parse::<u64>().ok()?);
-        (start > 0 && end.checked_sub(start)?.checked_add(1)? == most as u64).then_some(start)
+        (end.checked_sub(start)?.checked_add(1)? == most as u64).then_some(start)
     }).flatten();
+    let slice = range.filter(|&start| status == 200 && start > 0);
     let mut skip = slice.unwrap_or(0);
     let mut body = Vec::new();
     if let Some(stream) = answer.body() {
@@ -167,6 +168,12 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
                 headers.push(HttpHeader { name, value });
             }
         }
+    }
+    // CORS may hide Content-Range on a successful single-range response. Content-Length
+    // describes only this chunk. Keep the file size unknown and validate any visible range as usual.
+    if let Some(start) = range.filter(|_| status == 206 && !body.is_empty() && !headers.iter().any(|h| h.name == "content-range")) {
+        let end = start + (body.len() as u64 - 1);
+        headers.push(HttpHeader { name: "content-range".into(), value: format!("bytes {start}-{end}/*") });
     }
     if let Some(start) = slice {
         let len = body.len() as u64;

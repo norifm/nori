@@ -152,7 +152,7 @@ impl Transport for Relay {
                 (201, format!("{:064x}", uploads.len()).into_bytes())
             } else if let Some(auth) = request.headers.get("Authorization") {
                 let ticket = usize::from_str_radix(auth.strip_prefix("Bearer ").unwrap(), 16).unwrap();
-                (200, uploads[ticket - 1].body.clone().unwrap())
+                uploads[ticket - 1].body.clone().map_or((404, vec![]), |bytes| (200, bytes))
             } else {
                 (200, b"nori-jam-audio-v1".to_vec())
             };
@@ -7546,7 +7546,15 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
     let server = "https://sync.example/private";
     let key = "34567-89ABC-DEFGH-JKMNP-QRSTH";
     relay.sync.private(key);
-    host.core.session.settings.change(|p| StoredPrefs { sync_server: Some(server.into()), ..p.clone() });
+    host.client.set_profile(NetProfile { url: SERVER.into(), alt_url: "https://guest.example".into(), ..Default::default() });
+    host.core.session.settings.change(|p| {
+        let mut prefs = p.clone();
+        prefs.sync_server = Some(server.into());
+        prefs.servers[0].alt_url = "https://guest.example".into();
+        prefs.servers[0].jam_user = "visitors".into();
+        prefs.servers[0].jam_password = "test-dedicated-secret".into();
+        prefs
+    });
     let syncing = &host.group.as_ref().unwrap().0;
     syncing.settings_changed();
     assert!(syncing.set_auth_key(key.into(), "Host".into()));
@@ -7567,12 +7575,21 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
             assert_eq!(total, Some(3000));
             assert_eq!(bytes, &song_file("s1")[start as usize..]);
         }
+        if own.is_some() {
+            assert_eq!(relay.posts.lock().len(), 2, "one upload per range for both guests");
+            relay.posts.lock()[0].body = None;
+            let (bytes, _) = guest.sim.run("evicted range", song.read(0)).unwrap();
+            assert_eq!(bytes, song_file("s1"));
+            assert!(resolver.refused("jam-song:0/s1"));
+            let url = guest.until("guest account after relay", |_| resolver.resolve("jam-song:0/s1")?.ok());
+            assert!(url.starts_with("https://guest.example/rest/stream?u=visitors&t="));
+        }
         assert!(!guest.remote.jam_view().unwrap().peer_prompt);
         guest.remote.clone().listen(false);
         assert!(guest.sim.run("stopped", song.read(0)).is_err());
         assert_eq!(guest.core.session.settings.with_prefs(|p| (p.sync, p.sync_server.clone())), Some((own.is_some(), own)));
     }
-    assert_eq!(relay.posts.lock().len(), 2);
+    assert_eq!(relay.posts.lock().len(), 3, "one replacement upload after eviction");
     relay.close();
 }
 
