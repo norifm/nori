@@ -8,6 +8,8 @@ trap 'rm -rf "$work"' EXIT
 if [ "$(uname)" = Darwin ]; then
   xcrun swiftc macos/Widgets/{Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$work/links"
   "$work/links"
+  xcrun swiftc macos/Widgets/{Sources/WidgetKinds,Tests/WidgetProgress}.swift -o "$work/progress"
+  "$work/progress"
 else
   # The test runs here, so for Linux, where CryptoKit's code is the package swift-crypto.
   mkdir -p "$work/links/Sources/links"
