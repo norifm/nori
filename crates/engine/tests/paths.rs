@@ -1237,12 +1237,24 @@ fn offload_joins_songs_on_one_track() {
 
 #[test]
 fn torn_down_track_hands_to_cpu() {
+    check_torn_down_track(REPEAT_ALL);
+}
+
+#[test]
+fn repeat_one_retries_offload_after_tear_down() {
+    check_torn_down_track(REPEAT_ONE);
+}
+
+fn check_torn_down_track(repeat: u8) {
     let Some(d) = encoder() else { return };
     let a = mp3(&d, "a", 20, 440);
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a)]);
     let fake = Fake::new(MP3_ONLY);
     let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 20_000)], app(), Some(fake.clone()), offload());
+    if repeat == REPEAT_ONE {
+        rig.engine.set_repeat(repeat);
+    }
     rig.engine.play_at(0, 0);
     assert!(rig.wait(10, |_| fake.written() > 0));
     fake.advance(5 * 44_100);
@@ -1252,6 +1264,15 @@ fn torn_down_track_hands_to_cpu() {
     assert!(fake.calls().contains(&Call::Close), "the torn track was let go");
     let s = rig.engine.status();
     assert!(!s.offloaded() && s.position_ms >= 5_000, "{s:?}");
+
+    // One tear-down still allows offload when this single-song queue wraps.
+    if repeat == REPEAT_ALL {
+        rig.engine.set_repeat(repeat);
+    }
+    assert!(rig.time.until(Duration::from_secs(20), || rig.engine.status().offloaded() && fake.written() > 0), "{:?}", rig.engine.status());
+    let heard = rig.card.heard.lock().len() / 2;
+    assert!(heard.abs_diff(15 * 44_100) < 44_100 / 2, "the CPU finished the interrupted pass: {heard} frames");
+    assert_eq!(opens(&fake), 2, "the chip takes the next pass");
     rig.engine.stop();
 }
 

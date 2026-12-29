@@ -1727,7 +1727,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Choosing the next playable song can consult settings and scan the shuffle order.
         // Do it once for this song instead of on every turn.
         if self.h.probe.as_ref().is_none_or(|p| p.after() != cur) {
-            self.h.probe = self.p.queue.prefetch_after(cur, self.p.stopping_after()).map(|next| {
+            // The chip can take the next pass of this entry even when there is nothing to prefetch.
+            self.h.probe = self.p.queue.next_playable(cur, self.p.stopping_after()).map(|next| {
                 let opened = self.p.tracks.open_packets(&self.p.id_at(next), 0, true, Patience::Full);
                 Probe::Opening { after: cur, next, opened }
             });
