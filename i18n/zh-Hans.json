@@ -1793,6 +1793,7 @@
     "Play on": "播放设备",
     "Play or pause": "播放或暂停",
     "Play or pause ${applicationName}": "播放或暂停 ${applicationName}",
+    "Play original": "播放原版",
     "Play the whole page, or shuffle it; on an import, create its playlist": "播放整页或随机播放；导入时创建歌单",
     "Play through": "播放设备",
     "Play what is chosen, or shuffle it; with nothing chosen, the page": "播放所选内容，或随机播放；未选择时播放整个页面",

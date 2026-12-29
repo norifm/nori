@@ -13,6 +13,9 @@
 //! A song plays from its file from the moment the profile opens, its server reachable or not.
 
 mod mirror;
+mod recordings;
+pub(crate) use recordings::Recordings;
+pub use recordings::PlaybackSource;
 mod import;
 pub(crate) use import::{capture, ImportFiles};
 
@@ -59,9 +62,9 @@ impl Core {
 }
 
 impl Client {
-    /// One indexed copy for the queued song. Never ask a service to search or fetch a candidate.
+    /// Prefer an indexed copy. Defer any plugin lookup to the loader, never the audio thread.
     /// The queue, its history and all library operations keep the original ItemKey.
-    pub fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+    pub fn playback_source(&self, id: &ItemKey) -> Option<PlaybackSource> {
         let source = id.source.as_ref()?;
         let members = {
             let sources = self.core.sources.read();
@@ -70,24 +73,40 @@ impl Client {
             }
             sources.iter().filter(|s| s.playback_only).map(|s| (s.id.clone(), s.client.clone())).collect::<Vec<_>>()
         };
-        if nori_model::is_shared(&id.id) || crate::queue::is_radio(&id.id) || self.core.transfers().held().state(id) == crate::transfers::HeldState::Done {
+        if self.recordings.lock().originals.contains(id) || nori_model::is_shared(&id.id) || crate::queue::is_radio(&id.id) || self.core.transfers().held().state(id) == crate::transfers::HeldState::Done {
             return None;
         }
         let song = self.core.session.song(id)?;
         if song.title.trim().is_empty() || self.source_file(id).is_some() || self.copy_file(id).is_some() { return None }
         let title = db::natural_key(&song.title);
+        let mut plugins = Vec::new();
         // Keep the user's order within each tier. An unplugged drive is not a match.
         for local in [true, false] {
             for (member, client) in &members {
-                if client.core.provider.read().hosted || client.core.holds() == SourceKind::Service { continue }
+                if client.core.provider.read().hosted { continue }
+                if matches!(client.core.kind(), crate::settings::ServerKind::Plugin { .. }) {
+                    if !local && self.lookup_allowed(member, client) {
+                        plugins.push((member.clone(), client.clone()));
+                    }
+                    continue;
+                }
+                if client.core.holds() == SourceKind::Service { continue }
                 if (client.core.holds() == SourceKind::Device) != local || !self.core.still_has(member) { continue }
                 if !local && (self.offline() || self.offline_mode() || (self.metered() && client.wifi_only())) { continue }
                 let Some(copy) = client.indexed_copy(&song, &title) else { continue };
                 let key = ItemKey { source: Some(member.clone()), id: copy };
-                if !local || self.source_file(&key).is_some_and(|file| file.available()) { return Some(key) }
+                if !local || self.source_file(&key).is_some_and(|file| file.available()) { return Some(PlaybackSource::Indexed(key)) }
             }
         }
-        None
+        self.plugin_lookup(song, plugins)
+    }
+
+    #[cfg(test)]
+    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+        match self.playback_source(id)? {
+            PlaybackSource::Indexed(key) => Some(key),
+            PlaybackSource::Lookup { .. } => None,
+        }
     }
 
     fn indexed_copy(&self, song: &Song, title: &[u8]) -> Option<String> {
@@ -99,7 +118,7 @@ impl Client {
         let mut found = None;
         while let Some(row) = rows.next().ok()? {
             let candidate = db::items::song(row, 0).ok()?;
-            if candidate.is_provider() || !candidate.same(song) { continue }
+            if candidate.is_provider() || !recordings::compatible(song, &candidate) || !candidate.same(song) { continue }
             if found.is_some() { return None }
             found = Some(candidate.id);
         }

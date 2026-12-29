@@ -839,6 +839,7 @@
     <string name="about_automix">在裝置上用 RustFFT%1$s 分析節拍和調性  ·  變速由移植到 Rust 的 Signalsmith Stretch 完成</string>
     <string name="about_ui">Jetpack Compose 和 Material 3（BOM%1$s）  ·  封面由 Rust 核心取得、保存和解碼</string>
     <string name="about_report">%1$s (%2$s)\n播放：%3$s\n音樂庫：%4$s\nAutoMix：%5$s\n介面：%6$s</string>
+    <string name="menu_play_original">播放原版</string>
     <string name="menu_play_next">下一首播放</string>
     <string name="menu_add_to_playlist">加入播放清單</string>
     <string name="menu_remove_download">移除下載</string>

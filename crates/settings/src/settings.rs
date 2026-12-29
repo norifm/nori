@@ -2751,7 +2751,7 @@ pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<Saved
 
 /// A group must always have a library, even when a member was deleted or has not synced here yet.
 pub fn playback_members(members: &[SavedServer], group: &SavedServer) -> Vec<String> {
-    let mut ids = members.iter().filter(|m| matches!(m.kind, ServerKind::Local | ServerKind::Subsonic | ServerKind::Jellyfin)
+    let mut ids = members.iter().filter(|m| !m.is_group()
         && group.playback_only.contains(&m.id)).map(|m| m.id.clone()).collect::<Vec<_>>();
     if !ids.is_empty() && ids.len() == members.len() {
         ids.remove(0);
@@ -2770,16 +2770,18 @@ pub struct PlaybackChoice {
     pub enabled: bool,
 }
 
-/// Only indexed music sources can supply recordings. A service stays in the library.
+/// A music provider can supply a recording using its song search and stream calls.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> Vec<PlaybackChoice> {
     let members = group_members(servers, group.clone());
     if members.len() < 2 { return Vec::new() }
     let ids = playback_members(&members, &group);
-    members.iter().filter(|m| matches!(m.kind, ServerKind::Local | ServerKind::Subsonic | ServerKind::Jellyfin)).map(|m| {
+    members.iter().map(|m| {
         let on = ids.contains(&m.id);
+        let label = member_label_in(&members, m);
+        let label = if label.is_empty() { plugin_called(m.clone()).unwrap_or_default() } else { label };
         PlaybackChoice {
-            id: m.id.clone(), label: member_label_in(&members, m), kind: m.kind.clone(), on,
+            id: m.id.clone(), label, kind: m.kind.clone(), on,
             enabled: on || members.len() > ids.len() + 1,
         }
     }).collect()

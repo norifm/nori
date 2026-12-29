@@ -69,9 +69,10 @@ pub struct FromSecond {
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
     /// An alternative recording to open while the queue continues to refer to the selected song.
-    fn playback_copy(&self, _id: &ItemKey) -> Option<ItemKey> {
+    fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
         None
     }
+    fn recording_opened(&self, _id: &ItemKey, _alternate: bool) {}
     /// A matched server song's own source if its local copy failed to open or decode.
     fn after_file_error(&mut self, _id: &ItemKey) -> Option<Located> {
         None
@@ -136,6 +137,7 @@ const KEPT: usize = 2;
 /// What a kept loader holds: a song's bytes from its start, or from a whole second on (a transcode
 /// opened mid-way, [`FromSecond`]), kept apart from them.
 struct Held {
+    alternate: bool,
     song: ItemKey,
     from_second: Option<i64>,
     /// Which stream of the song: its cache key, else its address. Another quality chosen is another.
@@ -233,7 +235,7 @@ impl<L: Library> Sources<L> {
         });
         let stream = stream.to_string();
         let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
-        self.keep(Held { song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
+        self.keep(Held { alternate: false, song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
         loader
     }
 
@@ -241,7 +243,7 @@ impl<L: Library> Sources<L> {
     fn live(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>) -> Arc<Loader> {
         self.loaders.retain(|(i, _)| !i.is(id));
         let loader = Loader::live(&self.fetching, bytes.clone(), url.to_string(), self.waits);
-        self.keep(Held { song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
+        self.keep(Held { alternate: false, song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
         loader
     }
 
@@ -267,8 +269,7 @@ impl<L: Library> Sources<L> {
     }
 
     fn preferred(&mut self, id: &ItemKey) -> Option<Located> {
-        let copy = self.library.playback_copy(id)?;
-        let mut at = self.library.locate(&copy).ok()?;
+        let mut at = self.library.playback_copy(id)?;
         // A playback-only copy has no queue record of its own.
         if at.duration_ms.is_none() {
             let duration = self.library.about(id).duration_ms;
@@ -281,9 +282,14 @@ impl<L: Library> Sources<L> {
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         if let Some(copy) = self.preferred(id) {
             if let Ok(open) = self.open_located(id, &copy, from_ms, packets, Patience::Short) {
+                self.library.recording_opened(id, true);
+                if let Some((held, _)) = self.loaders.last_mut().filter(|(h, _)| h.is(id) && h.stream == copy.source.copy()) {
+                    held.alternate = true;
+                }
                 return Ok(open);
             }
         }
+        self.library.recording_opened(id, false);
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
         let result = self.open_located(id, &at, from_ms, packets, patience);
         // A browser File can outlive the file on disk. Only its first read reveals the loss.
@@ -347,7 +353,7 @@ impl<L: Library> Sources<L> {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
-                self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
+                self.keep(Held { alternate: false, song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
                 return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
             }
         }
@@ -486,17 +492,18 @@ impl<L: Library> Songs for Sources<L> {
         self.open_as(id, from_ms, None, patience)
     }
 
-    fn original(&mut self, id: &ItemKey) -> Option<Demuxed> {
+    fn original(&mut self, id: &ItemKey, ms: i64) -> Option<Demuxed> {
         // A loader can fail after open_as returned. Retry only if it was the preferred
         // stream. Remove it first, so even a failed original cannot send us back here.
         let (held, loader) = self.loaders.iter().rev().find(|(held, _)| held.is(id))?;
         loader.loader()?.error()?;
         let stream = held.stream.clone();
-        if self.preferred(id)?.source.copy() != stream { return None }
+        if !held.alternate { return None }
+        self.library.recording_opened(id, false);
         self.loaders.retain(|(held, _)| !held.is(id));
         let at = self.library.locate(id).ok()?;
         if at.source.copy() == stream { return None }
-        self.open_located(id, &at, 0, None, Patience::Full).ok()
+        self.open_located(id, &at, ms, None, Patience::Full).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {

@@ -317,6 +317,7 @@ export const W = localized({
   showAll: "Show all",
   back: "Back",
   play: "Play",
+  playOriginal: "Play original",
   pause: "Pause",
   shuffle: "Shuffle",
   next: "Next",

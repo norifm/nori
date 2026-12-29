@@ -147,7 +147,7 @@ impl Client {
     /// [`Self::precache_targets`] over `ids`; `skip` names songs that should not be prefetched (pending
     /// downloads, downloads that will be played on this network, and songs with a local file here).
     fn fetches(&self, ids: Vec<ItemKey>, metered: bool, wifi: &StreamQuality, mobile: &StreamQuality, skip: impl Fn(&ItemKey) -> bool) -> Vec<Fetch> {
-        self.core.session.precache_list(ids, |id| skip(id) || self.file_of(id).is_some() || self.playback_copy(id).is_some())
+        self.core.session.precache_list(ids, |id| skip(id) || self.file_of(id).is_some() || self.playback_source(id).is_some())
             .into_iter()
             .filter_map(|id| {
                 let t = self.stream_target(&id, metered, wifi.clone(), mobile.clone())?;

@@ -16,6 +16,7 @@ use crate::{Album, AlbumDetail, Core, SearchResult, Song};
 
 #[derive(Default)]
 struct Fake {
+    recording_queries: Mutex<Vec<String>>,
     signed_in: Mutex<Option<String>>,
     hearts: Mutex<Vec<String>>,
     /// Home feeds read; each answers with another shelf, as a service's feed does.
@@ -124,6 +125,11 @@ impl Provider for Fake {
                 let hearts = self.hearts.lock();
                 let saved = self.listed.lock().iter().map(|id| someones(id, true)).collect();
                 Some(Page::StarredPage { v: crate::Starred::new(Vec::new(), Vec::new(), album().songs.into_iter().filter(|s| hearts.contains(&s.id)).collect()).with_playlists(saved) })
+            }
+            Read::Search { query, songs: 8, albums: 0, artists: 0 } if query.ends_with(" fay") => {
+                let songs = album().songs.into_iter().filter(|s| format!("{} {}", s.title, s.artist).to_lowercase() == query).collect();
+                self.recording_queries.lock().push(query);
+                Some(Page::Found { v: SearchResult { songs, ..Default::default() } })
             }
             Read::Search { query, .. } => {
                 let songs = album().songs.into_iter().filter(|s| s.title.to_lowercase().contains(&query)).collect();
@@ -363,6 +369,79 @@ mod tests {
         core.install(ServerKind::default(), provider.clone());
         core.configure_profile(SavedServer::default()).unwrap();
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
+    }
+
+    #[test]
+    fn playback_only_plugin_looks_up_one_song_at_open_and_can_be_bypassed() {
+        use crate::{Keyed, PlaybackSource, settings::{group_playback_choices, StoredPrefs}};
+        let dir = nori_testdir::TempDir::new("recording-lookup");
+        let db = dir.join("music.db").display().to_string();
+        let core = Core::new(db.clone(), "group".into(), Arc::default()).unwrap();
+        let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], playback_only: vec!["b".into()], ..Default::default() };
+        let service = |id: &str| SavedServer { id: id.into(), kind: ServerKind::Plugin { id: format!("fm.nori.{id}") }, ..Default::default() };
+        let profiles = vec![group.clone(), service("a"), service("b")];
+        let choices = group_playback_choices(profiles.clone(), group.clone());
+        assert!(choices[1].on && !choices[0].enabled);
+        assert_eq!(choices[1].label, "B");
+        core.session.settings.open(&db).unwrap();
+        core.session.settings.change(|p| StoredPrefs { active_server_id: "group".into(), servers: profiles, ..p.clone() }).unwrap();
+        core.configure_profile(group).unwrap();
+        let (a, first) = fake_in(db.clone(), "a");
+        let (b, second) = fake_in(db, "b");
+        a.core.install(service("a").kind, first);
+        b.core.install(service("b").kind, second.clone());
+        core.source_added("a".into(), a).unwrap();
+        core.source_added("b".into(), b.clone()).unwrap();
+        assert_eq!(core.scan_sources().len(), 1);
+        assert_eq!(core.others().len(), 1);
+        let g = Client::new(core, Arc::new(Wire::default()), Default::default());
+        let mut original = song("chosen", "One");
+        original.source = Some("a".into());
+        let key = original.key();
+        let session = g.session();
+        session.register(vec![original.clone()]);
+        session.set(vec![key.clone(), key.clone()], Some(1), false, None);
+        let lookup = || {
+            let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&key) else { panic!("no lookup") };
+            (address, resolver)
+        };
+        let (address, resolver) = lookup();
+        assert!(second.recording_queries.lock().is_empty(), "deciding never searches");
+        assert!(!g.original_available(key.clone()));
+        session.set(vec![ItemKey::own("skip"), ItemKey::own("next"), key.clone()], Some(0), false, None);
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        assert!(second.recording_queries.lock().is_empty(), "the song moved beyond prefetch range");
+        session.set(vec![key.clone(), key.clone()], Some(1), false, None);
+        assert_eq!(resolver.resolve(&address).unwrap().unwrap(), "https://fake.example/f-1");
+        assert_eq!(*second.recording_queries.lock(), ["one fay"]);
+        assert!(b.core.local_search("one".into(), 5).unwrap().songs.is_empty());
+        let (again, next) = lookup();
+        assert_eq!(next.resolve(&again).unwrap().unwrap(), "https://fake.example/f-1");
+        assert_eq!(second.recording_queries.lock().len(), 1, "same metadata reuses the matched ID");
+        session.settings.change(|p| StoredPrefs { offline_mode: true, ..p.clone() }).unwrap();
+        assert!(g.playback_source(&key).is_none());
+        assert!(next.resolve(&again).unwrap().is_err(), "offline after scheduling");
+        session.settings.change(|p| StoredPrefs { offline_mode: false, ..p.clone() }).unwrap();
+        next.refused(&again);
+        assert_eq!(next.resolve(&again).unwrap().unwrap(), "https://fake.example/f-1");
+        assert_eq!(second.recording_queries.lock().len(), 2, "refusal invalidated the match");
+        g.recording_opened(&key, true);
+        assert!(g.original_available(key.clone()));
+        assert_eq!(g.play_original(ItemKey::own("stale")), None);
+        assert_eq!(g.play_original(key.clone()), Some(1), "the actual duplicate being heard");
+        assert!(!g.original_available(key.clone()));
+        assert!(g.playback_source(&key).is_none());
+        assert!(next.resolve(&again).unwrap().is_err());
+        assert_eq!(session.song(&key).unwrap(), original);
+        let mut missing = song("missing", "No Match");
+        missing.source = Some("a".into());
+        let absent = missing.key();
+        session.register(vec![missing]);
+        session.set(vec![key, absent.clone()], Some(0), false, None);
+        let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&absent) else { panic!("no lookup") };
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        assert_eq!(second.recording_queries.lock().last().unwrap(), "no match fay");
+        assert!(g.playback_source(&absent).is_none(), "immediate playback after a prefetch miss");
     }
 
     #[test]

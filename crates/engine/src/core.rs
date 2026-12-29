@@ -332,13 +332,27 @@ impl CoreLibrary {
     }
 }
 
+/// A lookup address is only for this queue entry. Never write its bytes into the original
+/// track's cache or pass the lookup address to a transport.
+pub fn lookup_stream(bytes: Arc<dyn ByteSource>, url: String, resolver: Arc<dyn ResolveStream>) -> Located {
+    let source = Source::Url { url, bytes: Arc::new(Resolving::new(bytes, resolver)) };
+    Located { source, hint: None, duration_ms: None, estimated: false, from_second: None }
+}
+
 impl Library for CoreLibrary {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         self.locate_song(id, true)
     }
 
-    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
-        self.client.playback_copy(id)
+    fn playback_copy(&mut self, id: &ItemKey) -> Option<Located> {
+        match self.client.playback_source(id)? {
+            nori_core::PlaybackSource::Indexed(copy) => self.locate(&copy).ok(),
+            nori_core::PlaybackSource::Lookup { address, resolver } => Some(lookup_stream(self.bytes.clone(), address, resolver)),
+        }
+    }
+
+    fn recording_opened(&self, id: &ItemKey, alternate: bool) {
+        self.client.recording_opened(id, alternate);
     }
 
     fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {

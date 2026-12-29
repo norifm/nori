@@ -757,6 +757,16 @@ impl Nori {
         self.with(|h| h.carry_on(&nori_core::ItemKey::from_text(&song), ms as i64, playing));
     }
 
+    /// Restart the same queue entry from the source the listener picked.
+    pub fn play_original(&self, key: String) {
+        self.with(|h| {
+            if h.guest || h.elsewhere().is_some() { return }
+            if let Some(index) = h.client.play_original(nori_core::ItemKey::from_text(&key)) {
+                h.jump(index as usize);
+            }
+        });
+    }
+
     /// Plays the queue's song `key` (its key's text), shown at list index `index`: where the queue holds it
     /// now ([`nori_core::menus::held_at`]), nothing once it left. A row with no song plays by its index.
     pub fn jump(&self, index: usize, key: Option<String>) {
