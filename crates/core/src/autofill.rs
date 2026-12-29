@@ -23,6 +23,8 @@ pub struct Refill {
     pub picked: Option<Picked>,
     /// The album the rotation picked.
     pub album: Option<ItemKey>,
+    /// Checked on the fetch task so the player only rescans after another queue edit.
+    pub checked: Option<RefillCheck>,
 }
 
 /// The accepted songs for a platform player to mirror, and whether a pending Next still applies.
@@ -177,7 +179,7 @@ impl Client {
             }
             songs.retain(|s| !left_out.contains(&s.key()) && allowed.song(s));
             if songs.len() >= ALBUM_MIN {
-                return Refill { songs, picked: Some(Picked::Album), album: Some(pick) };
+                return Refill { songs, picked: Some(Picked::Album), album: Some(pick), checked: None };
             }
         }
         Refill::default()
@@ -318,7 +320,7 @@ impl Client {
     /// that actually joined count towards rotation. Their database write runs off the caller's thread.
     pub fn autofill_arrived(&self, end: QueueEnd, fresh: Arc<Refill>) -> Option<Filled> {
         let mut fresh = Arc::unwrap_or_clone(fresh);
-        let (at, skip) = self.core.session.append_refill(&end, &mut fresh.songs)?;
+        let (at, skip) = self.core.session.append_refill(&end, &mut fresh.songs, fresh.checked.take())?;
         if let Some(kind) = fresh.picked {
             let (db, picks, now) = (self.core.db.clone(), fresh.picks(), crate::db::now_ms());
             self.settings().writer.run(move || {
@@ -337,7 +339,10 @@ impl Client {
         let allowed = Allowed { remote, live: self.settings().in_effect(|p| p.auto_fill_live) };
         let ids = self.core.session.playlist(|p| p.play_order().map(|i| p.ids()[i].clone()).collect::<Vec<_>>());
         let fresh = self.autofill_from(kind, basis, allowed, &ids).await;
-        let fresh = self.decided_fill(fresh, allowed, ids).await;
+        let mut fresh = self.decided_fill(fresh, allowed, ids).await;
+        if !fresh.songs.is_empty() {
+            fresh.checked = Some(self.core.session.check_refill(&fresh.songs));
+        }
         crate::alog::info(&format!("autofill: {} songs in {} ms (kind {kind:?}, basis {basis:?})", fresh.songs.len(), began.elapsed().as_millis()));
         fresh
     }
@@ -717,21 +722,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refill_leaves_out_what_was_added_meanwhile() {
-        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-        c.core.session.register(vec![song("am-seed", "al0")]);
-        no_artists(&fake);
-        fake.route("getSimilarSongs?", &songs_json(&[("am-1", "x"), ("am-2", "y")]));
-        queued(&c, &["am-seed", "am-end"], 0);
-        assert!(c.core.session.network_back(), "a fetch is waited for");
-        let end = c.core.session.queue_end();
-        let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
-        assert_eq!(got.songs.len(), 2);
-        // Play next while the songs are on the way: the queue's end is the same.
-        c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
-        assert_eq!(ids(&c.autofill_arrived(end, Arc::new(got)).unwrap().songs), ["am-2"]);
-        c.settings().writer.flush();
-        assert!(song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("am-2"));
-        assert!(!song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("am-1"));
+        for current in 0..=2 {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            c.core.session.register(vec![song("am-seed", "al0")]);
+            no_artists(&fake);
+            fake.route("getSimilarSongs?", &songs_json(&[("am-1", "x"), ("am-2", "y")]));
+            queued(&c, &["am-seed", "am-end"], 0);
+            assert!(c.core.session.network_back(), "a fetch is waited for");
+            let end = c.core.session.queue_end();
+            let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
+            assert_eq!(got.songs.len(), 2);
+            // Play Next keeps the same end. The reply can arrive before, during or after the pick.
+            c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
+            c.core.session.moved_to(current);
+            let added = c.autofill_arrived(end, Arc::new(got)).unwrap();
+            assert_eq!(ids(&added.songs), ["am-2"], "current index {current}");
+            c.settings().writer.flush();
+            let used = song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap();
+            assert!(used.contains_key("am-2"));
+            assert!(!used.contains_key("am-1"));
+        }
     }
 
     #[test]

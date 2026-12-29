@@ -110,8 +110,8 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
         for a in song.artists.iter().filter(|a| !a.id.is_empty() && !here(&artist_page, &a.id)) {
             add(SongAction::GoToArtist { id: a.id.clone(), name: a.name.clone(), named: true }, false, true);
         }
-    } else if let Some(id) = song.artist_id.as_ref().filter(|id| !here(&artist_page, id)) {
-        add(SongAction::GoToArtist { id: id.clone(), name: song.artist.clone(), named: false }, false, true);
+    } else if let Some(id) = single_artist_id(song.artist_id.clone(), &song.artists).filter(|id| !here(&artist_page, id)) {
+        add(SongAction::GoToArtist { id, name: song.artist.clone(), named: false }, false, true);
     }
     if !guest && account && song.is_provider() {
         add(SongAction::AddToLibrary, false, true);
@@ -154,10 +154,18 @@ fn place_of(action: &SongAction) -> SongMenuPlace {
     }
 }
 
+/// A source may give the only artist's id in the credits without setting `artistId`.
+fn single_artist_id(id: Option<String>, artists: &[ArtistRef]) -> Option<String> {
+    match (id.filter(|id| !id.is_empty()), artists) {
+        (None, [artist]) if !artist.id.is_empty() => Some(artist.id.clone()),
+        (id, _) => id,
+    }
+}
+
 /// A song's artist line as names that open their artists' pages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArtistLine {
-    /// One artist, or none known: the whole line opens `artist_id`.
+    /// One artist, or none known. The line stays whole.
     One,
     /// The line read as the credited artists in order, each with its id, and what stands between them
     /// without one.
@@ -193,7 +201,7 @@ pub fn artist_line(song: &Song) -> ArtistLine {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn artist_pieces(song: Song) -> Vec<ArtistPiece> {
     match artist_line(&song) {
-        ArtistLine::One => vec![ArtistPiece { text: song.artist, id: song.artist_id }],
+        ArtistLine::One => vec![ArtistPiece { text: song.artist, id: single_artist_id(song.artist_id, &song.artists) }],
         ArtistLine::Split(pieces) => pieces,
         ArtistLine::Several(artists) => artists.into_iter().map(|a| ArtistPiece { text: a.name, id: Some(a.id) }).collect(),
     }
@@ -934,10 +942,14 @@ mod tests {
         let r = |id: &str, name: &str| ArtistRef { id: id.into(), name: name.into() };
         let p = |text: &str, id: Option<&str>| ArtistPiece { text: text.into(), id: id.map(Into::into) };
         let one = Song { artist: "A".into(), artist_id: Some("a".into()), ..Default::default() };
+        let credited = Song { artist: "A".into(), artists: vec![r("a", "A")], ..Default::default() };
+        let partial = Song { artist: "A & B".into(), artists: vec![r("", "A"), r("b", "B")], ..Default::default() };
         let split = Song { artist: "A & B".into(), artists: vec![r("a", "A"), r("b", "B")], ..Default::default() };
         let apart = Song { artist: "Someone else".into(), artists: vec![r("a", "A"), r("b", "B")], ..Default::default() };
         for (song, want) in [
             (one, vec![p("A", Some("a"))]),
+            (credited, vec![p("A", Some("a"))]),
+            (partial, vec![p("A & B", None)]),
             (split, vec![p("A", Some("a")), p(" & ", None), p("B", Some("b"))]),
             (apart, vec![p("A", Some("a")), p("B", Some("b"))]),
         ] {
@@ -949,6 +961,8 @@ mod tests {
     fn a_menu_does_not_offer_the_page_it_is_on() {
         let r = |id: &str, name: &str| ArtistRef { id: id.into(), name: name.into() };
         let s = Song { id: "1".into(), album_id: Some("al".into()), artist_id: Some("ar".into()), artist: "A".into(), ..Default::default() };
+        let credited = Song { artist_id: None, artists: vec![r("ar", "A")], ..s.clone() };
+        let unknown = Song { artist_id: Some(String::new()), artists: vec![r("", "A")], ..s.clone() };
         let pair = Song { artists: vec![r("ar", "A"), r("b", "B")], ..s.clone() };
         let goes = |song: &Song, page: Option<PageOrigin>| -> Vec<String> {
             song_menu(song.clone(), false, false, SongDownload::None, false, false, false, false, false, false, false, false, false, page)
@@ -967,6 +981,9 @@ mod tests {
             (&s, Some(PageOrigin::new(OriginKind::Artist, "ar")), vec!["album al"]),
             (&s, Some(PageOrigin::new(OriginKind::ArtistTop, "ar")), vec!["album al"]),
             (&s, Some(PageOrigin::new(OriginKind::Playlist, "al")), vec!["album al", "artist ar"]),
+            (&credited, None, vec!["album al", "artist ar"]),
+            (&credited, Some(PageOrigin::new(OriginKind::Artist, "ar")), vec!["album al"]),
+            (&unknown, None, vec!["album al"]),
             (&pair, Some(PageOrigin::new(OriginKind::Artist, "ar")), vec!["album al", "artist b"]),
         ];
         for (song, page, want) in cases {

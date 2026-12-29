@@ -70,6 +70,13 @@ pub struct QueueEnd {
     pub last: Option<ItemKey>,
 }
 
+/// Which picks were absent from the whole queue, including songs already played.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefillCheck {
+    list_rev: u64,
+    unqueued: HashSet<ItemKey>,
+}
+
 impl Queue {
     fn can_refill(&self, auto_fill: bool) -> bool {
         let cur = self.list.current_id();
@@ -124,26 +131,46 @@ impl Session {
         }
     }
 
-    /// Check the answer, append and consume the waiting Next in the same queue edit.
-    /// No old response can clear a newer request, even on a new queue with the same last entry.
-    pub fn append_refill(&self, end: &QueueEnd, songs: &mut Vec<Song>) -> Option<(u32, bool)> {
-        self.append_refill_at(end, songs, nori_time::monotonic().as_millis() as i64)
+    /// Scan the shared list outside the lock, normally on the fetch task. A Play Next can
+    /// already be behind us. Keep the set only as large as the refill.
+    pub fn check_refill(&self, songs: &[Song]) -> RefillCheck {
+        let mut unqueued: HashSet<_> = songs.iter().map(Keyed::key).collect();
+        let (list_rev, queued) = self.playlist(|p| (p.list_rev(), p.shared_ids().clone()));
+        for id in queued.iter() {
+            unqueued.remove(id);
+            if unqueued.is_empty() {
+                break;
+            }
+        }
+        RefillCheck { list_rev, unqueued }
     }
 
-    fn append_refill_at(&self, end: &QueueEnd, songs: &mut Vec<Song>, now_ms: i64) -> Option<(u32, bool)> {
-        let auto = self.settings.in_effect(|p| p.auto_fill.is_some());
-        let mut q = self.queue.lock();
-        if q.origin_gen != end.generation {
-            return None;
-        }
-        let last = end_of(&q.list).map(|i| q.list.seqs()[i]);
-        if !songs.is_empty() && end.after == last && q.can_refill(auto) {
-            // A Play Next while the answer was on its way can have queued one of the picks.
-            let coming: HashSet<_> = q.list.upcoming().map(|i| &q.list.ids()[i]).collect();
-            songs.retain(|s| !coming.contains(&s.key()));
-        } else {
-            songs.clear();
-        }
+    /// Check the answer, append and consume the waiting Next in the same queue edit.
+    /// No old response can clear a newer request, even on a new queue with the same last entry.
+    pub fn append_refill(&self, end: &QueueEnd, songs: &mut Vec<Song>, checked: Option<RefillCheck>) -> Option<(u32, bool)> {
+        self.append_refill_at(end, songs, checked, || nori_time::monotonic().as_millis() as i64)
+    }
+
+    fn append_refill_at(&self, end: &QueueEnd, songs: &mut Vec<Song>, mut checked: Option<RefillCheck>, now_ms: impl FnOnce() -> i64) -> Option<(u32, bool)> {
+        let (mut q, last) = loop {
+            let auto = self.settings.in_effect(|p| p.auto_fill.is_some());
+            let q = self.queue.lock();
+            if q.origin_gen != end.generation {
+                return None;
+            }
+            let last = end_of(&q.list).map(|i| q.list.seqs()[i]);
+            if songs.is_empty() || end.after != last || !q.can_refill(auto) {
+                songs.clear();
+                break (q, last);
+            }
+            if let Some(check) = checked.as_ref().filter(|c| c.list_rev == q.list.list_rev()) {
+                songs.retain(|s| check.unqueued.contains(&s.key()));
+                break (q, last);
+            }
+            // An edit raced the check. Reconsider all picks, even one just removed.
+            drop(q);
+            checked = Some(self.check_refill(songs));
+        };
         if !q.refill.arrived(songs.len(), end.after, last) {
             return None;
         }
@@ -151,7 +178,7 @@ impl Session {
         self.register(songs.clone());
         q.list.insert(at, songs.iter().map(Keyed::key).collect(), nori_player::playlist::Hand::Auto);
         let current = current_entry(&q.list);
-        let skip = q.refill.landed(current, true, now_ms);
+        let skip = q.refill.landed(current, true, now_ms());
         Some((at as u32, skip))
     }
 }
@@ -167,7 +194,7 @@ impl Session {
 
     /// The platform failed to get an answer. Let this queue try again.
     pub fn autofill_failed(&self, end: QueueEnd) {
-        self.append_refill(&end, &mut Vec::new());
+        self.append_refill(&end, &mut Vec::new(), None);
     }
 
     /// Appends a plugin's picks only if the same queue still ends there and repeat is off. Returns the insertion index.
@@ -434,7 +461,31 @@ mod tests {
 
     fn append(s: &Session, end: &QueueEnd, ids: &[&str], now_ms: i64) -> Option<bool> {
         let mut songs = ids.iter().map(|id| Song::only_key(ItemKey::own(*id))).collect();
-        s.append_refill_at(end, &mut songs, now_ms).map(|(_, skip)| skip)
+        s.append_refill_at(end, &mut songs, None, || now_ms).map(|(_, skip)| skip)
+    }
+
+    #[test]
+    fn refill_rechecks_the_source_of_a_song_added_with_play_next() {
+        use nori_player::playlist::Hand;
+        for replace in [false, true] {
+            let s = crate::playlist::tests::session(&["seed", "end"], 0);
+            assert!(s.autofill_start());
+            let end = s.queue_end();
+            let own = ItemKey::own("song");
+            let other = ItemKey { source: Some("other".into()), ..own.clone() };
+            let mut songs = vec![Song::only_key(own.clone()), Song::only_key(other.clone())];
+            s.take(1, vec![own.clone()], vec![Hand::Next]);
+            let checked = s.check_refill(&songs);
+            if replace {
+                // Same queue and end, but the pick we excluded is available again.
+                s.remove(1, 2);
+                s.take(1, vec![other.clone()], vec![Hand::Next]);
+            }
+            s.moved_to(2);
+            assert_eq!(s.append_refill(&end, &mut songs, Some(checked)), Some((3, false)));
+            assert_eq!(songs.len(), 1, "only the other source remains");
+            assert_eq!(s.queue_end().last, Some(if replace { own } else { other }));
+        }
     }
 
     #[test]
