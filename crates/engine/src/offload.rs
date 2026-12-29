@@ -1560,6 +1560,12 @@ impl Offload {
             *i = follow(old, new, *i);
         }
         if gone {
+            // If the removed song plays on until a jump, never retry its replacement.
+            match &mut self.t.writer {
+                Writer::Starting { opened: Ok(r), .. } | Writer::Writing(Writing { r, .. }) => r.alternate = None,
+                Writer::Closed(Tail::Cut { alternate, .. }) => *alternate = None,
+                _ => {}
+            }
             return true;
         }
         for k in 1..self.t.placed.len() {

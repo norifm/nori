@@ -1712,7 +1712,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool, alternate: Option<String>) {
         let playing = self.going();
         self.leave_offload();
+        let retry = alternate.is_some() && !last;
         self.p.give_up(i, ms, kind, why, last, alternate);
+        if retry {
+            self.restore_sleep_timer();
+        }
         self.told.placed = true;
         if playing {
             self.p.resume();

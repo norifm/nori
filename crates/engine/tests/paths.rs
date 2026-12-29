@@ -1860,14 +1860,23 @@ fn a_damaged_playback_copy_continues_on_the_original() {
     serve(&other, &[("copy", &damaged)]);
     let stream = Source::Url { url: "copy".into(), bytes: other };
     let original = common::wav(48_000, &vec![16_384; 96_000]);
-    for (source, offloaded, ms) in [(stream.clone(), false, 0), (stream, true, 0), (Source::File(vec![path]), false, 100)] {
+    for (source, offloaded, ms, sleep) in [
+        (stream.clone(), false, 0, false),
+        (stream.clone(), false, 0, true),
+        (stream, true, 0, false),
+        (Source::File(vec![path]), false, 100, false),
+    ] {
         let copy = Located { source, hint: Some("webm".into()), duration_ms: Some(1000), estimated: false, from_second: None };
         let server = Arc::new(Server { playback_copy: Some(copy), ..Default::default() });
         serve(&server, &[("a", &original)]);
         let fake = Fake::new(&[(Coding::Opus, Support::Gapless)]);
         fake.phone(true, false);
         let settings = if offloaded { offload() } else { Settings::default() };
-        let rig = Rig::new(server.clone(), vec![("a".into(), "wav".into(), 1000)], app(), offloaded.then(|| fake.clone()), settings);
+        let mut songs = vec![("a".into(), "wav".into(), 1000)];
+        if sleep {
+            songs.push(("b".into(), "wav".into(), 1000));
+        }
+        let rig = Rig::new(server.clone(), songs, app(), offloaded.then(|| fake.clone()), settings);
         if ms > 0 {
             rig.engine.park_at(0, 0);
             rig.engine.seek(ms);
@@ -1875,7 +1884,16 @@ fn a_damaged_playback_copy_continues_on_the_original() {
         } else {
             rig.engine.play_at(0, 0);
         }
-        assert!(rig.wait(5, |r| r.engine.status().state == State::Ended), "{:?}", rig.events.lock());
+        if sleep {
+            assert!(rig.wait(5, |r| !r.card.heard.lock().is_empty()));
+            rig.engine.pause_at_end(true);
+            assert!(rig.wait(5, |r| {
+                let s = r.engine.status();
+                s.state == State::Paused && s.index == Some(1) && s.position_ms == 0
+            }), "{:?}", rig.events.lock());
+        } else {
+            assert!(rig.wait(5, |r| r.engine.status().state == State::Ended), "{:?}", rig.events.lock());
+        }
         assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Error { .. })));
         assert_eq!(server.asked("a"), 1);
         let heard = rig.card.heard.lock();

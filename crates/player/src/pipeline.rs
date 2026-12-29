@@ -878,7 +878,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// Starts reading ready song `i`; false when it reports an error.
     fn start_reading(&mut self, i: usize, from_ms: i64, offset_us: i64, mut r: S::Reading) -> bool {
         if let Some((kind, why)) = r.error() {
-            self.give_up(i, from_ms, kind, why, false, r.take_alternate());
+            match r.take_alternate() {
+                Some(copy) => self.give_up(i, from_ms, kind, why, false, Some(copy)),
+                None => self.fail(i, kind, why, None),
+            }
             return false;
         }
         let (format, duration_us, file_quality, in_step) = (r.format(), r.duration_us(), r.file_quality(), r.in_step());
@@ -1080,6 +1083,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             Ok(r) => r,
             Err((kind, why)) => return self.fail(i, kind, why, None),
         };
+        self.start_opened(i, from_ms, r);
+    }
+
+    fn start_opened(&mut self, i: usize, from_ms: i64, r: S::Reading) {
         let offset = self.fresh_offset();
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
@@ -1297,7 +1304,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let id = self.id_at(i);
         if !last && kind != PlaybackError::Output {
             if let Some(original) = alternate.and_then(|copy| self.tracks.original(&id, ms, &copy)) {
-                self.jump_opened(i, ms, Some((id, original, ms)), Patience::Short);
+                // The same song continues. A jump would clear its end-of-song sleep timer.
+                self.start_opened(i, ms, original);
                 return;
             }
         }
@@ -1964,7 +1972,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 }
                 // Bytes stopped for good: fail once what was read has played.
                 if let Some((kind, why)) = r.r.error() {
-                    read.after = After::Failed { index: r.index, kind, why, alternate: r.r.take_alternate() };
+                    // A removed reader plays on until the jump. Its old slot may name a different song.
+                    let alternate = r.r.take_alternate();
+                    if alternate.is_some() && r.seq != self.seqs[r.index] { return false }
+                    read.after = After::Failed { index: r.index, kind, why, alternate };
                 }
             }
             let (i, end) = (read.reader.index, read.reader.offset_us + read.reader.r.duration_us());
