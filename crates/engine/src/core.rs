@@ -1641,7 +1641,7 @@ impl Measurer {
     fn run(&self) {
         crate::arriving::lower_priority();
         let mut model = Model::new(&self.analyses.models);
-        loop {
+        'rounds: loop {
             let Some((look, songs)) = self.plan.lock().next() else {
                 self.idle.notify_all();
                 return;
@@ -1662,9 +1662,16 @@ impl Measurer {
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
             for entry @ (id, _) in todo {
-                if !missing.contains(id) && !self.plan.lock().wants_beats(entry) {
+                let plan = self.plan.lock();
+                // An edit can move a song into the next mix. Take the new order
+                // so one decode supplies both its lyrics timing and its beats.
+                if plan.pending == Some(Look::Queue) && plan.songs != songs {
+                    continue 'rounds;
+                }
+                if !missing.contains(id) && !plan.wants_beats(entry) {
                     continue;
                 }
+                drop(plan);
                 // Measured as it arrives: that decode's end is news here.
                 if self.analyses.arrivals.lock().has(id) {
                     waiting += 1;
