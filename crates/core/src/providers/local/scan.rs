@@ -16,7 +16,7 @@ use nori_local::group::{self, Entry};
 use nori_local::scan::{self, Known};
 use nori_local::tags::{self, Tags};
 use nori_local::{DevicePlaylist, FileKind, Files, FoundFile, MediaSource};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{playlists, SyncProgress};
 use crate::client::NetResult;
@@ -101,8 +101,8 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .chain(kept_lists.iter().map(|p| format!("{}\u{1f}{}\u{1f}{}", p.path, p.name, p.songs.join("\u{1f}"))))
         // Older indexes ignored disc pictures. Regroup those libraries once from saved tags.
         .chain(disc_pictures.then(|| "disc covers".to_string()))
-        // Read unchanged playlist files once more if the old scan skipped file URIs.
-        .chain((others.len() > picture_count).then(|| "m3u file URIs".to_string()))
+        // Older scans skipped file URIs or dropped paths on disconnected drives.
+        .chain((others.len() > picture_count || !kept_lists.is_empty()).then(|| "playlist paths".to_string()))
         .collect::<Vec<_>>()
         .join("\u{1e}");
     let (known, others_then, lists_unread) = {
@@ -516,12 +516,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     for songs in lib.songs.chunks(INDEXED) {
         kept.extend(core.index_page(&mut core.db.lock(), &[], &[], songs)?);
     }
-    let by_path: HashMap<&str, &str> = lib.songs.iter().filter_map(|s| Some((s.path.as_deref()?, s.id.as_str()))).collect();
-    let lists: Vec<Playlist> = playlists
-        .iter()
-        .map(|p| Playlist { path: p.path.clone(), id: Some(nori_local::playlist::id(rooted(files, &p.path))), name: p.name.clone(), songs: p.songs.iter().filter_map(|s| by_path.get(s.as_str()).map(|id| id.to_string())).collect() })
-        .filter(|p| !p.songs.is_empty())
-        .collect();
+    let lists = scanned_playlists(core, files, playlists, &entries)?;
     let lists = serde_json::to_string(&lists).expect("playlists are plain data");
     let found_now = serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data");
     let mut c = core.db.lock();
@@ -536,6 +531,32 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     db::kv_put(&c, PLAYLISTS, &lists)?;
     db::kv_put(&c, FOUND, &found_now)?;
     Ok(failed.get())
+}
+
+/// Show a playlist only if at least one song is available. The first edit saves a copy,
+/// so keep the IDs of songs hidden until their drive comes back.
+fn scanned_playlists(core: &Core, files: &dyn Files, playlists: &[DevicePlaylist], entries: &[Entry]) -> Result<Vec<Playlist>> {
+    if playlists.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut by_path: HashMap<&str, i64> = entries.iter().map(|e| (e.path.as_str(), e.row)).collect();
+    let listed: Vec<_> = playlists.iter().filter(|p| p.songs.iter().any(|s| by_path.contains_key(s.as_str()))).collect();
+    let missing: HashSet<_> = listed.iter().flat_map(|p| &p.songs).map(String::as_str).filter(|s| !by_path.contains_key(s)).collect();
+    if !missing.is_empty() {
+        let c = core.db.lock();
+        let mut st = c.prepare_cached("SELECT rowid FROM local_files WHERE server=sid() AND path=?1 AND gone IS NOT NULL AND fingerprint IS NOT NULL")?;
+        for path in missing {
+            if let Some(row) = st.query_row([path], |r| r.get(0)).optional()? {
+                by_path.insert(path, row);
+            }
+        }
+    }
+    Ok(listed.into_iter().map(|p| Playlist {
+        path: p.path.clone(),
+        id: Some(nori_local::playlist::id(rooted(files, &p.path))),
+        name: p.name.clone(),
+        songs: p.songs.iter().filter_map(|s| by_path.get(s.as_str()).copied().map(group::song_id)).collect(),
+    }).collect())
 }
 
 /// The music files in the library, as grouping takes them, and each one's time by its path.
