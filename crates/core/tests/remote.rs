@@ -1027,6 +1027,42 @@ fn a_playlist_edit_reaches_its_owner_once_with_only_lan_discovery() {
     relay.close();
 }
 
+#[test]
+fn a_paired_library_rechecks_the_playlist_after_losing_an_add_reply() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::sources::PlaylistChange;
+    let (relay, desk, phone, _dir) = paired_lists();
+    *relay.doors_refuse.lock() = None;
+    phone.until("the computer's door", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    let Page::Found { v } = phone.sim.run("songs", phone.client.read_now(PageRead::Search { query: "test".into(), songs: 10, albums: 0, artists: 0 })).unwrap() else { panic!("no songs") };
+    let (first, second) = (&v.songs[0], &v.songs[1]);
+    desk.sim.run("make a list", desk.client.clone().playlist_create("Road".into(), vec![first.clone()])).unwrap();
+    let open = |read| {
+        let mut last = None;
+        phone.sim.run("open on the phone", phone.client.read_each(read, |page| last = Some(page))).unwrap();
+        last.unwrap()
+    };
+    let list = || {
+        let Page::Playlists { v } = open(PageRead::PlaylistList) else { panic!("no lists") };
+        v[0].clone()
+    };
+    let road = list();
+    let detail = PageRead::PlaylistById { id: road.id.clone() };
+    assert_eq!(road.song_count, Some(1));
+    assert!(matches!(open(detail.clone()), Page::PlaylistPage { v } if v.songs.len() == 1));
+
+    relay.lose_library_reply.store(true, Ordering::Relaxed);
+    let add = PlaylistChange::Add { songs: vec![second.clone()] };
+    let result = phone.sim.run("add without a reply", phone.client.clone().playlist_change(road, add));
+    assert!(matches!(result, Err(nori_core::transport::NetError::LibraryUnconfirmed)));
+    let Page::PlaylistPage { v } = desk.sim.run("at the owner", desk.client.read_now(detail.clone())).unwrap() else { panic!("no playlist") };
+    assert_eq!(v.songs.len(), 2, "the owner applied the add exactly once");
+    let Page::PlaylistPage { v } = open(detail) else { panic!("no playlist") };
+    assert_eq!(v.songs.iter().map(|s| &s.id).collect::<Vec<_>>(), [&first.id, &second.id]);
+    assert_eq!(list().song_count, Some(2));
+    relay.close();
+}
+
 /// A position in an open playlist can refer to a different song after an edit on the owner.
 #[test]
 fn a_paired_library_edits_only_the_playlist_order_the_reader_saw() {
