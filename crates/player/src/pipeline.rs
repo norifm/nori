@@ -48,6 +48,10 @@ pub trait Reading {
     fn error(&self) -> Option<(PlaybackError, String)> {
         None
     }
+    /// Take the identity of a failed alternate recording for a single retry of the original.
+    fn take_alternate(&mut self) -> Option<String> {
+        None
+    }
     /// Decodes the next buffer; false at the end.
     fn fill(&mut self) -> bool;
     /// The buffer [`Reading::fill`] made.
@@ -98,7 +102,7 @@ pub trait Songs {
     /// not play.
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
     /// An alternative stream failed. The original can take over at the same position.
-    fn original(&mut self, _id: &ItemKey, _ms: i64) -> Option<Self::Reading> {
+    fn original(&mut self, _id: &ItemKey, _ms: i64, _alternate: &str) -> Option<Self::Reading> {
         None
     }
     /// Length as tagged, album and track number, for the planner and seek bar.
@@ -383,9 +387,6 @@ impl<R: Reading> Reader<R> {
     }
 }
 
-/// A song that will not play, found ahead of playback: queue index, kind, reason.
-type Failure = (usize, PlaybackError, String);
-
 /// What follows the song being read.
 enum After<R> {
     Unopened,
@@ -393,14 +394,14 @@ enum After<R> {
     /// moved on to it but its first bytes were missing.
     Opened { index: usize, r: R, waited: bool, key: Option<String> },
     /// The song read or the next will not play: raised once everything before it has played.
-    Failed(Failure),
+    Failed { index: usize, kind: PlaybackError, why: String, alternate: Option<String> },
 }
 
 fn open_next<S: Songs>(tracks: &mut S, id: &ItemKey, index: usize, patience: Patience) -> After<S::Reading> {
     let key = tracks.source_key(id);
     match tracks.open(id, 0, patience) {
         Ok(r) => After::Opened { index, r, waited: false, key },
-        Err((kind, why)) => After::Failed((index, kind, why)),
+        Err((kind, why)) => After::Failed { index, kind, why, alternate: None },
     }
 }
 
@@ -477,7 +478,7 @@ impl<R> Head<R> {
     }
 
     fn failed(&self) -> bool {
-        self.read().is_some_and(|r| matches!(r.after, After::Failed(_)))
+        self.read().is_some_and(|r| matches!(r.after, After::Failed { .. }))
     }
 }
 
@@ -875,9 +876,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Starts reading ready song `i`; false when it reports an error.
-    fn start_reading(&mut self, i: usize, from_ms: i64, offset_us: i64, r: S::Reading) -> bool {
+    fn start_reading(&mut self, i: usize, from_ms: i64, offset_us: i64, mut r: S::Reading) -> bool {
         if let Some((kind, why)) = r.error() {
-            self.fail(i, kind, why);
+            self.give_up(i, from_ms, kind, why, false, r.take_alternate());
             return false;
         }
         let (format, duration_us, file_quality, in_step) = (r.format(), r.duration_us(), r.file_quality(), r.in_step());
@@ -1077,7 +1078,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         };
         let (r, from_ms) = match r {
             Ok(r) => r,
-            Err((kind, why)) => return self.fail(i, kind, why),
+            Err((kind, why)) => return self.fail(i, kind, why, None),
         };
         let offset = self.fresh_offset();
         self.call(|e, _, a| e.flush(a));
@@ -1110,7 +1111,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     fn ask_again_ahead(&mut self) {
         let Player { head, tracks, queue, .. } = self;
         let Some(read) = head.read_mut() else { return };
-        let After::Failed((n, ..)) = read.after else { return };
+        let After::Failed { index: n, .. } = read.after else { return };
         if read.reader.r.error().is_some() {
             return;
         }
@@ -1214,7 +1215,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let offset = self.period_at(i).map_or_else(|| self.fresh_offset(), |p| p.offset_us);
         let r = match self.tracks.open(&self.id_at(i), ms, Patience::Full) {
             Ok(r) => r,
-            Err((kind, why)) => return self.fail(i, kind, why),
+            Err((kind, why)) => return self.fail(i, kind, why, None),
         };
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
@@ -1285,17 +1286,17 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Song `i` failed where it was read up to.
-    fn fail(&mut self, i: usize, kind: PlaybackError, why: String) {
+    fn fail(&mut self, i: usize, kind: PlaybackError, why: String, alternate: Option<String>) {
         let ms = if self.current == Some(i) { self.position_ms() } else { 0 };
-        self.give_up(i, ms, kind, why, false);
+        self.give_up(i, ms, kind, why, false, alternate);
     }
 
     /// Treats song `i` as failed for `kind` at `ms` (skipped, or stopped at there, per the failure rules);
     /// nothing follows it when `last` (the sleep timer stops after it).
-    pub fn give_up(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
+    pub fn give_up(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool, alternate: Option<String>) {
         let id = self.id_at(i);
         if !last && kind != PlaybackError::Output {
-            if let Some(original) = self.tracks.original(&id, ms) {
+            if let Some(original) = alternate.and_then(|copy| self.tracks.original(&id, ms, &copy)) {
                 self.jump_opened(i, ms, Some((id, original, ms)), Patience::Short);
                 return;
             }
@@ -1403,7 +1404,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// opening or failure if it no longer follows, and tell the caller whether a new prefetch is due.
     fn follow_order(&mut self, ahead_of: Option<usize>, old: Option<&[u64]>) -> bool {
         if let Some(read) = self.head.read_mut() {
-            if let After::Failed((index, ..)) | After::Opened { index, .. } = &mut read.after {
+            if let After::Failed { index, .. } | After::Opened { index, .. } = &mut read.after {
                 let moved = old.map_or(Some(*index), |seqs| seqs.get(*index).and_then(|s| self.queue.read(|q| q.index_of(*s))));
                 // A failure in the reader itself stays with it.
                 let expected = if read.reader.r.error().is_some() { Some(read.reader.index) } else { self.queue.next_playable(read.reader.index, self.stop_after) };
@@ -1715,7 +1716,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                             w.push_str(", waiting for its bytes");
                         }
                     }
-                    After::Failed((n, _, why)) => w.push_str(&format!("; {n} ({}) failed: {why}", id(*n))),
+                    After::Failed { index: n, why, .. } => w.push_str(&format!("; {n} ({}) failed: {why}", id(*n))),
                     After::Unopened => {}
                 }
             }
@@ -1782,8 +1783,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // A pending failure is raised once everything before it has played.
         if self.head.failed() && self.ended() {
             let read = self.head.read_mut().expect("checked");
-            let After::Failed((n, kind, why)) = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("checked") };
-            self.fail(n, kind, why);
+            let After::Failed { index: n, kind, why, alternate } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("checked") };
+            self.fail(n, kind, why, alternate);
         }
     }
 
@@ -1963,11 +1964,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 }
                 // Bytes stopped for good: fail once what was read has played.
                 if let Some((kind, why)) = r.r.error() {
-                    read.after = After::Failed((r.index, kind, why));
+                    read.after = After::Failed { index: r.index, kind, why, alternate: r.r.take_alternate() };
                 }
             }
             let (i, end) = (read.reader.index, read.reader.offset_us + read.reader.r.duration_us());
-            if matches!(read.after, After::Failed(_)) {
+            if matches!(read.after, After::Failed { .. }) {
                 return false;
             }
             // The outgoing reader cannot open a successor from the replacement queue.
@@ -1997,7 +1998,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 continue;
             }
             if let Some((kind, why)) = next.error() {
-                read.after = After::Failed((n, kind, why));
+                read.after = After::Failed { index: n, kind, why, alternate: next.take_alternate() };
                 return false;
             }
             if !in_range {

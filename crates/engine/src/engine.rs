@@ -1689,7 +1689,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (index, ms, refused, download) = match off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) {
             Step::Fine => return,
             Step::ToPcm { index, ms, refused, download } => (index, ms, refused, download),
-            Step::Failed { index, ms, kind, why } => return self.failed_offloaded(index, ms, kind, why, false),
+            Step::Failed { index, ms, kind, why, alternate } => return self.failed_offloaded(index, ms, kind, why, false, alternate),
         };
         if refused {
             self.record.tear_downs += 1;
@@ -1709,10 +1709,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Offloaded song `i` failed for its bytes at `ms`: the CPU takes the place and the failure rules
     /// decide; nothing follows it when `last`.
-    fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
+    fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool, alternate: Option<String>) {
         let playing = self.going();
         self.leave_offload();
-        self.p.give_up(i, ms, kind, why, last);
+        self.p.give_up(i, ms, kind, why, last, alternate);
         self.told.placed = true;
         if playing {
             self.p.resume();
@@ -1939,7 +1939,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.restarted.as_ref() == Some(&id) {
             self.restarted = None;
             self.p.app.log(&format!("{id} made no music again ({why}): it counts as a song that would not play"));
-            self.p.give_up(i, ms, PlaybackError::Other, format!("no music came of it ({why})"), false);
+            self.p.give_up(i, ms, PlaybackError::Other, format!("no music came of it ({why})"), false, None);
         } else {
             self.restarted = Some(id.clone());
             self.p.app.log(&format!("{id} is opened again from scratch at {ms} ms ({why})"));
@@ -3462,11 +3462,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let stop_after = off.stop_after;
         let heard = off.heard();
         match tail {
-            Tail::Failed { index, kind, why } => self.failed_offloaded(index, 0, kind, why, false),
-            Tail::Cut { kind, why } => {
+            Tail::Failed { index, kind, why } => self.failed_offloaded(index, 0, kind, why, false, None),
+            Tail::Cut { kind, why, alternate } => {
                 let (i, ms, _) = heard.expect("a song cut short was placed");
                 // The sleep timer's song ends there: nothing follows it.
-                self.failed_offloaded(i, ms, kind, why, stop_after == Some(i));
+                self.failed_offloaded(i, ms, kind, why, stop_after == Some(i), alternate);
             }
             Tail::Then(n, patience) => {
                 self.jump_with(n, 0, patience);

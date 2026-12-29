@@ -1507,6 +1507,8 @@ fn mp4_like(hint: &str) -> bool {
 /// A song opened for the engine: open, opening on a thread of its own, or failed.
 pub struct Demuxed {
     state: State,
+    /// The copy this reader opened, even for files and streams starting at a seek offset.
+    pub(crate) alternate: Option<String>,
     /// The loader of bytes still arriving, and the thread to wake.
     loader: Option<(Arc<Loader>, Thread)>,
 }
@@ -1627,13 +1629,13 @@ impl Demuxed {
     /// or MIME type; `duration_ms` the tagged length; `aac` the platform's HE-AAC decoder.
     pub fn open(source: Box<dyn MediaSource>, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, platform: Platform) -> Result<Demuxed, String> {
         let s = Stream::open(source, Spec { platform, ..Spec::new(hint, from_ms, duration_ms, encoding, Mode::Play) })?;
-        Ok(Demuxed { state: State::Open(Box::new(s)), loader: None })
+        Ok(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
     }
 
     /// The file's samples starting no later than the passage's warm-up.
     pub(crate) fn for_passage(source: Box<dyn MediaSource>, hint: Option<&str>, passage_ms: i64, duration_ms: Option<i64>, encoding: Encoding, platform: Platform) -> Option<Demuxed> {
         let s = Stream::open(source, Spec { passage_ms, platform, ..Spec::new(hint, 0, duration_ms, encoding, Mode::Play) }).ok()?;
-        Some(Demuxed { state: State::Open(Box::new(s)), loader: None })
+        Some(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
     }
 
     /// Reads the same samples as [`Demuxed::load`] without moving what the loader fetches.
@@ -1645,13 +1647,13 @@ impl Demuxed {
         // A reader that got by without them may have missed what is cut from the song's start.
         let there = !missed.load(Ordering::Acquire) && !s.cut_short;
         s.missed = missed;
-        there.then(|| Demuxed { state: State::Open(Box::new(s)), loader: None })
+        there.then(|| Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
     }
 
     /// [`Demuxed::open`] as undecoded packets ([`Demuxed::packet`]).
     pub fn open_packets(source: Box<dyn MediaSource>, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>) -> Result<Demuxed, String> {
         let s = Stream::open(source, Spec::new(hint, from_ms, duration_ms, Encoding::Pcm16, Mode::Packets))?;
-        Ok(Demuxed { state: State::Open(Box::new(s)), loader: None })
+        Ok(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
     }
 
     /// [`Demuxed::load`] as undecoded packets ([`Demuxed::packet`]).
@@ -1737,7 +1739,7 @@ impl Demuxed {
             loader.opening(true);
             let seen = loader.shortened();
             let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, encoding, mode, platform, target_kbps, fallback, need: None, seen, reopens: 0, refetched: false };
-            return Demuxed { state: State::Pushed(Box::new(p)), loader: Some((loader, engine)) };
+            return Demuxed { alternate: None, state: State::Pushed(Box::new(p)), loader: Some((loader, engine)) };
         }
         if loader.complete() {
             let started = loader.sized_or_wake(&engine) == Some(false);
@@ -1745,7 +1747,7 @@ impl Demuxed {
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
                 if unplayable(&opened, from_ms) {
                     if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
-                        return Demuxed { state: State::Open(Box::new(s)), loader: None };
+                        return Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None };
                     }
                 }
                 let state = match opened {
@@ -1755,7 +1757,7 @@ impl Demuxed {
                         State::Failed(kind, why)
                     }
                 };
-                return Demuxed { state, loader: Some((loader, engine)) };
+                return Demuxed { alternate: None, state, loader: Some((loader, engine)) };
             }
         }
         let opening = Arc::new(Opening::default());
@@ -1809,7 +1811,7 @@ impl Demuxed {
                 State::Failed(PlaybackError::Other, e.to_string())
             }
         };
-        Demuxed { state, loader: Some((loader, engine)) }
+        Demuxed { alternate: None, state, loader: Some((loader, engine)) }
     }
 
     /// Open, and a copy cut short ([`Stream::cut_short`]).
@@ -1917,6 +1919,10 @@ impl Reading for Demuxed {
             }),
             _ => None,
         }
+    }
+
+    fn take_alternate(&mut self) -> Option<String> {
+        self.alternate.take()
     }
 
     /// A decoder panic fails the song, not the engine's thread.
