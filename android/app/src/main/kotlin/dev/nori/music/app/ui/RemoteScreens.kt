@@ -441,12 +441,23 @@ private fun JamStartPage(vm: RemoteViewModel) {
     var choice by remember { mutableStateOf(RemoteViewModel.JamChoice()) }
     val homeOnly = remember(vm) { vm.homeOnly() }
     val remoteSongsOffered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
+    val route by vm.jamRoute.collectAsStateWithLifecycle()
+    val peer by vm.jamPeer.collectAsStateWithLifecycle()
     JamChoices(
         choice, remoteSongsOffered,
         { choice = choice.copy(askFirst = it) }, { choice = choice.copy(along = it) }, { choice = choice.copy(remoteSongs = it) }, { choice = choice.copy(nearby = it) },
+        onPeer = if (peer) ({ choice = choice.copy(peer = it) }) else null,
     )
-    Text(
-        words(R.string.jam_streams), Modifier.padding(horizontal = Space.gutter, vertical = 8.dp),
+    if (choice.along) Text(
+        words(when (route) {
+            dev.nori.music.ffi.JamRoute.DEDICATED -> R.string.jam_dedicated
+            dev.nori.music.ffi.JamRoute.PLAYLIST -> R.string.jam_playlist
+            dev.nori.music.ffi.JamRoute.TRACK -> R.string.jam_track
+            dev.nori.music.ffi.JamRoute.ACCOUNT -> R.string.jam_account
+            dev.nori.music.ffi.JamRoute.DEVICE -> R.string.jam_device
+            dev.nori.music.ffi.JamRoute.PLUGIN -> R.string.jam_plugin
+            dev.nori.music.ffi.JamRoute.UNKNOWN -> R.string.jam_unknown
+        }), Modifier.padding(horizontal = Space.gutter, vertical = 8.dp),
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     homeOnly?.let {

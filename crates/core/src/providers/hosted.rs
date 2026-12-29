@@ -986,12 +986,10 @@ pub(crate) fn answer_source(client: &Arc<Client>, key: ItemKey, kbps: u32, anew:
 }
 
 /// The most bytes of a song one guest's ask of the host's device carries.
-#[cfg(not(target_arch = "wasm32"))]
 const AUDIO_PART: u64 = 1 << 20;
 
 /// Song `key`'s bytes from `from` to `to` (inclusive; its end, or [`AUDIO_PART`] past `from`, when
 /// sooner), as the host's device has them: read from its file here, or fetched with its own account.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>) -> NetResult<nori_remote::lan::Audio> {
     let client = client.in_source(&key.source)?;
     let last = to.unwrap_or(u64::MAX).min(from.saturating_add(AUDIO_PART - 1));
@@ -1010,7 +1008,9 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
         let content_type = format!("audio/{}", file.extension());
         return Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type });
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let id = key.id.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     if from > 0 && client.guests_songs.lock().iter().any(|s| s.id == id) {
         let url = provider.stream(&client, key.id, StreamQuality::default()).url;
         return part_of_whole(&client, &id, url, from, last).await;
@@ -1046,13 +1046,13 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
             let total = header("content-length").and_then(|l| l.parse().ok()).or((got <= last).then_some(got));
             Ok(nori_remote::lan::Audio { bytes: r.body, start: 0, total, content_type })
         }
+        #[cfg(not(target_arch = "wasm32"))]
         200..=299 => part_of_whole(&client, &id, url, from, last).await,
         status => Err(NetError::Http { status }),
     }
 }
 
 /// A partial response must identify its bytes even when the full length is unknown.
-#[cfg(not(target_arch = "wasm32"))]
 fn audio_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
     fn number(s: &str) -> Option<u64> {
         if !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -1075,7 +1075,6 @@ fn audio_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
 }
 
 /// Whether an answer of `content_type` can be a song.
-#[cfg(not(target_arch = "wasm32"))]
 fn song_type(content_type: &str) -> bool {
     let kind = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     !kind.starts_with("text/") && !kind.ends_with("json") && !kind.ends_with("xml")

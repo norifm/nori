@@ -98,12 +98,21 @@ pub fn door_order(doors: impl IntoIterator<Item = SocketAddr>, nets: &[Net]) -> 
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod door;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-pub use door::{Ask, Asker, Audio, Door, Handler, Told, Unanswered};
+pub use door::{Ask, Asker, Door, Handler, Told, Unanswered};
 /// A device waiting to be paired reached without the sync server.
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod pairing;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub use pairing::{pairing_exchange, Answerer, PairingDoor};
+
+/// Bytes of a song the host's device serves a guest: from byte `start` of `total` (when known).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    pub bytes: Vec<u8>,
+    pub start: u64,
+    pub total: Option<u64>,
+    pub content_type: String,
+}
 
 /// The mDNS service type a door is announced as.
 pub const SERVICE: &str = "_nori._tcp";

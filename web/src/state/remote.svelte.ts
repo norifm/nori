@@ -21,6 +21,7 @@ export type Call = { key: string; name: string; member?: string; request?: numbe
 
 class Remote {
   /** The jam; null before the player runs. */
+  startingJam = false;
   jam = $state.raw<Jam | null>(null);
   guestAudio = $derived(this.jam?.asks ? this.jam.audio : null);
   adminSpeaker = $derived(!!this.jam?.audio && !this.jam.asks);
@@ -96,6 +97,10 @@ class Remote {
     const audio = this.guestAudio;
     if (!audio || audio === "HostPaused") return;
     await this.listen(audio !== "Listening");
+  }
+
+  async peerAnswer(allow: boolean) {
+    await this.act(() => ask("jam_peer_answer", allow));
   }
 
   async listen(on: boolean) {

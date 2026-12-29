@@ -120,7 +120,7 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
     let code = |f: fn(&Controls) -> Reach| c.as_ref().map_or(0, |c| reach_code(f(c)));
     let knocking: Vec<Value> = if v.admits() { v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect() } else { Vec::new() };
     json!({
-        "host": v.host(), "listeners": listeners, "listsPeople": v.lists_people(), "asked": asked, "asks": asks, "listening": listening_code(v.listening),
+        "host": v.host(), "listeners": listeners, "listsPeople": v.lists_people(), "asked": asked, "asks": asks, "peerPrompt": v.peer_prompt, "listening": listening_code(v.listening),
         "play": code(|c| c.play_pause), "skip": code(|c| c.skip), "seek": code(|c| c.seek),
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
         "musicWaits": controls.is_some_and(|c| c.waiting),
@@ -275,6 +275,7 @@ mod tests {
         let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
         let ask = |request, from: &str, id: &str| Pending { request, from: from.into(), from_name: from.into(), song: Entry { id: id.into(), title: id.to_uppercase(), artist: "Band".into(), cover_art: Some(format!("al-{id}")), ..Default::default() }, provider: false };
         let v = JamView {
+            peer_prompt: false,
             device: None,
             hosting: false,
             remote_songs_offered: false,
@@ -306,7 +307,7 @@ mod tests {
         assert_eq!(
             jam_json(&v, Some(controls)),
             json!({
-                "host": "Desk", "listeners": ["iPhone", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
+                "host": "Desk", "listeners": ["iPhone", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "peerPrompt": false, "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true, "musicWaits": false,
                 "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPhone", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [], "calls": [],
             })

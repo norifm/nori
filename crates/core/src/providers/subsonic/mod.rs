@@ -52,6 +52,8 @@ impl Provider for Subsonic {
             field(SecondAddress, true),
             field(ApiKey, true),
             field(LegacyAuth, true),
+            field(JamUser, true),
+            field(JamPassword, true),
             field(SelfSigned, true),
             field(ClientCert, true),
             field(WifiOnly, true),

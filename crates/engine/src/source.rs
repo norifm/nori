@@ -776,6 +776,11 @@ pub trait ByteSource: Send + Sync {
         Some(tuning)
     }
 
+    #[cfg(feature = "core")]
+    fn peer_song(&self, _url: &str) -> Option<nori_core::remote::PeerSong> {
+        None
+    }
+
     /// The URL a pushed loader asks for `url` at now ([`Filling::at`]): `url` itself unless a provider
     /// resolves it.
     fn resolve(&self, url: &str) -> Result<String, OpenError> {
@@ -1386,6 +1391,11 @@ impl Filling {
     /// Pushed, its address resolves with `by` at each open ([`Filling::at`]).
     pub fn resolved_by(self, by: Option<Arc<dyn ByteSource>>) -> Filling {
         Filling { resolving: by, ..self }
+    }
+
+    #[cfg(feature = "core")]
+    pub fn peer_song(&self, url: &str) -> Option<nori_core::remote::PeerSong> {
+        self.resolving.as_ref()?.peer_song(url)
     }
 
     /// The URL to ask for at [`Next::Open`].

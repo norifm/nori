@@ -24,6 +24,28 @@ pub(super) use auth::{base, first_answers};
 pub(super) use writes::queued_star_kind;
 use auth::{segment, Login};
 
+/// A Jam guest can only play with its own saved, playback-enabled session.
+pub(crate) fn own_stream_url(profile: &SavedServer, id: &str, bit_rate: u32) -> Option<String> {
+    let session = auth::saved(profile).filter(|s| s.playback)?;
+    Some(audio_url(&session, &session.base, id, StreamQuality { bit_rate, format: String::new() }).url)
+}
+
+fn audio_url(s: &auth::Session, base: &str, id: &str, q: StreamQuality) -> Stream {
+    let mut url = format!("{base}/Audio/{}/stream", segment(id));
+    let quality = if q.bit_rate == 0 || !s.transcode {
+        url.push_str("?static=true");
+        "0".into()
+    } else {
+        let codec = if q.format == "mp3" { "mp3" } else { "opus" };
+        let bps = q.bit_rate.saturating_mul(1000);
+        url.push_str(&format!(".{codec}?audioCodec={codec}&audioBitRate={bps}&enableAutoStreamCopy=false"));
+        format!("{}{codec}", q.bit_rate)
+    };
+    url.push_str("&apiKey=");
+    crate::api::encode(&mut url, &s.token);
+    Stream { url, quality }
+}
+
 pub(super) fn media_key(profile: &SavedServer) -> String {
     auth::saved(profile).map(|s| s.token).unwrap_or_default()
 }
@@ -53,7 +75,7 @@ impl Provider for Jellyfin {
     fn info(&self) -> ProviderInfo {
         use FormField::*;
         let basic = [Address, User, Password].map(|what| FieldSpec { what, advanced: false });
-        let advanced = [Name, SecondAddress, SelfSigned, ClientCert, WifiOnly, Headers].map(|what| FieldSpec { what, advanced: true });
+        let advanced = [Name, SecondAddress, JamUser, JamPassword, SelfSigned, ClientCert, WifiOnly, Headers].map(|what| FieldSpec { what, advanced: true });
         ProviderInfo {
             kind: ServerKind::Jellyfin,
             fields: basic.into_iter().chain(advanced).chain([super::PROXY_FIELD]).collect(),
@@ -246,19 +268,7 @@ impl Provider for Jellyfin {
             return Stream { url: String::new(), quality: "0".into() };
         };
         let base = login.address(client);
-        let mut url = format!("{base}/Audio/{}/stream", segment(&id));
-        let quality = if q.bit_rate == 0 || !s.transcode {
-            url.push_str("?static=true");
-            "0".into()
-        } else {
-            let codec = if q.format == "mp3" { "mp3" } else { "opus" };
-            let bps = q.bit_rate.saturating_mul(1000);
-            url.push_str(&format!(".{codec}?audioCodec={codec}&audioBitRate={bps}&enableAutoStreamCopy=false"));
-            format!("{}{codec}", q.bit_rate)
-        };
-        url.push_str("&apiKey=");
-        crate::api::encode(&mut url, &s.token);
-        Stream { url, quality }
+        audio_url(s, base, &id, q)
     }
 
     fn cover_address(&self, core: &Core, cover: &str, size: u32) -> String {

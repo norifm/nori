@@ -67,6 +67,8 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), dev.nori.music.ffi.Destination.Here(false))
 
     /** Where starting a jam here stands (the core's `jam_start`): offered, being started, or hosted. */
+    val jamRoute = remotes.jamRoute
+    val jamPeer = remotes.jamPeer
     val jamStarting: StateFlow<dev.nori.music.ffi.JamStart> = remotes.jamStart
 
     /** Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta. */
@@ -130,16 +132,14 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = remotes.castOn(output)
 
     /** A jam's settings as the start sheet sets them, before it starts. */
-    data class JamChoice(val askFirst: Boolean = false, val along: Boolean = true, val remoteSongs: Boolean = false, val nearby: Boolean = false)
+    data class JamChoice(val askFirst: Boolean = false, val along: Boolean = true, val remoteSongs: Boolean = false, val nearby: Boolean = false, val peer: Boolean = true)
 
     /** Starts hosting a jam around what plays, with [choice]; a failure comes out of [jamFailed]. */
     fun jamStart(choice: JamChoice = JamChoice()) = viewModelScope.launch {
         try {
             // Nobody has the invite before it is shown: the settings are in place before anyone can join.
-            if (remotes.jamOpen() != null) {
+            if (remotes.jamOpen(choice.peer && jamPeer.value, choice.along, choice.askFirst) != null) {
                 val started = JamChoice()
-                if (choice.askFirst != started.askFirst) remotes.jamAskFirst(choice.askFirst)
-                if (choice.along != started.along) remotes.jamAlong(choice.along)
                 if (choice.remoteSongs != started.remoteSongs) remotes.jamRemoteSongs(choice.remoteSongs)
                 if (choice.nearby != started.nearby) remotes.jamNearby(choice.nearby)
             }
@@ -171,6 +171,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** Lets the hosted jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = remotes.jamAlong(on)
+    fun jamPeerAnswer(allow: Boolean) = remotes.jamPeerAnswer(allow)
     fun jamRemoteSongs(on: Boolean) = remotes.jamRemoteSongs(on)
     fun jamAskFirst(on: Boolean) = remotes.jamAskFirst(on)
 

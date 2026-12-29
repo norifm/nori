@@ -37,7 +37,7 @@
   });
 
   /** The form as it stands; filled from the saved profile once it is read. */
-  let form = $state({ name: "", url: "", user: "", password: "" });
+  let form = $state({ name: "", url: "", user: "", password: "", jamUser: "", jamPassword: "" });
   let savedUrl = $state("");
   $effect(() => {
     void ask<string>("profile_form", id).then((j) => {
@@ -71,7 +71,7 @@
         if (!answer) return void (busy = false);
         own = answer !== "yes";
       }
-      await ask("profile_edit", id, form.name.trim(), url, form.user.trim(), form.password, own);
+      await ask("profile_edit", id, form.name.trim(), url, form.user.trim(), form.password, own, form.jamUser.trim(), form.jamPassword);
       saved();
     } catch (err) {
       failed = W.signInFailed(err);
@@ -199,6 +199,11 @@
     </div>
     <div class="group-label">{W.advanced}</div>
     <div class="group">
+      {#if connection}
+        <label class="group-row"><span class="name">{W.jamUser}</span><input class="plain" form="profile-form" bind:value={form.jamUser} autocomplete="off" /></label>
+        <label class="group-row"><span class="name">{W.jamPassword}</span><input class="plain" form="profile-form" type="password" bind:value={form.jamPassword} autocomplete="new-password" /></label>
+        <div class="group-row"><span class="words"><span class="sub">{W.jamAccessHint}</span></span></div>
+      {/if}
       <label class="group-row" id="sync-profile">
         <span class="words">{W.syncProfile}</span>
         <input type="checkbox" class="switch" aria-label={W.syncProfile} checked={!page.data.profile.syncOff} onchange={(e) => void syncSwitch(e.currentTarget.checked, e.currentTarget)} />

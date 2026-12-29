@@ -312,6 +312,7 @@ pub enum Cmd {
     /// The music goes to this speaker, through the device reaching it.
     CastOn(nori_core::remote::ReachedOutput),
     JamStart,
+    JamStartWithoutPeer,
     JamEnd,
     /// Accepts (true) or refuses a jam request.
     JamDecide(u64, bool),
@@ -332,6 +333,7 @@ pub enum Cmd {
     LeaveJam,
     /// A jam guest listens along (plays the host's music here, in step), or only watches.
     Listen(bool),
+    JamPeerAnswer(bool),
     JamAlong(bool),
     JamRemoteSongs(bool),
     /// Who joins waits until the host or an admin lets them in.
@@ -494,7 +496,7 @@ impl Cmd {
             Cmd::Device(d) => format!("device {d}"),
             Cmd::Pick(d) => format!("play on {d:?}"),
             Cmd::CastOn(o) => format!("cast on {} through {}", o.output.name, o.via),
-            Cmd::JamStart => "start a jam".into(),
+            Cmd::JamStart | Cmd::JamStartWithoutPeer => "start a jam".into(),
             Cmd::JamEnd => "end the jam".into(),
             Cmd::JamDecide(r, yes) => format!("jam request {r} accepted={yes}"),
             Cmd::JoinJam(_) => "join a jam".into(),
@@ -512,6 +514,7 @@ impl Cmd {
             Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
             Cmd::JamAnswer(op) => format!("jam answer {op:?}"),
             Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
+            Cmd::JamPeerAnswer(allow) => format!("P2P permission {allow}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
@@ -1990,8 +1993,8 @@ pub enum LoginOption {
 pub fn login_option(what: nori_core::providers::FormField) -> LoginOption {
     use nori_core::providers::FormField::*;
     match what {
-        Password => LoginOption::Text { hidden: true },
-        Name | Address | User | SecondAddress | ApiKey => LoginOption::Text { hidden: false },
+        Password | JamPassword => LoginOption::Text { hidden: true },
+        Name | Address | User | JamUser | SecondAddress | ApiKey => LoginOption::Text { hidden: false },
         Headers => LoginOption::Lines,
         LegacyAuth | SelfSigned | WifiOnly => LoginOption::Switch,
         ClientCert | Proxy | Folders => LoginOption::Entry,
@@ -2008,6 +2011,8 @@ impl Login {
             Address => &p.url,
             User => &p.user,
             Password => &p.password,
+            JamUser => &p.jam_user,
+            JamPassword => &p.jam_password,
             SecondAddress => &p.alt_url,
             ApiKey => &p.api_key,
             Headers => &self.headers,
@@ -2023,6 +2028,8 @@ impl Login {
             Address => &mut p.url,
             User => &mut p.user,
             Password => &mut p.password,
+            JamUser => &mut p.jam_user,
+            JamPassword => &mut p.jam_password,
             SecondAddress => &mut p.alt_url,
             ApiKey => &mut p.api_key,
             Headers => &mut self.headers,
@@ -2167,6 +2174,9 @@ pub struct Devices {
     /// Remote control or jams are switched on.
     pub on: bool,
     /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
+    pub jam_route: Option<nori_core::remote::JamRoute>,
+    pub allow_peer: bool,
+    pub no_peer: bool,
     pub jam_start: Option<JamStart>,
     /// The account's other devices.
     pub list: Vec<RemoteDevice>,
@@ -2267,6 +2277,7 @@ pub enum DeviceRow {
     Device(usize),
     Detail(usize, nori_core::places::PlaceDetail),
     JamDevice,
+    Transport,
     /// Starts a jam, shows the one hosted, or leaves someone else's.
     Jam,
     /// Who is in the jam.
@@ -2322,7 +2333,7 @@ impl Devices {
             Ask(k) | Downloads(k, _) => self.asks().get(k).map_or(("", ""), |p| (p.from.as_str(), p.song.id.as_str())),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
             PluginStopped(i) => (&self.plugins[i].id, ""),
-            Here | Cast | Pair | Manage | Divider | Jam | JamDevice | Listeners | JamNote(_) | Listen | AlongNote(_) | Asking | JamEnd | More(_) | Offline => ("", ""),
+            Here | Cast | Pair | Manage | Divider | Jam | Transport | JamDevice | Listeners | JamNote(_) | Listen | AlongNote(_) | Asking | JamEnd | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
@@ -2392,6 +2403,10 @@ impl Devices {
         if self.on && (self.jam.is_some() || !self.jams.is_empty() || self.jam_start != Some(JamStart::Unavailable)) {
             rows.push(DeviceRow::Divider);
             if self.jam.is_none() && !self.jams.is_empty() { rows.push(DeviceRow::Hosted(0)); }
+            if self.jam.is_none() && self.jam_start == Some(JamStart::Offered) {
+                if self.allow_peer { rows.push(DeviceRow::Transport); }
+                rows.extend((0..self.jam_note().len()).map(DeviceRow::JamNote));
+            }
             if self.jam.is_some() || !matches!(self.jam_start, Some(JamStart::Unavailable)) { rows.push(DeviceRow::Jam); }
             rows.extend(self.jam_rows());
         }
@@ -2448,6 +2463,9 @@ impl Devices {
 
     /// The jam's note ([`crate::text::jam_note`]).
     pub fn jam_note(&self) -> Vec<String> {
+        if self.jam.is_none() {
+            return self.jam_route.map_or_else(Vec::new, |r| self.wrapped(crate::text::jam_route(r)));
+        }
         self.jam.as_ref().and_then(|j| j.note()).map_or_else(Vec::new, |n| self.wrapped(&crate::text::jam_note(&n)))
     }
 
@@ -4979,6 +4997,14 @@ impl App {
         }
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.do_action(Action::Quit);
+            return;
+        }
+        if self.devices.jam.as_ref().is_some_and(|j| j.peer_prompt) {
+            match k.code {
+                KeyCode::Char('Y') => self.jam_answer(true),
+                KeyCode::Char('N' | 'n') | KeyCode::Esc => self.jam_answer(false),
+                _ => {}
+            }
             return;
         }
         if self.download_location_work.is_some() {
@@ -8267,6 +8293,7 @@ impl App {
             }
             Some(DeviceRow::Jam) if self.guest() => self.cmds.push(Cmd::LeaveJam),
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
+            Some(DeviceRow::Transport) => self.devices.no_peer = !self.devices.no_peer,
             Some(DeviceRow::Jam) => self.jam_start(),
             Some(DeviceRow::More(_)) => self.devices.expanded = true,
             // Over Join a jam, which lists the same ones and says how joining goes.
@@ -8322,6 +8349,10 @@ impl App {
 
     /// Yes or no to who or what waits first in the jam, shown over the page.
     fn jam_answer(&mut self, yes: bool) {
+        if self.devices.jam.as_ref().is_some_and(|j| j.peer_prompt) {
+            self.cmds.push(Cmd::JamPeerAnswer(yes));
+            return;
+        }
         use nori_core::remote::{wire::Op, JamCall};
         match self.devices.jam.as_ref().and_then(|j| j.asked.first()) {
             Some(JamCall::Knock { member, .. }) => self.cmds.push(Cmd::JamAnswer(Box::new(Op::Admit { member: member.clone(), accept: yes }))),
@@ -8412,7 +8443,7 @@ impl App {
         } else if self.devices.jam.is_some() {
             self.invite();
         } else if self.devices.jam_start == Some(JamStart::Offered) {
-            self.cmds.push(Cmd::JamStart);
+            self.cmds.push(if self.devices.no_peer { Cmd::JamStartWithoutPeer } else { Cmd::JamStart });
         } else {
             self.say(if self.devices.jam_start == Some(JamStart::Unsupported) { crate::text::jam_unsupported() } else { crate::text::jams_off() }, false);
         }

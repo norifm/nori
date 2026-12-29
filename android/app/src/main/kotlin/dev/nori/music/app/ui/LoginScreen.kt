@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nori.music.app.R
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.ffi.AccountState
 import dev.nori.music.ffi.FormField as Field
@@ -350,6 +351,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
             Field.USER -> GroupField(p.user, { p = p.copy(user = it) }, Modifier.testTag("user"), label = say.user, stacked = true, divider = divider)
             Field.PASSWORD -> GroupField(
                 p.password, { p = p.copy(password = it) }, Modifier.testTag("password"), label = say.password, stacked = true, divider = divider,
+                masked = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Field.JAM_USER -> GroupField(
+                p.jamUser, { p = p.copy(jamUser = it) }, Modifier.testTag("jamUser"), label = words(R.string.jam_guest_username), stacked = true,
+                supporting = words(R.string.jam_guest_warning), divider = divider,
+            )
+            Field.JAM_PASSWORD -> GroupField(
+                p.jamPassword, { p = p.copy(jamPassword = it) }, Modifier.testTag("jamPassword"), label = words(R.string.jam_guest_password), stacked = true, divider = divider,
                 masked = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
             Field.SECOND_ADDRESS -> GroupField(

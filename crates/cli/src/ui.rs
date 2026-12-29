@@ -368,6 +368,20 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     if !(app.full && app.panel == Panel::Devices && app.choosing_output()) {
         overlay(f, area, app, &t);
     }
+    if let Some(j) = app.devices.jam.as_ref().filter(|j| j.peer_prompt) {
+        app.hits.clear();
+        let width = area.width.min(56);
+        let message = if j.hosting { crate::text::jam_peer_host() } else { crate::text::jam_peer_guest() };
+        let lines = wrap(message, width.saturating_sub(4).max(1) as usize);
+        let height = (lines.len() as u16 + 4).min(area.height);
+        let r = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+        let inner = popup(f, r, Span::styled(tr("Use P2P for this Jam?"), bold().fg(t.ink)), &t);
+        for (i, line) in lines.iter().take(inner.height.saturating_sub(1) as usize).enumerate() {
+            text(f, row_of(inner, i as u16), line, t.dim());
+        }
+        let answers = [(Span::styled(format!("Y {}", tr("Use P2P")), t.current()), Button::JamAnswer(true)), (Span::styled(format!("Esc {}", tr("Cancel")), Style::default().fg(t.ink)), Button::JamAnswer(false))];
+        buttons(f, &mut app.hits, row_of(inner, inner.height.saturating_sub(1)), &answers);
+    }
     crate::art::finish(f.buffer_mut(), app.colors);
 }
 
@@ -2447,6 +2461,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         // Its host is known once this guest is in.
         DeviceRow::Jam if guest => spread(vec![name(&if d.host().is_empty() { crate::text::jam_guest().into() } else { crate::text::nearby_jam(d.host()) }, true)], Span::styled(tr("Leave"), t.dim()), w),
         DeviceRow::Jam if d.jam.is_some() => spread(vec![name(tr("Your Jam"), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
+        DeviceRow::Transport => spread(vec![Span::raw("  "), Span::styled(tr("Audio delivery"), t.dim())], Span::raw(if d.no_peer { tr("No P2P") } else { tr("Automatic") }), w),
         DeviceRow::Jam => spread(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), if d.jam_start == Some(nori_core::remote::JamStart::Offered) { bold().fg(t.ink) } else { t.dim() })], Span::styled(format!("o  {}", tr("Join")), t.dim()), w),
         DeviceRow::Listeners => {
             let people: Vec<String> = d.listeners().iter().map(|m| crate::text::jam_member(&m.name, m.role)).collect();
@@ -3434,7 +3449,14 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let info = app.login_info();
     let account = app.login_account();
     let name = info.as_ref().map_or(String::new(), |i| app.provider_words(&i.kind).name);
-    let h = 12 + 2 * lines.len() as u16;
+    let guest = LoginLine::Field(nori_core::providers::FormField::JamPassword);
+    let warning = if lines.contains(&guest) {
+        wrap(crate::text::jam_guest_warning(), area.width.min(64).saturating_sub(8) as usize)
+    } else {
+        Vec::new()
+    };
+    let notice_rows = warning.len() as u16;
+    let h = 12 + 2 * lines.len() as u16 + notice_rows;
     let r = centred(area, 64, h);
     let l = &app.login;
     // A saved profile's form is called by the profile, and saves.
@@ -3453,7 +3475,11 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     };
     text(f, Rect { x: inner.x + 2, y, width: inner.width.saturating_sub(4), height: 1 }, about, t.dim());
     y += 2;
-    for &at in &lines {
+    // Keep both guest fields and the warning in view when the terminal is short.
+    let rows = if warning.is_empty() { lines.len() } else { (inner.height.saturating_sub(8 + notice_rows) / 2).max(1) as usize };
+    let focus = lines.iter().position(|&at| at == l.focus).unwrap_or_default();
+    let first = focus.saturating_sub(rows / 2).min(lines.len().saturating_sub(rows));
+    for &at in lines.iter().skip(first).take(rows) {
         if y >= bottom {
             break;
         }
@@ -3503,6 +3529,13 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         put(f, Paragraph::new(line), row);
         app.hits.push((row, Hit::LoginLine(at)));
         y += 2;
+        if at == guest {
+            for note in &warning {
+                if y >= bottom { break; }
+                text(f, Rect { x: inner.x + 4, y: y - 1, width: inner.width.saturating_sub(6), height: 1 }, note, t.dim());
+                y += 1;
+            }
+        }
     }
     let sign_in = format!(" {} ", crate::text::provider_sign_in(&name));
     let (connecting, connect, save) = (format!(" {} ", tr("Connecting…")), format!(" {} ", tr("Connect")), format!(" {} ", crate::text::save()));

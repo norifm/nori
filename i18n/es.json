@@ -1209,7 +1209,6 @@
     "Guests can only listen on your network": "Los invitados solo pueden escuchar en tu red",
     "Guests can request songs from external providers": "Los invitados pueden pedir canciones de proveedores externos",
     "Guests can request songs, but not listen": "Los invitados pueden pedir canciones, pero no escuchar",
-    "Guests stream from your server": "Los invitados escuchan desde tu servidor",
     "Guide with screenshots": "Guía con capturas",
     "Guide with screenshots: {url}": "Guía con capturas: {url}",
     "HISTORY": "HISTORIAL",
@@ -3328,6 +3327,22 @@
     "Use with a library": "Usar con una biblioteca",
     "Use {name} with": "Usar {name} con",
     "Using %1$@ with %2$@": "Usando %1$@ con %2$@",
-    "Why the original?": "¿Por qué suena el original?"
+    "Why the original?": "¿Por qué suena el original?",
+    "A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.": "Una persona necesita otra forma de escuchar el audio. Tu dispositivo enviará el audio a cada oyente que use P2P. Podrán ver sus respectivas direcciones IP.",
+    "Audio delivery": "Transmisión de audio",
+    "Guests can use a shared playlist if sharing is enabled.": "Si el servidor permite compartir, los invitados pueden usar una lista compartida.",
+    "Guests can use individual song links if sharing is enabled.": "Si el servidor permite compartir, los invitados pueden usar enlaces a canciones individuales.",
+    "Guests can use their own account on this server.": "Los invitados pueden usar su propia cuenta en este servidor.",
+    "Guests on your network can stream from this device.": "Los invitados de tu red pueden escuchar música desde este dispositivo.",
+    "If sharing fails, guests can use the dedicated guest account.": "Si no se puede compartir, los invitados pueden usar la cuenta de invitado.",
+    "Jam guest password": "Contraseña del invitado de la Jam",
+    "Jam guest username": "Usuario invitado de la Jam",
+    "No P2P": "Sin P2P",
+    "Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.": "Las otras formas de reproducir el audio no funcionaron. P2P te conecta directamente con el anfitrión. Ambos podrán ver la dirección IP del otro.",
+    "This plugin determines how guests listen.": "Este complemento determina cómo escuchan los invitados.",
+    "Use P2P": "Usar P2P",
+    "Use P2P for this Jam?": "¿Usar P2P en esta Jam?",
+    "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "Usa una cuenta aparte con permisos limitados. Se requiere HTTPS. Los invitados pueden seguir usando el acceso después de salir de la Jam. Para revocarlo, desactiva la cuenta de invitado en el servidor.",
+    "nori checks for share links when a listener needs one.": "nori comprueba si se pueden compartir enlaces cuando un oyente necesita uno."
   }
 }

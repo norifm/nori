@@ -2925,6 +2925,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
         a.on_session(|s| s.play_later(what, false));
         // Asked first how the jam is to be.
+        a.ui().global::<crate::Jam>().set_start_peer(true);
         a.ui().global::<crate::Jam>().set_starting(true);
     });
     use nori_core::remote::wire::Op;
@@ -2933,7 +2934,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(jam.on_start, h, |a| {
         let ui = a.ui();
         let g = ui.global::<crate::Jam>();
-        let choice = crate::jam::Choice { ask_first: g.get_start_ask_first(), along: g.get_start_along(), remote_songs: g.get_start_remote_songs(), nearby: g.get_start_nearby() };
+        let choice = crate::jam::Choice { peer: g.get_start_peer() && g.get_allow_peer(), ask_first: g.get_start_ask_first(), along: g.get_start_along(), remote_songs: g.get_start_remote_songs(), nearby: g.get_start_nearby() };
         g.set_starting(false);
         a.on_session(|s| s.jam_open(choice))
     });
@@ -3072,6 +3073,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_join_nearby_picked, h, |a, i| {
         if let Some(j) = a.nearby_jams.get(i as usize) {
             a.join_jam(j.link.clone());
+        }
+    });
+    on!(jam.on_peer_answer, h, |a, allow| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_peer_answer(allow);
+            a.jam_shown();
         }
     });
     on!(jam.on_set_along, h, |a, on| {
@@ -11476,6 +11483,10 @@ impl App {
         let remote = self.session.as_ref().and_then(|s| s.remote()).filter(|_| jams);
         let unsupported = remote.as_ref().is_some_and(|r| r.jam_start() == nori_core::remote::JamStart::Unsupported);
         let view = remote.as_ref().and_then(|r| r.jam_view());
+        g.set_allow_peer(remote.as_ref().is_some_and(|r| r.jam_peer_offered()));
+        g.set_route_label(remote.as_ref().map_or("", |r| words::jam_route(r.jam_route())).into());
+        g.set_peer_prompt(view.as_ref().is_some_and(|v| v.peer_prompt));
+        g.set_peer_notice(if guest { words::jam_peer_guest() } else { words::jam_peer_host() }.into());
         g.set_on(remote.is_some() && !unsupported && !guest);
         g.set_guest(guest);
         g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });

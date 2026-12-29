@@ -8,11 +8,27 @@
   import Icon from "./Icon.svelte";
   import { come, go } from "./motion";
 
+  let prompt = $state<HTMLDialogElement>();
+  $effect(() => prompt?.showModal());
   const c = $derived(remote.asked[0]);
   const more = $derived(remote.asked.length - 1);
 </script>
 
-{#if c}
+{#if remote.jam?.peerPrompt}
+  <dialog class="card" id="jam-peer" aria-labelledby="jam-peer-title" bind:this={prompt} oncancel={(event) => {
+    event.preventDefault();
+    void remote.peerAnswer(false);
+  }}>
+    <div>
+      <h2 id="jam-peer-title">{W.jamPeerTitle}</h2>
+      <p class="sub">{remote.jam.hosting ? W.jamPeerHost : W.jamPeerGuest}</p>
+    </div>
+    <div class="end">
+      <button type="button" class="text-action" onclick={() => remote.peerAnswer(false)}>{W.cancel}</button>
+      <button type="button" class="text-action" onclick={() => remote.peerAnswer(true)}>{W.jamPeerYes}</button>
+    </div>
+  </dialog>
+{:else if c}
   <div class="call chrome" class:top={ui.full} id="jam-call" role="status" in:come out:go>
     {#key c.key}
       <button class="open" in:come onclick={() => (ui.jam = "jam")}>
@@ -33,6 +49,7 @@
 {/if}
 
 <style>
+  #jam-peer p { margin-top: 10px; }
   .call {
     position: fixed;
     left: 50%;

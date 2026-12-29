@@ -580,6 +580,10 @@ impl ByteSource for Resolving {
         self.bytes.push_live(tuning.resolved_by(Some(Arc::new(self.clone())))).map(|t| t.resolved_by(None))
     }
 
+    fn peer_song(&self, url: &str) -> Option<nori_core::remote::PeerSong> {
+        self.client.as_ref()?.peer_song(url)
+    }
+
     fn resolve(&self, url: &str) -> Result<String, OpenError> {
         match self.resolver.resolve(url) {
             Some(served) => served.map_err(provider_error),
@@ -619,15 +623,58 @@ impl Resolving {
             return if from < APART { self.bytes.open_cancellable(url, key, from, cancel) } else { Err(OpenError::Moved) };
         };
         let served = served.map_err(provider_error)?;
-        let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
-            Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
-            None => self.open_whole(url, &served, key, from, cancel),
+        let opened = if let Some(song) = self.peer_song(&served) {
+            PeerReader::open(song, from, cancel)
+        } else if served.starts_with("nori-peer:") {
+            Err(OpenError::Failed("Jam peer disconnected".into()))
+        } else if let Some(parts) = self.resolver.parts(url).filter(|p| from < p.len) {
+            self.open_parts(url, &served, key, from, parts, cancel)
+        } else {
+            self.open_whole(url, &served, key, from, cancel)
         };
         match opened {
             Err(e) if e.refusal() && self.resolver.refused(url) => Err(OpenError::Moved),
             Err(e) if e.unavailable() && (!cancel.cancelled() || cancel.timed_out()) && self.resolver.unavailable(url) => Err(OpenError::Moved),
             opened => opened,
         }
+    }
+}
+
+/// Pull on the loader thread, never the sound card. A far seek opens a fresh range.
+struct PeerReader {
+    song: nori_core::remote::PeerSong,
+    cancel: Cancel,
+    next: u64,
+    total: Option<u64>,
+    part: std::io::Cursor<Vec<u8>>,
+}
+
+impl PeerReader {
+    fn open(song: nori_core::remote::PeerSong, start: u64, cancel: &Cancel) -> Result<crate::source::Body, OpenError> {
+        let mut reader = Self { song, cancel: cancel.clone(), next: start, total: None, part: Default::default() };
+        reader.fill().map_err(|e| match e {
+            nori_core::remote::PeerFailure::Denied => OpenError::Refused("Jam range denied".into()),
+            _ if cancel.cancelled() => OpenError::TimedOut,
+            _ => OpenError::Failed("Jam peer unavailable".into()),
+        })?;
+        Ok(crate::source::Body { start, len: reader.total, reader: Box::new(reader) })
+    }
+
+    fn fill(&mut self) -> Result<(), nori_core::remote::PeerFailure> {
+        let (part, total) = self.song.blocking_read(self.next, |stop| self.cancel.on_cancel(stop))?;
+        self.next += part.len() as u64;
+        self.total = total;
+        self.part = std::io::Cursor::new(part);
+        Ok(())
+    }
+}
+
+impl std::io::Read for PeerReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !buf.is_empty() && self.part.position() == self.part.get_ref().len() as u64 && self.total != Some(self.next) {
+            self.fill().map_err(|_| std::io::Error::other("Jam peer disconnected"))?;
+        }
+        self.part.read(buf)
     }
 }
 

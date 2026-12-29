@@ -2968,6 +2968,7 @@ fn jam() -> nori_core::remote::JamView {
     let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
     let ask = |request, from: &str, title: &str, provider| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { title: title.into(), ..Default::default() }, provider };
     nori_core::remote::JamView {
+        peer_prompt: false,
         device: None,
         hosting: true,
         remote_songs_offered: true,
@@ -3422,6 +3423,7 @@ fn guest_jam() -> nori_core::remote::JamView {
     let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
     let ask = |request, from: &str, id: &str, title: &str| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { id: id.into(), title: title.into(), ..Default::default() }, provider: true };
     nori_core::remote::JamView {
+        peer_prompt: false,
         device: None,
         hosting: false,
         remote_songs_offered: false,
@@ -3483,6 +3485,23 @@ fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
     assert!(!g.devices.rows().contains(&DeviceRow::Knock(0)));
     g.devices.jam.as_mut().unwrap().members[1].role = Role::Admin;
     assert!(g.devices.rows().contains(&DeviceRow::Knock(0)));
+}
+
+#[test]
+fn jam_peer_modal_requires_an_explicit_answer() {
+    for mut view in [jam(), guest_jam()] {
+        let mut a = app();
+        view.peer_prompt = true;
+        a.devices.jam = Some(view);
+        let s = draw(&mut a, 80, 24);
+        assert!(s.contains("Use P2P for this Jam?") && s.contains("IP address") && s.contains("Esc Cancel"), "{s}");
+        key(&mut a, KeyCode::Enter);
+        assert!(a.cmds.is_empty());
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(a.cmds.pop(), Some(Cmd::JamPeerAnswer(false)));
+        key(&mut a, KeyCode::Char('Y'));
+        assert_eq!(a.cmds.pop(), Some(Cmd::JamPeerAnswer(true)));
+    }
 }
 
 /// Who waits is asked about over the page, one at a time, until the devices list them.
@@ -5556,6 +5575,26 @@ fn back_clears_a_kept_songs_find_for_rows_and_shuffle() {
         key(&mut a, KeyCode::Enter);
         assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleSongs { starred: true, filter }));
     }
+}
+
+#[test]
+fn the_jam_guest_password_is_masked_and_the_warning_follows_it_on_short_screens() {
+    use nori_core::providers::FormField::{JamPassword, JamUser};
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let mut a = syncing_app(prefs, grouped());
+    a.edit_profile("a");
+    a.login.advanced = true;
+    a.login.focus = LoginLine::Field(JamUser);
+    chars(&mut a, "guest");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.login.focus, LoginLine::Field(JamPassword));
+    chars(&mut a, "no-peeking");
+    let shown = draw(&mut a, 80, 24);
+    assert!(shown.contains("Jam guest username") && shown.contains("Jam guest password") && shown.contains("••••••••••"), "{shown}");
+    let lines = shown.replace('│', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!shown.contains("no-peeking") && lines.contains(crate::text::jam_guest_warning()), "{shown}");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::SaveProfile { draft, .. }) if draft.jam_user == "guest" && draft.jam_password == "no-peeking"));
 }
 
 /// An API key takes the place of the user and password: their lines go while one is typed.

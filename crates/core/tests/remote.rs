@@ -23,7 +23,7 @@ use nori_core::sync::{Came, Here, PairingView, Plays, ProfilesSynced, Reach as S
 use nori_sync::hub::HubSockets;
 use nori_core::{Core, ServerConfig, Song};
 use nori_model::LyricsTiming;
-use nori_remote::wire::{Body, DeviceKind, DeviceState, GroupSaid, Member, Op, Refusal, Role, Unreachable};
+use nori_remote::wire::{Body, DeviceKind, DeviceState, GroupSaid, Member, Op, Refusal, Role};
 use nori_tasks::{Busy, Native, Tasks};
 use parking_lot::Mutex;
 
@@ -1349,8 +1349,8 @@ fn paired_files_keep_profile_and_device_settings_and_follow_the_owner() {
     assert!(parts.contains(&SettingsPart::Devices), "the reader can pair and turn remote control on");
     assert!(parts.contains(&SettingsPart::Library), "the reader keeps its library preferences");
     assert!(!phone.core.rules().indexed, "only the owner can rescan");
-    assert_eq!(desk.remote.jam_start(), nori_core::remote::JamStart::Unsupported);
-    assert_eq!(phone.remote.jam_start(), desk.remote.jam_start(), "a paired library cannot provide guest streams either");
+    assert_eq!(desk.remote.jam_start(), nori_core::remote::JamStart::Offered, "the owner can send the local files");
+    assert_eq!(phone.remote.jam_start(), nori_core::remote::JamStart::Unsupported, "a paired reader cannot re-share the owner’s files");
     assert!(phone.core.library_waits().is_none());
     desk.remote.clone().serve(false);
     phone.until("library unavailable", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
@@ -5142,14 +5142,14 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
 
     // Away from the host's network, with no account of Gus's own on the host's server, and no share
     // (this server shares nothing): the song is skipped here while it plays there, the jam itself
-    // still there, and the host is told why.
+    // still there. One guest's failure cannot diagnose the rest of the room.
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
     assert!(matches!(resolver.resolve("jam-song:0/s1"), Some(Err(_))));
     let view = gus.until("the song skipped here", |r| r.jam_view().filter(|v| v.unplayable == ["s1"] && gus_leads.last() == Some(None)));
     assert_eq!((view.members.len(), view.listening), (3, Listening::Playing));
-    let view = host.until("the guests' trouble", |r| r.jam_view().filter(|v| v.guests != JamGuests::Listen));
-    assert_eq!(view.guests, JamGuests::Unreachable { why: Unreachable::HomeOnly }, "the host's server answers on its home network only");
+    assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen);
+    assert!(dee.remote.jam_view().unwrap().unplayable.is_empty());
     gus.remote.clone().listen(false);
     assert_eq!(gus.remote.jam_view().map(|v| v.listening), Some(Listening::Watching));
     relay.close();
@@ -7514,6 +7514,159 @@ fn a_share_that_arrives_after_the_next_jam_starts_is_removed() {
     host.remote.clone().jam_close();
     eventually(&relay, "both playlists deleted", || relay.asked_for("deletePlaylist") == 2);
     assert_eq!(deleted(), ["deleteShare sh1", "deletePlaylist pl1", "deleteShare sh2", "deletePlaylist pl2"]);
+    relay.close();
+}
+
+fn automatic(host: &Device) -> String {
+    host.sim.run("automatic Jam", host.remote.clone().jam_open_with(true, true, false)).unwrap().unwrap()
+}
+
+#[test]
+fn automatic_uses_saved_access_before_creating_a_share() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let gus = Device::guest(&relay, automatic(&host), "Gus");
+    let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
+    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    gus.until("host queue", |r| r.jam_view()?.queue);
+    assert!(!gus.remote.jam_view().unwrap().peer_prompt);
+    gus.remote.clone().listen(true);
+    let resolver = gus.client.stream_resolver().unwrap();
+    let song = "jam-song:160/s1";
+    let url = resolver.resolve(song).unwrap().unwrap();
+    assert!(url.contains("u=gus"), "{url}");
+    assert_eq!(relay.asked_for("createShare"), 0);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    assert!(resolver.refused(song));
+    gus.until("a playlist after access failed", |_| resolver.resolve(song)?.ok().filter(|url| url.contains("/share/")));
+    assert_eq!(relay.asked_for("createShare"), 1);
+    relay.close();
+}
+
+#[test]
+fn a_requests_only_jam_creates_no_links_and_turning_listening_off_revokes_them() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = host.sim.run("requests only", host.remote.clone().jam_open_with(false, false, false)).unwrap().unwrap();
+    let gus = Device::guest(&relay, link, "Gus");
+    gus.until("host queue", |r| r.jam_view()?.queue);
+    assert!(!gus.remote.jam_view().unwrap().peer_prompt);
+    assert_eq!(relay.asked_for("createShare"), 0);
+    let resolver = gus.client.stream_resolver().unwrap();
+    for count in 1..=2 {
+        host.remote.clone().jam_along(true);
+        gus.until("listening available", |r| r.jam_view().filter(|v| v.along));
+        gus.remote.clone().listen(true);
+        gus.until("published", |_| resolver.resolve("jam-song:0/s1")?.ok().filter(|url| url.contains("/share/")));
+        host.remote.clone().jam_along(false);
+        gus.until("listening off", |r| r.jam_view().filter(|v| !v.along));
+        eventually(&relay, "public links revoked", || relay.asked_for("deleteShare") == count);
+    }
+    relay.close();
+}
+
+#[test]
+fn automatic_uses_only_the_opted_in_guest_login_before_peer_audio() {
+    let relay = Relay::new();
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let base = "https://guest.example";
+    host.client.set_profile(NetProfile { url: SERVER.into(), alt_url: base.into(), ..Default::default() });
+    host.core.session.settings.change(|p| {
+        let mut p = p.clone();
+        let server = &mut p.servers[0];
+        server.alt_url = base.into();
+        server.jam_user = "visitors".into();
+        server.jam_password = "test-dedicated-secret".into();
+        p
+    });
+    host.playing(&["s1"], 0);
+    let gus = Device::guest(&relay, automatic(&host), "Gus");
+    gus.until("host queue", |r| r.jam_view()?.queue);
+    gus.remote.clone().listen(true);
+    let resolver = gus.client.stream_resolver().unwrap();
+    let url = gus.until("dedicated guest access", |_| resolver.resolve("jam-song:160/s1")?.ok());
+    assert!(url.starts_with("https://guest.example/rest/stream?u=visitors&t=") && url.contains("id=s1") && !url.contains("test-dedicated-secret"), "{url}");
+    assert!(resolver.refused("jam-song:160/s1"));
+    assert!(resolver.resolve("jam-song:160/s1").unwrap().is_err());
+    assert!(gus.remote.jam_view().unwrap().peer_prompt);
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    gus.remote.clone().jam_peer_answer(false);
+    assert!(resolver.resolve("jam-song:160/s1").unwrap().is_err());
+    assert!(!gus.remote.jam_view().unwrap().peer_prompt);
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen);
+    relay.close();
+}
+
+#[test]
+fn peer_fallback_is_withdrawn_when_listening_stops_and_a_host_can_decline() {
+    let relay = Relay::new();
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let gus = Device::guest(&relay, automatic(&host), "Gus");
+    gus.until("host queue", |r| r.jam_view()?.queue);
+    let resolver = gus.client.stream_resolver().unwrap();
+    let song = "jam-song:0/s1";
+    assert!(!gus.remote.jam_view().unwrap().peer_prompt);
+    gus.remote.clone().listen(true);
+    gus.until("listener decides first", |r| {
+        assert!(resolver.resolve(song)?.is_err());
+        r.jam_view().filter(|v| v.peer_prompt && v.unplayable.is_empty())
+    });
+    gus.remote.clone().jam_peer_answer(true);
+    host.until("host asked", |r| r.jam_view().filter(|v| v.peer_prompt));
+    gus.remote.clone().listen(false);
+    host.until("question withdrawn", |r| r.jam_view().filter(|v| !v.peer_prompt));
+    host.remote.clone().jam_peer_answer(true); // A stale dialog cannot grant access.
+    gus.remote.clone().listen(true);
+    assert!(resolver.resolve(song).unwrap().is_err());
+    host.until("host asked again", |r| r.jam_view().filter(|v| v.peer_prompt));
+    host.remote.clone().jam_peer_answer(false);
+    gus.until("no connection after decline", |r| {
+        assert!(resolver.resolve(song)?.is_err());
+        r.jam_view().filter(|v| !v.peer_prompt && v.unplayable == ["s1"])
+    });
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    relay.close();
+}
+
+#[test]
+#[ignore = "real ICE sockets, run with NORI_JAM_STUN='' for a local-only connection"]
+fn automatic_peer_uses_the_room_for_signaling_and_seeks_over_the_data_channel() {
+    assert_eq!(option_env!("NORI_JAM_STUN"), Some(""));
+    let relay = Relay::new();
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2"], 0);
+    let gus = Device::guest(&relay, automatic(&host), "Gus");
+    gus.until("host queue", |r| r.jam_view()?.queue);
+    gus.remote.clone().listen(true);
+    let resolver = gus.client.stream_resolver().unwrap();
+    gus.until("fallback prompt", |r| {
+        assert!(resolver.resolve("jam-song:0/s1")?.is_err());
+        r.jam_view().filter(|v| v.peer_prompt)
+    });
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    gus.remote.clone().jam_peer_answer(true);
+    host.until("listener needs a peer", |r| r.jam_view().filter(|v| v.peer_prompt));
+    assert!(resolver.resolve("jam-song:0/s1").unwrap().is_err());
+    host.remote.clone().jam_peer_answer(true);
+    let url = gus.until("a peer stream", |_| resolver.resolve("jam-song:0/s1")?.ok());
+    let peer = gus.client.peer_song(&url).expect("peer loader");
+    for start in [0, 1700, 293] {
+        let (bytes, len) = nori_tasks::block_on(peer.read(start)).unwrap();
+        assert_eq!(len, Some(3000));
+        assert_eq!(bytes, &song_file("s1")[start as usize..]);
+    }
+    gus.remote.clone().listen(false);
+    assert!(nori_tasks::block_on(peer.read(0)).is_err());
     relay.close();
 }
 

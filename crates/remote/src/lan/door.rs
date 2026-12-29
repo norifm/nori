@@ -47,14 +47,7 @@ pub enum Told {
     Audio(Audio),
 }
 
-/// Bytes of a song the host's device serves a guest: from byte `start` of `total` (when known).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Audio {
-    pub bytes: Vec<u8>,
-    pub start: u64,
-    pub total: Option<u64>,
-    pub content_type: String,
-}
+use super::Audio;
 
 /// Why the host did not answer an [`Ask`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

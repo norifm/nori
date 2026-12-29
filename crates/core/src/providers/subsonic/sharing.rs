@@ -76,10 +76,25 @@ impl Client {
     /// which octo-fiesta passes on to the Navidrome behind it.
     pub(crate) async fn navidrome(&self) -> Result<Navidrome, ShareError> {
         let r = wire::parse(&self.fetch("ping", Vec::new()).await?).map_err(NetError::from)?.server();
+        self.core.heard_from_server(r.clone());
         if !r.server_type.eq_ignore_ascii_case("navidrome") {
             return Err(ShareError::NotNavidrome);
         }
         Ok(Navidrome { off_by_default: version(&r.server_version).is_some_and(|v| v < SHARES_BY_DEFAULT) })
+    }
+
+    /// Legacy Airsonic-Advanced omits the server type in ping. Identify its login page
+    /// before making any public links. Never probe an unknown server by sharing a file.
+    pub(crate) async fn airsonic(&self) -> bool {
+        let kind = self.core.server_said.lock().server_type.to_ascii_lowercase();
+        if !kind.is_empty() { return matches!(kind.as_str(), "airsonic" | "airsonic-advanced") }
+        let request = Exchange { url: self.public_address("/login"), timeout_ms: 5000, most: Some(64 * 1024), same_origin_only: true, ..Default::default() };
+        self.transport.send(request).await.is_ok_and(|r| r.status == 200 && String::from_utf8_lossy(&r.body).contains("<title>Airsonic</title>"))
+    }
+
+    pub(crate) async fn share_track(&self, id: &str, name: &str, until: i64) -> NetResult<(String, String)> {
+        let params = pairs(&[("id", id.into()), ("description", name.into()), ("expires", until.to_string())]);
+        Ok(wire::made_share(&self.change("createShare", params, 15_000).await?)?)
     }
 
     /// One call that changes the server, sent once (never through the offline queue), allowed

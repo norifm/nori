@@ -159,6 +159,8 @@ pub fn login_label(what: nori_core::providers::FormField) -> &'static str {
         Address => tr("Server address"),
         User => tr("User"),
         Password => tr("Password"),
+        JamUser => tr("Jam guest username"),
+        JamPassword => tr("Jam guest password"),
         SecondAddress => tr("Second address"),
         ApiKey => tr("API key"),
         Headers => tr("HTTP headers"),
@@ -181,8 +183,12 @@ pub fn login_hint(what: nori_core::providers::FormField) -> &'static str {
         LegacyAuth => tr("Sends the password instead of a token. Set automatically when the server requires it."),
         SelfSigned => tr("Accepts this server’s own certificate. Not needed for installed certificates."),
         WifiOnly => tr("Not over mobile data."),
-        Name | Address | User | Password | ClientCert | Proxy | Folders => "",
+        Name | Address | User | Password | JamUser | JamPassword | ClientCert | Proxy | Folders => "",
     }
+}
+
+pub fn jam_guest_warning() -> &'static str {
+    tr("Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.")
 }
 
 /// The keys of a login field's line; a saved profile's form (`editing`) saves, and Esc leaves it.
@@ -2532,6 +2538,24 @@ pub fn jam_downloads() -> &'static str {
 }
 pub fn jams_off() -> &'static str {
     tr("Turn on Jams in Settings → Devices.")
+}
+pub fn jam_route(route: nori_core::remote::JamRoute) -> &'static str {
+    use nori_core::remote::JamRoute;
+    match route {
+        JamRoute::Playlist => tr("Guests can use a shared playlist if sharing is enabled."),
+        JamRoute::Track => tr("Guests can use individual song links if sharing is enabled."),
+        JamRoute::Dedicated => tr("If sharing fails, guests can use the dedicated guest account."),
+        JamRoute::Account => tr("Guests can use their own account on this server."),
+        JamRoute::Device => tr("Guests on your network can stream from this device."),
+        JamRoute::Plugin => tr("This plugin determines how guests listen."),
+        JamRoute::Unknown => tr("nori checks for share links when a listener needs one."),
+    }
+}
+pub fn jam_peer_guest() -> &'static str {
+    tr("Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.")
+}
+pub fn jam_peer_host() -> &'static str {
+    tr("A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.")
 }
 pub fn jam_unsupported() -> &'static str {
     tr("This library can’t play for guests")

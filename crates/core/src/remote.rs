@@ -46,6 +46,7 @@ mod shelves;
 pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, JamCall, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
+pub use room::peer::{PeerFailure, PeerSong};
 use parking_lot::Mutex;
 
 use crate::client::Client;
@@ -565,6 +566,8 @@ pub struct MirrorRow {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct JamView {
+    /// A listener needs a fallback. Only a local user action can authorize this device.
+    pub peer_prompt: bool,
     pub hosting: bool,
     /// The host can offer guests external songs from this profile.
     pub remote_songs_offered: bool,
@@ -645,6 +648,11 @@ pub enum Listening {
     /// network address than the host): only the jam is shown. Asking again tries again.
     Refused,
 }
+
+/// How guests can usually get music before trying a peer connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum JamRoute { Playlist, Track, Account, Dedicated, Device, Plugin, Unknown }
 
 /// Where starting a jam on this device stands ([`Remote::jam_start`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -912,10 +920,13 @@ struct Hosted {
     link: String,
     /// Guests may listen along.
     along: bool,
+    /// Allow a separate WebRTC connection for listeners with no other route.
+    peer: bool,
     /// Announced to people nearby while it runs.
     nearby: bool,
     /// The jam's Navidrome share, the queue entries (by the playlist's seq) it was asked to hold, and
     /// where each stands, while the profile shares; how guests fetch from it.
+    share_request: Option<u64>,
     share: Option<Arc<crate::jam_share::JamShare>>,
     sharing: std::collections::HashSet<u64>,
     /// Those of `sharing` that are over, the last over last.
@@ -924,8 +935,6 @@ struct Hosted {
     whole_from_start: bool,
     /// Why the share could not be made, for [`JamGuests`].
     unshared: Option<wire::Unreachable>,
-    /// Why guests can't get the songs, as the first guest that could not told.
-    unreachable: Option<wire::Unreachable>,
     /// A sync-server jam's door on this device's network, where guests there stream through it.
     door: Option<wire::JamDoor>,
     /// The plugin the profile plays from, and how guests get its songs.
@@ -1038,7 +1047,7 @@ impl Hosted {
     }
 
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, credits: Credits::default(), link, along: true, nearby: false, share: None, sharing: Default::default(), behind: VecDeque::new(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, withdrawing: false, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
+        Hosted { jam, credits: Credits::default(), link, along: true, peer: false, nearby: false, share_request: None, share: None, sharing: Default::default(), behind: VecDeque::new(), shared: HashMap::new(), whole_from_start: false, unshared: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, withdrawing: false, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
     }
 
     /// Every guest let in listens through this device's door, on its network: none of them meets what
@@ -3790,13 +3799,23 @@ impl Remote {
     /// Starts hosting a jam; its invite link: on the sync server, or on this device's door for a profile
     /// without a server. None when a jam is hosted already, here or on the device shown here, or this is a guest's profile.
     pub async fn jam_open(self: Arc<Self>) -> Result<Option<String>, JamError> {
+        // Preserve the eager share for callers that predate the transport picker.
+        let opened = self.clone().jam_open_with(false, true, false).await?;
+        if opened.is_some() {
+            self.start_legacy_share();
+        }
+        Ok(opened)
+    }
+
+    /// Commit the host's choices before the first guest can join or ask for music.
+    pub async fn jam_open_with(self: Arc<Self>, peer: bool, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
         if self.inner.lock().hosted_there().is_some() {
             return Ok(None);
         }
         let lan_only = self.client.core.lan_only();
-        match self.clone().open_room_jam().await {
+        match self.clone().open_room_jam(peer, along, ask_first).await {
             #[cfg(not(target_arch = "wasm32"))]
-            Err(JamError::NoSyncServer) if lan_only => self.open_lan_jam(),
+            Err(JamError::NoSyncServer) if lan_only => self.open_lan_jam(along, ask_first),
             #[cfg(target_arch = "wasm32")]
             Err(JamError::NoSyncServer) if lan_only => Err(JamError::BrowserLan),
             opened => opened,
@@ -3877,6 +3896,12 @@ impl Remote {
                 drop(i);
                 self.player.apply(Op::Play);
                 return;
+            }
+            if !on {
+                if let Some(r) = &mut i.room_jam {
+                    self.cancel_peer_request(r);
+                    r.peers.clear();
+                }
             }
             i.guest = match (&i.guest, on) {
                 (GuestJam::Watching | GuestJam::Paused | GuestJam::Listening { refused: true, .. }, true) => {
@@ -3969,6 +3994,33 @@ impl Remote {
         self.shown.changed();
     }
 
+    /// The answer applies only to the current Jam on this device.
+    pub fn jam_peer_answer(self: Arc<Self>, allow: bool) {
+        self.answer_peer_prompt(allow);
+    }
+
+    pub fn jam_peer_offered(&self) -> bool {
+        self.can_offer_peer()
+    }
+
+    /// What a start sheet can promise without making a public link or changing the library.
+    pub fn jam_route(&self) -> JamRoute {
+        use crate::settings::ServerKind;
+        let core = &self.client.core;
+        if self.guest_login().is_some() { return JamRoute::Dedicated }
+        match core.kind() {
+            ServerKind::Jellyfin => JamRoute::Account,
+            ServerKind::Subsonic => match core.server_said.lock().server_type.to_ascii_lowercase().as_str() {
+                "navidrome" => JamRoute::Playlist,
+                "airsonic" | "airsonic-advanced" => JamRoute::Track,
+                "" => JamRoute::Unknown,
+                _ => JamRoute::Account,
+            },
+            ServerKind::Plugin { .. } => JamRoute::Plugin,
+            _ => JamRoute::Device,
+        }
+    }
+
     /// Where starting a jam here stands, as every screen that offers it shows it.
     pub fn jam_start(&self) -> JamStart {
         let i = self.inner.lock();
@@ -3977,7 +4029,7 @@ impl Remote {
             JamStart::Hosting
         } else if !on || self.me.kind == DeviceKind::Guest {
             JamStart::Unavailable
-        } else if self.guests(None) == JamGuests::RequestsOnly {
+        } else if self.guests(None) == JamGuests::RequestsOnly && !self.can_offer_peer() {
             JamStart::Unsupported
         } else {
             JamStart::Offered
@@ -4159,7 +4211,7 @@ impl Remote {
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
             let guests = self.guests(Some(h));
-            return Some(JamView { hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None, device: None, asked: Vec::new() });
+            return Some(JamView { peer_prompt: h.along && i.room_jam.as_ref().is_some_and(|r| r.peer_prompt), hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None, device: None, asked: Vec::new() });
         }
         if let Some(view) = self.jam_view_there(i) {
             return Some(view);
@@ -4174,6 +4226,7 @@ impl Remote {
         let jam = state.as_ref().and_then(|s| s.jam.clone()).unwrap_or_default();
         let now = self.now();
         Some(JamView {
+            peer_prompt: i.room_jam.as_ref().is_some_and(|r| r.peer_prompt),
             device: None,
             asked: Vec::new(),
             along: jam.along.is_some(),
@@ -4714,7 +4767,7 @@ impl Remote {
         Some(*h)
     }
 
-    fn hosted_dropped(self: &Arc<Self>, Hosted { share, .. }: Hosted) {
+    fn end_share(&self, share: Option<Arc<crate::jam_share::JamShare>>) {
         // Spawned unlocked: spawning reads the remote's state.
         if let Some(share) = share {
             self.spawn(async move {
@@ -4723,6 +4776,10 @@ impl Remote {
                 }
             });
         }
+    }
+
+    fn hosted_dropped(self: &Arc<Self>, Hosted { share, .. }: Hosted) {
+        self.end_share(share);
         self.show_hosted();
         self.retime();
         self.hear_plans();
@@ -4737,11 +4794,27 @@ impl Remote {
     }
 
     fn change_jam(self: &Arc<Self>, mut i: parking_lot::MutexGuard<'_, Inner>, change: JamChange) {
+        let mut ended = None;
         {
             let provides = matches!(i.providers, providers::Providers::Known(true));
+            if matches!(change, JamChange::Along { on: false }) {
+                if let Some(r) = &mut i.room_jam { r.stop_peer_wait(); }
+            }
             let Some(h) = i.hosted_mut() else { return };
             match change {
-                JamChange::Along { on } => h.along = on,
+                JamChange::Along { on } => {
+                    h.along = on;
+                    if !on {
+                        // Retain a known lack of server support when listening is turned back on.
+                        if h.unshared.is_none() { h.share_request = None; }
+                        ended = h.share.take();
+                        h.shared.clear();
+                        h.sharing.clear();
+                        h.behind.clear();
+                        h.addressed.clear();
+                        h.whole_from_start = false;
+                    }
+                }
                 JamChange::RemoteSongs { on } if on && !provides => return,
                 JamChange::RemoteSongs { on } => h.jam.remote_songs(on),
                 JamChange::Nearby { on } => h.nearby = on,
@@ -4751,6 +4824,7 @@ impl Remote {
             self.keep_jam(&mut i);
         }
         drop(i);
+        self.end_share(ended);
         match change {
             JamChange::Along { .. } => {
                 self.retime();
@@ -4796,6 +4870,7 @@ impl Remote {
             }
         };
         Some(JamView {
+            peer_prompt: false,
             hosting: true,
             asked: Vec::new(),
             device: i.who(id).map(|(name, _)| name),
@@ -5398,7 +5473,7 @@ impl Remote {
     fn reopen_door(self: &Arc<Self>, _: &mut Inner, _: bool) {}
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_lan_jam(self: &Arc<Self>) -> Result<Option<String>, JamError> {
+    fn open_lan_jam(self: &Arc<Self>, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
         let secret = lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })?;
         let ips = door_ips();
         if ips.is_empty() { return Err(JamError::Local { reason: "No local network address is available".into() }); }
@@ -5423,7 +5498,10 @@ impl Remote {
                 }
             }), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
             remember_hosted(&self.client.core.session.settings, &invite);
-            i.host = HostJam::Hosting(Box::new(Hosted::new(Jam::new(LAN_JAM.into(), invite, self.id.clone(), self.me.name.clone()), link.clone())));
+            let mut hosted = Hosted::new(Jam::new(LAN_JAM.into(), invite, self.id.clone(), self.me.name.clone()), link.clone());
+            hosted.along = along;
+            hosted.jam.ask_first(ask_first);
+            i.host = HostJam::Hosting(Box::new(hosted));
             i.unsaid = true;
             link
         };
@@ -7012,7 +7090,7 @@ impl Remote {
         let p = i.playing;
         let ran_ms = if p.playing && !p.buffering { i.since_played_ms(self.now()) * f64::from(p.rate) } else { 0.0 };
         let here = Playing { position_ms: p.position_ms + ran_ms as i64, ..p };
-        let jam = i.hosted().map(|h| JamState { along: h.along.then(|| self.along(q.index, here)), lyrics: self.lyrics_chosen(q.index), music: self.jam_music(h), desk: Some(self.jam_desk(i, h)), ..h.jam.state() });
+        let jam = i.hosted().map(|h| JamState { along: h.along.then(|| self.along(q.index, here)), lyrics: self.lyrics_chosen(q.index), music: self.jam_music(h, i.room_jam.as_ref()), desk: Some(self.jam_desk(i, h)), ..h.jam.state() });
         let mut st = DeviceState {
             seq: i.seq,
             listen_handoff: true,

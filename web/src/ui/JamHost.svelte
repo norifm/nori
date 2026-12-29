@@ -27,10 +27,11 @@
     }
   };
   // The start sheet: the jam's settings before it starts.
-  let starting = $state(false);
-  let choice = $state({ askFirst: false, along: true, remoteSongs: false });
+  let starting = $state(remote.startingJam);
+  remote.startingJam = false;
+  let choice = $state({ askFirst: false, along: true, remoteSongs: false, peer: true });
   const start = act(async () => {
-    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs);
+    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs, choice.peer && !!j?.peer);
     starting = false;
   });
   // Joining a jam one of my other devices hosts, by its invite, from its row.
@@ -59,10 +60,12 @@
       <JamWaiting />
     </div>
   {:else if starting && j}
-    <div in:come out:go>
+    <div class="setup" in:come out:go>
       <h3>{W.jamStart}</h3>
-      <JamSettings {...choice} remoteSongsOffered={j.remoteSongsOffered} set={(what, on) => (choice = { ...choice, [what]: on })} />
-      <p class="sub">{W.jamStreams}</p>
+      <JamSettings {...choice} onPeer={j.peer ? (peer) => (choice.peer = peer) : undefined} remoteSongsOffered={j.remoteSongsOffered} set={(what, on) => (choice = { ...choice, [what]: on })} />
+      {#if choice.along}
+        <p class="sub">{W[`jam${j.route ?? "Unknown"}` as const]}</p>
+      {/if}
       {#if j.homeOnly}<p class="sub">{W.jamHomeOnly(j.homeOnly)}</p>{/if}
       <div class="actions">
         <button class="pill small quiet" onclick={() => (starting = false)}>{W.cancel}</button>
@@ -113,6 +116,7 @@
   .sub {
     margin: 0;
   }
+  .setup .sub { margin-top: 6px; }
   .actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

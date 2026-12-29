@@ -1123,6 +1123,9 @@ impl Nori {
             };
             json!({
                 "start": format!("{start:?}"),
+                "route": r.as_ref().map(|r| r.jam_route()),
+                "peer": r.as_ref().is_some_and(|r| r.jam_peer_offered()),
+                "peerPrompt": view.as_ref().is_some_and(|v| v.peer_prompt),
                 "guest": h.guest,
                 "device": view.as_ref().and_then(|v| v.device.as_deref()),
                 "hosting": view.as_ref().is_some_and(|v| v.hosting),
@@ -1167,17 +1170,11 @@ impl Nori {
 
     /// Starts hosting a jam with the start sheet's settings; its invite link (null when one is being
     /// started already).
-    pub async fn jam_open(&self, ask_first: bool, along: bool, remote_songs: bool) -> Result<Option<String>, JsValue> {
+    pub async fn jam_open(&self, ask_first: bool, along: bool, remote_songs: bool, peer: bool) -> Result<Option<String>, JsValue> {
         let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
-        let link = remote.clone().jam_open().await.map_err(jam_error)?;
+        let link = remote.clone().jam_open_with(peer, along, ask_first).await.map_err(jam_error)?;
         // Nobody has the invite before it shows: the settings are in place before anyone can join.
         if link.is_some() {
-            if ask_first {
-                remote.clone().jam_ask_first(true);
-            }
-            if !along {
-                remote.clone().jam_along(false);
-            }
             if remote_songs {
                 remote.jam_remote_songs(true);
             }
@@ -1263,6 +1260,12 @@ impl Nori {
     pub fn jam_decide(&self, request: f64, accept: bool) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
             r.jam_act(nori_core::remote::wire::Op::Decide { request: request as u64, accept });
+        }
+    }
+
+    pub fn jam_peer_answer(&self, allow: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_peer_answer(allow);
         }
     }
 

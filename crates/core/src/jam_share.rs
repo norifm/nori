@@ -1,11 +1,9 @@
-//! A jam's share on the host's Navidrome: guests get the music straight from the server, through one
-//! playlist and one public share of it, with no account. The jam's host drives it ([`JamShare`]): each
-//! song that joins the queue is added to the playlist, and guests are told its public address and
-//! cover address ([`JamShareEvent`]). A provider's song (octo-fiesta's `ext-` id) the host accepted is
-//! added the same way, which makes octo-fiesta fetch it into the library first. The share expires 30
-//! minutes ahead and is extended only on the audio's wakes while the jam runs, so a host that died
-//! leaves it open no longer; and the end deletes the share and the playlist. A jam the app never
-//! ended (it died) is cleaned up when the profile next opens ([`Client::clean_jam_leftovers`]).
+//! Guests can stream from a temporary public share without a server account. Navidrome shares a
+//! rolling playlist. When the account cannot make playlists, or the server only shares files,
+//! [`tracks`] shares each requested song separately. The host is told each guest address through
+//! [`JamShareEvent`]. An accepted provider song added to the playlist makes octo-fiesta fetch it.
+//! Shares expire in 30 minutes and are renewed only on audio wakes. The host revokes them at the
+//! end of the Jam or when the profile next opens after an interruption.
 //!
 //! A profile that never hosts a jam pays nothing: no timer, no request, one local read when it opens.
 
@@ -110,14 +108,37 @@ pub trait JamShareHeard: Send + Sync {
 /// The share and playlist of the jam the profile hosts, kept until they are deleted.
 #[derive(Serialize, Deserialize)]
 struct Left {
-    playlist: String,
+    #[serde(default)]
+    playlist: Option<String>,
     share: Option<String>,
 }
 
 /// A running jam's share. Dropped without [`JamShare::end`], its share and playlist stay until the
 /// profile next opens.
-pub struct JamShare {
+pub enum JamShare {
+    Playlist(PlaylistShare),
+    Tracks(tracks::TrackShares),
+}
+
+pub struct PlaylistShare {
     shared: Arc<Shared>,
+}
+
+mod tracks;
+
+impl JamShare {
+    pub fn add(&self, entry: u64, song: Song) {
+        match self { Self::Playlist(p) => p.add(entry, song), Self::Tracks(t) => t.add(entry, song) }
+    }
+    pub fn remove(&self, entry: u64) {
+        match self { Self::Playlist(p) => p.remove(entry), Self::Tracks(t) => t.remove(entry) }
+    }
+    pub fn woke(&self) {
+        match self { Self::Playlist(p) => p.woke(), Self::Tracks(t) => t.woke() }
+    }
+    pub async fn end(&self) -> NetResult<()> {
+        match self { Self::Playlist(p) => p.end().await, Self::Tracks(t) => t.end().await }
+    }
 }
 
 struct Shared {
@@ -171,23 +192,36 @@ fn gone_ok(r: NetResult<()>) -> NetResult<()> {
 }
 
 impl Client {
-    /// Starts a jam's share: a playlist named `nori-jam-<short hash>` and one public share of it, which
-    /// lasts 30 minutes and is extended on the audio's wakes while it runs ([`JamShare::woke`]). `heard` is told what becomes
-    /// of each song added.
+    /// Selects the server's sharing method. Only a definite refusal to create or share a
+    /// playlist triggers the fallback, so a lost response never creates a second public link.
     pub(crate) async fn start_jam_share(self: &Arc<Self>, device: &str, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>) -> Result<JamShare, ShareError> {
-        let navidrome = self.navidrome().await?;
+        let kind = match self.navidrome().await {
+            Ok(n) => n,
+            Err(ShareError::NotNavidrome) if self.airsonic().await => {
+                return Ok(tracks::start(self.clone(), device, tasks, heard, false));
+            }
+            Err(e) => return Err(e),
+        };
+        match self.start_playlist_share(device, tasks.clone(), heard.clone(), kind).await {
+            Err(ShareError::Failed(NetError::Api { .. } | NetError::Http { status: 400 | 403 | 404 | 405 })) =>
+                Ok(tracks::start(self.clone(), device, tasks, heard, true)),
+            result => result,
+        }
+    }
+
+    async fn start_playlist_share(self: &Arc<Self>, device: &str, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>, navidrome: Navidrome) -> Result<JamShare, ShareError> {
         let name = format!("{JAM_PLAYLIST}{}", &nori_remote::new_id()[..8]);
         let playlist = self.create_playlist(&name).await?;
         let cleanup_key = format!("{}{playlist}", share_prefix(device));
-        self.keep_left(&cleanup_key, &Left { playlist: playlist.clone(), share: None })?;
+        self.keep_left(&cleanup_key, &Left { playlist: Some(playlist.clone()), share: None })?;
         let share = match self.create_share(navidrome, &playlist, &name, expiry()).await {
             Ok(share) => share,
             Err(e) => {
-                let _ = self.delete_jam(&cleanup_key, &playlist, None).await;
+                let _ = self.delete_jam(&cleanup_key, Some(&playlist), None).await;
                 return Err(e);
             }
         };
-        self.keep_left(&cleanup_key, &Left { playlist: playlist.clone(), share: Some(share.id.clone()) })?;
+        self.keep_left(&cleanup_key, &Left { playlist: Some(playlist.clone()), share: Some(share.id.clone()) })?;
         let shared = Arc::new(Shared {
             client: self.clone(),
             tasks: tasks.clone(),
@@ -203,7 +237,7 @@ impl Client {
             told: Notify::default(),
             extend_at_us: AtomicI64::new(tasks.now_us() + EXTEND_AFTER.as_micros() as i64),
         });
-        Ok(JamShare { shared })
+        Ok(JamShare::Playlist(PlaylistShare { shared }))
     }
 
     /// Snapshot before this device can host again. Network cleanup can finish after a new jam starts.
@@ -213,18 +247,18 @@ impl Client {
         async move {
             let mut result = Ok(());
             for (key, left) in leftovers? {
-                let deleted = client.delete_jam(&key, &left.playlist, left.share.as_deref()).await;
+                let deleted = client.delete_jam(&key, left.playlist.as_deref(), left.share.as_deref()).await;
                 result = result.and(deleted);
             }
             result
         }
     }
 
-    async fn delete_jam(&self, key: &str, playlist: &str, share: Option<&str>) -> NetResult<()> {
+    async fn delete_jam(&self, key: &str, playlist: Option<&str>, share: Option<&str>) -> NetResult<()> {
         if let Some(share) = share {
             gone_ok(self.delete_share(share).await)?;
         }
-        gone_ok(self.delete_playlist(playlist).await)?;
+        if let Some(playlist) = playlist { gone_ok(self.delete_playlist(playlist).await)?; }
         Ok(crate::db::kv_delete(&self.core.db.lock(), key)?)
     }
 
@@ -235,7 +269,8 @@ impl Client {
         let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         Ok(crate::db::decoded(rows, "unfinished jams")?.into_iter().filter_map(|(key, json)| {
             let left: Left = serde_json::from_str(&json).ok()?;
-            (key.strip_prefix(&prefix) == Some(&left.playlist)).then_some((key, left))
+            let suffix = left.playlist.clone().or_else(|| Some(format!("track:{}", left.share.as_ref()?)))?;
+            (key.strip_prefix(&prefix) == Some(&suffix)).then_some((key, left))
         }).collect())
     }
 
@@ -245,7 +280,7 @@ impl Client {
     }
 }
 
-impl JamShare {
+impl PlaylistShare {
     /// The queue entry the jam numbers `entry` holds `song`: added to the playlist, then told
     /// ([`SharedSong::Ready`]). A provider's song is prepared first ([`SharedSong::Preparing`]): only add
     /// one the host accepted, since adding it makes the server download it.
@@ -282,11 +317,11 @@ impl JamShare {
         self.shared.stop();
         let s = &self.shared;
         let _edit = s.edits.lock().await;
-        s.client.delete_jam(&s.cleanup_key, &s.playlist, Some(&s.share.id)).await
+        s.client.delete_jam(&s.cleanup_key, Some(&s.playlist), Some(&s.share.id)).await
     }
 }
 
-impl Drop for JamShare {
+impl Drop for PlaylistShare {
     fn drop(&mut self) {
         self.shared.stop();
     }
@@ -458,24 +493,42 @@ impl Shared {
         let (_edit, paths) = match self.reached(|| true, read).await {
             None => return,
             Some(Ok(read)) => read,
-            Some(Err(e)) => return crate::alog::info(&format!("jam share: not read: {e}")),
+            Some(Err(e)) => {
+                crate::alog::info(&format!("jam share: not read: {e}"));
+                // Allow another route for pending entries. A failed read does not invalidate
+                // addresses we already sent, and a later refresh can still recover.
+                let pending: Vec<_> = self.state.lock().entries.iter()
+                    .filter(|(_, e)| e.song.is_some() && !matches!(e.told, Some(SharedSong::Ready { .. })))
+                    .map(|(&entry, _)| entry).collect();
+                for entry in pending {
+                    self.tell(entry, SharedSong::Skipped { why: Skip::Failed });
+                }
+                return;
+            }
         };
         // Each address names the song it streams: guests are told an address only for its own song.
         let at: HashMap<String, &str> = paths.iter().filter_map(|p| Some((shared_song(p)?, p.as_str()))).collect();
         let unknown = self.state.lock().fetch.is_none();
-        if let (true, Some(first)) = (unknown, paths.first()) {
+        let shared: Vec<_> = {
+            let s = self.state.lock();
+            s.entries.iter().filter_map(|(&entry, e)| {
+                let (id, album) = e.song.as_ref()?;
+                Some((entry, at.get(id).copied(), album.clone()))
+            }).collect()
+        };
+        if let (true, Some(first)) = (unknown, shared.iter().find_map(|(_, path, _)| *path)) {
             self.learn_fetch(first).await;
         }
-        let shared: Vec<(u64, String, Option<String>)> = {
-            let s = self.state.lock();
-            s.entries.iter().filter_map(|(&entry, e)| e.song.as_ref().and_then(|(id, album)| Some((entry, at.get(id.as_str())?.to_string(), album.clone())))).collect()
-        };
         for (entry, path, album) in shared {
+            let Some(path) = path else {
+                self.tell(entry, SharedSong::Skipped { why: Skip::Failed });
+                continue;
+            };
             let cover = match album {
                 Some(album) => self.cover(&album).await,
                 None => None,
             };
-            self.tell(entry, SharedSong::Ready { address: self.client.public_address(&path), cover });
+            self.tell(entry, SharedSong::Ready { address: self.client.public_address(path), cover });
         }
     }
 
@@ -525,12 +578,20 @@ impl Shared {
     }
 }
 
+/// Only forward a compact signed token in the public URL. The server verifies its signature.
+fn signed_claims(token: &str) -> Option<&str> {
+    let mut parts = token.split('.');
+    let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
+    let valid = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
+    (parts.next().is_none() && valid(header) && valid(claims.trim_end_matches('=')) && valid(signature)).then_some(claims)
+}
+
 /// The library song a share's address streams: Navidrome's address ends in a token whose claims name
 /// it (`id`); None for an address that does not say.
 fn shared_song(path: &str) -> Option<String> {
     use base64::Engine;
-    let token = path.rsplit('/').next()?;
-    let claims = token.split('.').nth(1)?;
+    let token = path.strip_prefix("/share/s/")?;
+    let claims = signed_claims(token)?;
     let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
     claims.get("id")?.as_str().map(str::to_string)

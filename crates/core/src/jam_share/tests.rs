@@ -16,6 +16,7 @@ struct Navi {
     kind: &'static str,
     version: &'static str,
     sharing: bool,
+    refuse_playlist: bool,
     /// Answers a request for part of a song with that part labeled as the whole file (octo-fiesta).
     parts_as_whole: bool,
     /// What each try to add a provider's song answers, in order: the library song it became, or an
@@ -41,6 +42,8 @@ struct NaviState {
     made: u32,
     refuse_delete: Option<String>,
     refuse_extension: bool,
+    broken_list: Option<u16>,
+    player_stream: Option<String>,
     /// Provider songs fetched: the `ext-` id and the library song.
     fetched: Vec<(String, String)>,
 }
@@ -51,6 +54,7 @@ impl Default for Navi {
             kind: "navidrome",
             version: "0.64.2 (8a8c0c0)",
             sharing: true,
+            refuse_playlist: false,
             parts_as_whole: false,
             provider: Default::default(),
             bare: HashSet::new(),
@@ -89,7 +93,10 @@ impl Navi {
             let id = rest.strip_suffix("/m3u").expect("a share's list");
             let st = self.state.lock();
             let Some((_, playlist, _, extended)) = st.shares.iter().find(|s| s.0 == id) else { return (404, "Share not found".into()) };
-            let songs = &st.playlists.iter().find(|p| &p.0 == playlist).expect("its playlist").2;
+            if let Some(status) = st.broken_list {
+                return (status, "#EXTM3U\n".into());
+            }
+            let songs = st.playlists.iter().find(|p| &p.0 == playlist).map_or_else(|| std::slice::from_ref(playlist), |p| p.2.as_slice());
             let lines: Vec<String> = songs.iter().map(|s| format!("#EXTINF:60,A - {s}\n{INTERNAL}/share/s/{}\n", token(s, id, *extended))).collect();
             // Navidrome may list a share's songs in another order than its playlist's.
             let lines: String = if self.listed_backwards { lines.into_iter().rev().collect() } else { lines.concat() };
@@ -102,6 +109,7 @@ impl Navi {
         let mut st = self.state.lock();
         match endpoint {
             "ping" => ok(""),
+            "createPlaylist" if self.refuse_playlist => (200, failed(50)),
             "createPlaylist" => {
                 st.made += 1;
                 let id = format!("pl{}", st.made);
@@ -148,7 +156,8 @@ impl Navi {
                 st.made += 1;
                 let id = format!("sh{}", st.made);
                 st.shares.push((id.clone(), param("id"), param("expires").parse().expect("an expiry"), 0));
-                ok(&format!(r#""shares":{{"share":[{{"id":"{id}","url":"{INTERNAL}/share/{id}","description":"{}"}}]}}"#, param("description")))
+                let address = if self.kind == "navidrome" { format!("{INTERNAL}/share/{id}") } else { format!("{PROFILE}/ext/share/{id}?jwt=a.b.c") };
+                ok(&format!(r#""shares":{{"share":[{{"id":"{id}","url":"{address}","description":"{}"}}]}}"#, param("description")))
             }
             "updateShare" => {
                 if st.refuse_extension {
@@ -203,6 +212,17 @@ impl Transport for Navi {
     /// A song's address asked for its first byte.
     async fn send(&self, r: Exchange) -> Result<TransportResponse, TransportError> {
         self.asked.lock().push((r.url.clone(), r.timeout_ms));
+        if r.url == format!("{PROFILE}/login") || r.url.starts_with(&format!("{PROFILE}/ext/share/")) {
+            assert!(r.same_origin_only && r.most.is_some() && r.headers.is_empty());
+            let body = if r.url.ends_with("/login") {
+                "<title>Airsonic</title>".into()
+            } else {
+                let st = self.state.lock();
+                let stream = st.player_stream.as_deref().expect("public stream");
+                format!(r#"<script>var song = {{ "src": "{stream}", "name": "title" }};</script>"#)
+            };
+            return Ok(TransportResponse { status: 200, body: body.into_bytes(), headers: Vec::new() });
+        }
         assert!(r.url.starts_with(&format!("{PROFILE}/share/s/")) && r.headers.get("Range").map(String::as_str) == Some("bytes=0-0"), "{r:?}");
         Ok(TransportResponse { status: if self.parts_as_whole { 200 } else { 206 }, body: vec![0], headers: Vec::new() })
     }
@@ -631,5 +651,81 @@ fn a_server_that_does_not_share_says_why() {
         rig.asked();
         rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
         assert!(rig.asked().is_empty(), "nothing to clean up");
+    }
+}
+
+#[test]
+fn an_unreadable_or_incomplete_list_releases_the_guest_to_try_another_route() {
+    for status in [403, 200] {
+        let rig = Rig::new(Navi::default());
+        let share = rig.start().unwrap();
+        rig.navi.state.lock().broken_list = Some(status);
+        share.add(7, song("a"));
+        rig.tasks.settle();
+        assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 7, state: SharedSong::Skipped { why: Skip::Failed } }]);
+        rig.navi.state.lock().broken_list = None;
+        rig.tasks.pass(EXTEND_AFTER);
+        share.woke();
+        rig.tasks.settle();
+        assert!(rig.heard.take().contains(&JamShareEvent::Song { entry: 7, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh2-1", Some("/share/img/al-a?size=1200")) }));
+    }
+}
+
+#[test]
+fn refused_playlists_fall_back_to_expiring_song_shares_and_revoke_each_occurrence() {
+    let rig = Rig::new(Navi { refuse_playlist: true, ..Navi::default() });
+    let share = rig.start().unwrap();
+    assert!(rig.playlists().is_empty() && rig.navi.state.lock().shares.is_empty());
+    share.add(1, song("a"));
+    rig.tasks.settle();
+    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh1-0", None) }]);
+    assert!(about_now_plus(LASTS, rig.expiry()));
+    share.add(2, song("a"));
+    rig.tasks.settle();
+    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 2, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh2-0", None) }]);
+    share.remove(1);
+    rig.tasks.settle();
+    assert_eq!(rig.navi.state.lock().shares.len(), 1);
+    rig.tasks.pass(EXTEND_AFTER);
+    share.woke();
+    share.woke();
+    rig.tasks.settle();
+    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 2, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh3-0", None) }]);
+    assert_eq!(rig.navi.state.lock().shares.len(), 1);
+    drop(share);
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
+    assert!(rig.navi.state.lock().shares.is_empty());
+}
+
+#[test]
+fn airsonic_only_publishes_the_signed_guest_stream_for_the_song_we_shared() {
+    let good = format!("{PROFILE}/ext/stream?id=17&player=1&format=raw&jwt=a.b.c");
+    for url in [
+        good.clone(),
+        good.replace(PROFILE, INTERNAL),
+        good.replace("id=17", "id=18"),
+        good.replace("id=17", "id=18&id=17"),
+        good.replace("a.b.c", ""),
+        good.replace("a.b.c", "unsigned"),
+        format!("{good}&apiKey=secret"),
+        format!("{good}#secret"),
+    ] {
+        let rig = Rig::new(Navi { kind: "", ..Navi::default() });
+        rig.navi.state.lock().player_stream = Some(url.clone());
+        let share = rig.start().unwrap();
+        assert_eq!(rig.asked(), ["ping ", "/login"]);
+        share.add(9, song("17"));
+        rig.tasks.settle();
+        let state = if url == good {
+            assert!(about_now_plus(LASTS, rig.expiry()));
+            SharedSong::Ready { address: good.clone(), cover: None }
+        } else {
+            assert!(rig.navi.state.lock().shares.is_empty(), "revoke an unusable share at once: {url}");
+            SharedSong::Skipped { why: Skip::Failed }
+        };
+        assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 9, state }]);
+        rig.tasks.run("the end", share.end()).unwrap();
+        assert!(rig.navi.state.lock().shares.is_empty());
+        assert!(rig.client.left("here").unwrap().is_empty());
     }
 }

@@ -79,6 +79,7 @@
 "A few albums from your library, shuffled when you want." = "音樂庫中的幾張專輯，可隨時打亂。";
 "A guest needs this library’s plugin to listen" = "客人需要此音樂庫的外掛才能收聽";
 "A jam on your own network can’t move to another device." = "區域網路上的 Jam 無法移到其他裝置。";
+"A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address." = "有聽眾需要換一種方式播放音訊。你的裝置會向每位使用 P2P 的聽眾上傳音訊。你們可以看到彼此的 IP 位址。";
 "A month" = "一個月";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "新金鑰會取代已儲存的金鑰。留空儲存即可移除金鑰並關閉其服務。";
 "A new key replaces the saved one. Save it empty to remove it." = "新金鑰會取代已儲存的金鑰。留空儲存即可移除。";
@@ -186,6 +187,7 @@
 "At most %@" = "最多 %@";
 "At most once a day, from GitHub" = "每天最多一次，來自 GitHub";
 "Audio channel" = "聲道";
+"Audio delivery" = "音訊傳輸";
 "Audio output" = "音訊輸出";
 "Australian Dollar" = "澳幣";
 "Auth key" = "存取金鑰";
@@ -504,7 +506,10 @@
 "Guests can only listen on your network" = "客人只能在你的網路中收聽";
 "Guests can request songs from external providers" = "訪客可要求外部來源的歌曲";
 "Guests can request songs, but not listen" = "客人可以點歌，但無法收聽";
-"Guests stream from your server" = "客人從你的伺服器收聽";
+"Guests can use a shared playlist if sharing is enabled." = "如果伺服器已啟用分享，來賓可以使用分享的播放清單。";
+"Guests can use individual song links if sharing is enabled." = "如果伺服器已啟用分享，來賓可以使用單曲分享連結。";
+"Guests can use their own account on this server." = "來賓可以使用自己在此伺服器上的帳號。";
+"Guests on your network can stream from this device." = "同一網路中的來賓可以從此裝置串流音樂。";
 "Guide with screenshots" = "圖文指南";
 "HTTP headers" = "HTTP 標頭";
 "Has %1$lld of %2$lld" = "已有 %1$lld/%2$lld";
@@ -531,6 +536,7 @@
 "How much streamed music to keep on this device" = "在此裝置上保留多少串流音樂";
 "Icon" = "圖示";
 "Id" = "ID";
+"If sharing fails, guests can use the dedicated guest account." = "如果分享失敗，來賓可以使用專用來賓帳號。";
 "If the server drops, keep playing from downloads" = "伺服器斷線時，從下載繼續播放";
 "If your server has one" = "如果你的伺服器設有金鑰";
 "Import" = "匯入";
@@ -570,6 +576,8 @@
 "Its settings replace these. Your profiles stay." = "其設定會取代目前設定。設定檔會保留。";
 "It’s removed from all your devices." = "將從你的所有裝置上移除。";
 "Jam" = "Jam";
+"Jam guest password" = "Jam 來賓密碼";
+"Jam guest username" = "Jam 來賓使用者名稱";
 "Jam · %@ · %@" = "Jam · %@ · %@";
 "Japanese Yen" = "日圓";
 "Join" = "加入";
@@ -743,6 +751,7 @@
 "Next" = "下一首";
 "Next song" = "下一首";
 "Night" = "夜間";
+"No P2P" = "停用 P2P";
 "No albums yet" = "還沒有專輯";
 "No artists yet" = "還沒有藝人";
 "No camera access. Paste the link." = "無法使用相機，請貼上連結。";
@@ -871,6 +880,7 @@
 "Other albums" = "其他專輯";
 "Other devices" = "其他裝置";
 "Other output" = "其他輸出";
+"Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address." = "其他播放方式均未成功。P2P 會讓你與主持人直接連線，你們可以看到彼此的 IP 位址。";
 "Others" = "其他";
 "Otherwise they keep their own." = "否則它們會保留各自的位址。";
 "Output" = "輸出";
@@ -1333,6 +1343,7 @@
 "This playlist changed. Reopen it and try again." = "播放清單已變更。請重新開啟播放清單後再試。";
 "This playlist has rules within rules, which this editor can’t show." = "此播放清單含有巢狀規則，此編輯器無法顯示。";
 "This playlist is read-only for your account." = "此播放清單對你的帳戶唯讀。";
+"This plugin determines how guests listen." = "此外掛程式決定來賓的收聽方式。";
 "This plugin needs what this nori lacks: %1$@." = "此外掛需要此 nori 缺少的功能：%1$@。";
 "This plugin was made for another version of nori." = "此外掛適用於其他版本的 nori。";
 "This profile" = "此設定檔";
@@ -1413,6 +1424,9 @@
 "Updating…" = "正在更新…";
 "Upright" = "直向時";
 "Use %@ with" = "將 %@ 與以下音樂庫搭配使用";
+"Use P2P" = "使用 P2P";
+"Use P2P for this Jam?" = "在這次 Jam 中使用 P2P？";
+"Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access." = "請使用權限受限的獨立帳號。需要 HTTPS。獲准加入 Jam 的人離開後仍可使用此帳號。若要撤銷存取權，請在伺服器上停用來賓帳號。";
 "Use a sync server" = "使用同步伺服器";
 "Use floating point when supported." = "在支援的裝置上使用浮點音訊。";
 "Use for playback only" = "僅用於播放";
@@ -1546,6 +1560,7 @@
 "nori %@ is out, but has no download for this phone" = "nori %@ 已發布，但沒有適用於此手機的下載";
 "nori can't save its data on this device; changes last until it closes." = "nori 無法在此裝置上儲存資料；變更在關閉前有效。";
 "nori can’t read that picture" = "nori 無法讀取該圖片";
+"nori checks for share links when a listener needs one." = "當聽眾需要分享連結時，nori 會檢查伺服器是否支援。";
 "nori closed unexpectedly" = "nori 意外關閉";
 "nori didn’t finish starting last time. Plugins are off until it starts again." = "nori 上次未完成啟動。外掛在下次啟動前保持關閉。";
 "nori found its data damaged and repaired it." = "nori 發現資料損毀並已修復。";

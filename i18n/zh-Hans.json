@@ -1155,7 +1155,6 @@
     "Guests can only listen on your network": "客人只能在你的网络中收听",
     "Guests can request songs from external providers": "访客可请求外部来源的歌曲",
     "Guests can request songs, but not listen": "客人可以点歌，但无法收听",
-    "Guests stream from your server": "客人从你的服务器收听",
     "Guide with screenshots": "图文指南",
     "Guide with screenshots: {url}": "图文指南：{url}",
     "HISTORY": "播放历史",
@@ -3274,6 +3273,22 @@
     "Use with a library": "与音乐库搭配使用",
     "Use {name} with": "将 {name} 与以下音乐库搭配使用",
     "Using %1$@ with %2$@": "正在将 %1$@ 与 %2$@ 搭配使用",
-    "Why the original?": "为什么播放原曲？"
+    "Why the original?": "为什么播放原曲？",
+    "A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.": "有听众需要换一种方式播放音频。你的设备会向每位使用 P2P 的听众上传音频。你们可以看到彼此的 IP 地址。",
+    "Audio delivery": "音频传输",
+    "Guests can use a shared playlist if sharing is enabled.": "如果服务器已启用分享，来宾可以使用分享的播放列表。",
+    "Guests can use individual song links if sharing is enabled.": "如果服务器已启用分享，来宾可以使用单曲分享链接。",
+    "Guests can use their own account on this server.": "来宾可以使用自己在此服务器上的账号。",
+    "Guests on your network can stream from this device.": "同一网络中的来宾可以从此设备串流音乐。",
+    "If sharing fails, guests can use the dedicated guest account.": "如果分享失败，来宾可以使用专用来宾账号。",
+    "Jam guest password": "Jam 来宾密码",
+    "Jam guest username": "Jam 来宾用户名",
+    "No P2P": "禁用 P2P",
+    "Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.": "其他播放方式均未成功。P2P 会让你与主持人直接连接，你们可以看到彼此的 IP 地址。",
+    "This plugin determines how guests listen.": "此插件决定来宾的收听方式。",
+    "Use P2P": "使用 P2P",
+    "Use P2P for this Jam?": "在本次 Jam 中使用 P2P？",
+    "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "请使用权限受限的独立账号。需要 HTTPS。获准加入 Jam 的人退出后仍可使用此账号。要撤销访问权限，请在服务器上停用来宾账号。",
+    "nori checks for share links when a listener needs one.": "当听众需要分享链接时，nori 会检查服务器是否支持。"
   }
 }

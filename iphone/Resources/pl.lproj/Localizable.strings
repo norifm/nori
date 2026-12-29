@@ -79,6 +79,7 @@
 "A few albums from your library, shuffled when you want." = "Kilka albumów z biblioteki, przetasowanych na życzenie.";
 "A guest needs this library’s plugin to listen" = "Gość potrzebuje wtyczki tej biblioteki, aby słuchać";
 "A jam on your own network can’t move to another device." = "Sesji Jam w twojej sieci nie można przenieść na inne urządzenie.";
+"A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address." = "Jeden ze słuchaczy potrzebuje innego sposobu odtwarzania. Twoje urządzenie będzie wysyłało dźwięk do każdego słuchacza korzystającego z P2P. Będziecie widzieć nawzajem swoje adresy IP.";
 "A month" = "Miesiąc";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "Nowy klucz zastąpi zapisany. Zapisz pusty, aby usunąć klucz i wyłączyć jego usługi.";
 "A new key replaces the saved one. Save it empty to remove it." = "Nowy klucz zastąpi zapisany. Zapisz pusty, aby go usunąć.";
@@ -186,6 +187,7 @@
 "At most %@" = "Najwyżej %@";
 "At most once a day, from GitHub" = "Najwyżej raz dziennie, z GitHuba";
 "Audio channel" = "Kanał";
+"Audio delivery" = "Przesyłanie dźwięku";
 "Audio output" = "Wyjście audio";
 "Australian Dollar" = "Dolar australijski";
 "Auth key" = "Klucz dostępu";
@@ -504,7 +506,10 @@
 "Guests can only listen on your network" = "Goście mogą słuchać tylko w twojej sieci";
 "Guests can request songs from external providers" = "Goście mogą prosić o utwory z zewnętrznych źródeł";
 "Guests can request songs, but not listen" = "Goście mogą prosić o utwory, ale nie słuchać";
-"Guests stream from your server" = "Goście słuchają z twojego serwera";
+"Guests can use a shared playlist if sharing is enabled." = "Jeśli serwer pozwala na udostępnianie, goście mogą korzystać z udostępnionej playlisty.";
+"Guests can use individual song links if sharing is enabled." = "Jeśli serwer pozwala na udostępnianie, goście mogą korzystać z linków do pojedynczych utworów.";
+"Guests can use their own account on this server." = "Goście mogą użyć własnego konta na tym serwerze.";
+"Guests on your network can stream from this device." = "Goście w Twojej sieci mogą słuchać muzyki z tego urządzenia.";
 "Guide with screenshots" = "Poradnik ze zrzutami ekranu";
 "HTTP headers" = "Nagłówki HTTP";
 "Has %1$lld of %2$lld" = "Ma %1$lld z %2$lld";
@@ -531,6 +536,7 @@
 "How much streamed music to keep on this device" = "Ile miejsca przeznaczyć na muzykę odtwarzaną z sieci";
 "Icon" = "Ikona";
 "Id" = "ID";
+"If sharing fails, guests can use the dedicated guest account." = "Jeśli udostępnianie się nie powiedzie, goście mogą użyć osobnego konta gościa.";
 "If the server drops, keep playing from downloads" = "Po utracie połączenia z serwerem odtwarzaj pobrane utwory";
 "If your server has one" = "Jeśli Twój serwer go ma";
 "Import" = "Importuj";
@@ -570,6 +576,8 @@
 "Its settings replace these. Your profiles stay." = "Jej ustawienia zastąpią obecne. Twoje profile zostaną.";
 "It’s removed from all your devices." = "Zostanie usunięty ze wszystkich urządzeń.";
 "Jam" = "Jam";
+"Jam guest password" = "Hasło gościa Jamu";
+"Jam guest username" = "Nazwa użytkownika konta gościa Jamu";
 "Jam · %@ · %@" = "Jam · %@ · %@";
 "Japanese Yen" = "Jen japoński";
 "Join" = "Dołącz";
@@ -743,6 +751,7 @@
 "Next" = "Następny";
 "Next song" = "Następny utwór";
 "Night" = "Noc";
+"No P2P" = "Bez P2P";
 "No albums yet" = "Jeszcze brak albumów";
 "No artists yet" = "Brak wykonawców";
 "No camera access. Paste the link." = "Brak dostępu do aparatu. Wklej link.";
@@ -871,6 +880,7 @@
 "Other albums" = "Inne albumy";
 "Other devices" = "Inne urządzenia";
 "Other output" = "Inne wyjście";
+"Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address." = "Inne sposoby odtwarzania nie zadziałały. P2P łączy Cię bezpośrednio z gospodarzem. Będziecie widzieć nawzajem swoje adresy IP.";
 "Others" = "Inne";
 "Otherwise they keep their own." = "W przeciwnym razie zachowają swój.";
 "Output" = "Wyjście";
@@ -1333,6 +1343,7 @@
 "This playlist changed. Reopen it and try again." = "Playlista się zmieniła. Otwórz ją ponownie i spróbuj jeszcze raz.";
 "This playlist has rules within rules, which this editor can’t show." = "Ta playlista ma zagnieżdżone reguły, których ten edytor nie pokaże.";
 "This playlist is read-only for your account." = "Ta playlista jest dla twojego konta tylko do odczytu.";
+"This plugin determines how guests listen." = "Ta wtyczka określa, jak goście słuchają muzyki.";
 "This plugin needs what this nori lacks: %1$@." = "Ta wtyczka potrzebuje czegoś, czego brak w tym nori: %1$@.";
 "This plugin was made for another version of nori." = "Ta wtyczka jest dla innej wersji nori.";
 "This profile" = "Ten profil";
@@ -1413,6 +1424,9 @@
 "Updating…" = "Aktualizowanie…";
 "Upright" = "Pionowo";
 "Use %@ with" = "Połącz %@ z";
+"Use P2P" = "Użyj P2P";
+"Use P2P for this Jam?" = "Użyć P2P w tym Jamie?";
+"Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access." = "Użyj osobnego konta z ograniczonymi uprawnieniami. Wymagany jest HTTPS. Każda osoba przyjęta do Jamu może nadal korzystać z konta po wyjściu. Aby odebrać dostęp, wyłącz konto gościa na serwerze.";
 "Use a sync server" = "Użyj serwera synchronizacji";
 "Use floating point when supported." = "Używaj liczb zmiennoprzecinkowych, jeśli urządzenie je obsługuje.";
 "Use for playback only" = "Używaj tylko do odtwarzania";
@@ -1546,6 +1560,7 @@
 "nori %@ is out, but has no download for this phone" = "Wyszło nori %@, ale bez pliku dla tego telefonu";
 "nori can't save its data on this device; changes last until it closes." = "nori nie może zapisać danych na tym urządzeniu; zmiany przetrwają do zamknięcia.";
 "nori can’t read that picture" = "nori nie może odczytać tego zdjęcia";
+"nori checks for share links when a listener needs one." = "Gdy słuchacz potrzebuje linku, nori sprawdza, czy serwer pozwala go udostępnić.";
 "nori closed unexpectedly" = "nori nieoczekiwanie się zamknęło";
 "nori didn’t finish starting last time. Plugins are off until it starts again." = "nori ostatnio nie uruchomiło się do końca. Wtyczki są wyłączone do następnego startu.";
 "nori found its data damaged and repaired it." = "nori wykryło uszkodzone dane i je naprawiło.";

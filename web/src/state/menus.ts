@@ -119,13 +119,8 @@ export function folderMenu(id: string, title: string, at: Anchor, kept: Kept) {
         icon: "community",
         run: withSongs(async (songs) => {
           if (!(await player.play(songs, 0, false, "Folder", id))) return;
-          try {
-            await remote.act(() => ask("jam_open"));
-            await player.refresh();
-            ui.show("devices");
-          } catch (e) {
-            ui.say(W.jamFailed(e, false));
-          }
+          remote.startingJam = true;
+          ui.show("devices");
         }),
       }] : []),
     ]],
@@ -167,13 +162,8 @@ export function itemMenu(e: MouseEvent) {
 /** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */
 async function jamWith(kind: Whole, id: string, kept: Kept) {
   if (!(await player.playWhole(kind, id, false, kept))) return;
-  try {
-    await remote.act(() => ask("jam_open", false, true, false));
-    await player.refresh();
-    ui.show("devices");
-  } catch (e) {
-    ui.say(W.jamFailed(e, false));
-  }
+  remote.startingJam = true;
+  ui.show("devices");
 }
 
 /** Whether the playlist change went through. */

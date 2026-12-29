@@ -24,7 +24,7 @@ const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
-jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
+jam host [auto|no-peer], jam join <link> [share-server], jam listen on|off, jam peer yes|no, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
 /// Prints a line at once, whichever thread says it.
@@ -528,11 +528,16 @@ fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
     use nori_core::remote::wire::{Op, Role};
     let guests = || r.jam_view().map(|v| v.members.into_iter().filter(|m| m.role != Role::Host).collect::<Vec<_>>()).unwrap_or_default();
     match words {
-        ["host"] => match crate::backend::block_on(r.clone().jam_open()) {
+        ["host"] | ["host", "auto" | "no-peer"] => match crate::backend::block_on(r.clone().jam_open_with(words.get(1) == Some(&"auto"), true, false)) {
             Ok(Some(link)) => format!("jam link {link}"),
             Ok(None) => "jam none".into(),
             Err(e) => format!("jam failed: {e:?}"),
         },
+        ["peer", answer @ ("yes" | "no")] => {
+            if !r.jam_view().is_some_and(|v| v.peer_prompt) { return "jam no P2P question".into() }
+            r.clone().jam_peer_answer(*answer == "yes");
+            "jam answered".into()
+        }
         ["view"] => r.jam_view().map_or("jam none".into(), |v| jam_line(&v)),
         ["ask", id, title @ ..] => {
             r.clone().jam_act(Op::Request { song: nori_core::Song { id: id.to_string(), title: title.join(" "), ..Default::default() } });
@@ -582,7 +587,7 @@ fn jam_line(v: &nori_core::remote::JamView) -> String {
         None => e.title.clone(),
     }).collect::<Vec<_>>().join("|")).unwrap_or_default();
     let playing = v.queue.as_ref().and_then(|q| q.index.and_then(|i| q.entries.iter().find(|e| e.index == i)).map(|e| format!("{} {}", if q.playing { "playing" } else { "paused" }, e.title))).unwrap_or_else(|| "-".into());
-    format!("jam host={host} members={} pending={} queue={queue} now={playing}{}", members.join(","), pending.join("|"), if v.waiting { " waiting" } else { "" })
+    format!("jam host={host} members={} pending={} queue={queue} now={playing}{}", members.join(","), pending.join("|"), if v.waiting { " waiting" } else if v.peer_prompt { " P2P shares IP addresses and uses host upload per listener. jam peer yes|no" } else { "" })
 }
 
 /// The pairing as a line: a code shows its link and the code to type, a question its words.
