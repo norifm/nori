@@ -598,8 +598,9 @@ enum Answer {
     FromStartBreaksAt(u64),
     /// Ignores the range and answers successfully with no bytes.
     Empty(Option<u64>),
-    /// Claims to resume at the requested offset but sends no bytes or total.
-    EmptyRange,
+    /// Claims to resume at the requested offset but sends no bytes.
+    EmptyRange(Option<u64>),
+    Shorter,
     Refused,
     Status(u16),
 }
@@ -630,7 +631,8 @@ impl ByteSource for Flaky {
         match self.plan.lock().pop_front() {
             Some(Answer::Refused) => Err("the network is gone".into()),
             Some(Answer::Status(status)) => Err(nori_engine::OpenError::Status(status)),
-            Some(Answer::EmptyRange) => Ok(Body { start: from, len: None, reader: Box::new(std::io::empty()) }),
+            Some(Answer::Shorter) => Err(nori_engine::OpenError::PastEnd { len: Some(from / 2) }),
+            Some(Answer::EmptyRange(len)) => Ok(Body { start: from, len, reader: Box::new(std::io::empty()) }),
             Some(Answer::Empty(len)) => Ok(Body { start: 0, len, reader: Box::new(std::io::empty()) }),
             Some(Answer::BreaksAt(at)) => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Breaks(c, at)) }),
             Some(Answer::FromStartBreaksAt(at)) => Ok(Body { start: 0, len: Some(LEN as u64), reader: Box::new(Breaks(Cursor::new(bytes_of(url)), at)) }),
@@ -695,13 +697,24 @@ fn an_empty_restart_keeps_the_partial_download_and_cached_stream() {
     assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
 
     let retry = DownloadQueued { again: vec![id.clone()], fresh: Vec::new() };
-    net.answer(&[Answer::Empty(Some(LEN as u64 + 1)), Answer::EmptyRange, Answer::EmptyRange]);
+    net.answer(&[Answer::Empty(Some(LEN as u64 + 1)), Answer::EmptyRange(None), Answer::EmptyRange(None)]);
     d.start_queued(1, &retry, MobileData::Unapproved);
     d.wait();
     assert!(core.download_failed_song(&id).unwrap().is_some());
     assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half; 3]);
     assert!(store.downloaded(&name).is_none());
     assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+
+    // A changed total or a rejected range needs a full restart. An empty
+    // restart still cannot replace the partial file.
+    for changed in [Answer::EmptyRange(Some(LEN as u64 + 1)), Answer::Shorter] {
+        net.answer(&[changed, Answer::Empty(None), Answer::Empty(None)]);
+        d.start_queued(1, &retry, MobileData::Unapproved);
+        d.wait();
+        assert!(core.download_failed_song(&id).unwrap().is_some());
+        assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half, 0, 0]);
+        assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+    }
 
     net.answer(&[]);
     d.start_queued(1, &retry, MobileData::Unapproved);

@@ -1257,8 +1257,11 @@ impl Downloader {
         let (mut idle, mut locked) = (0, 0);
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
         let mut furthest = 0;
+        // A rejected range needs a full request, but the old bytes are still
+        // useful on a later retry if that request brings nothing.
+        let mut restart = false;
         loop {
-            let have = size(&part.path)?;
+            let have = if restart { 0 } else { size(&part.path)? };
             furthest = have.max(furthest);
             check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
@@ -1266,7 +1269,7 @@ impl Downloader {
                 // replace the part directly once the first bytes arrive.
                 Ok(b) if have > 0 && b.start != 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
                     drop(b);
-                    part.anew(None);
+                    restart = true;
                     (taker, idle, furthest) = (None, idle + 1, 0);
                     continue;
                 }
@@ -1282,7 +1285,7 @@ impl Downloader {
                 Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part.path, &name).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.
                 Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
-                    part.anew(None);
+                    restart = true;
                     (taker, idle, furthest) = (None, idle + 1, 0);
                     continue;
                 }
@@ -1322,6 +1325,7 @@ impl Downloader {
                                 if !append && have > 0 {
                                     taker = None;
                                 }
+                                restart = false;
                                 file.insert(open_file()?)
                             }
                         };

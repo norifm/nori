@@ -31,6 +31,27 @@ class DownloadFilesTest {
         assertEquals(file, span.syncDownloadFile())
     }
 
+    @Test fun anEmptyResumeCannotTurnTheCachedPrefixIntoTheWholeSong() {
+        val response = DownloadResponse()
+        val unknown = C.LENGTH_UNSET.toLong()
+        val end = C.RESULT_END_OF_INPUT
+        // A bounded open reports the requested length even if the body is empty.
+        response.opened(21, 21, 206, 21)
+        assertThrows(IOException::class.java) { response.read(end) }
+        assertThrows(IOException::class.java) { response.opened(21, unknown, 206, 0) }
+        response.opened(21, unknown, 206, unknown)
+        assertThrows(IOException::class.java) { response.read(end) }
+
+        response.opened(21, unknown, 206, unknown)
+        response.read(21)
+        response.read(end)
+        response.opened(42, unknown, 206, unknown)
+        assertThrows(IOException::class.java) { response.read(end) }
+        response.opened(42, unknown, 416, 0)
+        response.opened(42, unknown, 200, unknown)
+        response.read(end)
+    }
+
     @Test fun anEmptyDownloadFailsAndLetsTheRetryFetchBytes() {
         val key = "dl:42"
         val spans = TreeSet<CacheSpan>()
