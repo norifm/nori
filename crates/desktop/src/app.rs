@@ -21201,16 +21201,25 @@ pub(crate) mod tests {
 
     #[test]
     fn a_mixed_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(true);
+    }
+
+    #[test]
+    fn a_server_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(false);
+    }
+
+    fn check_playlist_menu_refresh(mixed: bool) {
         use slint::platform::{Key, PointerEventButton::Right};
         let ui = shown_window(1120., 760.);
         ui.global::<Motion>().set_reduced(true);
         ui.set_view(View::Page);
         ui.set_page_kind(PageLayout::List);
         ui.set_page_playlist(true);
-        ui.set_page_mixed(true);
+        ui.set_page_mixed(mixed);
         ui.set_page_editable(true);
-        let song = |id: &str, source: &str| Song { id: id.into(), source: Some(source.into()), title: format!("Track {source}"), ..Default::default() };
-        let songs = [song("x", "X"), song("7", "A"), song("7", "B")];
+        let song = |id: &str, source: &str| Song { id: id.into(), source: mixed.then(|| source.into()), title: format!("Track {source}"), ..Default::default() };
+        let songs = [song("x", "X"), song("7", "A"), song(if mixed { "7" } else { "8" }, "B")];
         let show = |songs: &[Song]| {
             let marks = (0..songs.len() as u32).map(|index| Mark { index, ..Default::default() }).collect();
             let rows = Rows { songs: Songs::Listed(Rc::new(songs.to_vec())), marks };
