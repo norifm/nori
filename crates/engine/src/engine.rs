@@ -2711,13 +2711,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             }
             follow::Step::Start { index, ms, at_us } => {
-
+                let heard_at = f.heard_at(at_us);
                 let (index, ms) = match (&f.mix_place, &self.p.engine.plans) {
                     (Some(place), Plans::Led(Some((_, plan))))
-                        if !f.unmixed() && place.place_at(at_us) * 1000.0
+                        if !f.unmixed() && place.place_at(heard_at) * 1000.0
                             < (plan.out_start_us() + plan.held_us()) as f64 =>
                     {
-                        (place.index, place.place_at(at_us))
+                        (place.index, place.place_at(heard_at))
                     }
                     _ => (index, ms),
                 };

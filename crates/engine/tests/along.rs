@@ -1830,6 +1830,31 @@ fn a_host_pause_uses_no_guest_fade() {
 }
 
 #[test]
+fn a_guest_resuming_a_mix_accounts_for_its_output_delay() {
+    let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 4.0, 1.0, 0.0)), Settings::default(), &two_ways()[..1]);
+    {
+        let mut card = jam.guests[0].rig.card.0.lock();
+        card.start_latency_us = 100_000;
+        card.delay_ns = 100_000_000;
+    }
+    jam.host.engine.play_at(0, 12_000);
+    jam.run(1_000);
+    jam.join(0);
+    jam.run(7_500);
+    assert!(jam.host.engine.status().mixing && jam.guests[0].rig.engine.status().mixing);
+    jam.host.engine.pause();
+    jam.run(1_000);
+    assert_eq!(jam.guests[0].rig.engine.status().state, nori_engine::State::Paused);
+    jam.host.engine.play();
+    jam.run(1_000);
+    assert!(jam.host.engine.status().mixing && jam.guests[0].rig.engine.status().mixing);
+    let lag = behind_ms(&jam.host.card, &jam.guests[0].rig.card, jam.now_ns())
+        .expect("the resumed blend reaches both listeners within 20 ms");
+    assert!(lag.abs() <= 5.0, "the resumed mix is {lag} ms behind");
+}
+
+#[test]
 fn guests_resume_a_paused_mix() {
     let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
     for (hold_ms, downloaded, pause_after) in [(0,  false, 7_500),
