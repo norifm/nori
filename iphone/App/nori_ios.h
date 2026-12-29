@@ -694,6 +694,8 @@ char *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
 /// A tap on a song row, as the settings have it: plays the list from it, or keeps the playing song going (1: open
 /// the player); plays it alone, or queues it.
 int32_t nori_ios_tap_song(uint64_t list, int32_t index);
+/// Play only this ranking entry. 1 opens the player.
+int32_t nori_ios_play_ranked_song(uint64_t list, uint32_t index);
 /// The row of an album's list that is the song playing under another id, or -1.
 int32_t nori_ios_album_row(uint64_t list);
 /// A song row's swipe to the left (left 1) or right, by the swipeLeft/swipeRight settings: -1 nothing.

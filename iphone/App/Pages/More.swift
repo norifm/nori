@@ -118,16 +118,17 @@ struct StatsPage: View {
                 .padding(.horizontal, Space.gutter).padding(.vertical, Space.section)
                 .accessibilityElement(children: .combine)
                 Hairline().padding(.horizontal, Space.gutter)
-                list(Say.topSongs, d["songs"]) { $0["s"] as? String ?? "" }
+                Rankings(data: d, list: page.list, fromServer: fromServer)
                 if let hour = d["hour"] as? Int {
                     SectionTitle(text: Say.whenYouListen)
-                    Text((d["weekday"] as? Int).map { LF("Most plays on %1$@", StatsPage.days[safe: $0] ?? "") } ?? LF("Most around %lld:00", hour)).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter)
-                    Hours(shares: (d["hours"] as? [NSNumber] ?? []).map(\.doubleValue), peak: hour).padding(.horizontal, Space.gutter).padding(.top, Space.tight)
-                    Text(activity.map { StatsPage.count($0.kind, $0.n) }.joined(separator: "  ·  ")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, Space.tight)
+                    if let day = d["weekday"] as? Int, let name = StatsPage.days[safe: day] {
+                        Text(LF("Most plays on %1$@", name)).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter)
+                    }
+                    Hours(shares: (d["hours"] as? [NSNumber] ?? []).map(\.doubleValue), peak: hour)
+                        .padding(.horizontal, Space.gutter).padding(.top, Space.tight)
+                        .accessibilityElement(children: .ignore).accessibilityLabel(LF("Most around %lld:00", hour))
+                    Text(activity.map { StatsPage.count($0.kind, $0.n) }.joined(separator: "  ·  ")).type(14).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, Space.tight)
                 }
-                list(Say.topArtists, d["artists"], pictured: false) { Say.statsDuration($0["ms"] as? Int ?? 0, estimated: fromServer) }
-                list(Say.topAlbums, d["albums"]) { _ in "" }
-                list(Say.topGenres, d["genres"], pictured: false) { _ in "" }
                 if fromServer, !warns { serverNote }
             } else { Sketch(kind: NORI_PAGE_STATS) }
         }
@@ -157,24 +158,73 @@ struct StatsPage: View {
         page.arg = "\(period)\n\(source)\n\(source == "ServerAccount" && server == nil ? 1 : 0)"
         page.reload()
     }
+}
 
-    @ViewBuilder private func list(_ title: String, _ rows: Any?, pictured: Bool = true, _ under: @escaping ([String: Any]) -> String) -> some View {
-        let rows = rows as? [[String: Any]] ?? []
-        if !rows.isEmpty {
-            SectionTitle(text: title)
-            VStack(spacing: 0) {
-                ForEach(rows.indices, id: \.self) { i in
-                    let e = rows[i], sub = under(e)
-                    HStack(spacing: 0) {
-                        Text("\(i + 1)").type(15, .regular, .digits, most: 20).foregroundStyle(look.soft).frame(width: 28, alignment: .leading)
-                        if pictured, let c = e["c"] as? String, !c.isEmpty { Cover(id: c, side: 48).padding(.trailing, 12) }
-                        VStack(alignment: .leading, spacing: 0) { Text(e["t"] as? String ?? "").type(16).lineLimit(1); if !sub.isEmpty { Text(sub).type(13).foregroundStyle(look.soft).lineLimit(1) } }.frame(maxWidth: .infinity, alignment: .leading)
-                        Text("\(e["n"] as? Int ?? 0)").type(15, .regular, .digits).foregroundStyle(look.soft).padding(.leading, 10)
+/// One ranking at a time. Only offer the categories this source can identify.
+private struct Rankings: View {
+    let data: [String: Any]
+    let list: UInt64
+    let fromServer: Bool
+    @Environment(\.push) private var push
+    @Environment(\.look) private var look
+    @State private var selected = "songs"
+    @State private var expanded = false
+
+    var body: some View {
+        let kinds = ["songs", "artists", "albums", "genres"].filter { (data[$0] as? [[String: Any]])?.isEmpty == false }
+        if let first = kinds.first {
+            let kind = kinds.contains(selected) ? selected : first
+            let rows = data[kind] as? [[String: Any]] ?? []
+            let pictured = (kind == "songs" || kind == "albums") && rows.contains { !($0["c"] as? String ?? "").isEmpty }
+            VStack(alignment: .leading, spacing: 0) {
+                Strip(all: kinds, now: kind, words: Say.shelf) { next in
+                    selected = next
+                    expanded = false
+                }
+                .padding(.vertical, Space.tight)
+                ForEach(rows.indices.prefix(expanded ? rows.count : 5), id: \.self) { i in
+                    let row = rows[i], item = Item(row)
+                    let subtitle = kind == "artists" ? Say.statsDuration(row["ms"] as? Int ?? 0, estimated: fromServer) : item.subtitle
+                    let label = line(item, rank: i + 1, subtitle: subtitle, pictured: pictured)
+                    if item.kind == "song", !item.id.isEmpty, list != 0 {
+                        Button {
+                            if nori_ios_play_ranked_song(list, UInt32(item.index)) == 1 { Nori.shared.playerOpen = true }
+                        } label: { label }.buttonStyle(Pressed())
+                    } else if !item.id.isEmpty, let route = Route(item) {
+                        Button { push(route) } label: { label }.buttonStyle(Pressed())
+                    } else {
+                        label
                     }
-                    .padding(.horizontal, Space.gutter).padding(.vertical, 11).accessibilityElement(children: .combine)
+                }
+                if rows.count > 5 {
+                    Button { expanded.toggle() } label: {
+                        Text(expanded ? L("Show less") : L("Show all")).type(14, .semibold, most: 20)
+                            .padding(.horizontal, Space.gutter).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(Pressed())
                 }
             }
+            .onChange(of: data["period"] as? String) { expanded = false }
+            .onChange(of: fromServer) { expanded = false }
         }
+    }
+
+    private func line(_ item: Item, rank: Int, subtitle: String, pictured: Bool) -> some View {
+        HStack(spacing: 0) {
+            Text("\(rank)").type(15, .regular, .digits, most: 20).foregroundStyle(look.soft).frame(width: 28, alignment: .leading)
+            if pictured { Cover(id: item.cover, side: 44).opens(item, radius: Radius.cover).padding(.trailing, Space.row) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).type(16).lineLimit(1)
+                if !subtitle.isEmpty { Text(subtitle).type(13).foregroundStyle(look.soft).lineLimit(1) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(item.count)").type(15, .regular, .digits).foregroundStyle(look.soft).padding(.leading, Space.row)
+                .accessibilityLabel(LP("stats_plays", item.count, "%d play", "%d plays"))
+        }
+        .frame(minHeight: pictured ? 60 : 48)
+        .padding(.horizontal, Space.gutter)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 

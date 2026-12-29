@@ -899,7 +899,7 @@ fn stats_asked(arg: &str) -> (nori_core::browse::StatsPeriod, nori_core::browse:
 /// opens on): the choices and the one taken, how the server account's plays stood when asked for (with
 /// `sync`), the plays, the numbers under them, each hour's share of the busiest and the busiest hour and
 /// weekday, and the top lists.
-fn stats(client: &nori_core::client::Client, arg: &str, sync: bool) -> Value {
+fn stats(client: &nori_core::client::Client, token: u64, arg: &str, sync: bool) -> Value {
     use nori_core::browse::{StatsPeriod, StatsSource};
     let (period, source, _) = stats_asked(arg);
     let now = nori_core::db::now_ms();
@@ -908,9 +908,14 @@ fn stats(client: &nori_core::client::Client, arg: &str, sync: bool) -> Value {
         Ok(p) => p,
         Err(e) => return json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() }),
     };
-    let entries = |v: &[nori_core::TopEntry]| v.iter().map(|e| json!({ "t": e.name, "n": e.plays, "ms": e.listened_ms, "c": e.cover_art })).collect::<Vec<_>>();
-    let st = &p.stats;
+    let entries = |kind: &str, v: &[nori_core::TopEntry]| v.iter().map(|e| json!({
+        "k": kind, "id": e.id, "ref": ItemRef::sent(&e.id, &e.source, false),
+        "t": e.name, "n": e.plays, "ms": e.listened_ms, "c": e.cover_art,
+    })).collect::<Vec<_>>();
+    let st = p.stats;
+    let list = keep_list(token, st.top_songs.iter().map(|t| t.song.clone()).collect(), None);
     json!({
+        "list": list,
         "periods": StatsPeriod::ALL.map(|p| format!("{p:?}")),
         "sources": StatsSource::ALL.map(|s| format!("{s:?}")),
         "period": format!("{period:?}"),
@@ -923,10 +928,12 @@ fn stats(client: &nori_core::client::Client, arg: &str, sync: bool) -> Value {
         "hours": p.hours,
         "hour": p.busiest_hour,
         "weekday": p.busiest_weekday,
-        "songs": st.top_songs.iter().map(|t| json!({ "t": t.song.title, "s": t.song.artist, "n": t.plays, "c": t.song.cover_art })).collect::<Vec<_>>(),
-        "artists": entries(&st.top_artists),
-        "albums": entries(&st.top_albums),
-        "genres": entries(&st.top_genres),
+        "songs": st.top_songs.iter().enumerate().map(|(i, t)| json!({
+            "k": "song", "id": t.song.id, "i": i, "t": t.song.title, "s": t.song.artist, "n": t.plays, "c": t.song.cover_art,
+        })).collect::<Vec<_>>(),
+        "artists": entries("artist", &st.top_artists),
+        "albums": entries("album", &st.top_albums),
+        "genres": entries("genre", &st.top_genres),
     })
 }
 
@@ -1747,11 +1754,11 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
             match core.history_page(after) {
                 Ok(page) => {
-                    let songs: Vec<Song> = page.entries.into_iter().map(|e| e.song).collect();
+                    let (songs, started): (Vec<_>, Vec<_>) = page.entries.into_iter().map(|e| (e.song, e.started_ms)).unzip();
                     let kept = if after.is_none() { None } else { extend_list(token, &songs) };
                     let from = kept.unwrap_or(0);
                     let more = paging::answered(token, at, page.next.map(|n| paging::From::History(Some(n))));
-                    let mut v = json!({ "more": more, "from": from, "sections": [songs_section("songs", &songs, from)] });
+                    let mut v = json!({ "more": more, "from": from, "started": started, "sections": [songs_section("songs", &songs, from)] });
                     if kept.is_none() {
                         v = with_list(v, keep_list(token, songs, None));
                     }
@@ -1766,11 +1773,11 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_STATS => {
             let sync = stats_asked(&arg).2;
             // The plays kept from before show while the server is asked for the new ones.
-            let kept = (sync && client.has_dated_history()).then(|| stats(&client, &arg, false)).filter(|v| v["plays"].as_i64() > Some(0));
+            let kept = (sync && client.has_dated_history()).then(|| stats(&client, token, &arg, false)).filter(|v| v["plays"].as_i64() > Some(0));
             if let Some(v) = kept {
                 send(token, &v);
             }
-            send(token, &stats(&client, &arg, sync));
+            send(token, &stats(&client, token, &arg, sync));
         }
         PAGE_STARRED => pages(&client, token, Read::StarredItems, &|p| match p {
             Page::StarredPage { v } => {
@@ -2321,6 +2328,15 @@ pub extern "C" fn nori_ios_play_list(list: u64, index: i32, shuffle: i32) {
     nori_core::door::door(|| {
         let Some((songs, origin)) = list_songs(list) else { return };
         with_session(|s| s.play(songs, index.max(0) as usize, shuffle != 0, origin));
+    })
+}
+
+/// A ranking is not a playlist. Never queue the other entries of a provider's top songs.
+#[no_mangle]
+pub extern "C" fn nori_ios_play_ranked_song(list: u64, index: u32) -> i32 {
+    nori_core::door::door(|| {
+        let Some(song) = list_song(list, index as usize) else { return 0 };
+        with_session(|s| s.keep_playing(vec![song], 0, None) as i32).unwrap_or(0)
     })
 }
 
