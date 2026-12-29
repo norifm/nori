@@ -141,9 +141,17 @@ pub(super) const LIFT_RELEASE_MS: i64 = 20_000;
 struct FaderRelease {
     db: f64,
     db_per_second: f64,
+    start_db: f64,
 }
 
 impl FaderRelease {
+    // Start at the mixer's knee even for a fractional dB. Let it
+    // rise to full scale as the last dB releases.
+    fn knee(&self) -> f64 {
+        let remaining = (self.db / self.start_db.min(1.0)).min(1.0);
+        1.0 - (1.0 - f64::from(CEILING_KNEE)) * remaining
+    }
+
     /// Apply once when queuing a chunk, before any partial writes.
     /// Returns true while there is still gain to release.
     pub(crate) fn apply(&mut self, data: &mut [u8], format: Format) -> bool {
@@ -152,7 +160,16 @@ impl FaderRelease {
         let ratio = db_to_gain(step);
         let lifted = step < 0.0;
         for frame in data.chunks_exact_mut(format.frame_bytes()) {
-            crate::pcm::scale(frame, format.encoding, gain as f32);
+            if lifted && format.encoding == Encoding::Pcm16 {
+                let knee = self.knee();
+                for sample in frame.as_chunks_mut::<2>().0 {
+                    let dry = i16::from_le_bytes(*sample).to_f64();
+                    let peak = limit_at(dry * gain, i16::FULL, 1.0 / i16::FULL, knee);
+                    *sample = i16::from_f64(peak).to_le_bytes();
+                }
+            } else {
+                crate::pcm::scale(frame, format.encoding, gain as f32);
+            }
             self.db += step;
             if (self.db <= 0.0) == lifted {
                 return false;
@@ -186,12 +203,26 @@ impl MixRelease {
     }
 
     pub(crate) fn apply(&mut self, data: &mut [u8], format: Format, mixer: Option<&mut Mixer>) -> bool {
-        if self.gain.as_mut().is_some_and(|g| !g.apply(data, format)) {
+        // A boosted PCM16 deck needs the headroom of the sum. A
+        // reflection of opposite polarity can bring it below the knee.
+        let combined = format.encoding == Encoding::Pcm16 && self.room_format == Some(format)
+            && mixer.is_some() && self.gain.as_ref().is_some_and(|g| g.db > 0.0);
+        if !combined && self.gain.as_mut().is_some_and(|g| !g.apply(data, format)) {
             self.gain = None;
         }
         // The delay lines depend on sample rate and channel layout.
         // Their amplitudes are in the original sample format's units.
-        if self.room_format != Some(format) || !mixer.is_some_and(|m| m.ring_out(data, format)) {
+        if self.room_format != Some(format) || !mixer.is_some_and(|m| {
+            let start = m.pos;
+            let ringing = m.ring_out(data, format, if combined { self.gain.as_mut() } else { None });
+            if combined {
+                let rest = &mut data[(m.pos - start) as usize * format.frame_bytes()..];
+                if self.gain.as_mut().is_some_and(|g| g.db <= 0.0 || !g.apply(rest, format)) {
+                    self.gain = None;
+                }
+            }
+            ringing
+        }) {
             self.room_format = None;
         }
         self.ringing() || self.gain.is_some()
@@ -1084,7 +1115,7 @@ impl Room {
 
     /// One frame of the mono send in, the two outputs.
     #[inline]
-    fn run(&mut self, fx: &ReverbFx, x: f64, held: bool) -> (f64, f64) {
+    fn run(&mut self, fx: &ReverbFx, x: f64, held: f64) -> (f64, f64) {
         let mut x = fx.low_cut.run(&mut self.low_state, x);
         for a in &mut self.allpasses {
             let w = a.read();
@@ -1103,14 +1134,17 @@ impl Room {
         }
         self.glide_left -= 1;
         let (mut l, mut r) = (0.0, 0.0);
-        // Hold only while the send is closed, with a little loss on
-        // each pass. Release into this room's own decay and damping.
-        let (damp, feedback) = if held { (&[0.008; 8], &[0.998; 8]) } else { (&fx.damp, &fx.feedback) };
+        // A step in either coefficient would click one comb delay later.
+        // Leave a little loss on each pass even at full hold.
         for (k, c) in self.combs.iter_mut().enumerate() {
             let y = c.read();
-            let b = damp[k];
+            let (mut b, mut feedback) = (fx.damp[k], fx.feedback[k]);
+            if held > 0.0 {
+                b += held * (0.008 - b);
+                feedback += held * (0.998 - feedback);
+            }
             self.damp[k] = y * (1.0 - b) + self.damp[k] * b;
-            c.write(x * fx.input[k] + self.damp[k] * feedback[k]);
+            c.write(x * fx.input[k] + self.damp[k] * feedback);
             l += y;
             r += if k % 2 == 0 { y } else { -y };
         }
@@ -1210,7 +1244,11 @@ fn window_gain(span: Span, ramp: u64, p: u64) -> f64 {
 /// Preserve the full precision of a quiet mix until conversion to the output format.
 #[inline]
 fn limit(x: f64, full: f64, per_full: f64) -> f64 {
-    let knee = CEILING_KNEE as f64;
+    limit_at(x, full, per_full, f64::from(CEILING_KNEE))
+}
+
+#[inline]
+fn limit_at(x: f64, full: f64, per_full: f64, knee: f64) -> f64 {
     if x.abs() <= full * knee {
         return x;
     }
@@ -1557,8 +1595,9 @@ impl Mixer {
         if r.window.end <= self.len || r.window.start > self.len {
             return None;
         }
+        let db = r.db * (1.0 - r.window.progress(self.len));
         Some(FaderRelease {
-            db: r.db * (1.0 - r.window.progress(self.len)),
+            db, start_db: db,
             db_per_second: -r.db * self.rate / (r.window.end - r.window.start) as f64,
         })
     }
@@ -1569,30 +1608,42 @@ impl Mixer {
         (gain.is_some() || ringing).then_some(MixRelease { gain, room_format: ringing.then_some(format) })
     }
 
-    fn ring_out(&mut self, data: &mut [u8], format: Format) -> bool {
+    fn ring_out(&mut self, data: &mut [u8], format: Format, lift: Option<&mut FaderRelease>) -> bool {
         match format.encoding {
-            Encoding::Pcm16 => self.ring_le(data, i16::FULL, |b| i16::from_le_bytes(b).to_f64(), |v| i16::from_f64(v).to_le_bytes()),
-            Encoding::Float => self.ring_le(data, f32::FULL, |b| f32::from_le_bytes(b).to_f64(), |v| f32::from_f64(v).to_le_bytes()),
+            Encoding::Pcm16 => self.ring_le(data, lift, i16::FULL, |b| i16::from_le_bytes(b).to_f64(), |v| i16::from_f64(v).to_le_bytes()),
+            Encoding::Float => self.ring_le(data, None, f32::FULL, |b| f32::from_le_bytes(b).to_f64(), |v| f32::from_f64(v).to_le_bytes()),
         }
     }
 
     /// The send is closed. Let only the stored reflections through,
     /// ducking under the actual stereo signal when the band returns.
-    fn ring_le<const W: usize>(&mut self, data: &mut [u8], full: f64, load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) -> bool {
+    fn ring_le<const W: usize>(&mut self, data: &mut [u8], mut lift: Option<&mut FaderRelease>, full: f64, load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) -> bool {
         let (Some(r), Some(d)) = (&mut self.reverb, &mut self.return_duck) else { return false };
         let ch = self.ch;
         let mut dry = [0.0; MAX_CHANNELS];
         let samples = data.as_chunks_mut::<W>().0;
+        let (mut gain, step) = lift.as_ref().map_or((1.0, 0.0), |g| (db_to_gain(g.db), g.db_per_second / self.rate));
+        let ratio = db_to_gain(step);
         for frame in samples.chunks_exact_mut(ch).take(r.tail.end.saturating_sub(self.pos) as usize) {
             for (y, &x) in dry.iter_mut().zip(frame.iter()) {
-                *y = load(x);
+                *y = load(x) * gain;
+            }
+            let ceiling = lift.as_deref_mut().map(|g| {
+                let knee = g.knee();
+                g.db += step;
+                gain *= ratio;
+                knee
+            });
+            if lift.as_ref().is_some_and(|g| g.db <= 0.0) {
+                lift = None;
+                gain = 1.0;
             }
             #[cfg(any(test, feature = "synth"))]
             if let Some(sample) = self.incoming_tap.at(self.pos).filter(|_| ch == 1) {
                 *sample = dry[0] as f32;
             }
             let duck = d.gain(&[0.0; MAX_CHANNELS][..ch], &dry[..ch]);
-            let (l, right) = self.room.run(r, 0.0, false);
+            let (l, right) = self.room.run(r, 0.0, 0.0);
             let gain = if let Some(fill) = r.fill.as_mut() {
                 let wet = l * l * ch.div_ceil(2) as f64 + right * right * (ch / 2) as f64;
                 fill.gain(d.outgoing + d.incoming, wet, full, fill.landing, 0.50 * fill.landing)
@@ -1602,12 +1653,23 @@ impl Mixer {
             let level = (1.0 - raised_cos(r.tail.progress(self.pos))) * gain * if r.wash { 1.0 } else { r.wet };
             for (c, x) in frame.iter_mut().enumerate() {
                 let added = level * if c % 2 == 0 { l } else { right };
-                // Soften the return alone as it runs out of headroom.
-                // A dry transient, including float overs, passes intact.
-                if added.abs() > 1e-14 {
-                    let room = (full - dry[c] * added.signum()).max(0.0);
-                    let scale = (room * room + added * added).sqrt();
-                    *x = store(dry[c] + added * room / scale);
+                // Keep the overlap's limiter curve. If the dry signal
+                // already exceeds the knee, bend only the return into
+                // the remaining headroom so even float overs pass intact.
+                if let Some(knee) = ceiling {
+                    *x = store(limit_at(dry[c] + added, full, 1.0 / full, knee));
+                } else if added.abs() > 1e-14 {
+                    let peak = dry[c] * added.signum();
+                    let sum = dry[c] + added;
+                    let knee = full * CEILING_KNEE as f64;
+                    *x = store(if peak > knee {
+                        let room = (full - peak).max(0.0);
+                        dry[c] + added * room / (room * room + added * added).sqrt()
+                    } else if peak + added.abs() > knee {
+                        limit(sum, full, 1.0 / full)
+                    } else {
+                        sum
+                    });
                 }
             }
             self.pos += 1;
@@ -2479,7 +2541,7 @@ impl Mixer {
             // to return if the music stops before its planned accent.
             let source = if r.fill.is_some() { &o[..ch] } else { &sent[..ch] };
             let input = source.iter().sum::<f64>() / ch as f64;
-            let held = r.freeze_end.is_some_and(|until| (r.send.end..until).contains(&p));
+            let held = r.freeze_end.map_or(0.0, |end| window_gain(Span { start: r.send.end, end }, self.send_ramp, p));
             let (l, rr) = self.room.run(r, if r.wash { input } else { input * send }, held);
             let gain = match (&mut r.fill, &self.return_duck) {
                 (Some(fill), Some(d)) => {
@@ -3068,6 +3130,50 @@ mod tests {
         // A reversed approach must never turn a cut into a boost.
         p.fader_ride.as_mut().unwrap().approach = Some(Window { start_ms: 400, end_ms: 200 });
         assert!(fader_ride(&p).is_none());
+    }
+
+    #[test]
+    fn lift_release_rounds_off_pcm16_peaks() {
+        let format = Format { rate: 48_000, channels: 1, encoding: Encoding::Pcm16 };
+        let mut lift = FaderRelease { db: 5.0, start_db: 5.0, db_per_second: -5.0 / 6.0 };
+        // A 500 Hz transient 10 ms into the solo deck. Its crest exceeds
+        // full scale after the lift, before the output guard can see it.
+        let mut data = vec![0; 480 * 2];
+        for i in 0..480 {
+            let phase = 2.0 * PI * i as f64 / 480.0;
+            let sample = 0.75 * (5.0 * phase).sin() * (0.5 - 0.5 * phase.cos());
+            data.extend(i16::from_f64(sample * i16::FULL).to_le_bytes());
+        }
+        assert!(lift.apply(&mut data, format));
+        let samples = data.as_chunks::<2>().0;
+        let peak = samples.iter().map(|&s| i16::from_le_bytes(s).unsigned_abs()).max().unwrap();
+        assert!((32_000..32_767).contains(&peak), "{peak}");
+        assert_eq!(i16::from_le_bytes(samples[480 + 24]), 1068);
+
+        // A fixed ceiling all the way to unity would jump on the last frame.
+        lift.db = -0.5 * lift.db_per_second / f64::from(format.rate);
+        let mut loud = i16::MAX.to_le_bytes().repeat(2);
+        assert!(!lift.apply(&mut loud, format));
+        assert_eq!(loud, i16::MAX.to_le_bytes().repeat(2));
+    }
+
+    #[test]
+    fn a_fractional_lift_keeps_the_same_pcm16_level_across_the_handoff() {
+        let format = Format { rate: 48_000, channels: 1, encoding: Encoding::Pcm16 };
+        let mut p = plan();
+        p.fader_ride = Some(crate::types::FaderRide {
+            approach: None, outgoing: false, window: Window { start_ms: 100, end_ms: 1500 }, db: 1.0,
+        });
+        for sample in [28_300i16, -28_300, 32_000, -32_000] {
+            let mut mixer = Mixer::new(format.rate, format.channels);
+            mixer.configure(&p);
+            let mut mixed = vec![0i16; 48_000];
+            mixer.process(&mut mixed, &vec![sample; 48_000]);
+            let mut solo = sample.to_le_bytes();
+            assert!(mixer.fader_release().unwrap().apply(&mut solo, format));
+            let first = i16::from_le_bytes(solo);
+            assert!(mixed[47_999].abs_diff(first) <= 1, "{} to {first}", mixed[47_999]);
+        }
     }
 
     #[test]
@@ -4082,6 +4188,86 @@ mod tests {
         assert!((ratio(16_000, 24_000) - 1.0).abs() < 0.001);
         assert!(ratio(30_000, 48_000) < 0.8);
         assert!(ratio(78_000, 90_000) > 0.98);
+    }
+
+    #[test]
+    fn room_freeze_edges_do_not_click() {
+        let mut p = outgoing_only(4_000);
+        p.reverb = reverb(Window { start_ms: 0, end_ms: 500 }, 2.4);
+        p.reverb.as_mut().unwrap().freeze_ms = 2_000;
+        let source = burst(sine(630.0, 192_000), 500);
+        let y = mix(&p, &source, &vec![0.0; source.len()]);
+        // A step in a comb's feedback comes back one delay later.
+        // Third differences suppress the smooth 630 Hz carrier.
+        let spike = |ms: usize| {
+            let reflections = &y[(ms + 24) * 48..(ms + 38) * 48];
+            let peak = reflections.windows(4).map(|w| (w[3] - w[0] - 3.0 * (w[2] - w[1])).abs()).fold(0.0, f32::max);
+            f64::from(peak) / rms(reflections)
+        };
+        let edges = [spike(500), spike(2500)];
+        assert!(edges.iter().all(|&x| x < 0.01), "freeze and release spikes relative to RMS {edges:?}");
+    }
+
+    #[test]
+    fn a_lift_and_an_opposing_reflection_share_one_pcm16_ceiling() {
+        let format = Format { rate: 48_000, channels: 1, encoding: Encoding::Pcm16 };
+        let mut p = outgoing_only(2000);
+        (p.out_fade_start_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (1800, 0, 300);
+        p.room_tail_ms = 600;
+        p.reverb = reverb(Window { start_ms: 500, end_ms: 2000 }, 4.0);
+        p.fader_ride = Some(crate::types::FaderRide {
+            approach: None, outgoing: false, db: 1.0, window: Window { start_ms: 2000, end_ms: 3000 },
+        });
+        let prepare = || {
+            let mut mixer = Mixer::new(48_000, 1);
+            mixer.configure(&p);
+            let mut old: Vec<_> = sine(520.0, 96_000).into_iter().map(|x| i16::from_f64(f64::from(x) * i16::FULL)).collect();
+            mixer.process(&mut old, &vec![0i16; 96_000]);
+            mixer
+        };
+        let mut reference = prepare();
+        let r = reference.reverb.as_ref().unwrap();
+        let (wet, _) = reference.room.run(r, 0.0, 0.0);
+        let input = if wet > 0.0 { -29_204i16 } else { 29_204i16 };
+        let dry = input.to_f64() * db_to_gain(1.0);
+        let duck = reference.return_duck.as_mut().unwrap().gain(&[0.0], &[dry]);
+        let added = wet * duck * if r.wash { 1.0 } else { r.wet };
+        let expected = i16::from_f64(limit(dry + added, i16::FULL, 1.0 / i16::FULL));
+        assert!(added.abs() > 2.0);
+        let mut mixer = prepare();
+        let mut release = mixer.release(format).unwrap();
+        let mut block = input.to_le_bytes().repeat(32_000);
+        assert!(release.apply(&mut block, format, Some(&mut mixer)));
+        assert_eq!(i16::from_le_bytes(block.as_chunks::<2>().0[0]), expected);
+        assert!(!release.ringing());
+        assert!((release.gain.unwrap().db - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn room_return_continues_across_handoff() {
+        let mut p = outgoing_only(2000);
+        (p.out_fade_start_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (1800, 0, 300);
+        p.bass_swap = Some(BassSwap { at_ms: 500, len_ms: 500, cut_hz: 180.0 });
+        p.room_tail_ms = 1500;
+        p.reverb = Some(Reverb {
+            send: Window { start_ms: 500, end_ms: 2000 }, decay_s: 4.0, wet_db: -4.0, low_cut_hz: 300.0,
+            freeze_ms: 0, fill_break: false, phrase_db: None, landing_db: None,
+        });
+        let format = Format { rate: 48000, channels: 2, encoding: Encoding::Float };
+        let mut mixer = Mixer::new(48000, 2);
+        mixer.configure(&p);
+        let mut tone: Vec<_> = sine(520.0, 96_000).into_iter().flat_map(|x| [x, x]).collect();
+        mixer.process(&mut tone, &vec![0.0; 192_000]);
+        let mut release = mixer.release(format).unwrap();
+        let mut bytes = [0; 8];
+        release.apply(&mut bytes, format, Some(&mut mixer));
+        // Extrapolate one frame of the quiet return from the last two mixed frames.
+        for c in 0..2 {
+            let last = tone[tone.len() - 2 + c];
+            let prev = tone[tone.len() - 4 + c];
+            let first = f32::from_le_bytes(bytes.as_chunks::<4>().0[c]);
+            assert!((first - last - (last - prev)).abs() < 0.005, "channel {c} at handoff {prev}, {last}, {first}");
+        }
     }
 
     #[test]

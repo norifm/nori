@@ -5,7 +5,7 @@
 use crate::pcm::{self, Encoding, Format};
 
 pub(super) const TAPS: usize = 32;
-const HALF: usize = TAPS / 2;
+pub(super) const HALF: usize = TAPS / 2;
 const BLOCK: usize = 128;
 // Leave a little room for rounding and different reconstruction filters.
 const LIMIT: f32 = 0.96;
@@ -35,7 +35,9 @@ const MID: [f32; TAPS] = [
 
 #[inline]
 fn peak(w: &[f32]) -> f32 {
-    let center = w[HALF - 1].abs().max(w[HALF].abs());
+    // At entry the left sample has already played. Use it for
+    // interpolation, but only count the sample on the right here.
+    let center = w[HALF].abs();
     // Even at full scale, taps outside the central eight contribute
     // at most 0.298. The central eight have absolute sum below 2.055.
     if center < 0.32 && w[12..20].iter().all(|v| v.abs() < 0.32) {
@@ -48,6 +50,34 @@ fn peak(w: &[f32]) -> f32 {
         c += w[i] * QUARTER[TAPS - 1 - i];
     }
     center.max(a.abs()).max(b.abs()).max(c.abs())
+}
+
+/// The outgoing song already sent to the sink. Only collect the last
+/// half-window before a planned mix, even if it spans several buffers.
+#[derive(Default)]
+pub(super) struct History([[f32; HALF]; 2]);
+
+impl History {
+    pub(super) fn push(&mut self, data: &[u8], f: Format, gain: f32) {
+        let width = f.frame_bytes();
+        let count = HALF.min(data.len() / width);
+        if count == 0 {
+            return;
+        }
+        let tail = &data[data.len() - count * width..];
+        for (c, samples) in self.0[..f.channels].iter_mut().enumerate() {
+            samples.copy_within(count.., 0);
+            for (s, frame) in samples[HALF - count..].iter_mut().zip(tail.chunks_exact(width)) {
+                let sample = match f.encoding {
+                    Encoding::Pcm16 => i16::from_le_bytes(frame.as_chunks::<2>().0[c]) as f32 / 32768.0,
+                    Encoding::Float => f32::from_le_bytes(frame.as_chunks::<4>().0[c]),
+                };
+                // Boosted float can exceed full scale before the mixer's
+                // ceiling. Bound only the filter input, never the dry audio.
+                *s = (sample * gain).clamp(-1.0, 1.0);
+            }
+        }
+    }
 }
 
 pub(super) struct PeakGuard {
@@ -88,7 +118,7 @@ impl PeakGuard {
 
     /// Peek through short decoder fragments as well. If the last buffer
     /// ended the mix, reconstruct only what is left in the overlap.
-    pub(super) fn process<'a>(&mut self, data: &mut [u8], next: impl Iterator<Item = &'a [u8]>, f: Format, mixing: bool) -> bool {
+    pub(super) fn process<'a>(&mut self, data: &mut [u8], next: impl Iterator<Item = &'a [u8]>, f: Format, mixing: bool, history: Option<&History>) -> bool {
         let mut future = [0; TAPS * 2 * 4];
         let need = TAPS * f.frame_bytes();
         let mut n = 0;
@@ -105,13 +135,13 @@ impl PeakGuard {
         }
         let next = &future[..n];
         match f.encoding {
-            Encoding::Pcm16 => self.run(data, next, f, |b| i16::from_le_bytes(b) as f32 / 32768.0),
-            Encoding::Float => self.run(data, next, f, f32::from_le_bytes),
+            Encoding::Pcm16 => self.run(data, next, f, history, |b| i16::from_le_bytes(b) as f32 / 32768.0),
+            Encoding::Float => self.run(data, next, f, history, f32::from_le_bytes),
         }
         true
     }
 
-    fn run<const N: usize>(&mut self, data: &mut [u8], next: &[u8], f: Format, load: impl Fn([u8; N]) -> f32) {
+    fn run<const N: usize>(&mut self, data: &mut [u8], next: &[u8], f: Format, history: Option<&History>, load: impl Fn([u8; N]) -> f32) {
         let ch = f.channels;
         let width = f.frame_bytes();
         let mut samples = [[0.0; BLOCK + TAPS]; 2];
@@ -135,13 +165,16 @@ impl PeakGuard {
                 }
                 if self.first {
                     let mut start = [0.0; TAPS + HALF];
+                    if let Some(history) = history {
+                        start[..HALF].copy_from_slice(&history.0[c]);
+                    }
                     start[HALF..].copy_from_slice(&x[..TAPS]);
                     for w in start.windows(TAPS) {
                         first = first.max(peak(w));
                     }
                 }
                 for (p, w) in peaks[..count].iter_mut().zip(x.windows(TAPS)) {
-                    *p = p.max(peak(w));
+                    *p = p.max(w[HALF - 1].abs()).max(peak(w));
                 }
             }
             if self.first {
@@ -182,11 +215,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn entry_uses_the_outgoing_gain_and_still_limits_a_real_step() {
+        let f = Format { rate: 48000, channels: 1, encoding: Encoding::Float };
+        let mut history = History::default();
+        for gain in [1.5, 0.0] {
+            history.push(&0.6f32.to_le_bytes().repeat(HALF), f, gain);
+            let mut guard = PeakGuard::new(f.rate);
+            let mut first = 0.9f32.to_le_bytes();
+            let next = first.repeat(TAPS);
+            assert!(guard.process(&mut first, [next.as_slice()].into_iter(), f, true, Some(&history)));
+            let heard = f32::from_le_bytes(first);
+            if gain == 0.0 {
+                // A step from silence overshoots between the first two samples.
+                assert!((0.8..0.85).contains(&heard), "{heard}");
+            } else {
+                assert_eq!(heard, 0.9);
+            }
+        }
+    }
+
+    #[test]
+    fn boosted_dry_crest_does_not_set_the_mix_gain() {
+        let f = Format { rate: 48000, channels: 1, encoding: Encoding::Float };
+        let mut history = History::default();
+        let gain = 10.0f32.powf(6.0 / 20.0);
+        let dry: Vec<_> = (1..=HALF).rev().flat_map(|i| {
+            (0.9 * (std::f32::consts::TAU * i as f32 / 600.0).cos()).to_le_bytes()
+        }).collect();
+        history.push(&dry, f, gain);
+        // The 80 Hz crest is 1.796 dry and about 0.9994 after the mixer ceiling.
+        for level in [0.9994f32, 0.25] {
+            let mut first = level.to_le_bytes();
+            let next = first.repeat(TAPS);
+            let mut guard = PeakGuard::new(f.rate);
+            assert!(guard.process(&mut first, [next.as_slice()].into_iter(), f, true, Some(&history)));
+            let heard = f32::from_le_bytes(first);
+            assert!((heard - level.min(LIMIT)).abs() < 0.001, "{heard}");
+        }
+    }
+
+    #[test]
     fn mono_float_releases_to_bit_exact_audio_even_at_high_rates() {
         let f = Format { rate: 192000, channels: 1, encoding: Encoding::Float };
         let mut guard = PeakGuard::new(f.rate);
         let mut mix: Vec<_> = (0..256).flat_map(|i| (if i % 4 < 2 { 0.9f32 } else { -0.9 }).to_le_bytes()).collect();
-        assert!(guard.process(&mut mix, std::iter::empty(), f, false));
+        assert!(guard.process(&mut mix, std::iter::empty(), f, false, None));
         let sample = |v: &[u8], i: usize| f32::from_le_bytes(v.as_chunks::<4>().0[i]);
         assert!(sample(&mix, 128) < 0.7);
         let mut solo = 0.5f32.to_le_bytes().repeat(96000);
