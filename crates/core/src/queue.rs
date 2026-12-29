@@ -125,10 +125,15 @@ impl Core {
         if q.rows.is_empty() {
             return Ok(q);
         }
-        // A list naming more songs than there have been rows is damaged, however well it parses.
-        let last: u32 = tx.prepare_cached("SELECT coalesce(max(id), 0) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
-        if q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>() > u64::from(last) + 1 {
-            return Ok(StoredQueue::default());
+        // The largest id can be arbitrarily high after edits, or itself be missing. Allow 1 MiB
+        // of empty slots for recovery and count actual rows only for a larger allocation.
+        const MISSING: u64 = (1 << 20) / std::mem::size_of::<Song>() as u64;
+        let slots = q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>();
+        if slots > MISSING {
+            let rows: i64 = tx.prepare_cached("SELECT count(*) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
+            if slots - MISSING > rows as u64 {
+                return Ok(StoredQueue::default());
+            }
         }
         // Each row and where its song goes, in the order the rows are read in.
         let mut places: Vec<(u32, usize)> = q.rows.iter().flat_map(|&(first, n)| first..first.saturating_add(n)).zip(0..).collect();
@@ -165,7 +170,8 @@ impl Core {
 /// Moves the stored place to `index` and `position_ms` under `stamp`, when the songs stored are still the
 /// ones written with `was`; false when another app has written its own since.
 fn save_place(c: &Connection, index: u32, position_ms: u64, stamp: &str, was: &str) -> crate::Result<bool> {
-    let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
+    // A malformed place is replaced with the whole queue, just like a missing one.
+    let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND CASE WHEN json_valid(value) THEN json_extract(value, '$.stamp') END=?2")?;
     Ok(st.execute([place_json(index, position_ms, stamp).as_str(), was])? > 0)
 }
 
@@ -313,15 +319,20 @@ impl RowChange {
         let (left, end) = (&was[head..was.len() - tail], songs.len() - tail);
         let mut gone = Vec::new();
         let mut moved: HashMap<_, &(Arc<Song>, u32)> = HashMap::with_capacity(left.len());
-        for old in left {
-            // Of a song queued twice one row is found again.
-            gone.extend(moved.insert(key(&old.0), old).map(|twice| twice.1));
+        // Keep one row per occurrence, without a separate allocation for songs queued once.
+        let mut repeats: HashMap<_, Vec<_>> = HashMap::new();
+        for old in left.iter().rev() {
+            let id = key(&old.0);
+            if let Some(later) = moved.insert(id, old) {
+                repeats.entry(id).or_default().push(later);
+            }
         }
         let mut next = was.iter().map(|old| old.1 + 1).max().unwrap_or(0);
         let mut rows: Vec<u32> = was[..head].iter().map(|old| old.1).collect();
         let mut fresh = Vec::new();
         for song in &songs[head..end] {
-            let old = moved.remove(&key(song));
+            let id = key(song);
+            let old = moved.remove(&id).or_else(|| repeats.get_mut(&id)?.pop());
             rows.push(match old {
                 Some(old) if same(song, old) => old.1,
                 _ => {
@@ -333,6 +344,7 @@ impl RowChange {
             });
         }
         gone.extend(moved.values().map(|old| old.1));
+        gone.extend(repeats.into_values().flatten().map(|old| old.1));
         rows.extend(was[was.len() - tail..].iter().map(|old| old.1));
         Ok(RowChange { rows, fresh, gone })
     }

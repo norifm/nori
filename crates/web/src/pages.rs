@@ -570,8 +570,12 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, shown: &mut dyn F
             let after = after.map(|a| nori_core::browse::HistoryAfter { started_ms: a.started_ms, row: a.row });
             let p = core.history_page(after).map_err(|e| net_error(e.into()))?;
             let next = p.next.map(|n| HistoryPlace { started_ms: n.started_ms, row: n.row });
-            let played: Vec<Song> = p.entries.into_iter().map(|e| e.song).collect();
-            return Ok(json!({ "songs": songs(core, &played), "next": next }));
+            let played = p.entries.iter().map(|e| {
+                let mut row = song(core, &e.song);
+                row["startedMs"] = e.started_ms.into();
+                row
+            }).collect::<Vec<_>>();
+            return Ok(json!({ "songs": played, "next": next }));
         }
         Ask::Browse => {
             let tiles = core.genre_tiles(nori_core::browse::search_genres_shown()).map_err(|e| net_error(e.into()))?;
@@ -1001,7 +1005,7 @@ pub async fn stats(client: &Client, period: &str, source: &str, sync: bool, tz_o
     let p = client.listening_stats(period, source, tz_offset_ms, sync).await.map_err(|e| e.to_string())?;
     let server = p.server.map(|s| format!("{s:?}"));
     let art = |c: &Option<String>| c.as_deref().map(|c| cover(core, c, 96));
-    let entries = |v: &[nori_core::TopEntry]| v.iter().map(|e| json!({ "name": e.name, "plays": e.plays, "listenedMs": e.listened_ms, "cover": art(&e.cover_art) })).collect::<Vec<_>>();
+    let entries = |v: &[nori_core::TopEntry]| v.iter().map(|e| json!({ "id": e.id, "source": e.source, "name": e.name, "plays": e.plays, "listenedMs": e.listened_ms, "cover": art(&e.cover_art) })).collect::<Vec<_>>();
     let st = &p.stats;
     Ok(json!({
         "source": format!("{:?}", p.source),
@@ -1013,7 +1017,7 @@ pub async fn stats(client: &Client, period: &str, source: &str, sync: bool, tz_o
         "hours": p.hours,
         "busiestHour": p.busiest_hour,
         "busiestWeekday": p.busiest_weekday,
-        "songs": st.top_songs.iter().map(|t| json!({ "name": t.song.title, "artist": t.song.artist, "plays": t.plays, "cover": art(&t.song.cover_art) })).collect::<Vec<_>>(),
+        "songs": st.top_songs.iter().map(|t| json!({ "song": song(core, &t.song), "plays": t.plays })).collect::<Vec<_>>(),
         "artists": entries(&st.top_artists),
         "albums": entries(&st.top_albums),
         "genres": entries(&st.top_genres),

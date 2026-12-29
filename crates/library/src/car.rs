@@ -311,7 +311,7 @@ pub fn mix_folder(t: &MixTile) -> BrowseFolder {
 /// Albums for the car: a provider's (octo-fiesta's, not in the library) left out, as everywhere a list
 /// could start them.
 pub fn album_folders(albums: &[Album], group: Option<CarGroup>, max: usize) -> Vec<BrowseFolder> {
-    albums.iter().filter(|a| !a.is_external).take(max).map(|a| album_folder(a, group)).collect()
+    albums.iter().filter(|a| !a.is_provider()).take(max).map(|a| album_folder(a, group)).collect()
 }
 
 /// The most rows a car is sent in one folder. A car asks for a folder whole, and media3 sends it only
@@ -443,7 +443,7 @@ fn initial(title: &str) -> char {
 
 /// Songs for the car, a provider's left out: playing one makes the server fetch its whole album.
 pub fn library_songs(songs: Vec<Song>) -> Vec<Song> {
-    songs.into_iter().filter(|s| !s.is_external).collect()
+    songs.into_iter().filter(|s| !s.is_provider()).collect()
 }
 
 /// The page a queue started from folder `parent` belongs to, so the phone's page reads Pause while it plays.
@@ -519,13 +519,13 @@ pub fn car_row(id: String) -> Option<CarRow> {
 pub fn queue_for(row: &CarRow, songs: Vec<Song>, from: usize) -> CarQueue {
     let index = if let Some(song) = &row.song {
         let key = ItemKey::from_text(song);
-        let matches = |s: &Song| !s.is_external && s.is(&key);
+        let matches = |s: &Song| !s.is_provider() && s.is(&key);
         let at = row.index.and_then(|i| from.checked_add(i as usize))
             .filter(|&i| songs.get(i).is_some_and(matches))
             .or_else(|| songs.iter().skip(from).position(matches).map(|i| from + i))
             .or_else(|| songs.iter().take(from).position(matches));
         let Some(at) = at else { return CarQueue::default() };
-        songs[..at].iter().filter(|s| !s.is_external).count() as u32
+        songs[..at].iter().filter(|s| !s.is_provider()).count() as u32
     } else {
         0
     };
@@ -627,17 +627,18 @@ pub fn voice_term(ask: &VoiceAsk) -> String {
 /// exactly, else the songs found, else the first artist or album found.
 pub fn voice_pick(ask: &VoiceAsk, found: &SearchResult, playlists: &[Playlist]) -> VoicePick {
     let term = voice_term(ask);
-    let artists: Vec<&Artist> = found.artists.iter().filter(|a| !a.is_external).collect();
-    let albums: Vec<&Album> = found.albums.iter().filter(|a| !a.is_external).collect();
+    let artists: Vec<&Artist> = found.artists.iter().filter(|a| !a.is_provider()).collect();
+    let albums: Vec<&Album> = found.albums.iter().filter(|a| !a.is_provider()).collect();
     let songs = library_songs(found.songs.clone());
     let artist_named = || artists.iter().find(|a| same(&a.name, &term)).map(|a| artist_folder_id(a));
     let album_named = || {
         albums.iter().find(|a| same(&a.name, &term) && ask.artist.as_ref().is_none_or(|ar| same(&a.artist, ar))).map(|a| album_folder_id(a))
     };
-    let playlist_named = || playlists.iter().find(|p| same(&p.name, &term)).map(playlist_folder_id);
+    let library_playlists = || playlists.iter().filter(|p| !nori_model::is_provider_id(&p.id));
+    let playlist_named = || library_playlists().find(|p| same(&p.name, &term)).map(playlist_folder_id);
     let playlist_like = || {
         let t = folded(term.trim());
-        playlists.iter().find(|p| !t.is_empty() && folded(&p.name).contains(&t)).map(playlist_folder_id)
+        library_playlists().find(|p| !t.is_empty() && folded(&p.name).contains(&t)).map(playlist_folder_id)
     };
     let songs_found = |songs: Vec<Song>| if songs.is_empty() { VoicePick::Nothing } else { VoicePick::Songs(songs) };
     match ask.focus {
@@ -771,12 +772,24 @@ mod tests {
         assert!(matches!(named, VoicePick::Songs(s) if s[0].id == "s2"), "the song named exactly first");
         assert_eq!(voice_pick(&ask("x", VoiceFocus::Any), &SearchResult::default(), &[]), VoicePick::Nothing);
 
-        // A providers songs and albums are left out.
-        let ext = Song { is_external: true, ..song("e", "E") };
+        // A provider id can arrive without isExternal.
         let row = car_row(car_song_row("home", 2, &song("a", "A"))).unwrap();
-        let q = queue_for(&row, vec![song("a", "A"), ext, song("a", "A")], 0);
-        assert_eq!((q.songs.len(), q.index), (2, 1), "the picked entry moves up when a provider song is skipped");
-        let albums = [Album { id: "1".into(), ..Default::default() }, Album { id: "2".into(), is_external: true, ..Default::default() }];
+        for ext in [Song { is_external: true, ..song("e", "E") }, song("ext-deezer-song-7", "E")] {
+            let saved = car_row(car_song_row("home", 1, &ext)).unwrap();
+            let q = queue_for(&saved, vec![song("a", "A"), ext.clone(), song("b", "B")], 0);
+            assert!(q.songs.is_empty(), "a saved provider row must not start another song");
+            let q = queue_for(&row, vec![song("a", "A"), ext, song("a", "A")], 0);
+            assert_eq!((q.songs.len(), q.index), (2, 1), "the picked entry moves up when a provider song is skipped");
+        }
+        let external = SearchResult {
+            albums: vec![Album { id: "ext-deezer-album-3".into(), name: "One".into(), ..Default::default() }],
+            artists: vec![Artist { id: "ext-deezer-artist-3".into(), name: "One".into(), ..Default::default() }],
+            songs: vec![song("ext-deezer-song-3", "One")],
+            ..Default::default()
+        };
+        let playlists = [Playlist { id: "pl-deezer-3".into(), name: "One".into(), ..Default::default() }];
+        assert_eq!(voice_pick(&ask("one", VoiceFocus::Any), &external, &playlists), VoicePick::Nothing);
+        let albums = [Album { id: "1".into(), ..Default::default() }, Album { id: "2".into(), is_external: true, ..Default::default() }, external.albums[0].clone()];
         assert_eq!(album_folders(&albums, None, 10).len(), 1);
     }
 

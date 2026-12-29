@@ -188,7 +188,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         open_track: env.get_method_id(&bridge, "openTrack", "(IIII)Landroid/media/AudioTrack;")?,
         open: env.get_method_id(&bridge, "open", "(Ljava/lang/String;Ljava/lang/String;JJJ)Ldev/nori/music/playback/RustBody;")?,
         cancel: env.get_method_id(&bridge, "cancel", "(J)V")?,
-        open_live: env.get_method_id(&bridge, "openLive", "(Ljava/lang/String;)Ldev/nori/music/playback/RustBody;")?,
+        open_live: env.get_method_id(&bridge, "openLive", "(Ljava/lang/String;J)Ldev/nori/music/playback/RustBody;")?,
         downloaded: env.get_method_id(&bridge, "downloaded", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         streamed: env.get_method_id(&bridge, "streamed", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         cached: env.get_method_id(&bridge, "cached", "(Ljava/lang/String;)[Ljava/lang/String;")?,
@@ -265,6 +265,18 @@ impl Bridge {
 
     fn obj(&self) -> &JObject<'static> {
         self.obj.as_obj()
+    }
+
+    /// Register before opening so cancellation can interrupt both the headers and the body.
+    fn ticket(&self, cancel: &Cancel) -> i64 {
+        let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
+        let bridge = self.clone();
+        cancel.on_cancel(move || {
+            if let Some((java, mut env)) = env() {
+                call_void(&mut env, bridge.obj(), java.cancel, &[JValue::Long(ticket).as_jni()]);
+            }
+        });
+        ticket
     }
 }
 
@@ -980,12 +992,14 @@ impl ByteSource for JavaBytes {
     }
 
     /// A radio stream through `RustBridge.openLive` (uncached, ICY metadata on); also returns `icy-metaint`.
-    fn open_live(&self, url: &str, _cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        let ticket = self.bridge.ticket(cancel);
         let (java, mut env) = env().ok_or("no JVM")?;
         let body = env.with_local_frame(4, |env| -> jni::errors::Result<Option<(JavaBody, i32)>> {
             let url = env.new_string(url)?;
-            // SAFETY: RustBridge.openLive(String), looked up with this signature.
-            let body = unsafe { env.call_method_unchecked(self.bridge.obj(), java.open_live, ReturnType::Object, &[JValue::Object(&url).as_jni()]) }?.l()?;
+            let args = [JValue::Object(&url).as_jni(), JValue::Long(ticket).as_jni()];
+            // SAFETY: RustBridge.openLive(String, long), looked up with this signature.
+            let body = unsafe { env.call_method_unchecked(self.bridge.obj(), java.open_live, ReturnType::Object, &args) }?.l()?;
             if body.is_null() {
                 return Ok(None);
             }
@@ -1024,13 +1038,7 @@ impl ByteSource for JavaBytes {
 /// under `key`). `cancel` calls `RustBridge.cancel`, which fails a pending open or read at once.
 /// `url`'s bytes `from` on, up to `end` (exclusive) when given, through `RustBridge.open`.
 fn open_java(bridge: &Bridge, url: &str, key: &str, from: u64, end: Option<u64>, cancel: &Cancel) -> Result<Body, OpenError> {
-    let ticket = bridge.tickets.fetch_add(1, Ordering::Relaxed);
-    let cancelling = bridge.clone();
-    cancel.on_cancel(move || {
-        if let Some((java, mut env)) = env() {
-            call(&mut env, cancelling.obj(), java.cancel, ReturnType::Primitive(Primitive::Void), &[JValue::Long(ticket).as_jni()]);
-        }
-    });
+    let ticket = bridge.ticket(cancel);
     let (java, mut env) = env().ok_or("no JVM")?;
     let body = env.with_local_frame(6, |env| -> jni::errors::Result<Option<Result<(JavaBody, i64), OpenError>>> {
         let (url, key) = (env.new_string(url)?, env.new_string(key)?);
@@ -1378,6 +1386,10 @@ impl Library for AndroidLibrary {
 
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
         self.analyses.measure_as_it_comes(id, hint, false)
+    }
+
+    fn is_provider(&self, id: &ItemKey) -> bool {
+        self.current.get().is_some_and(|client| client.is_provider(id))
     }
 
     /// The song played nothing and will be refetched: drops its stream cache entry (never a download).

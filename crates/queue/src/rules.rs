@@ -168,7 +168,7 @@ impl Session {
     pub fn lyrics_ahead(&self, metered: bool) -> Vec<(u64, ItemKey)> {
         let count = self.settings.in_effect(|p| q::precache_count(metered, p.songs_ahead_wifi, p.songs_ahead_mobile));
         self.playlist(|p| {
-            let repeat = crate::playlist::walk_repeat(p);
+            let repeat = p.walk_repeat();
             std::iter::successors(p.next(), |&i| p.next_of(i, repeat))
                 .take_while(|&i| Some(i) != p.current())
                 .take(count)

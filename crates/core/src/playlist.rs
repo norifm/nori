@@ -9,6 +9,13 @@ pub use nori_queue::playlist::*;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
+    /// Replace the saved queue that crashed a restore. Keep skipping it if the write fails.
+    pub fn set_aside_queue(&self) -> crate::Result<()> {
+        self.save_queue(Default::default())?;
+        crate::recovery::queue_set_aside();
+        Ok(())
+    }
+
     /// Saves the queue, its shuffle order, repeat mode, the songs' marks and origin page for the next start.
     pub fn playlist_save(&self, position_ms: u64) -> crate::Result<()> {
         self.queue_keep(self.queue_now(), position_ms)
@@ -17,7 +24,9 @@ impl Core {
     /// The queue as it is now, in one look at the session and with no database: saved later on another
     /// thread ([`Core::queue_keep`]), it is this queue whatever the session holds by then.
     pub fn queue_now(&self) -> Arc<crate::queue::QueueTaken> {
-        let stored = self.saved_queue.lock().as_ref().map(|s| s.at);
+        // Android takes this snapshot on the main thread. If a save holds the lock through its
+        // transaction, capture the whole queue now and let the writer check its revision later.
+        let stored = self.saved_queue.try_lock().and_then(|saved| saved.as_ref().map(|s| s.at));
         Arc::new(self.queue_taken(stored))
     }
 
@@ -164,7 +173,14 @@ pub(crate) mod tests {
     fn a_queue_taken_is_saved_as_it_was_taken() {
         let core = core(&["t1", "t2"], 1);
         core.session.register(["t1", "t2", "u1"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
-        let taken = core.queue_now();
+        // A profile switch takes the queue on the main thread while an earlier save can still be writing.
+        let taken = std::thread::scope(|scope| {
+            let _writing = core.saved_queue.lock();
+            let (send, receive) = std::sync::mpsc::channel();
+            let core = &core;
+            scope.spawn(move || { let _ = send.send(core.queue_now()); });
+            receive.recv_timeout(nori_testdir::STUCK).expect("a snapshot need not wait for disk")
+        });
         core.session.set(vec![ItemKey::own("u1")], Some(0), false, None);
         core.queue_keep(taken, 500).unwrap();
         let q = core.load_queue().unwrap();
@@ -215,7 +231,7 @@ pub(crate) mod tests {
         core.session.take(6, vec![ItemKey::own("o2")], vec![Hand::Auto]);
         core.playlist_save(0).unwrap();
         let q = core.load_queue().unwrap();
-        assert_eq!((q.queued, q.auto), (vec![4], vec![5]));
+        assert_eq!((q.queued, q.auto), (vec![2], vec![5]));
 
         // Shuffle or repeat changed alone, the songs the same: saved too.
         core.session.shuffle(false);
@@ -256,6 +272,25 @@ pub(crate) mod tests {
         core.playlist_save(10).unwrap();
         let q = core.load_queue().unwrap();
         assert_eq!((q.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), q.index, q.position_ms), (vec!["w2", "w1"], 0, 10));
+    }
+
+    #[test]
+    fn a_dropped_song_saves_the_next_entry_from_its_start() {
+        let core = core(&[], 0);
+        core.session.register(["a", "radio:1", "b"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
+        let ids = ["a", "radio:1", "b", "a", "unknown"].map(ItemKey::own);
+        core.session.set_shuffled(ids.into(), vec![2, 1, 3, 0, 4], Some(1), None);
+        let save = |ms| {
+            core.playlist_save(ms).unwrap();
+            let q = core.load_queue().unwrap();
+            assert_eq!(q.order, Some(vec![1, 2, 0]));
+            (q.index, q.position_ms)
+        };
+        assert_eq!(save(90_000), (2, 0), "the second a follows the station");
+        core.session.moved_to(0);
+        assert_eq!(save(750), (0, 750), "the first a keeps its position");
+        core.session.moved_to(4);
+        assert_eq!(save(2_000), (1, 0), "the end wraps to b on a place-only save");
     }
 
     #[test]
@@ -315,6 +350,13 @@ pub(crate) mod tests {
         core.session.remove(5, 6);
         core.playlist_save(0).unwrap();
         assert_eq!(shown(), ["e0", "e3", "e4*", "e5", "new"]);
+
+        core.session.take(5, vec![ItemKey::own("e3"), ItemKey::own("e3")], vec![Hand::No; 2]);
+        core.playlist_save(0).unwrap();
+        assert_eq!(touch(), 7);
+        core.session.move_range(0, 1, 6);
+        core.playlist_save(0).unwrap();
+        assert_eq!(shown(), ["e3", "e4", "e5", "new", "e3", "e3", "e0"], "a move reuses every copy");
     }
 
     /// So does the first save after a start, the queue put back or edited since.
@@ -394,6 +436,17 @@ pub(crate) mod tests {
         assert!(!nori_db::kv_get(&core.db.lock(), "queue").unwrap().unwrap().contains("o1"), "no song is in the list");
     }
 
+    #[test]
+    fn a_damaged_place_can_be_saved_again() {
+        let core = core(&["p"], 0);
+        core.session.register(vec![crate::Song::only_id("p".into())]);
+        core.playlist_save(10).unwrap();
+        nori_db::kv_put(&core.db.lock(), "queue_place", "{").unwrap();
+        assert_eq!(core.load_queue().unwrap().position_ms, 10);
+        core.playlist_save(40).unwrap();
+        assert_eq!(core.load_queue().unwrap().position_ms, 40);
+    }
+
     /// Songs whose records are lost or no longer parse are left out and the others keep their places; a
     /// list naming far more songs than there are is no queue. The next save stores the queue whole again.
     #[test]
@@ -406,8 +459,13 @@ pub(crate) mod tests {
         sql("DELETE FROM queue_songs WHERE id=0");
         sql("UPDATE queue_songs SET song='{\"id\":' WHERE id=2");
         assert_eq!(read(), (vec!["d1".to_string(), "d3".into(), "d4".into()], 1), "d3 stays the song playing");
+        sql("DELETE FROM queue_songs WHERE id=4");
+        assert_eq!(read(), (vec!["d1".to_string(), "d3".into()], 1), "a missing last row keeps the earlier songs");
         sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,4000000000]]')) WHERE key='queue'");
         assert_eq!(read(), (vec![], 0));
+        sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,10000]]')) WHERE key='queue'");
+        sql("UPDATE queue_songs SET id=10000 WHERE id=3");
+        assert_eq!(read(), (vec![], 0), "a high row id does not justify expanding a damaged run");
         // The library cleared for another account: what was stored is gone, so nothing is stored over it.
         nori_db::clear_library(&core.db.lock()).unwrap();
         assert!(!core.queue_saved().unwrap());

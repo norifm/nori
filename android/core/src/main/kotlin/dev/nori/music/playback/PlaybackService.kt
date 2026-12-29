@@ -1073,9 +1073,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)
         override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
-            // The player drops removed songs from its play order and keeps the rest as it was, as the core does.
-            nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
-            super.removeMediaItems(fromIndex, toIndex)
+            val change = nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
+            player.removeFromQueue(fromIndex, toIndex, change.at?.toInt())
         }
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) = moveMediaItems(currentIndex, currentIndex + 1, newIndex)
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {
@@ -1157,19 +1156,23 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun fetchFill() = scope.launch {
         val asked = holder
-        val fresh = dev.nori.music.logged("autofill") { nori.library.autofill() } ?: dev.nori.music.ffi.Refill(emptyList(), null, null, null)
-        // The queue it was for was let go meanwhile (another profile in use): it carries on nothing now.
+        val end = nori.session.queueEnd()
+        val reply = dev.nori.music.logged("autofill") { nori.library.autofill() }
         if (holder !== asked) return@launch
+        if (reply == null) {
+            nori.session.autofillFailed(end)
+            return@launch
+        }
         dev.nori.music.logged("autofill arrived") {
-            // Player work stays on this scope's main dispatcher.
-            val added = nori.library.autofillArrived(fresh)
-            // Calling autofillLanded for a stale reply would clear the new queue's fetch and pending Next.
-            if (added.isEmpty()) return@launch
-            controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
-            // A next pressed at the end while these were on the way is taken now, if the user is still there
-            // and pressed it moments ago; a press the user has long since settled after is not.
-            if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
+            // No suspension between the core's queue edit and its mirror in the player.
+            letGo()
+            if (holder !== asked) return@launch
+            val (client, fresh) = reply
+            val added = client.autofillArrived(end, fresh) ?: return@launch
+            claim()
+            player.addMediaItems(added.at.toInt(), held(added.songs).map { it.queued(Hand.AUTO) })
+            if (added.skip) player.seekToNextMediaItem()
+            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(end.after)
         }
     }
 
@@ -1325,10 +1328,10 @@ class PlaybackService : MediaLibraryService() {
         // Not cancellable: a mark made is always handed back, to be ended.
         val restoring = withContext(saves + NonCancellable) {
             dev.nori.music.ffi.model.recoveryStart(filesDir.path)
-            dev.nori.music.ffi.model.restoringQueue()
+            dev.nori.music.ffi.model.restoringQueue(key)
         }
         if (restoring == null) {
-            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.saveQueue(dev.nori.music.ffi.model.PlayQueue(emptyList(), 0u, 0uL)) } }
+            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.setAsideQueue() } }
             return
         }
         try {

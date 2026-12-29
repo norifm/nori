@@ -1,6 +1,9 @@
 package dev.nori.music.app.ui
 
 import android.content.res.Resources
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.BackupUi
 import dev.nori.music.downloads.DownloadSourceUnavailable
@@ -239,6 +242,7 @@ class Say(private val r: Resources) {
     val homeRowsTitle: String = r.getString(R.string.settings_home_rows)
     val recentlyAdded: String = r.getString(R.string.library_recently_added)
     val showAll: String = r.getString(R.string.show_all)
+    val showLess: String = r.getString(R.string.show_less)
     private val untitled: String = r.getString(R.string.untitled)
     /** A song's title as shown: Untitled for one that has none (some uploads have a blank one). */
     fun title(t: String): String = t.ifBlank { untitled }
@@ -1945,10 +1949,20 @@ class Say(private val r: Resources) {
         return r.getQuantityString(R.plurals.stats_plays, n.toInt(), counts.format(n.toLong()))
     }
 
-    fun statsDuration(ms: Long, estimated: Boolean): String = when {
-        !estimated -> Fmt.duration(ms / 1000)
-        ms > 0 -> "≈" + Fmt.duration(ms / 1000)
-        else -> ""
+    private val listeningUnits by lazy {
+        MeasureFormat.getInstance(r.configuration.locales[0], MeasureFormat.FormatWidth.NARROW)
+    }
+
+    fun statsDuration(ms: Long, estimated: Boolean): String {
+        if (estimated && ms <= 0) return ""
+        val minutes = ms / 60_000
+        val duration = when {
+            minutes == 0L -> listeningUnits.formatMeasures(Measure(ms / 1000, MeasureUnit.SECOND))
+            minutes < 60 -> listeningUnits.formatMeasures(Measure(minutes, MeasureUnit.MINUTE))
+            minutes % 60 == 0L -> listeningUnits.formatMeasures(Measure(minutes / 60, MeasureUnit.HOUR))
+            else -> listeningUnits.formatMeasures(Measure(minutes / 60, MeasureUnit.HOUR), Measure(minutes % 60, MeasureUnit.MINUTE))
+        }
+        return if (estimated) "≈$duration" else duration
     }
 
     fun statsTime(p: StatsPage): String? = statsDuration(p.stats.listenedMs, p.source == StatsSource.SERVER_ACCOUNT)

@@ -461,6 +461,58 @@ impl std::ops::Deref for Handle {
     }
 }
 
+/// A new pick or a close must not slip between accepting a late answer and starting its queue.
+#[derive(Default)]
+struct Plays {
+    pressed: u64,
+    closed: bool,
+}
+
+/// A Play that still needs its songs. Keep the session that was open at the press, even if the
+/// same profile opens again before the songs arrive.
+pub struct PendingPlay {
+    session: Handle,
+    pressed: u64,
+}
+
+impl PendingPlay {
+    /// The number of songs fetched. A newer pick or a closed session leaves the queue alone.
+    pub async fn fetch(self, what: Fetch, shuffle: bool) -> Result<usize, NetError> {
+        let from = what.origin();
+        let radio = matches!(what, Fetch::Radio(..) | Fetch::ArtistRadio(..));
+        let songs = what.songs(&self.session.client).await?;
+        Ok(self.finish(songs, from, shuffle, radio))
+    }
+
+    /// The library's random albums, or random songs from the filtered list.
+    pub async fn shuffle(self, listed: Option<(bool, nori_core::browse::LibraryFilter)>) -> Result<usize, NetError> {
+        let client = &self.session.client;
+        let (songs, from) = match listed {
+            None => client.shuffle_library(true).await?,
+            Some((favorites, filter)) => {
+                let s = client.shuffle_listed(favorites, filter).await?;
+                (s.songs, s.from)
+            }
+        };
+        Ok(self.finish(songs, from, false, false))
+    }
+
+    fn finish(self, songs: Vec<Song>, from: PageOrigin, shuffle: bool, radio: bool) -> usize {
+        let n = songs.len();
+        let me = self.session;
+        let plays = me.plays.lock();
+        if !plays.closed && plays.pressed == self.pressed && n > 0 {
+            if radio {
+                let origin = songs.first().map(|s| Fetch::Radio(s.id.clone(), s.source.clone()).origin());
+                me.play_around(songs, 0, origin);
+            } else {
+                me.play_kept(songs, 0, shuffle, Some(from), false);
+            }
+        }
+        n
+    }
+}
+
 pub struct Parts {
     pub core: Arc<Core>,
     pub client: Arc<Client>,
@@ -511,11 +563,8 @@ pub struct Parts {
     sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<(OutputArrival, CurveNotice)>>,
-    /// Goes up with every queue started or song picked: a Play whose songs come after a later pick plays
-    /// nothing ([`Handle::play_later`]).
-    plays: std::sync::atomic::AtomicU64,
-    /// Closing and appending songs must not overlap. The next profile reuses the queue.
-    closed: parking_lot::Mutex<bool>,
+    /// Queue changes from pending requests cannot overlap closing. The next profile reuses the queue.
+    plays: parking_lot::Mutex<Plays>,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
     download_asked: parking_lot::Mutex<Option<AskedDownload>>,
     /// The sound pages in sight ([`Parts::sound_page`]).
@@ -787,7 +836,6 @@ impl Session {
             covers,
             covers_kept: Arc::default(),
             plays: Default::default(),
-            closed: Default::default(),
             download_asked: parking_lot::Mutex::default(),
             bytes,
             level,
@@ -864,7 +912,7 @@ impl Session {
 
     /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
     fn end(&self) {
-        *self.closed.lock() = true;
+        self.plays.lock().closed = true;
         self.core.close_output();
         self.curve.lock().take();
         #[cfg(feature = "desktop")]
@@ -1143,10 +1191,9 @@ impl Handle {
     /// A queue the last run ended while opening is set aside: this one starts empty.
     fn restore(&self) {
         use nori_core::alog::{self, CrashEvent};
-        use nori_core::recovery::{self, Step};
         let session = &self.core.session;
-        let Some(_running) = recovery::step(Step::RestoreQueue) else {
-            if let Err(e) = self.core.save_queue(Default::default()) {
+        let Some(_running) = nori_core::recovery::restoring_queue(self.profile_id.clone()) else {
+            if let Err(e) = self.core.set_aside_queue() {
                 alog::info(&format!("the queue that crashed the last run was not set aside: {e}"));
             }
             session.set(Vec::new(), None, false, None);
@@ -1198,6 +1245,7 @@ impl Handle {
     /// Provider songs are dropped unless picked: the server downloads whatever is requested. `from` is the
     /// page the songs are the list of (`playlist_set`).
     pub fn play(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>) {
+        self.picked();
         self.play_kept(songs, start, shuffle, from, false);
     }
 
@@ -1205,6 +1253,11 @@ impl Handle {
     /// paused, rather than starting again (a tap on it in a list). Any other song plays as [`Handle::play`]
     /// would. True when it went on.
     pub fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
+        self.picked();
+        self.play_around(songs, at, from)
+    }
+
+    fn play_around(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
         let playing = match self.elsewhere().filter(|_| !self.guest) {
             Some(e) => e.song().map(Keyed::key),
             // The last song stays visible after the queue ends, but there is nothing to resume.
@@ -1226,15 +1279,16 @@ impl Handle {
         });
     }
 
-    /// A radio of `songs`, its seed first: a seed that is playing goes on where it is.
-    pub fn play_radio(&self, songs: Vec<Song>) {
-        let origin = songs.first().map(|s| Fetch::Radio(s.id.clone(), s.source.clone()).origin());
-        self.keep_playing(songs, 0, origin);
+    /// Supersedes any earlier [`PendingPlay`].
+    pub(crate) fn picked(&self) -> u64 {
+        let mut plays = self.plays.lock();
+        plays.pressed += 1;
+        plays.pressed
     }
 
-    /// Notes that something was picked to play, for [`Handle::play_later`]'s older picks.
-    fn picked(&self) -> u64 {
-        self.plays.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    /// Reserves this Play before the client waits for songs or sends the work to another thread.
+    pub fn pending_play(&self) -> PendingPlay {
+        PendingPlay { session: self.clone(), pressed: self.picked() }
     }
 
     /// Plays an album, playlist or artist once its songs are fetched, unless something else is picked
@@ -1243,22 +1297,29 @@ impl Handle {
         if matches!(what, Fetch::Album(..) | Fetch::DownloadedAlbum(..)) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlayRequested);
         }
-        let origin = what.origin();
-        let radio = matches!(what, Fetch::Radio(..) | Fetch::ArtistRadio(..));
-        let pressed = self.picked();
-        self.fetched(what, move |me, songs| match songs.is_empty() {
-            // Something else was picked while these were fetched.
-            _ if me.plays.load(std::sync::atomic::Ordering::Relaxed) != pressed => {}
-            false if radio => me.play_radio(songs),
-            false => me.play(songs, 0, shuffle, Some(origin)),
-            true => me.note(Note::NothingToPlay),
+        let play = self.pending_play();
+        let pressed = play.pressed;
+        let me = self.clone();
+        self.run(async move {
+            let note = match play.fetch(what, shuffle).await {
+                Ok(0) => Note::NothingToPlay,
+                Err(e) => Note::SongsFailed(e),
+                Ok(_) => return,
+            };
+            let current = {
+                let plays = me.plays.lock();
+                !plays.closed && plays.pressed == pressed
+            };
+            if current {
+                me.note(note);
+            }
         });
     }
 
-    /// Adds songs after the current one (`next`) or at the end, on the device playing.
+    /// On the device playing, adds songs right after the current one (`next`) or after the pending hand-added songs.
     pub fn enqueue(&self, songs: Vec<Song>, next: bool) {
-        let closed = self.closed.lock();
-        if !*closed {
+        let plays = self.plays.lock();
+        if !plays.closed {
             self.add(songs, next);
         }
     }
@@ -2613,10 +2674,11 @@ impl Handle {
 
     /// Appends autofill songs; a next pressed while fetching is applied when they land.
     fn refill(&self) {
+        let end = self.core.session.queue_end();
         let me = self.clone();
         self.run(async move {
             let fresh = me.client.autofill().await;
-            me.filled(fresh);
+            me.filled(end, fresh);
         });
     }
 
@@ -2669,19 +2731,13 @@ impl Handle {
         }
     }
 
-    fn filled(&self, fresh: nori_core::autofill::Refill) {
-        let ids: Vec<ItemKey> = self.client.autofill_arrived(fresh).iter().map(Keyed::key).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let q = &self.core.session;
-        let (len, end) = q.playlist(|p| (p.len(), p.play_order().last().map(|at| p.seqs()[at])));
-        let n = ids.len();
-        q.take(len as u32, ids, vec![Hand::Auto; n]);
+    fn filled(&self, end: nori_core::autofill::QueueEnd, fresh: Arc<nori_core::autofill::Refill>) {
+        let after = end.after;
+        let Some(added) = self.client.autofill_arrived(end, fresh) else { return };
         self.edited();
-        if q.autofill_landed() {
+        if added.skip {
             self.engine.next();
-        } else if let Some(end) = end {
+        } else if let Some(end) = after {
             self.engine.resume_after_refill(end);
         }
     }
@@ -2908,7 +2964,6 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
-        self.picked();
         let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
             Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
             _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
@@ -3011,9 +3066,8 @@ impl Handle {
         let hand = if next { Hand::Next } else { Hand::Last };
         let ids: Vec<ItemKey> = songs.iter().map(Keyed::key).collect();
         q.drop_auto(ids.clone(), vec![hand; n]);
-        let (len, current) = q.playlist(|p| (p.len(), p.current()));
-        let at = if next { current.map_or(len, |c| c + 1) } else { len };
-        q.take(at as u32, ids, vec![hand; n]);
+        let len = q.playlist(|p| p.len());
+        q.take(len as u32, ids, vec![hand; n]);
         self.edited();
         if len == 0 {
             self.engine.go_to(0, 0);
@@ -4323,6 +4377,24 @@ mod tests {
             queue.playlist(|p| p.repeat())
         }).collect();
         assert_eq!(modes, [nori_core::rules::REPEAT_ALL, nori_core::rules::REPEAT_ONE, nori_core::rules::REPEAT_OFF]);
+        s.close();
+    }
+
+    #[test]
+    fn a_pending_play_supersedes_an_older_request_before_either_loads() {
+        let dir = nori_testdir::TempDir::new("host-pending-play");
+        let (queue, profile) = saved_group(dir.path());
+        let output = Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0));
+        let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, output) }).unwrap();
+        let playlist = s.core.mixed_playlist_create("P".into(), vec![Song { id: "a".into(), source: Some("nd1".into()), ..Default::default() }]).unwrap();
+        let what = Fetch::Playlist(playlist.id, crate::PlaylistAt::Device);
+        let older = s.pending_play();
+        let newer = s.pending_play();
+        assert_eq!(block_on(older.fetch(what.clone(), false)).unwrap(), 1);
+        assert!(queue.snapshot().1.is_empty());
+        assert_eq!(block_on(newer.fetch(what.clone(), false)).unwrap(), 1);
+        assert_eq!(queue.origin(), Some(what.origin()));
+        assert_eq!(queue.snapshot().1, [ItemKey { id: "a".into(), source: Some("nd1".into()) }]);
         s.close();
     }
 

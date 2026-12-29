@@ -1096,6 +1096,7 @@
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "分享应用最近一天的日志、正在播放的内容和你更改过的设置，以附到问题报告中";
 "Show all" = "显示全部";
 "Show current song" = "显示当前歌曲";
+"Show less" = "收起";
 "Show profiles" = "显示档案";
 "Show sources" = "显示来源";
 "Show to people nearby" = "向附近的人显示";

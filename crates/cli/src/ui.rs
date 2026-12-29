@@ -1071,7 +1071,24 @@ fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     match &l.history {
         Load::Ready(v) if v.is_empty() => empty(f, body, t, tr("Nothing played yet")),
         Load::Ready(v) => {
-            let row = |i: usize, w: usize| song_line(&v[i].song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i].song, p)), true);
+            l.history_sel.fit(body.height as usize, v.len());
+            let first = l.history_sel.top;
+            let date = |i: usize| {
+                let ms = v[i].started_ms;
+                (ms > 0).then(|| ms.saturating_add(nori_core::library::local_offset_s(ms / 1000) * 1000).div_euclid(86_400_000))
+            };
+            let row = |i: usize, w: usize| {
+                let dates = w >= 40;
+                let mut line = song_line(&v[i].song, &marks, 0, w.saturating_sub(if dates { 10 } else { 0 }), t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i].song, p)), true);
+                if dates {
+                    let label = date(i).filter(|day| i == first || date(i - 1) != Some(*day)).map(|d| {
+                        let (year, month, day, _) = nori_core::smart::civil_from_ms(d * 86_400_000);
+                        format!("{year:04}-{month:02}-{day:02}")
+                    }).unwrap_or_default();
+                    line.spans.insert(0, Span::styled(pad(&label, 10), t.dim()));
+                }
+                line
+            };
             list(f, body, &mut l.history_sel, v.len(), ListRef::History, hits, t, focused, &row);
         }
         Load::Failed(e) => failed(f, body, t, e),
@@ -1088,10 +1105,9 @@ fn filter_line(f: &mut Frame, r: Rect, filter: &crate::app::Filter, t: &Theme) {
     put(f, Paragraph::new(Line::from(spans)), r);
 }
 
-/// The listening stats, as Android's: whose plays and how far back (the one chosen bold and underlined, as
-/// the library's sections), then the plays and what else they count, the listening day as 24 bars and when
-/// it peaks, and the top lists, two across where the window is wide. All under the choices scrolls.
+/// One ranking at a time. Its rows and the activity chart scroll under the period and source.
 fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
+    use crate::app::Ranking;
     use nori_core::browse::{StatsPeriod, StatsSource};
     let body = heading(f, area, View::Stats.name(), "", t);
     let App { stats: st, hits, .. } = app;
@@ -1131,39 +1147,86 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if page.source == StatsSource::ServerAccount {
         lines.extend(wrapped(crate::text::stats_server_note(st.server), w).into_iter().map(|l| Line::from(Span::styled(l, t.dim()))));
     }
+    let stats = &page.stats;
+    let rank = st.ranking;
+    let count = rank.len(stats);
+    let shown = st.shown(count);
+    let mut actions = Vec::new();
+    if count > 0 {
+        lines.push(Line::from(""));
+        let mut tabs = vec![Span::styled("#  ", t.dim())];
+        let mut x = 3;
+        for r in Ranking::ALL.into_iter().filter(|r| r.len(stats) > 0) {
+            let title = match r {
+                Ranking::Songs => crate::text::top_songs(),
+                Ranking::Artists => crate::text::top_artists(),
+                Ranking::Albums => crate::text::top_albums(),
+                Ranking::Genres => crate::text::top_genres(),
+            };
+            if x + title.width() > w && tabs.len() > 1 {
+                lines.push(Line::from(tabs));
+                tabs = Vec::new();
+                x = 0;
+            }
+            actions.push((lines.len(), x, title.width(), Button::StatsRanking(r)));
+            tabs.push(Span::styled(title, chosen(rank == r)));
+            tabs.push(Span::raw("   "));
+            x += title.width() + 3;
+        }
+        lines.push(Line::from(tabs));
+    }
+    let first = lines.len();
+    let server = page.source == StatsSource::ServerAccount;
+    let entry = |e: &nori_core::TopEntry| (e.name.clone(), String::new(), e.plays);
+    for i in 0..shown {
+        let (name, sub, plays) = match rank {
+            Ranking::Songs => {
+                let s = &stats.top_songs[i];
+                (s.song.title.clone(), s.song.artist.clone(), s.plays)
+            }
+            Ranking::Artists => {
+                let e = &stats.top_artists[i];
+                (e.name.clone(), crate::text::stats_duration(e.listened_ms, server), e.plays)
+            }
+            Ranking::Albums => entry(&stats.top_albums[i]),
+            Ranking::Genres => entry(&stats.top_genres[i]),
+        };
+        let left = vec![Span::styled(format!("{:>2}  ", i + 1), t.dim()), Span::styled(name, Style::default().fg(t.ink)), Span::styled(if sub.is_empty() { sub } else { format!("  {sub}") }, t.dim())];
+        lines.push(spread(left, Span::styled(plays.to_string(), t.dim()), w));
+    }
+    if count > 5 {
+        let text = if st.expanded { tr("Show less") } else { crate::text::show_all() };
+        lines.push(Line::from(Span::styled(format!("    {text}"), bold().fg(t.ink))));
+    }
+    let selectable = lines.len() - first;
     if let Some(habit) = crate::text::stats_habit(page) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(crate::text::when_you_listen(), bold().fg(t.ink))));
         lines.extend(hour_bars(&page.hours, w, t));
         lines.push(Line::from(Span::styled(habit, t.dim())));
     }
-    let st_ = &page.stats;
-    let server = page.source == StatsSource::ServerAccount;
-    let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|e| (e.name.clone(), if timed { crate::text::stats_duration(e.listened_ms, server) } else { String::new() }, e.plays)).collect::<Vec<_>>();
-    let tops = [
-        (crate::text::top_songs(), st_.top_songs.iter().map(|s| (s.song.title.clone(), s.song.artist.clone(), s.plays)).collect::<Vec<_>>()),
-        (crate::text::top_artists(), entries(&st_.top_artists, true)),
-        (crate::text::top_albums(), entries(&st_.top_albums, false)),
-        (crate::text::top_genres(), entries(&st_.top_genres, false)),
-    ];
-    let tops: Vec<Vec<Line<'static>>> = tops.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| top_list(title, &rows, if w >= 90 { (w - 4) / 2 } else { w }, t)).collect();
-    for pair in tops.chunks(if w >= 90 { 2 } else { 1 }) {
-        lines.push(Line::from(""));
-        let height = pair.iter().map(Vec::len).max().unwrap_or(0);
-        for k in 0..height {
-            let mut spans = Vec::new();
-            for (c, column) in pair.iter().enumerate() {
-                let line = column.get(k).cloned().unwrap_or_default();
-                let pad = if c + 1 < pair.len() { ((w - 4) / 2 + 4).saturating_sub(line.width()) } else { 0 };
-                spans.extend(line.spans);
-                spans.push(Span::raw(" ".repeat(pad)));
-            }
-            lines.push(Line::from(spans));
+    let height = body.height as usize;
+    // Continue into the chart on terminals too short to show all of it.
+    let overflow = lines.len().saturating_sub(height);
+    st.room = selectable.max(1) + overflow.min(lines.len() - first - selectable);
+    st.sel.at = st.sel.at.min(st.room - 1);
+    let top = if st.sel.at >= selectable.max(1) {
+        overflow - (st.room - 1 - st.sel.at)
+    } else {
+        (first + st.sel.at + 1).saturating_sub(height)
+    };
+    for i in 0..selectable {
+        actions.push((first + i, 0, w, Button::StatsRow(i)));
+        if st.sel.at == i {
+            lines[first + i].style = t.select(app.focus == Focus::Main);
         }
     }
-    st.room = lines.len().saturating_sub(body.height as usize) + 1;
-    st.sel.at = st.sel.at.min(st.room - 1);
-    put(f, Paragraph::new(lines).scroll((st.sel.at as u16, 0)), body);
+    for (line, x, width, button) in actions {
+        if line >= top && line - top < height {
+            hits.push((Rect { x: body.x + x as u16, width: width as u16, ..row_of(body, (line - top) as u16) }, Hit::Button(button)));
+        }
+    }
+    put(f, Paragraph::new(lines).scroll((top as u16, 0)), body);
 }
 
 /// `words` in lines at most `w` wide, broken between words.
@@ -1210,17 +1273,6 @@ fn hour_bars(hours: &[f32], w: usize, t: &Theme) -> Vec<Line<'static>> {
         ticks.push_str(&format!("{h:02}"));
     }
     out.push(Line::from(Span::styled(ticks, t.dim())));
-    out
-}
-
-/// A top list of the listening stats `w` wide: its name, then a line per place, its rank, name, what is
-/// under it and how often it played.
-fn top_list(title: &str, rows: &[(String, String, u32)], w: usize, t: &Theme) -> Vec<Line<'static>> {
-    let mut out = vec![Line::from(Span::styled(title.to_string(), bold().fg(t.ink)))];
-    for (i, (name, sub, plays)) in rows.iter().enumerate() {
-        let left = vec![Span::styled(format!("{:>2}  ", i + 1), t.dim()), Span::styled(name.clone(), Style::default().fg(t.ink)), Span::styled(if sub.is_empty() { String::new() } else { format!("  {sub}") }, t.dim())];
-        out.push(spread(left, Span::styled(plays.to_string(), t.dim()), w));
-    }
     out
 }
 

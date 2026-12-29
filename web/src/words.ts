@@ -2,7 +2,7 @@
 // what happened; the words are the client's.
 
 import { failure } from "./errors";
-import { localized, t, ta, tf, tp } from "./state/i18n.svelte";
+import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 import type { JamCall } from "./state/types";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
@@ -19,6 +19,15 @@ const clock = (ms: number) => {
   const ss = String(s % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 };
+
+function statsDuration(ms: number, estimated: boolean) {
+  if (estimated && ms <= 0) return "";
+  const unit = (value: number, unit: string) => new Intl.NumberFormat(i18n.lang, { style: "unit", unit, unitDisplay: "narrow" }).format(value);
+  const minutes = Math.floor(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  const duration = [hours && unit(hours, "hour"), minutes % 60 && unit(minutes % 60, "minute")].filter(Boolean).join(" ");
+  return (estimated ? "≈" : "") + (duration || unit(Math.floor(ms / 1000), "second"));
+}
 
 const serverUnreachable = () => t("The browser couldn’t reach the server. Check the address, HTTPS, and whether the server allows requests from this site (CORS).");
 
@@ -253,7 +262,7 @@ export const W = localized({
   /** The listening stats' choices, by the core's names (`StatsPeriod`, `StatsSource`). */
   statsPeriods: { Week: "Week", Month: "Month", Year: "Year", AllTime: "All time" } as Record<string, string>,
   statsSources: { Device: "This device", ServerAccount: "All devices" } as Record<string, string>,
-  statsDuration: (ms: number, estimated: boolean) => estimated ? (ms > 0 ? "≈" + clock(ms) : "") : clock(ms),
+  statsDuration,
   statsHeadline: (time: string) => time ? tf("plays · %1$s listened", time) : t("plays on your server account"),
   statsServerNote: (h: string | null) => {
     switch (h) {
@@ -315,6 +324,7 @@ export const W = localized({
   disc: (n: number) => tf("Disc %1$d", n),
   discTitled: (n: number, title: string) => tf("Disc %1$d · %2$s", n, title),
   showAll: "Show all",
+  showLess: "Show less",
   back: "Back",
   play: "Play",
   playOriginal: "Play original",

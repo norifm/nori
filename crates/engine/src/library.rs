@@ -83,7 +83,7 @@ pub trait Library: Send + 'static {
     /// `next` is being fetched (a song started, or the queue changed): the moment to fetch later songs
     /// to disk in the same network wake ([`crate::ahead`]).
     fn ahead(&mut self, _next: &ItemKey) {}
-    /// The queue entry that owned the disk prefetch plan is gone.
+    /// The queue entry that owned the disk prefetch plan is gone or has no successor.
     fn cancel_ahead(&mut self) {}
 
     /// What hears `id`'s bytes as it is fetched ahead (AutoMix measuring). Must not block the fetch
@@ -344,9 +344,16 @@ impl<L: Library> Sources<L> {
         };
         // Opened to play: the whole cap, whatever its budget was.
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
+        let cached = match &at.source {
+            Source::Cached { store, key, .. } => {
+                // A loader at the previous quality must not hide this quality's file on disk.
+                self.loaders.retain(|(held, _)| held.song != *id || held.stream == *key);
+                self.whole(id).is_none().then(|| store.cached(key)).flatten()
+            }
+            _ => None,
+        };
         // A transcode opened mid-way is asked for from there, not read from its start up to there.
-        let cached = matches!(&at.source, Source::Cached { store, key, .. } if store.cached(key).is_some());
-        if let (Some(f), None, false, None) = (&at.from_second, packets, cached, self.whole(id)) {
+        if let Some(f) = at.from_second.as_ref().filter(|_| packets.is_none() && cached.is_none() && self.whole(id).is_none()) {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let fallback = self.library.fallback(id);
@@ -383,7 +390,7 @@ impl<L: Library> Sources<L> {
                 Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || taker), from_ms, at.duration_ms, at.estimated, fallback))
             }
             Source::Cached { url, bytes, store, key } => {
-                if let Some(path) = self.whole(id).is_none().then(|| store.cached(key)).flatten() {
+                if let Some(path) = cached {
                     if let Some(d) = cached_file(&[path], &mut || store.drop_cached(std::slice::from_ref(key)))? {
                         return Ok(d);
                     }
@@ -439,6 +446,15 @@ impl<L: Library> Sources<L> {
     /// Drops every song's bytes (a long pause).
     pub fn let_go(&mut self) {
         self.loaders.clear();
+    }
+
+    /// An edit can remove the next song without ever opening a replacement. Drop its
+    /// prefetch now. An active reader still owns its loader through a switch fade.
+    pub(crate) fn keep_queued(&mut self, current: Option<&ItemKey>, next: Option<&ItemKey>) {
+        self.loaders.retain(|(held, _)| Some(&held.song) == current || Some(&held.song) == next);
+        if next.is_none() {
+            self.library.cancel_ahead();
+        }
     }
 
     /// Drops `id`'s bytes in memory and its cache entry ([`Library::forget`]).

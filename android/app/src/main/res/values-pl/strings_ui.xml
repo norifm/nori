@@ -105,6 +105,7 @@
     <string name="listen_now">Słuchaj teraz</string>
     <string name="library_recently_added">Ostatnio dodane</string>
     <string name="show_all">Pokaż wszystko</string>
+    <string name="show_less">Pokaż mniej</string>
     <string name="untitled">Bez tytułu</string>
     <string name="player_single">Singiel</string>
     <string name="library_your_albums">Twoje albumy</string>

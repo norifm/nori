@@ -74,7 +74,8 @@ fn late_autofill_respects_playback_and_new_queues() {
         time.clock.settle();
         // The session's own request, which this test answers itself (`filled`) once the queue has moved on.
         assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "the album begins its autofill request");
-        let previous_end = s.core.session.playlist(|p| p.seqs()[1]);
+        let end = s.core.session.queue_end();
+        let previous_end = end.after.unwrap();
         if action == "repeat" {
             s.repeat(nori_core::rules::REPEAT_ALL);
         } else if action == "paused" {
@@ -123,7 +124,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         }
         caught_up(&s);
         let before = card.heard.lock().len();
-        s.filled(nori_core::autofill::Refill { songs: vec![songs[2].clone()], after: Some(previous_end), ..Default::default() });
+        s.filled(end, Arc::new(nori_core::autofill::Refill { songs: vec![songs[2].clone()], ..Default::default() }));
         time.run(Duration::from_secs(2));
         let heard = card.heard.lock().len() - before;
         let ids = s.core.session.playlist(|p| p.ids().to_vec());
@@ -398,7 +399,7 @@ fn a_restart_keeps_shuffle_repeat_and_marks() {
     let (url, _asked) = holding_server();
     let (s, songs) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
     s.play(songs[..3].to_vec(), 2, true, None);
-    s.core.session.take(3, vec![ItemKey::own(songs[3].id.clone())], vec![nori_core::playlist::Hand::Next]);
+    s.enqueue(vec![songs[3].clone()], true);
     s.repeat(nori_core::rules::REPEAT_ALL);
     let state = |s: &Session| s.core.session.playlist(|p| (p.shuffle_order().map(<[usize]>::to_vec), p.current(), p.repeat(), (0..p.len()).map(|i| p.hand(i).by_user()).collect::<Vec<_>>()));
     let left = state(&s);
@@ -409,6 +410,10 @@ fn a_restart_keeps_shuffle_repeat_and_marks() {
     assert!(left.0.is_some() && left.3.contains(&true), "shuffled, one song added by hand, before the restart");
     assert_eq!(back, left);
     assert!(s.core.session.shuffle_shown());
+
+    // Another copy queued after reopening follows the restored pick, before the shuffled album.
+    s.enqueue(vec![songs[3].clone()], false);
+    assert_eq!(s.core.session.upcoming(3)[1..], [ItemKey::own("d"), ItemKey::own("d")]);
     s.close();
 }
 
@@ -530,12 +535,13 @@ fn a_playlist_queued_while_filling_appends_every_row_in_the_picked_order() {
     let url = playlist_server(&["c", "a", "b", "a"]);
     let (card, clock) = (Card::new(), Virtual::default());
     let (s, songs) = session_of_songs(&dir, &url, &card, clock.clone());
-    s.play(vec![songs[3].clone()], 0, false, None);
+    s.play(vec![songs[3].clone(), songs[2].clone()], 0, false, None);
+    s.enqueue(vec![songs[1].clone()], false);
     let order = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
     s.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
     let core = s.core.clone();
-    assert!(!clock.hang_while(move || core.session.playlist(|p| p.len()) != 5, nori_testdir::STUCK).held());
-    assert_eq!(s.core.session.snapshot().1, ["d", "a", "a", "b", "c"].map(ItemKey::own));
+    assert!(!clock.hang_while(move || core.session.playlist(|p| p.len()) != 7, nori_testdir::STUCK).held());
+    assert_eq!(s.core.session.snapshot().1, ["d", "b", "a", "a", "b", "c", "c"].map(ItemKey::own));
     s.close();
 }
 

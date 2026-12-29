@@ -2224,7 +2224,13 @@ pub fn stats_duration(ms: i64, estimated: bool) -> String {
     if estimated && ms <= 0 {
         return String::new();
     }
-    let time = clock(ms);
+    let seconds = ms.max(0) / 1000;
+    let time = match (seconds / 3600, seconds / 60 % 60) {
+        (0, 0) => tr("%ds").replace("%d", &seconds.to_string()),
+        (0, m) => tr("%1$dm").replace("%1$d", &m.to_string()),
+        (h, 0) => tr("%1$dh").replace("%1$d", &h.to_string()),
+        (h, m) => tr("%1$dh %2$dm").replace("%1$d", &h.to_string()).replace("%2$d", &m.to_string()),
+    };
     if estimated { format!("≈{time}") } else { time }
 }
 
@@ -3224,6 +3230,14 @@ pub fn off() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_duration_uses_compact_units() {
+        assert_eq!(stats_duration(0, true), "");
+        assert_eq!(stats_duration(59_999, false), "59s");
+        assert_eq!(stats_duration(60_000, false), "1m");
+        assert_eq!(stats_duration(3_600_000, true), "≈1h");
+    }
 
     /// 2026-11-24 13:00 UTC; the computer's clock an hour ahead.
     const NOW: i64 = 1_795_525_200_000;

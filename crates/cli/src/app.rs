@@ -1209,6 +1209,27 @@ impl Filter {
 
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ranking {
+    Songs,
+    Artists,
+    Albums,
+    Genres,
+}
+
+impl Ranking {
+    pub const ALL: [Ranking; 4] = [Self::Songs, Self::Artists, Self::Albums, Self::Genres];
+
+    pub fn len(self, st: &nori_core::ListeningStats) -> usize {
+        match self {
+            Self::Songs => st.top_songs.len(),
+            Self::Artists => st.top_artists.len(),
+            Self::Albums => st.top_albums.len(),
+            Self::Genres => st.top_genres.len(),
+        }
+    }
+}
+
 /// The listening stats (from History): how far back and whose plays they count, how the server account's
 /// plays stood once asked for (once a visit), what was read, and the line the page is scrolled to.
 pub struct Stats {
@@ -1216,6 +1237,8 @@ pub struct Stats {
     pub source: nori_core::browse::StatsSource,
     pub server: Option<nori_core::browse::ServerHistory>,
     pub page: Load<Box<nori_core::browse::StatsPage>>,
+    pub ranking: Ranking,
+    pub expanded: bool,
     pub sel: Sel,
     /// The lines it scrolls through, from the last frame.
     pub room: usize,
@@ -1223,11 +1246,29 @@ pub struct Stats {
 
 impl Default for Stats {
     fn default() -> Self {
-        Stats { period: nori_core::browse::StatsPeriod::OPENED, source: nori_core::browse::StatsSource::Device, server: None, page: Load::Idle, sel: Sel::default(), room: 1 }
+        Stats { period: nori_core::browse::StatsPeriod::OPENED, source: nori_core::browse::StatsSource::Device, server: None, page: Load::Idle, ranking: Ranking::Songs, expanded: false, sel: Sel::default(), room: 1 }
     }
 }
 
 impl Stats {
+    pub fn shown(&self, len: usize) -> usize {
+        if self.expanded { len } else { len.min(5) }
+    }
+
+    fn choose(&mut self, rank: Ranking) {
+        self.ranking = rank;
+        self.expanded = false;
+        self.sel = Sel::default();
+    }
+
+    fn next_ranking(&mut self) {
+        let Some(page) = self.page.ready() else { return };
+        let next = Ranking::ALL.into_iter().cycle().skip_while(|r| *r != self.ranking).skip(1).take(Ranking::ALL.len()).find(|r| r.len(&page.stats) > 0);
+        if let Some(rank) = next {
+            self.choose(rank);
+        }
+    }
+
     pub fn dated(&self) -> bool {
         self.page.ready().is_none_or(|page| page.dated)
     }
@@ -3002,6 +3043,8 @@ pub enum Button {
     /// The listening stats' choices: whose plays, how far back (by index into their `ALL`).
     StatsSource(u8),
     StatsPeriod(u8),
+    StatsRanking(Ranking),
+    StatsRow(usize),
     /// Closes the standing notice.
     CloseNotice,
     /// A genre's or a decade's page by album or as songs.
@@ -4640,6 +4683,9 @@ impl App {
             }
             (Req::Stats { .. }, Ok(Data::Stats(page, server))) => {
                 self.stats.server = server.or(self.stats.server);
+                if self.stats.ranking.len(&page.stats) == 0 {
+                    self.stats.choose(Ranking::ALL.into_iter().find(|r| r.len(&page.stats) > 0).unwrap_or(Ranking::Songs));
+                }
                 self.stats.page = Load::Ready(page);
             }
             (Req::Stats { .. }, Err(e)) => self.stats.page = Load::Failed(e),
@@ -5153,8 +5199,41 @@ impl App {
         if source == self.stats.source && !self.stats.dated() {
             return;
         }
+        self.stats.choose(self.stats.ranking);
         (self.stats.period, self.stats.source) = (period, source);
         self.cmds.push(Cmd::Load(self.stats.req()));
+    }
+
+    fn open_ranked(&mut self, i: usize) {
+        let Some(page) = self.stats.page.ready() else { return };
+        let st = &page.stats;
+        let rank = self.stats.ranking;
+        let count = rank.len(st);
+        if i >= self.stats.shown(count) {
+            if count > 5 && i == self.stats.shown(count) {
+                self.stats.expanded = !self.stats.expanded;
+                self.stats.sel.at = self.stats.shown(count).min(5);
+            }
+            return;
+        }
+        match rank {
+            Ranking::Songs => {
+                let song = st.top_songs[i].song.clone();
+                if !song.id.is_empty() {
+                    self.tap(&[song], 0);
+                }
+            }
+            Ranking::Artists | Ranking::Albums => {
+                let item = if rank == Ranking::Artists { &st.top_artists[i] } else { &st.top_albums[i] };
+                if item.id.is_empty() { return }
+                if rank == Ranking::Artists {
+                    self.open_artist(item.id.clone(), item.source.clone());
+                } else {
+                    self.open_album(item.id.clone(), item.source.clone());
+                }
+            }
+            Ranking::Genres => self.open_page(Page::genre(st.top_genres[i].name.clone(), &self.prefs.list_prefs)),
+        }
     }
 
     /// Forgets what this device played, and lists the history again.
@@ -6405,6 +6484,7 @@ impl App {
                     self.search.editing = true;
                 }
             },
+            Action::Stats if self.view == View::Stats && self.pages.is_empty() && !self.full => self.stats.next_ranking(),
             Action::Stats if self.view == View::History && self.pages.is_empty() => self.go(View::Stats),
             Action::ClearHistory if self.view == View::History && self.pages.is_empty() => self.clear_history(),
             Action::Stats | Action::ClearHistory => self.dirty = false,
@@ -6984,6 +7064,9 @@ impl App {
                 self.add_profile();
             }
             return;
+        }
+        if a == Action::Open && self.view == View::Stats && self.focus == Focus::Main && self.pages.is_empty() {
+            return self.open_ranked(self.stats.sel.at);
         }
         let Some((sel, len)) = self.list() else { return };
         let page = 10;
@@ -8892,6 +8975,8 @@ impl App {
             Button::Stats => self.do_action(Action::Stats),
             Button::ClearHistory => self.do_action(Action::ClearHistory),
             Button::StatsSource(i) => self.stats_choose(self.stats.period, nori_core::browse::StatsSource::ALL[i as usize]),
+            Button::StatsRanking(rank) => self.stats.choose(rank),
+            Button::StatsRow(i) => self.open_ranked(i),
             Button::StatsPeriod(i) => self.stats_choose(nori_core::browse::StatsPeriod::ALL[i as usize], self.stats.source),
             Button::Biography => {
                 if let Some(Page::Artist { whole, .. }) = self.page_mut() {

@@ -1,7 +1,7 @@
 //! Android Auto's calls: folders read as a screen reads them (stored answer first, so they open offline),
 //! the queue a picked row plays, search and spoken requests. The tree itself is nori-library's.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
@@ -193,7 +193,7 @@ impl Client {
                 _ => failed(),
             },
             "playlists" => match self.read_soon(Read::PlaylistList).await {
-                Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().map(playlist_folder).collect(), ..Default::default() },
+                Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().filter(|p| !crate::is_provider_id(&p.id)).map(playlist_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
             "genres" => match self.read_soon(Read::GenreList).await {
@@ -208,7 +208,7 @@ impl Client {
                 Ok(Some(Page::StarredPage { v })) => {
                     let mut p = self.songs_page(library_songs(v.songs), true);
                     p.folders = album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX);
-                    p.folders.extend(v.artists.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, Some(CarGroup::Artists))));
+                    p.folders.extend(v.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))));
                     if !p.folders.is_empty() {
                         p.songs_group = Some(CarGroup::Songs);
                     }
@@ -257,7 +257,7 @@ impl Client {
                 None => return failed(),
             },
             None if list == "artists" => match self.read_soon(Read::ArtistIndex).await {
-                Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, None)).collect(),
+                Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, None)).collect(),
                 _ => return failed(),
             },
             None => return BrowsePage::default(),
@@ -293,7 +293,7 @@ impl Client {
         v.playlists.extend(self.search_playlists(query).await);
         v.playlists = crate::search::distinct(v.playlists, Keyed::key);
         let mut p = self.songs_page(library_songs(v.songs), false);
-        p.folders = v.artists.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, Some(CarGroup::Artists))).collect();
+        p.folders = v.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))).collect();
         p.folders.extend(album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX));
         p.folders.extend(v.playlists.iter().filter(|pl| !crate::is_provider_id(&pl.id)).map(|pl| {
             let mut f = playlist_folder(pl);
@@ -310,13 +310,14 @@ impl Client {
             let Ok(Some(v)) = self.home_feed().await else { return failed() };
             let mut songs = Vec::new();
             let mut folders = Vec::new();
+            let mut seen = HashSet::new();
             for shelf in v {
                 for song in shelf.songs {
-                    if !songs.iter().any(|s: &Song| s.key() == song.key()) { songs.push(song); }
+                    if !song.is_provider() && seen.insert(song.key()) { songs.push(song); }
                 }
                 folders.extend(album_folders(&shelf.albums, Some(CarGroup::Albums), usize::MAX));
-                folders.extend(shelf.playlists.iter().map(playlist_folder));
-                folders.extend(shelf.artists.iter().map(|a| artist_folder(a, Some(CarGroup::Artists))));
+                folders.extend(shelf.playlists.iter().filter(|p| !crate::is_provider_id(&p.id)).map(playlist_folder));
+                folders.extend(shelf.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))));
             }
             let mut page = self.songs_page(songs, false);
             page.folders = folders;
@@ -442,7 +443,7 @@ pub(crate) mod tests {
     }
 
     const ALBUM: &str = r#"{"subsonic-response":{"status":"ok","album":{"id":"a1","name":"Monster","artist":"Future","song":[
-        {"id":"s1","title":"One","album":"Monster"},{"id":"s2","title":"Two","album":"Monster"},{"id":"x","title":"Theirs","isExternal":true}]}}}"#;
+        {"id":"s1","title":"One","album":"Monster"},{"id":"ext-deezer-song-7","title":"External"},{"id":"s2","title":"Two","album":"Monster"},{"id":"x","title":"Theirs","isExternal":true}]}}}"#;
 
     #[test]
     fn albums_play_as_queue() {

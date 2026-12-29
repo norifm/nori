@@ -1,16 +1,26 @@
 //! Tasks on a browser's event loop: the thread the module runs on (a page or a worker), timers by
 //! `setTimeout`.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 
 use nori_time::Duration;
+use wasm_bindgen::prelude::{wasm_bindgen, Closure};
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
 
 use crate::{Sleep, Task, Tasks};
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = setTimeout, catch)]
+    fn set_timeout(callback: &js_sys::Function, ms: f64) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = clearTimeout)]
+    fn clear_timeout(id: &JsValue);
+}
 
 /// The event loop of the thread the module runs on.
 pub struct Local;
@@ -21,17 +31,52 @@ impl Tasks for Local {
     }
 
     fn sleep(&self, after: Duration) -> Sleep {
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            let global = js_sys::global();
-            let set = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout")).map(|f| f.unchecked_into::<js_sys::Function>());
-            if let Ok(set) = set {
-                let _ = set.call2(&global, &resolve, &JsValue::from_f64(after.as_millis() as f64));
+        let state = Rc::new(TimerState::default());
+        let fired = state.clone();
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            fired.elapsed.set(true);
+            if let Some(task) = fired.task.take() {
+                task.wake();
             }
         });
-        let timer = OneThread(JsFuture::from(promise));
-        Box::pin(async move {
-            let _ = timer.await;
-        })
+        let Ok(id) = set_timeout(callback.as_ref().unchecked_ref(), after.as_millis() as f64) else {
+            return Box::pin(std::future::ready(()));
+        };
+        Box::pin(OneThread(Timer { id, state, _callback: callback }))
+    }
+}
+
+#[derive(Default)]
+struct TimerState {
+    elapsed: Cell<bool>,
+    task: Cell<Option<Waker>>,
+}
+
+// Keep the callback with the sleep. A promise whose timeout was cleared would never settle
+// and its JsFuture would keep the task's waker.
+struct Timer {
+    id: JsValue,
+    state: Rc<TimerState>,
+    _callback: Closure<dyn FnMut()>,
+}
+
+impl Future for Timer {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.state.elapsed.get() {
+            return Poll::Ready(());
+        }
+        self.state.task.set(Some(cx.waker().clone()));
+        Poll::Pending
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if !self.state.elapsed.get() {
+            clear_timeout(&self.id);
+        }
     }
 }
 
