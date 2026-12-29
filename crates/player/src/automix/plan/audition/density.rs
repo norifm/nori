@@ -109,8 +109,8 @@ fn two_leads(m: &TransitionPlan, records: &super::Records) -> Option<bool> {
     let gains = faders(m, records.gain.sqrt());
     let floor = 10f64.powf(f64::from(a.lufs - 6.0) / 10.0);
     let mut recent = 0u32;
-    for ms in (m.in_delay_ms..m.out_fade_end_ms).step_by(STEP as usize) {
-        let t = (ms + STEP / 2) as f64;
+    for ms in (m.in_delay_ms + STEP / 2..m.out_fade_end_ms).step_by(STEP as usize) {
+        let t = ms as f64;
         let [left, right] = gains(t);
         let x = lead(&old, m.out_start_ms + m.out_heard_ms(t).round() as i64)? * left[1].powi(2);
         let y = lead(&new, m.in_start_ms + m.in_sample_ms(t).round() as i64)? * right[1].powi(2);
@@ -317,6 +317,9 @@ mod tests {
         let both = |m: &TransitionPlan, b: &TrackAnalysis| two_leads(m, &Records::new(&a, b, false).unwrap());
         assert!(instrumental(&m, &a, &b));
         assert_eq!(both(&m, &b), Some(true));
+        // A final 50 ms fragment has no midpoint inside the overlap.
+        let short = blank(TransitionKind::ReverbWash, 56_950, 0, 3_050, String::new());
+        assert_eq!(both(&short, &b), Some(false));
         let settings = AutoMixSettings { max_transition_s: 20.0, ..Default::default() };
         let room = Room::new(Some(&a), Some(&b), 60_000, 60_000, &settings);
         let mut shortlist = Alternatives { a: &a, b: &b, room, search: Search::Shuffle };
