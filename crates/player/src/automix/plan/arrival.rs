@@ -60,6 +60,7 @@ pub(super) fn shape(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis
     if m.out_fade_start_ms < swap.at_ms
         || m.in_low_pass.is_some() || m.roll.is_some() || m.brake.is_some() || m.echo.is_some() || m.reverb.is_some()
         || m.out_loop.is_some() || m.in_loop.is_some() || m.held_back.is_some() || m.vocal_duck.is_some() { return; }
+    if roll_into_fill(m, a, b, hit, previous == Some(TransitionKind::BeatMatched)).is_some() { return; }
     if let Some(balance) = balance(m, a, b, hit) {
         match balance {
             Balance::Yield => {
@@ -188,6 +189,61 @@ fn into_drop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: 
     m.reason += ", short build to the new bass line";
 }
 
+/// A recorded buildup can end in a kick or a break. Look for sustained
+/// treble that rises above the preceding percussion and stops on the
+/// downbeat. A single cymbal crash shouldn't qualify.
+pub(super) fn recorded_build(b: &TrackAnalysis, hit: i64) -> Option<bool> {
+    let highs = Levels::starting(&b.head.as_ref()?.highs);
+    let at = (hit + STEP / 2) / STEP * STEP;
+    let peak = highs.db(at - 4 * STEP, 4)?;
+    let before = highs.db(at - 12 * STEP, 5)?;
+    let after = highs.db(at + STEP, 4)?;
+    if peak < b.lufs - 20.0 || peak < before + 4.0 || peak < after + 6.0 { return Some(false); }
+    for i in 1..=4 {
+        if highs.db(at - i * STEP, 1)? < peak - 4.0 { return Some(false); }
+    }
+    Some(true)
+}
+
+/// Drums getting louder right up to a break is a fill
+/// worth keeping. Check each block so an isolated kick cannot pass.
+pub(super) fn drum_finish(a: &TrackAnalysis, at: i64) -> Option<bool> {
+    let drums = Levels::ending(a, a.tail.as_ref()?.part(DRUMS));
+    let peak = drums.db(at - 6 * STEP, 6)?;
+    if peak < a.lufs - 3.0 || peak < drums.db(at - 12 * STEP, 6)? + 2.0
+        || drums.db(at + STEP, 5)? > peak - 10.0 { return Some(false); }
+    for i in 1..=6 {
+        if drums.db(at - i * STEP, 1)? < peak - 6.0 { return Some(false); }
+    }
+    Some(true)
+}
+
+/// Where the next song already supplies the treble fill, repeat the
+/// outgoing kick underneath it. Leave the recorded fill itself intact.
+fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64, again: bool) -> Option<()> {
+    if m.out_fade_start_ms != hit || m.high_pass.is_some() || m.noise.is_some()
+        || m.out_eq.is_some() || m.in_eq.is_some() || m.bend.is_some() || m.out_glide.is_some()
+        || !m.in_rates.is_empty() || !m.out_rates.is_empty() || !(118.0..=180.0).contains(&a.outro_bpm)
+        || sings_after(a, m.out_start_ms as f64) { return None; }
+    let beat = 60_000.0 / a.outro_bpm;
+    if ((hit - m.in_fade_end_ms) as f64) < 16.0 * beat { return None; }
+    let cue = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
+    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms.abs_diff(cue) <= 35)?.at_ms;
+    let head = Levels::intro(b)?;
+    let landing = head.db(down, 5)?;
+    if !recorded_build(b, down)? || landing < b.lufs - 3.0 || landing - head.db(down - 4 * STEP, 4)? < 6.0
+        || !moves::bar_at(&b.intro_bars, down as f64 + beat).is_some_and(moves::kick) { return None; }
+    let end = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
+    if drum_finish(a, end)? { return None; }
+    let mut next = m.clone();
+    if moves::roll(&mut next, a, b, beat, again) && next.roll.is_some_and(|r| !r.incoming) {
+        next.out_tail = None;
+        *m = next;
+        return Some(());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +271,60 @@ mod tests {
         m.in_fade_end_ms = 2_000;
         m.bass_swap = Some(BassSwap { at_ms: 9_800, len_ms: 200, cut_hz: 180.0 });
         (m, a, b)
+    }
+
+    #[test]
+    fn a_recorded_build_needs_a_sustained_rise_and_a_release() {
+        let (_, _, mut b) = pair();
+        let at = 50;
+        let fill = |b: &mut TrackAnalysis, start, end, value| {
+            b.head.as_mut().unwrap().highs[start..end].fill(value);
+        };
+        fill(&mut b, at - 1, at, 30);
+        assert_eq!(recorded_build(&b, 10_000), Some(false), "single crash");
+        fill(&mut b, at - 4, at, 32);
+        assert_eq!(recorded_build(&b, 10_050), Some(true));
+        fill(&mut b, at, at + 5, 32);
+        assert_eq!(recorded_build(&b, 10_000), Some(false), "continuing hats");
+        assert_eq!(recorded_build(&b, 500), None);
+        b.head.as_mut().unwrap().highs.clear();
+        assert_eq!(recorded_build(&b, 10_000), None);
+    }
+
+    #[test]
+    fn a_running_drum_finish_needs_a_build_and_a_break() {
+        let (_, mut a, _) = pair();
+        let fill = |a: &mut TrackAnalysis, start, end, value| {
+            a.tail.as_mut().unwrap().parts[start..end].fill(value);
+        };
+        fill(&mut a, 194, 200, 26);
+        assert_eq!(drum_finish(&a, 40_000), Some(true));
+        fill(&mut a, 197, 198, 100);
+        assert_eq!(drum_finish(&a, 40_000), Some(false), "separate hits");
+        fill(&mut a, 194, 206, 26);
+        assert_eq!(drum_finish(&a, 40_000), Some(false), "continuing groove");
+    }
+
+    #[test]
+    fn the_outgoing_kick_can_extend_a_short_recorded_fill() {
+        let (mut m, mut a, mut b) = pair();
+        a.bpm = 120.0;
+        a.outro_bpm = 120.0;
+        a.stability = 1.0;
+        b.bpm = 120.0;
+        b.stability = 1.0;
+        a.outro_beats.push(Beat { at_ms: 48_000, downbeat: true, sure: true });
+        a.outro_bars = (0..5).map(|i| BarProfile {
+            start_ms: 42_000 + i * 2_000, pulse: 1.0, ..Default::default()
+        }).collect();
+        let head = b.head.as_mut().unwrap();
+        head.highs[46..50].fill(42);
+        head.levels[46..50].fill(54);
+        shape(&mut m, &a, &b, None);
+        let roll = m.roll.expect("the roll leads into the recorded downbeat");
+        assert!(!roll.incoming);
+        assert_eq!(roll.end_ms, 10_000);
+        assert_eq!(m.out_fade_end_ms, 10_020);
     }
 
     #[test]
