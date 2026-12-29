@@ -93,9 +93,9 @@ fn interrupts_line(m: &TransitionPlan, b: &TrackAnalysis) -> bool {
 }
 
 /// Instrumental solos compete even when neither singer is present.
-/// Require both bands to lead their own rhythm sections at nearly
-/// full level for four of five seconds. A shared accent or a long
-/// blend of percussion isn't evidence of competing tunes.
+/// Require both bands to lead their own rhythm sections for most of
+/// a phrase. A shared accent or a long blend of percussion isn't
+/// evidence of competing tunes.
 fn two_leads(m: &TransitionPlan, records: &super::Records) -> Option<bool> {
     use super::ear::{BAND, DRUMS, faders};
     let (a, b) = (records.a, records.b);
@@ -108,15 +108,25 @@ fn two_leads(m: &TransitionPlan, records: &super::Records) -> Option<bool> {
     };
     let gains = faders(m, records.gain.sqrt());
     let floor = 10f64.powf(f64::from(a.lufs - 6.0) / 10.0);
+    // A long fade can already be making room. Only listen for a
+    // quieter second solo if both faders stay open for eight seconds.
+    let long = m.out_fade_start_ms - m.in_fade_end_ms >= 8_000;
     let mut recent = 0u32;
+    let mut sustained = 0u64;
     for ms in (m.in_delay_ms + STEP / 2..m.out_fade_end_ms).step_by(STEP as usize) {
         let t = ms as f64;
         let [left, right] = gains(t);
         let x = lead(&old, m.out_start_ms + m.out_heard_ms(t).round() as i64)? * left[1].powi(2);
         let y = lead(&new, m.in_start_ms + m.in_sample_ms(t).round() as i64)? * right[1].powi(2);
-        let both = x.min(y) > floor.max(0.25 * x.max(y));
-        recent = ((recent << 1) | u32::from(both)) & ((1 << 25) - 1);
+        // Require 80% of five seconds within 6 dB of both the song
+        // and the louder lead, or 80% of eight seconds within 9 dB.
+        let threshold = floor.max(0.25 * x.max(y));
+        recent = ((recent << 1) | u32::from(x.min(y) > threshold)) & ((1 << 25) - 1);
         if recent.count_ones() >= 20 { return Some(true); }
+        if long {
+            sustained = ((sustained << 1) | u64::from(x.min(y) > 0.5 * threshold)) & ((1 << 40) - 1);
+            if sustained.count_ones() >= 32 { return Some(true); }
+        }
     }
     Some(false)
 }
@@ -328,6 +338,19 @@ mod tests {
         m.in_gain_db = -12.0;
         assert_eq!(both(&m, &b), Some(false));
         m.in_gain_db = 0.0;
+        // An 8 dB gap still leaves two audible melodies. The longer
+        // window must not veto a short exchange between those solos.
+        let band = BAND * n;
+        b.head.as_mut().unwrap().parts[band..band + n].fill(40);
+        assert_eq!(both(&m, &b), Some(true));
+        m.out_fade_start_ms = 8_000;
+        assert_eq!(both(&m, &b), Some(false), "a gradual exit already makes room");
+        m.out_fade_start_ms = 18_000;
+        b.head.as_mut().unwrap().parts[band + 31..band + n].fill(160);
+        assert_eq!(both(&m, &b), Some(false));
+        b.head.as_mut().unwrap().parts[band..band + n].fill(44);
+        assert_eq!(both(&m, &b), Some(false), "a quiet backing part");
+        b.head.as_mut().unwrap().parts[band..band + n].fill(24);
         b.head.as_mut().unwrap().parts[DRUMS * n..(DRUMS + 1) * n].fill(20);
         assert_eq!(both(&m, &b), Some(false));
         b.head.as_mut().unwrap().parts[DRUMS * n + 20..DRUMS * n + 39].fill(160);
