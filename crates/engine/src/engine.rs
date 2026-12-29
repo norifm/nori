@@ -1725,7 +1725,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if matches!(self.h.probe, Some(Probe::Judged { next, decodes: true, .. }) if next == cur) {
             self.h.probe = None;
             self.h.entering = Some((cur, self.p.tracks.open_packets(&self.p.id_at(cur), 0, true, Patience::Full)));
-            return;
+            // A cached reader may already be ready. Otherwise register for its wake
+            // now so the CPU needn't keep playing until the fallback timer.
+            return self.follow_offload_now();
         }
         // Choosing the next playable song can consult settings and scan the shuffle order.
         // Do it once for this song instead of on every turn.
