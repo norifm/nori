@@ -594,6 +594,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return QueueTimeline(ArrayList(items), uids.toLongArray(), order).also { timeline = it; timelineAt = at }
     }
 
+    internal val playingBeforeQueue: Boolean
+        get() = items.isEmpty() && prepared && error == null && engineState == EngineState.PLAYING && want.playWhenReady
+
     private fun playbackState(): Int = when {
         !prepared || error != null -> Player.STATE_IDLE
         items.isEmpty() || engineState == EngineState.ENDED -> Player.STATE_ENDED
@@ -731,13 +734,13 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun parkPlayback() {
         want = want.withoutReplay()
         RustPlayerJni.pause(h)
+        follow()
     }
 
     /** Stopped: the engine pauses and keeps its place, to start from after the next prepare. */
     override fun handleStop(): ListenableFuture<*> {
-        parkPlayback()
         prepared = false
-        follow()
+        parkPlayback()
         return done()
     }
 
@@ -781,6 +784,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (audible()) {
             goTo(at, ms)
             start()
+            // Play may have arrived before the first item, with no CPU lock taken then.
+            if (was == null) follow()
         } else {
             // A normal jump resumes an ended queue. A paused replacement must wait.
             current = at
@@ -1214,7 +1219,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      * thread by itself. Released, nothing is wanted: a late word of the engine as it stops changes nothing.
      */
     private fun follow() {
-        val comes = h != 0L && prepared && error == null && engineState != EngineState.ENDED
+        val comes = h != 0L && prepared && error == null && engineState.hasWork(items.isNotEmpty(), following)
         val wanted = comes && want.playWhenReady
         if (wanted) outputHeld = true
         val listen = h != 0L && outputHeld

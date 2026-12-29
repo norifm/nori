@@ -7,7 +7,7 @@
 #   tools/audio-e2e.sh [--only <section>,...] [--list] [song-ref] [other-song-ref]
 #   NORI_E2E_SERVER=local for tools/dev-server.sh
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="play transport coldkey processing crossfade eq tuning automix restart container-seek transcode errors"
+SECTIONS="play transport empty coldkey processing crossfade eq tuning automix restart container-seek transcode errors"
 list_sections
 song=${1:-$SONG}
 other=${2:-$OTHER}
@@ -61,6 +61,37 @@ if want transport; then section "transport from outside the app"
   check "the bursts keep coming with the screen off" bursts_continue
   adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard >/dev/null 2>&1
   app_up >/dev/null   # back in the foreground: the settings below need the app's own hooks
+fi
+
+if want empty; then section "play on an empty queue"
+  engine_lock() {
+    local power state=free
+    power=$(adb shell dumpsys power) && [[ "$power" == *"Wake Locks:"* ]] || return 1
+    if grep -E '^ *PARTIAL_WAKE_LOCK +.*nori:engine' <<< "$power" >/dev/null; then state=held; fi
+    [ "$state" = "$1" ]
+  }
+  # A remote can send Play with no queue. Keep the player alive throughout and use PCM
+  # so the lock must be held again as soon as the replacement queue plays.
+  offload=$(field offload | tr 'TF' 'tf')
+  "$app" set offload false >/dev/null
+  playing_now
+  check "the first queue holds the CPU lock" wait_until 10 engine_lock held
+  "$app" do pause >/dev/null
+  check "the player pauses" wait_for playing False 10
+  check "pause releases the CPU lock" wait_until 10 engine_lock free
+  "$app" do clearqueue >/dev/null
+  check "the queue is empty" wait_for queue 0 10
+  watch_from_now
+  "$app" do remoteplay >/dev/null
+  check "remote Play reached the empty player" waitfor_log "rust player: play asked for" 10
+  check "the empty player leaves the CPU free" engine_lock free
+  "$app" play "$song" >/dev/null
+  check "a replacement queue plays" sounds 20
+  check "playback holds the CPU lock" wait_until 10 engine_lock held
+  "$app" do clearqueue >/dev/null
+  check "the replacement queue is empty" wait_for queue 0 10
+  check "clearing during playback releases the CPU lock" wait_until 10 engine_lock free
+  "$app" set offload "$offload" >/dev/null
 fi
 
 if want coldkey; then section "a play key with nori not running"

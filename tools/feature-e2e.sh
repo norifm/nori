@@ -833,6 +833,20 @@ if want paused-card; then section "a paused card closes from the system's contro
   check "the service leaves the foreground" wait_until 10 eval '! service_foreground'
   check "and ends" wait_until 10 eval '! service_runs'
   check "the notification is down" eval '! media_notified'
+  # Removing the task during playback keeps the service. Stop without pausing first leaves
+  # playWhenReady set, but the idle service should end when the reopened task goes away.
+  "$app" launch >/dev/null
+  "$app" play "$PLAIN" >/dev/null
+  check "the reopened app plays again" sounds 20
+  check "the service enters the foreground" wait_until 10 service_foreground
+  check "the app closes during playback" close_app
+  "$app" launch >/dev/null
+  check "music keeps playing across task removal" playing_audio
+  adb shell cmd media_session dispatch stop >/dev/null
+  check "Stop silences the track" silent 10
+  check "Stop takes the service out of the foreground" wait_until 10 eval '! service_foreground'
+  check "the app closes from Recents after Stop" close_app
+  check "the idle playback service ends" wait_until 10 eval '! service_runs'
   # The sections after this one, and the settings put back, need the app up again.
   "$app" launch >/dev/null
   restore_settings
