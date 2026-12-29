@@ -61,7 +61,7 @@ def select(paths, dirs, users):
     def touches(*prefixes):
         return any(p.startswith(prefixes) for p in paths)
 
-    if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py"):
+    if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py", "tools/ci_nix.py"):
         jobs.add("nix")
     fonts = "android/app/src/main/res/font/"
     apple_image = ("tools/host-release/Dockerfile.macos", "tools/host-release/apple")

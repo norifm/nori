@@ -134,7 +134,10 @@ it builds. Linux jobs share Cargo downloads. For desktop-only changes, the deskt
 Clippy still run, and `changes` handles the repository tests.
 
 Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
-CI records successful builds by their exact Nix derivation. A manual run builds every package.
+After a merge, master compares each derivation with the one that passed on the merged PR.
+It reuses a result only when GitHub confirms the same repository, PR head, successful Checks
+run and matching package. A cache miss with no matching result builds the package from source.
+A manual run builds every package.
 The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
 packages unchanged. To build both packages locally, run `nix flake check`.
 

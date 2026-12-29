@@ -77,6 +77,7 @@ class Checks(unittest.TestCase):
             ".github/actions/dist-cache/action.yml": set(),
             ".github/actions/dist-cache-save/action.yml": set(),
             ".github/workflows/nix.yml": {"nix"},
+            "tools/ci_nix.py": {"nix"},
             ".github/workflows/android-tests.yml": {"android"},
             ".github/actions/android-toolchain/install.sh": {"android"},
             ".github/actions/web-toolchain/action.yml": {"web"},

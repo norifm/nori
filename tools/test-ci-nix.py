@@ -1,0 +1,58 @@
+"""A merged PR can supply a Nix result only for the package it actually verified."""
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import ci_nix
+
+
+class MergedPackages(unittest.TestCase):
+    def setUp(self):
+        repo = {"full_name": "norifm/nori"}
+        self.env = dict(GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA="merge", GITHUB_EVENT_NAME="push",
+                        GITHUB_REF="refs/heads/master")
+        self.pull = dict(number=123, merged_at="2026-12-28", merge_commit_sha="merge", base={"ref": "master"},
+                         head={"sha": "tip", "repo": repo})
+        self.workflow = dict(id=45, head_sha="tip", head_repository=repo, event="pull_request",
+                             path=".github/workflows/checks.yml", conclusion="success")
+        self.step = dict(name="Verified abc on refs/pull/123/merge", conclusion="success")
+        self.job = dict(name="nix / build (nori-cli)", head_sha="tip", steps=[self.step], conclusion="success")
+        self.checks = [dict(check="nori-cli", hash="abc"), dict(check="nori-desktop", hash="changed")]
+
+    def plan(self, **env):
+        responses = [[self.pull], {"workflow_runs": [self.workflow]}, {"jobs": [self.job]}]
+        with patch.object(ci_nix, "github", side_effect=responses):
+            return ci_nix.plan(self.checks, self.env | env)
+
+    def test_only_the_matching_derivation_is_reused(self):
+        self.job["steps"].append(dict(name="Verified changed on refs/pull/123/merge", conclusion="success"))
+        self.assertEqual(self.plan(), [dict(check="nori-cli", hash="abc", verified=True), self.checks[1]])
+
+    def test_wrong_source_or_incomplete_evidence_requires_a_build(self):
+        for record, changes in [
+            (self.pull, dict(merged_at=None, merge_commit_sha="older")),
+            (self.pull["head"], dict(repo={"full_name": "fork/nori"})),
+            (self.workflow, dict(head_sha="older", event="push", conclusion="failure", path="other.yml")),
+            (self.workflow, dict(head_repository={"full_name": "fork/nori"})),
+            (self.job, dict(head_sha="older", conclusion="cancelled", steps=[])),
+            (self.step, dict(conclusion="skipped")),
+        ]:
+            for field, value in changes.items():
+                with self.subTest(field=field, value=value), patch.dict(record, {field: value}):
+                    self.assertEqual(self.plan(), self.checks)
+        for name in ("Verified old on refs/pull/123/merge", "Verified abc on refs/pull/999/merge"):
+            with patch.dict(self.step, name=name):
+                self.assertEqual(self.plan(), self.checks)
+
+    def test_only_master_pushes_consult_prior_runs_and_api_failure_is_a_miss(self):
+        with patch.object(ci_nix, "github", side_effect=subprocess.TimeoutExpired("gh", 10)) as api:
+            for env in [dict(GITHUB_REF="refs/heads/candidate/a"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
+                        dict(GITHUB_EVENT_NAME="pull_request")]:
+                self.assertEqual(ci_nix.plan(self.checks, self.env | env), self.checks)
+            api.assert_not_called()
+            self.assertEqual(ci_nix.plan(self.checks, self.env), self.checks)
+            api.assert_called_once_with("commits/merge/pulls")
+
+
+if __name__ == "__main__":
+    unittest.main()

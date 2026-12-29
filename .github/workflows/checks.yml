@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           # These tests use independent temporary repositories. Wait for every suite, even on failure.
-          suites=(release altstore ci-checks ci-caches ci-retry ci-sweep check-changed)
+          suites=(release altstore ci-checks ci-caches ci-nix ci-retry ci-sweep check-changed)
           printf '%s\n' "${suites[@]}" | xargs -P 4 -I {} python3 tools/test-{}.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
@@ -444,6 +444,10 @@ jobs:
 
   nix:
     needs: changes
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     if: contains(fromJSON(needs.changes.outputs.jobs), 'nix')
     uses: ./.github/workflows/nix.yml
 
