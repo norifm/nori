@@ -14,6 +14,14 @@ pub use crate::providers::login_check;
 pub use nori_net::requests::{NetProfile, NetResult, Starrable, Write};
 pub(crate) use nori_net::requests::{blank, pairs};
 
+#[derive(Default)]
+pub(crate) enum Replay {
+    #[default]
+    Idle,
+    Running,
+    FlushRequested,
+}
+
 /// The client for one server profile, over its core.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Client {
@@ -43,7 +51,7 @@ pub struct Client {
     pub(crate) prefetch: parking_lot::Mutex<crate::race::Prefetch>,
     /// A replay of the queued writes is running; a second one would send them twice. Queuing a write and
     /// a replay finding nothing left happen under it, so a write queued as a replay ends is never left.
-    pub(crate) replaying: parking_lot::Mutex<bool>,
+    pub(crate) replaying: parking_lot::Mutex<Replay>,
     /// Held by an edit of a playlist's row until the server has it: the next is made in the list it leaves.
     pub(crate) row_edits: futures_util::lock::Mutex<()>,
     /// Queued writes dropped unsent since this client opened.
