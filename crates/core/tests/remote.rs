@@ -2768,6 +2768,35 @@ fn two_devices_control_each_other_through_their_group() {
 }
 
 #[test]
+fn a_request_that_starts_an_empty_jam_keeps_its_credit_off_later_copies() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let gus = Device::guest(&relay, opened(&host), "Gus");
+    gus.remote.clone().watch(true);
+    gus.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    let song = Song { id: "s5".into(), title: "Blue".into(), ..Default::default() };
+    gus.remote.clone().jam_act(Op::Request { song: song.clone() });
+    let pending = host.until("the request", |r| r.jam_view()?.pending.first().cloned());
+    host.remote.clone().jam_act(Op::Decide { request: pending.request, accept: true });
+    assert_eq!(host.told(), Op::Add { songs: vec![song.clone()], next: false });
+
+    let queue = &host.core.session;
+    queue.register(vec![song]);
+    queue.take(0, vec![ItemKey::own("s5")], vec![Hand::Last]);
+    assert_eq!(queue.playlist(|p| p.hand(0)), Hand::No, "the first batch can shuffle");
+    // The host queues another copy before the next playback report.
+    queue.take(1, vec![ItemKey::own("s5")], vec![Hand::Last]);
+    host.remote.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
+    let added = host.remote.jam_added();
+    assert_eq!(added.get(&0).map(String::as_str), Some("Gus"));
+    assert!(!added.contains_key(&1));
+    gus.until("the first copy credited", |r| (r.jam_added() == added).then_some(()));
+    queue.remove(0, 1);
+    assert!(host.remote.jam_added().is_empty(), "only the host's copy remains");
+    relay.close();
+}
+
+#[test]
 fn a_jam_takes_requests_through_its_host() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
