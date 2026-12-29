@@ -253,18 +253,7 @@ impl<Q: Queue> Known<Q> {
     /// `i`, or the first song after it that is not skipped on arrival. Repeat One applies
     /// to the song we actually play, so it must not trap the search on a skipped song.
     pub fn playable(&self, i: usize) -> usize {
-        let mut at = i;
-        for _ in 0..self.list.len() {
-            if !self.skips(at) {
-                return at;
-            }
-            match self.list.next_of(at, self.list.walk_repeat()) {
-                Some(n) if n != i => at = n,
-                Some(_) => return i, // All skipped. Keep Repeat One on the original entry.
-                None => return at,
-            }
-        }
-        at
+        self.list.playable_from(i, |at| self.skips(at))
     }
 }
 

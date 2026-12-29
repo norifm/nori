@@ -564,6 +564,15 @@ mod tests {
         assert_eq!(copy.source.as_deref(), Some("local"));
         assert!(g.file_of(&copy).is_some());
         assert_eq!(g.core.session.song(&id).unwrap().key(), id);
+        use nori_model::ExplicitStatus::{Clean, Explicit};
+        let explicit = Song { explicit_status: Explicit, ..song.clone() };
+        g.core.session.register(vec![explicit.clone()]);
+        assert_eq!(g.playback_copy(&id), Some(copy), "an unmarked local file has no known advisory conflict");
+        let known = Song { music_brainz_id: Some("recording".into()), ..explicit };
+        let other = Song { explicit_status: Clean, ..known.clone() };
+        assert!(!recordings::compatible(&known, &other));
+        assert!(!recordings::compatible(&other, &known));
+        g.core.session.register(vec![song.clone()]);
         let different = Song { id: "another".into(), album: "Live".into(), ..song };
         g.core.session.register(vec![different.clone()]);
         assert!(g.playback_copy(&different.key()).is_none());

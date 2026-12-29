@@ -437,11 +437,27 @@ mod tests {
         missing.source = Some("a".into());
         let absent = missing.key();
         session.register(vec![missing]);
-        session.set(vec![key, absent.clone()], Some(0), false, None);
+        let skipped = Song { source: Some("a".into()), explicit_status: nori_model::ExplicitStatus::Explicit, ..song("explicit", "Two") };
+        session.settings.change(|p| StoredPrefs { skip_explicit: true, ..p.clone() }).unwrap();
+        session.register(vec![skipped.clone()]);
+        session.set(vec![key, skipped.key(), absent.clone()], Some(0), false, None);
+        let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&skipped.key()) else { panic!("no lookup") };
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        assert_eq!(second.recording_queries.lock().len(), 2, "never request the skipped song");
         let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&absent) else { panic!("no lookup") };
         assert!(resolver.resolve(&address).unwrap().is_err());
         assert_eq!(second.recording_queries.lock().last().unwrap(), "no match fay");
         assert!(g.playback_source(&absent).is_none(), "immediate playback after a prefetch miss");
+        session.moved_to(2);
+        assert!(g.playback_source(&absent).is_none(), "handoff and seek keep the same entry");
+        session.set(vec![absent.clone()], Some(0), false, None);
+        assert!(g.playback_source(&absent).is_none(), "rebuilding around the playing entry preserves it");
+        session.set(vec![ItemKey::own("another"), absent.clone()], Some(0), false, None);
+        let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&absent) else { panic!("a new entry may retry") };
+        *second.offline.lock() = true;
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        *second.offline.lock() = false;
+        assert!(g.playback_source(&absent).is_some(), "a temporary failure is not a confirmed miss");
     }
 
     #[test]

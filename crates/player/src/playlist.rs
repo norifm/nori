@@ -241,6 +241,23 @@ impl Playlist {
         }
     }
 
+    /// The first playable entry starting at `i`. Both a provider lookup and the
+    /// player must walk past the same skipped entries, including during shuffle.
+    pub fn playable_from(&self, i: usize, skips: impl Fn(usize) -> bool) -> usize {
+        let mut at = i;
+        for _ in 0..self.len() {
+            if !skips(at) {
+                return at;
+            }
+            match self.next_of(at, self.walk_repeat()) {
+                Some(n) if n != i => at = n,
+                Some(_) => return i, // All skipped. Keep Repeat One on the original entry.
+                None => return at,
+            }
+        }
+        at
+    }
+
     /// The song after `i` in play order, repeat as given (media3's `getNextWindowIndex`).
     pub fn next_of(&self, i: usize, repeat: u8) -> Option<usize> {
         if repeat == REPEAT_ONE {

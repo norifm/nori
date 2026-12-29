@@ -2838,6 +2838,46 @@ fn plugin_playback_copy_opens_only_the_resolved_song_or_the_original_on_a_miss()
     }
 }
 
+#[cfg(feature = "core")]
+#[test]
+fn a_playback_copy_miss_prefetches_the_original_for_gapless_mix_and_seek() {
+    struct Miss(std::sync::Weak<Server>, bool);
+    impl nori_core::providers::ResolveStream for Miss {
+        fn resolve(&self, address: &str) -> Option<nori_core::client::NetResult<String>> {
+            if address != "nori-recording:miss" { return None }
+            // The core remembers a definitive miss for this entry.
+            if self.1 { self.0.upgrade()?.playback_copy.lock().take(); }
+            Some(Err(nori_core::providers::nowhere("unique recording")))
+        }
+        fn refused(&self, _: &str) -> bool { false }
+    }
+    let (a, b) = (music(46.0, 31), music(20.0, 32));
+    let songs = [("a", a.as_slice()), ("b", b.as_slice())];
+    for (fade, seek, definitive) in [(0, false, true), (4, false, true), (0, true, true), (4, false, false), (0, true, false)] {
+        let mut extra = Extra::default();
+        extra.resolver = Some(Arc::new(Miss(Arc::downgrade(&extra.server), definitive)));
+        *extra.server.playback_copy.lock() = Some(("b".into(), "nori-recording:miss".into()));
+        let mut app = sim::App::new();
+        app.prefs = crossfade(fade);
+        let rig = Rig::build(files(&songs), app, Settings { crossfade_s: fade, ..Settings::default() }, extra);
+        rig.engine.play_at(0, 0);
+        rig.run(32_000);
+        let requests = || rig.server.requests.lock().iter().filter(|(url, _)| url == "b").count();
+        assert_eq!(requests(), 1, "the original must be buffering before handoff");
+        if seek {
+            assert!(rig.wait_for(10, |r| song_events(r).contains(&1)));
+            rig.engine.go_to(1, 10_000);
+        }
+        assert!(rig.wait_for(30, Rig::ended));
+        assert_eq!(requests(), 1, "reuse the buffered original");
+        if seek {
+            assert!(rig.heard.lock().ends_with(&b[RATE as usize * 2 * 11..]));
+        } else {
+            assert!(rig.heard.lock().as_slice() == simulated(&songs, crossfade(fade)));
+        }
+    }
+}
+
 #[test]
 fn play_original_restarts_the_same_entry_without_the_playback_copy() {
     let (a, b) = (music(6.0, 19), music(6.0, 20));

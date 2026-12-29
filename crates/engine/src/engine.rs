@@ -1473,6 +1473,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.replan_for_news();
         }
         self.start_again_if_changed();
+        if let Some(id) = self.p.tracks.failed_prefetch() {
+            // Commands can remove or replace the successor during a plugin search.
+            let stop = self.chip().and_then(|o| o.stop_after);
+            let next = self.current().and_then(|i| self.p.queue.prefetch_after(i, stop));
+            if next.is_some_and(|n| self.p.id_at(n) == id) {
+                self.p.tracks.prefetch_original(&id);
+            }
+        }
         if self.offloading() {
             self.turn_offload(now);
         } else {
