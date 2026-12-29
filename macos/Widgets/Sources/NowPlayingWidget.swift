@@ -172,27 +172,21 @@ struct NowPlayingWidgetView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Nori Seasons seek bar: track at 22% ink, played portion in ink, playhead in accent.
     private func progressBar(np: NowPlayingSnapshot, app: NoriAppearance) -> some View {
-        let fraction = np.progressFraction
-        return GeometryReader { geo in
-            let w = geo.size.width
-            let filled = max(3, min(w, w * fraction))
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(app.primaryInk.opacity(0.22))
-                    .frame(height: 2.5)
-                Capsule()
-                    .fill(app.primaryInk.opacity(0.90))
-                    .frame(width: filled, height: 2.5)
-                Circle()
-                    .fill(app.accentInk)
-                    .frame(width: 6, height: 6)
-                    .offset(x: max(0, min(w - 6, filled - 3)))
-                    .widgetAccentable(true)
+        Group {
+            if snapshot.appRunning, let interval = np.progressInterval {
+                ProgressView(timerInterval: interval, countsDown: false) {
+                    EmptyView()
+                } currentValueLabel: {
+                    EmptyView()
+                }
+            } else {
+                ProgressView(value: np.progressFraction)
             }
-            .frame(maxHeight: .infinity, alignment: .center)
         }
+        .progressViewStyle(.linear)
+        .controlSize(.mini)
+        .tint(app.primaryInk)
         .frame(height: 8)
     }
 

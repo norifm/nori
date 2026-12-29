@@ -338,18 +338,23 @@ func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, fav
 
 @MainActor
 func renderPNG<V: View>(_ view: V, to url: URL, scale: CGFloat = 2.0) {
-    let renderer = ImageRenderer(content: view)
-    renderer.scale = scale
-    guard let nsImage = renderer.nsImage,
-          let tiff = nsImage.tiffRepresentation,
-          let rep = NSBitmapImageRep(data: tiff),
-          let png = rep.representation(using: .png, properties: [:])
-    else {
+    // ImageRenderer replaces AppKit-backed views such as the live progress bar with a warning.
+    let host = NSHostingView(rootView: view)
+    let size = host.fittingSize
+    host.setFrameSize(size)
+    host.layoutSubtreeIfNeeded()
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale),
+                                     pixelsHigh: Int(size.height * scale), bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+    rep.size = size
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else {
         fputs("Failed to render \(url.lastPathComponent)\n", stderr)
         return
     }
     try? png.write(to: url)
-    print("Wrote \(url.path) (\(Int(nsImage.size.width * scale))x\(Int(nsImage.size.height * scale)))")
+    print("Wrote \(url.path) (\(rep.pixelsWide)x\(rep.pixelsHigh))")
 }
 
 @MainActor

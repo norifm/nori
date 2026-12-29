@@ -51,17 +51,17 @@ struct NowPlayingSnapshot: Codable, Sendable {
     let favorite: Bool
     let remoteDevice: String?
     let coverLook: LookSnapshot?
+    // Older snapshots only have the local play button state.
+    var clockRunning: Bool? = nil
 
-    /// Returns a live playback date range for native SwiftUI `ProgressView(timerInterval:)`
-    /// without any timeline polling.
-    func progressInterval(now: Date = Date()) -> ClosedRange<Date>? {
-        guard playing, durationMs > 0, speed > 0 else { return nil }
-        let at = Date(timeIntervalSince1970: Double(positionAtMs) / 1000.0)
-        let elapsed = max(0, Double(positionMs) / 1000.0 + now.timeIntervalSince(at) * Double(speed))
-        let total = Double(durationMs) / 1000.0
-        guard elapsed < total else { return nil }
-        let start = now.addingTimeInterval(-elapsed / Double(speed))
-        let end = start.addingTimeInterval(total / Double(speed))
+    // Anchor the bar to the playback clock so copies refreshed at different times agree.
+    var progressInterval: ClosedRange<Date>? {
+        guard clockRunning ?? playing, !buffering, durationMs > 0, speed > 0 else { return nil }
+        let at = Date(timeIntervalSince1970: Double(positionAtMs) / 1000)
+        let msPerSecond = 1000 * Double(speed)
+        let position = min(max(positionMs, 0), durationMs)
+        let start = at.addingTimeInterval(-Double(position) / msPerSecond)
+        let end = start.addingTimeInterval(Double(durationMs) / msPerSecond)
         guard start < end else { return nil }
         return start...end
     }
