@@ -1026,7 +1026,9 @@ impl Client {
                 kept::record(&mut c.core.db.lock(), update)?;
                 change.add(KeptChange { queued, gone: Vec::new() });
                 c.core.kv_put(&key, &format!("{version} {now}"));
-            } else {
+            } else if !matches!(c.core.kind(), crate::settings::ServerKind::Plugin { .. }) {
+                // A service may list only the playlists it could reach (or none while signed out).
+                // Explicit deletions still release downloads through kept_written_in.
                 kept::record(&mut c.core.db.lock(), Update::Vanished(id))?;
             }
         }
