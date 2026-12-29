@@ -1793,33 +1793,38 @@ mod tests {
 
     #[test]
     fn row_pages() {
-        let albums = |sort, follows_stars| Some(HomeShelf::Albums { sort, size: 60, follows_stars });
-        let songs = Some(HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 60 });
+        let albums = |sort, size, follows_stars| Some(HomeShelf::Albums { sort, size, follows_stars });
+        let songs = |limit| Some(HomeShelf::Songs { sort: "playCount".into(), descending: true, limit });
         let whole = Some(HomeShelf::Playlists { take: i32::MAX as u32 });
-        let shelf_of = |row| home_shelves(vec![row]).pop();
         // Row, offset, page: the first is the shelf's own, read as Home reads it.
         let cases = [
-            (HomeRow::Newest, 0, shelf_of(HomeRow::Newest)),
-            (HomeRow::Newest, 20, albums(AlbumSort::Newest, false)),
-            (HomeRow::NewReleases, 0, shelf_of(HomeRow::NewReleases)),
-            (HomeRow::NewReleases, 20, albums(AlbumSort::NewReleases, false)),
-            (HomeRow::Recent, 120, albums(AlbumSort::Recent, false)),
-            (HomeRow::Starred, 0, shelf_of(HomeRow::Starred)),
-            (HomeRow::Starred, 20, albums(AlbumSort::Starred, true)),
-            (HomeRow::Random, 0, shelf_of(HomeRow::Random)),
+            (HomeRow::Newest, 0, albums(AlbumSort::Newest, 20, false)),
+            (HomeRow::Newest, 20, albums(AlbumSort::Newest, 60, false)),
+            (HomeRow::NewReleases, 0, albums(AlbumSort::NewReleases, 20, false)),
+            (HomeRow::NewReleases, 20, albums(AlbumSort::NewReleases, 60, false)),
+            (HomeRow::Recent, 0, albums(AlbumSort::Recent, 20, false)),
+            (HomeRow::Recent, 120, albums(AlbumSort::Recent, 60, false)),
+            (HomeRow::Frequent, 0, albums(AlbumSort::Frequent, 20, false)),
+            (HomeRow::Frequent, 20, albums(AlbumSort::Frequent, 60, false)),
+            (HomeRow::Starred, 0, albums(AlbumSort::Starred, 20, true)),
+            (HomeRow::Starred, 20, albums(AlbumSort::Starred, 60, true)),
+            (HomeRow::Random, 0, albums(AlbumSort::Random, 20, false)),
             (HomeRow::Random, 20, None),
-            (HomeRow::TopSongs, 0, shelf_of(HomeRow::TopSongs)),
-            (HomeRow::TopSongs, 20, songs),
+            (HomeRow::TopSongs, 0, songs(20)),
+            (HomeRow::TopSongs, 20, songs(60)),
             (HomeRow::Playlists, 0, whole),
             (HomeRow::Playlists, 60, None),
         ];
         for (row, offset, want) in cases {
             assert_eq!(home_row_page(row, offset), want, "{row:?} at {offset}");
+            if offset == 0 && row != HomeRow::Playlists {
+                assert_eq!(home_shelves(vec![row]), [want.unwrap()], "Home's first page of {row:?}");
+            }
         }
         // A page as long as asked for may have more after it; a shorter one, or a whole list, is the last.
         for (shelf, got, more) in [
-            (albums(AlbumSort::Recent, false), 60, true),
-            (albums(AlbumSort::Recent, false), 59, false),
+            (albums(AlbumSort::Recent, 60, false), 60, true),
+            (albums(AlbumSort::Recent, 60, false), 59, false),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 60, true),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 3, false),
             (Some(HomeShelf::Playlists { take: 20 }), 20, false),

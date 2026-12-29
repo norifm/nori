@@ -534,7 +534,9 @@ mod tests {
         let help = starts(&sung);
         let search = Search::new(&chain, &sung, &help);
         let (score, path) = search.run().unwrap();
-        assert_eq!(score, search.total());
+        // The only path takes all 257 frames at -2 each.
+        assert_eq!((score, search.total()), (-514., -514.));
+        assert_eq!(path.len(), 257);
         assert!(path.iter().enumerate().all(|(i, &span)| span == (i as u32, i as u32 + 1)));
 
         sung.letters.pop();

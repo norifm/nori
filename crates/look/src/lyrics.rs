@@ -682,8 +682,8 @@ mod tests {
         // Last word's end is the next line's start, 30 s later.
         let words = vec![w(10_000, 10_400, 0, 4), w(10_400, 10_800, 5, 7), w(10_800, 40_000, 8, 15)];
         let t = LyricTiming::new(true, true, vec![Line { start_ms: 10_000, len: 15, words, ..Default::default() }, Line { start_ms: 40_000, len: 5, ..Default::default() }]);
-        let full_by = 10_800 + word_ms_estimate(7);
-        assert!(full_by < 12_000);
+        let full_by = 11_820;
+        assert_eq!(t.sung_offset(0, 11_310), 11.5, "halfway through the seven-letter word");
         assert_eq!(t.sung_offset(0, full_by), 15.0);
         assert_eq!(t.sung_offset(0, 25_000), 15.0);
         // Fills smoothly, no steps.
@@ -936,6 +936,10 @@ mod tests {
 
     #[test]
     fn step_pack_round_trips() {
+        // Android's LyricsClock decodes this value directly, without calling Step::unpack.
+        let step = Step { frame: Frame { active: 3, glide_ms: 300, sung: 7.5 }, wait: 17, still: false, redraw: true };
+        assert_eq!(step.pack(), 0x4114_B000_801E_0000);
+        assert_eq!(Step::unpack(0x4114_B000_801E_0000), step);
         let third = Step::unpack(Step { frame: Frame { active: 0, glide_ms: 620, sung: 1.0 / 3.0 }, wait: 0, still: false, redraw: false }.pack()).frame.sung;
         assert!((third - 1.0 / 3.0).abs() < 1.0 / (1 << SUNG_FRAC) as f32);
         for sung in [0.0f32, 7.5, 7.25, 63.999_99, 1234.567, 2047.99] {

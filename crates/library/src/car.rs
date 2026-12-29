@@ -768,11 +768,13 @@ mod tests {
 
         // A providers songs and albums are left out.
         let ext = Song { is_external: true, ..song("e", "E") };
-        let row = car_row(car_song_row("home", 2, &song("a", "A"))).unwrap();
-        let q = queue_for(&row, vec![song("a", "A"), ext, song("a", "A")], 0);
-        assert_eq!((q.songs.len(), q.index), (2, 1), "the picked entry moves up when a provider song is skipped");
+        let picked = song("a", "Second");
+        let row = car_row(car_song_row("home", 2, &picked)).unwrap();
+        let q = queue_for(&row, vec![song("a", "First"), ext, picked], 0);
+        assert_eq!(q.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+        assert_eq!(q.index, 1, "the picked entry moves up when a provider song is skipped");
         let albums = [Album { id: "1".into(), ..Default::default() }, Album { id: "2".into(), is_external: true, ..Default::default() }];
-        assert_eq!(album_folders(&albums, None, 10).len(), 1);
+        assert_eq!(album_folders(&albums, None, 10).into_iter().map(|f| f.id).collect::<Vec<_>>(), ["album:1"]);
     }
 
     #[test]
@@ -793,16 +795,14 @@ mod tests {
             artist: artist.map(str::to_string),
             ..Default::default()
         };
-        let VoicePick::Songs(songs) = voice_pick(&ask(Some("Collective Soul")), &found, &[]) else {
-            panic!("expected the songs found");
-        };
-        assert_eq!(songs[0].id, "cs", "the same title by the asked artist goes first");
-        assert_eq!(songs.len(), 4);
-        assert_eq!(songs[1].id, "mp", "the other same-titled songs follow in the server's order");
-        // With no artist named, the server's order is kept.
-        assert!(matches!(voice_pick(&ask(None), &found, &[]), VoicePick::Songs(s) if s[0].id == "mp"));
-        // An artist the results do not hold by that title changes nothing.
-        assert!(matches!(voice_pick(&ask(Some("Someone Else")), &found, &[]), VoicePick::Songs(s) if s[0].id == "mp"));
+        for (artist, expected) in [
+            (Some("Collective Soul"), ["cs", "mp", "ukj", "other"]),
+            (None, ["mp", "ukj", "cs", "other"]),
+            (Some("Someone Else"), ["mp", "ukj", "cs", "other"]),
+        ] {
+            let VoicePick::Songs(songs) = voice_pick(&ask(artist), &found, &[]) else { panic!("expected songs for {artist:?}") };
+            assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected, "the named artist first, then the server's order for {artist:?}");
+        }
     }
 
     #[test]

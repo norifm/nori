@@ -1724,17 +1724,16 @@ mod tests {
 
     /// Where the app database can't be made at all, the settings still open, in memory, and say so; the
     /// profiles' cores open the same database.
-    #[cfg(unix)]
     #[test]
     fn settings_that_cannot_be_written_open_in_memory() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = nori_testdir::TempDir::new("settings-unwritable");
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let path = dir.join("nori.db").display().to_string();
+        // Even a privileged process cannot create the database under a regular file.
+        let parent = dir.join("blocked");
+        std::fs::write(&parent, b"keep").unwrap();
+        let path = parent.join("nori.db").display().to_string();
         let s = Settings::new();
-        let opened = s.open(&path);
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        opened.unwrap();
+        s.open(&path).unwrap();
+        assert_eq!(std::fs::read(parent).unwrap(), b"keep");
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
         let at = s.database(&path);
         assert_ne!(at, path);

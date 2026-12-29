@@ -146,12 +146,12 @@ mod tests {
 
     #[test]
     fn only_files_new_or_changed_are_read() {
-        let kept = vec![known(1, "/m/a.flac", 10, 7), known(2, "/m/b.flac", 10, 8), known(3, "/m/c.flac", 10, 9)];
-        let p = plan(kept, &[found("/m/a.flac", 10, 1), found("/m/b.flac", 11, 1), found("/m/d.flac", 10, 1)]);
-        assert_eq!(p.changed, vec![(2, found("/m/b.flac", 11, 1))]);
+        let kept = vec![known(1, "/m/a.flac", 10, 7), known(2, "/m/b.flac", 10, 8), known(3, "/m/c.flac", 10, 9), known(4, "/m/e.flac", 10, 10)];
+        let p = plan(kept, &[found("/m/a.flac", 10, 1), found("/m/b.flac", 11, 1), found("/m/d.flac", 10, 1), found("/m/e.flac", 10, 2)]);
+        assert_eq!(p.changed, [(2, found("/m/b.flac", 11, 1)), (4, found("/m/e.flac", 10, 2))], "a same-size edit also needs new tags");
         assert_eq!(p.new, vec![found("/m/d.flac", 10, 1)]);
         assert_eq!(p.gone.iter().map(|k| k.row).collect::<Vec<_>>(), [3]);
-        assert_eq!(p.to_read(), 2);
+        assert_eq!(p.to_read(), 3);
         assert!(plan(vec![known(1, "/m/a.flac", 10, 7)], &[found("/m/a.flac", 10, 1)]).is_empty(), "nothing changed: nothing to do");
     }
 

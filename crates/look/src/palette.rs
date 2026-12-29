@@ -398,12 +398,14 @@ mod tests {
 
     #[test]
     fn picks() {
-        let mut px = vec![0xFF20_40C0u32; 100 * 100];
-        px[..3000].fill(0xFFE0_3030);
+        // Red outnumbers either blue, but the two blues share one 5-bit swatch.
+        let mut px = vec![0xFF21_43C5u32; 100 * 100];
+        px[..4000].fill(0xFFE0_3030);
+        px[4000..7000].fill(0xFF27_47C7);
         let p = generate(&px, 100, 100, 16);
-        assert_eq!(p.dominant.map(|s| s.population), Some(7000));
-        let colours: Vec<u32> = [p.vibrant, p.dark_vibrant, p.light_vibrant, p.muted].iter().flatten().map(|s| s.rgb).collect();
-        assert!(colours.contains(&approximate(quantize_from_rgb888(0xFF20_40C0))), "{colours:x?}");
+        let blue = Some(Swatch { rgb: 0xFF20_40C0, population: 6000 });
+        assert_eq!(p.dominant, blue);
+        assert_eq!(p.vibrant, blue);
 
         // Ignores near white and black.
         let mut px = vec![0xFFFF_FFFFu32; 50 * 50];

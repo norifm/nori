@@ -1482,8 +1482,9 @@ mod tests {
         assert!(!merge_server(&mut c, "old", "new").unwrap(), "a cached page is no file");
         let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
         assert_eq!(one("SELECT count(*) || '' FROM plays WHERE server='new'"), "2");
-        assert_eq!(c.query_row("SELECT taste FROM song_stats WHERE server='new' AND song_id='s'", [], |r| r.get::<_, f64>(0)).unwrap(), 3.5);
-        assert_eq!(one("SELECT group_concat(song_id || plays || skips || last_played_ms || '-' || heard_ms_total) FROM song_stats WHERE server='new'"), "s515-30,t101-1");
+        let sql = "SELECT song_id, plays, skips, last_played_ms, heard_ms_total, taste FROM song_stats WHERE server='new' ORDER BY song_id";
+        let stats: Vec<(String, i64, i64, i64, i64, f64)> = c.prepare(sql).unwrap().query_map([], |r| r.try_into()).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(stats, [("s".into(), 5, 1, 5, 30, 3.5), ("t".into(), 1, 0, 1, 1, 0.0)]);
         assert_eq!(one("SELECT group_concat(ts) || '' FROM searches WHERE server='new'"), "2");
         assert_eq!(one("SELECT group_concat(p.id || '/' || p.name || '/' || s.song ORDER BY p.id)
                         FROM mixed_playlists p JOIN mixed_playlist_songs s ON s.server=p.server AND s.playlist=p.id WHERE p.server='new'"),
@@ -1798,7 +1799,8 @@ mod tests {
         let mut c = open("", "s").unwrap();
         c.execute_batch("CREATE TEMP TRIGGER stop BEFORE INSERT ON items WHEN new.id='s150' BEGIN SELECT RAISE(ABORT, 'stop'); END;").unwrap();
         let page: Vec<_> = (0..250).map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), ..Song::default() }).collect();
-        assert!(index_batch(&mut c, &[], &[], &page, |_, _| panic!("uncommitted page")).is_err());
+        let error = index_batch(&mut c, &[], &[], &page, |_, _| panic!("uncommitted page")).unwrap_err();
+        assert!(matches!(&error, rusqlite::Error::SqliteFailure(_, Some(message)) if message == "stop"), "{error}");
         assert_eq!(count(&c, ItemKind::Song).unwrap(), 0);
         assert_eq!(c.query_row("SELECT count(*) FROM fts", [], |r| r.get::<_, u32>(0)).unwrap(), 0);
         assert!(kv_get(&c, SONG_REVISION).unwrap().is_none());
@@ -1872,8 +1874,9 @@ mod tests {
         index(&mut other, &[], &[], &songs).unwrap();
         let kept: HashSet<i64> = rows[..44].iter().copied().collect();
         let counts = |c: &Connection| c.query_row("SELECT (SELECT count(*) FROM items WHERE server=sid()), (SELECT count(*) FROM fts)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
-        c.execute_batch("PRAGMA cache_size=-2000; CREATE TEMP TRIGGER stop BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'held'); END;").unwrap();
-        assert!(prune(&mut c, &kept).is_err());
+        c.execute_batch("PRAGMA cache_size=-2000; CREATE TEMP TRIGGER stop BEFORE DELETE ON items WHEN old.id='s150' BEGIN SELECT RAISE(ABORT, 'held'); END;").unwrap();
+        let error = prune(&mut c, &kept).unwrap_err();
+        assert!(matches!(&error, rusqlite::Error::SqliteFailure(_, Some(message)) if message == "held"), "{error}");
         assert_eq!(counts(&c), (300, 600));
         assert_eq!(c.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap(), -2000);
         c.execute_batch("DROP TRIGGER stop").unwrap();
@@ -1997,13 +2000,14 @@ mod tests {
             ("bohemian rhapsody by queen", "Bohemian Rhapsody"), ("bohemain rapsody", "Bohemian Rhapsody"), ("Bohemian Rhapsody - Remastered 2011", "Bohemian Rhapsody"),
             ("podsiadlo", "Małomiasteczkowy"), ("malomiasteczkowy dawid podsiadlo", "Małomiasteczkowy"), ("podsia", "Małomiasteczkowy"),
             ("dont stop me now", "Don't Stop Me Now"), ("acdc back in black", "Back in Black"), ("black pink how you like that", "How You Like That"), ("queen bohemian rahps", "Bohemian Rhapsody"),
+            ("love", "Love"), ("live", "Live"),
         ] {
             let found: Vec<String> = search(&c, query, 5).unwrap().songs.into_iter().map(|s| s.title).collect();
             assert_eq!(found, [title], "{query}");
             let grouped = search_sources(&mut c, &["s", "other"], query, 5).unwrap().unwrap();
-            assert_eq!(grouped.iter().map(|r| r.songs.len()).collect::<Vec<_>>(), [1, 0], "{query}");
+            let titles = grouped.iter().map(|r| r.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>()).collect::<Vec<_>>();
+            assert_eq!(titles, [vec![title], vec![]], "{query}");
         }
-        assert_eq!(search(&c, "love", 5).unwrap().songs.len(), 1, "found as typed: not its neighbors");
         for nothing in ["metallica one", "zzzz", "\"", "the", "NEAR(a b)"] {
             assert!(search(&c, nothing, 5).unwrap().songs.is_empty(), "{nothing}");
         }
