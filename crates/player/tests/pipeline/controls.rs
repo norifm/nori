@@ -1,7 +1,7 @@
 //! Controls and queue: next/previous, seeks, failing songs, repeat and shuffle.
 
 use nori_player::key::ItemKey;
-use nori_player::playlist::{Hand, REPEAT_ALL, REPEAT_ONE};
+use nori_player::playlist::{Hand, REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
 use nori_player::sim::{Audio, Player, Track};
 
 use crate::common::*;
@@ -478,6 +478,56 @@ fn repeat_changed_while_paused_replaces_the_pending_prefetch() {
     p.set_repeat(nori_player::playlist::REPEAT_OFF);
     p.run_for(500);
     assert_eq!(p.tracks.ahead, ["s1"]);
+}
+
+#[test]
+fn repeat_changed_after_the_next_stream_was_buffered() {
+    let s = songs(2, 12.0);
+    for (before, after, next) in [(REPEAT_ALL, REPEAT_ONE, 0), (REPEAT_ONE, REPEAT_OFF, 1)] {
+        let mut p = Player::new(queue(&s));
+        p.set_repeat(before);
+        p.play_from(0);
+        assert!(p.run_until(10_000, |p| p.until_next_song_us().is_some()));
+        assert_eq!(p.current(), Some(0));
+        assert_eq!(p.reading_index(), Some(1 - next));
+        p.set_repeat(after);
+        assert!(p.run_until(15_000, |p| p.sink.heard_frames >= frames(14.0) as u64));
+        let heard = p.sink.heard_samples();
+        let blend = frames(nori_player::pipeline::BLEND_US as f64 / 1e6) * 2;
+        assert!(heard[..s[0].len()] == s[0][..]);
+        assert!(heard[s[0].len() + blend..] == s[next][blend..heard.len() - s[0].len()], "s{next} follows the first pass");
+        assert!(p.sink.gaps.is_empty());
+    }
+}
+
+#[test]
+fn repeat_all_turned_off_after_the_reader_wrapped() {
+    let s = songs(2, 4.0);
+    let mut p = Player::new(queue(&s));
+    p.set_repeat(REPEAT_ALL);
+    p.play_from(0);
+    // Both songs fit in the output buffer. The first is still playing when its second pass starts decoding.
+    assert!(p.run_until(2_000, |p| p.until_next_song_us().is_some() && p.reading_index() == Some(0)));
+    p.set_repeat(REPEAT_OFF);
+    assert!(p.run_to_end(15_000));
+    assert!(p.sink.heard_samples() == s.concat(), "each song once, with no return to the first");
+}
+
+#[test]
+fn turning_repeat_off_before_a_buffered_crossfade_plays_the_whole_ending() {
+    let a = music(40.0, 100);
+    let mut p = Player::with_prefs(vec![track("a", &a)], crossfade(4));
+    p.set_repeat(REPEAT_ONE);
+    p.play_from(0);
+    assert!(p.run_until(36_000, |p| p.app.logged("mixing: the next track arrived")));
+    assert!(!p.mixing(), "the mix into the next pass is still ahead");
+    p.set_repeat(REPEAT_OFF);
+    assert!(p.run_to_end(20_000));
+    let heard = p.sink.heard_samples();
+    assert_eq!(heard.len(), a.len());
+    let after_blend = frames(36.0 + nori_player::pipeline::BLEND_US as f64 / 1e6) * 2;
+    assert!(heard[after_blend..] == a[after_blend..], "a finishes without fading back into its start");
+    assert!(p.sink.gaps.is_empty());
 }
 
 #[test]
