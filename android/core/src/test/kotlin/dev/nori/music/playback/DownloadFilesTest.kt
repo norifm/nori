@@ -13,10 +13,24 @@ import java.lang.reflect.Proxy
 import java.util.TreeSet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @UnstableApi
 class DownloadFilesTest {
+    @get:Rule val folder: TemporaryFolder = TemporaryFolder.builder().assureDeletion().build()
+
+    @Test fun anIndexedSpanStillNeedsItsBytesOnDisk() {
+        val file = folder.newFile("1.exo")
+        val span = CacheSpan("dl:1", 0, 3, C.TIME_UNSET, file)
+        assertThrows(IOException::class.java) { span.syncDownloadFile() }
+        file.writeBytes(byteArrayOf(1, 2))
+        assertThrows(IOException::class.java) { span.syncDownloadFile() }
+        file.appendBytes(byteArrayOf(3))
+        assertEquals(file, span.syncDownloadFile())
+    }
+
     @Test fun anEmptyDownloadFailsAndLetsTheRetryFetchBytes() {
         val key = "dl:42"
         val spans = TreeSet<CacheSpan>()

@@ -200,6 +200,17 @@ internal fun Cache.downloadSpans(key: String): Set<CacheSpan> {
     throw IOException("Empty download")
 }
 
+/** The cache index may still name a missing or truncated file on a removable volume. */
+@UnstableApi
+internal fun CacheSpan.syncDownloadFile(): File {
+    val saved = file ?: throw IOException("Missing download file")
+    RandomAccessFile(saved, "r").use {
+        if (length <= 0 || it.length() != length) throw IOException("Incomplete download file")
+        it.fd.sync()
+    }
+    return saved
+}
+
 /**
  * Where audio bytes come from, in order: a finished download, the rolling
  * stream cache, the network. Both caches are keyed by song id and quality, never
@@ -312,9 +323,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     internal fun syncToDisk(cache: Cache, key: String) {
         val dirs = HashSet<File>()
         for (span in cache.downloadSpans(key)) {
-            val file = span.file ?: throw IOException("Missing download file")
-            RandomAccessFile(file, "r").use { it.fd.sync() }
-            file.parentFile?.let(dirs::add)
+            span.syncDownloadFile().parentFile?.let(dirs::add)
         }
         // Media3 creates numbered buckets under downloads. Persist each new directory entry too.
         for (dir in dirs) syncDirectory(dir)
