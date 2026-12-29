@@ -305,17 +305,33 @@ mod tests {
             assert!((sum(0) - 1.0).abs() < 1e-6 && (sum(1) - 1.0).abs() < 1e-6, "{channels}: {gains:?}");
             assert_eq!((gains[0][1], gains[1][0], gains[0][0]), (0.0, 0.0, gains[1][1]), "{channels}: the fronts keep their sides");
             // A frame of full scale, then one of silence.
-            let mut bytes: Vec<u8> = vec![1.0f32; channels].into_iter().chain(vec![0.0; channels]).flat_map(f32::to_le_bytes).collect();
+            let bytes: Vec<u8> = vec![1.0f32; channels].into_iter().chain(vec![0.0; channels]).flat_map(f32::to_le_bytes).collect();
             let mut out = vec![7; 3];
             Fold::new(channels).unwrap().run(&bytes, Encoding::Float, &mut out);
             let got: Vec<f32> = out.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
             assert_eq!(got.len(), 4, "{channels}: a stereo frame each");
             // Past eight channels the rest are left out.
             assert!((got[0] - 1.0).abs() < 1e-6 && (got[1] - 1.0).abs() < 1e-6 && got[2..] == [0.0, 0.0], "{channels}: {got:?}");
-            bytes.truncate(channels * 2);
-            bytes.fill(0);
+            // Separate 16-bit front impulses, followed by silence. LFE and unknown channels must contribute nothing.
+            let mut pcm = vec![0i16; channels * 3];
+            pcm[0] = i16::MIN;
+            pcm[channels + 1] = 16_384;
+            if channels >= 6 {
+                pcm[3] = i16::MAX;
+            }
+            if channels > 8 {
+                pcm[8..channels].fill(i16::MAX);
+            }
+            let bytes: Vec<_> = pcm.into_iter().flat_map(i16::to_le_bytes).collect();
             Fold::new(channels).unwrap().run(&bytes, Encoding::Pcm16, &mut out);
-            assert_eq!(out, [0; 8], "{channels}: 16-bit");
+            // Each side shares headroom with its center and surround channels, each 3 dB down.
+            let others = match channels { 3 | 4 => 1.0, 5 | 6 => 2.0, _ => 3.0 };
+            let front = 1.0 / (1.0 + others / std::f32::consts::SQRT_2);
+            let got: Vec<_> = out.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+            assert_eq!(got.len(), 6);
+            assert!((got[0] + front).abs() < 1e-6 && (got[3] - front / 2.0).abs() < 1e-6, "{channels}: {got:?}");
+            assert_eq!([got[1], got[2]], [0.0; 2], "{channels}: no crosstalk");
+            assert_eq!(out[16..], [0; 8], "{channels}: 16-bit silence");
         }
     }
 }

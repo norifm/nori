@@ -16,6 +16,7 @@ use nori_time::Duration;
 #[derive(Default)]
 struct Client {
     notices: Mutex<Vec<(String, String)>>,
+    noticed: Condvar,
     controls: Mutex<Vec<Control>>,
     wakes: Mutex<Vec<Vec<WakeEvent>>>,
     commands: Mutex<Vec<Vec<Command>>>,
@@ -40,6 +41,7 @@ impl Side for Client {
     fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
     fn notice(&self, _: &str, _: bool, words: &str, args: &[String]) {
         self.notices.lock().unwrap().push((words.to_string(), args.join(" ")));
+        self.noticed.notify_all();
     }
     fn control(&self, c: Control) {
         self.controls.lock().unwrap().push(c);
@@ -387,13 +389,11 @@ impl Rig {
     /// Waits until the plugin has heard `line`: what a thread of the host's own (lyrics, an asset)
     /// brings in, in real time.
     fn until_heard(&self, line: &str) {
-        let deadline = std::time::Instant::now() + nori_testdir::STUCK;
-        while !self.client.notices.lock().unwrap().iter().any(|(w, l)| w == "heard" && l == line) {
-            assert!(std::time::Instant::now() < deadline, "never heard {line}");
-            self.clock.settle();
-            self.settle();
-            std::thread::yield_now();
-        }
+        let notices = self.client.notices.lock().unwrap();
+        let (notices, timeout) = self.client.noticed.wait_timeout_while(notices, nori_testdir::STUCK, |n| {
+            !n.iter().any(|(w, l)| w == "heard" && l == line)
+        }).unwrap();
+        assert!(!timeout.timed_out(), "never heard {line}, got {notices:?}");
     }
 }
 
@@ -511,8 +511,11 @@ fn a_client_that_threw_as_it_was_told_the_wakes_is_told_them_again() {
     r.client.throws_on_wake.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.plugins.turn(ID.into(), true))).is_err());
     r.plugins.turn(ID.into(), false);
+    r.client.wakes.lock().unwrap().clear();
+    r.client.commands.lock().unwrap().clear();
     r.plugins.turn(ID.into(), true);
-    assert_eq!(r.client.commands.lock().unwrap().last(), Some(&vec![Command { plugin: ID.into(), command: "ping".into() }]));
+    assert_eq!(*r.client.wakes.lock().unwrap(), [vec![]]);
+    assert_eq!(*r.client.commands.lock().unwrap(), [vec![Command { plugin: ID.into(), command: "ping".into() }]]);
 }
 
 #[test]

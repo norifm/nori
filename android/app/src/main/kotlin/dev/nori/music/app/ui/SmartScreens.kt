@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -72,8 +73,9 @@ import dev.nori.music.ffi.library.SmartEditGroup
 import dev.nori.music.ffi.library.SmartEditRule
 import dev.nori.music.ffi.library.StatKind
 import dev.nori.music.ffi.library.ServerHistory
-import dev.nori.music.ffi.library.StatsPeriod
 import dev.nori.music.ffi.library.StatsSource
+import dev.nori.music.data.key
+import dev.nori.music.ffi.model.ListeningStats
 import dev.nori.music.app.vm.SmartViewModel
 
 @Composable
@@ -435,21 +437,41 @@ fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
     LoadBox(history, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { entries ->
         val rows = rememberSongListState(actions)
         val list = rememberLazyListState()
+        val zone = java.time.ZoneId.systemDefault()
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+        val date = remember(locale) { java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale) }
         LaunchedEffect(list, entries.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= entries.size - 30 }.collect { if (it) vm.loadMore() } }
         val songs = rememberSealed(remember(entries) { entries.map { it.song } }, actions)
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            item { Row(Modifier.padding(horizontal = 8.dp)) { TextAction(say.listeningStats, nav::stats); TextAction(say.clearHistory, vm::clear) } }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = Space.tight), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextAction(say.listeningStats, nav::stats)
+                    if (entries.isNotEmpty()) TextAction(say.clearHistory, vm::clear)
+                }
+            }
             if (entries.isEmpty()) item { Text(noteText(Note.NO_HISTORY), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h")
+            // The heading travels with its row, so pagination and taps keep the original play indices.
+            songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h", heading = { i ->
+                val time = entries[i].startedMs
+                val previous = entries.getOrNull(i - 1)?.startedMs
+                val label = remember(time, previous, date, zone) {
+                    fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+                    val at = time.takeIf { it > 0 }?.let(::day)
+                    if (at != null && at != previous?.let(::day)) date.format(at) else null
+                }
+                if (label != null) SectionTitle(label, compact = true)
+            })
         }
     }
 }
 
 /** The year in review, any time of year: everything comes from one query in the core. */
 @Composable
-fun StatsScreen(vm: HistoryViewModel = viewModel()) {
-    var period by remember { mutableStateOf(dev.nori.music.ffi.library.statsPeriodOpened()) }
-    var source by remember { mutableStateOf(StatsSource.DEVICE) }
+fun StatsScreen(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
+    var period by rememberSaveable { mutableStateOf(dev.nori.music.ffi.library.statsPeriodOpened()) }
+    var source by rememberSaveable { mutableStateOf(StatsSource.DEVICE) }
+    var ranking by rememberSaveable { mutableStateOf(Ranking.SONGS) }
+    var expanded by rememberSaveable(period, source, ranking) { mutableStateOf(false) }
     LaunchedEffect(period, source) { vm.loadStats(period, source) }
     val s by vm.stats.collectAsStateWithLifecycle()
     val server by vm.server.collectAsStateWithLifecycle()
@@ -460,7 +482,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
             }
         }
         if (source == StatsSource.DEVICE || (s as? Load.Ready)?.data?.dated != false) {
-            PeriodTabs(period) { period = it }
+            ListeningTabs(period, dev.nori.music.ffi.library.StatsPeriod.entries, say::statsPeriod) { period = it }
         }
         LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
             val st = page.stats
@@ -502,10 +524,10 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                     if (covers.isNotEmpty()) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TopCovers(covers) }
                 }
                 Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
-                Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
+                Rankings(st, fromServer, ranking, { ranking = it }, expanded, { expanded = !expanded }, actions, vm)
 
                 if (peak != null || activity.any { it.value > 0u }) {
-                    SectionTitle(say.whenYouListen)
+                    SectionTitle(say.whenYouListen, compact = true)
                     if (peak != null) {
                         page.busiestWeekday?.let { day ->
                             Text(
@@ -522,31 +544,27 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                     )
                 }
 
-                Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, words.statsDuration(t.listenedMs, fromServer), t.plays) }
-                Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays, vm.cover(t.coverArt, CoverSize.ROW)) }
-                Rankings(say.topGenres, st.topGenres) { t -> Rank(t.name, "", t.plays) }
                 if (fromServer && !warning) ServerNote(say.statsServerNote(server))
             }
         }
     }
 }
 
-/** Let long translated labels scroll instead of squeezing the four time ranges. */
+/** Let long translated labels scroll instead of squeezing the choices. */
 @Composable
-private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
+private fun <T> ListeningTabs(value: T, entries: List<T>, label: (T) -> String, choose: (T) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val entries = StatsPeriod.entries
     val underline = remember { SlidingUnderlineState() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).slidingUnderline(underline, entries.indexOf(period)).selectableGroup().remoteRestores(),
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).slidingUnderline(underline, entries.indexOf(value)).selectableGroup().remoteRestores(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             entries.forEachIndexed { index, item ->
-                val selected = item == period
+                val selected = item == value
                 val press = remember { MutableInteractionSource() }
                 val textColor by androidx.compose.animation.animateColorAsState(
-                    if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "period ink",
+                    if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "listening tab ink",
                 )
                 Box(
                     Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
@@ -555,7 +573,7 @@ private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        say.statsPeriod(item),
+                        label(item),
                         Modifier.padding(horizontal = 4.dp).onGloballyPositioned { underline.placeLabel(index, it) },
                         maxLines = 1,
                         style = MaterialTheme.typography.titleSmall,
@@ -608,7 +626,7 @@ private fun HourChart(perHour: List<Float>, peak: Int) {
         HourLabels(listOf(peak)) { hour ->
             Text(hour.toString().padStart(2, '0') + ":00", style = MaterialTheme.typography.titleSmall, color = accent)
         }
-        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().padding(vertical = Space.tight).height(62.dp)) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().padding(vertical = Space.tight).height(48.dp)) {
             val step = size.width / 24
             fun x(hour: Int) = (hour + 0.5f) * step
             fun y(hour: Int) = size.height * (1f - perHour[hour])
@@ -661,22 +679,91 @@ private fun HourLabels(hours: List<Int>, label: @Composable (Int) -> Unit) {
     }
 }
 
-private data class Rank(val title: String, val subtitle: String, val plays: UInt, val cover: String? = null)
+private enum class Ranking { SONGS, ARTISTS, ALBUMS, GENRES }
+
+private const val TOP_PREVIEW = 5
 
 @Composable
-private fun <T> Rankings(title: String, entries: List<T>, describe: (T) -> Rank) {
-    if (entries.isEmpty()) return
-    SectionTitle(title)
-    val rows = entries.map(describe)
-    val artwork = rows.any { it.cover != null }
-    rows.forEachIndexed { index, row ->
-        NavRow(
-            row.title, subtitle = row.subtitle,
-            leading = {
-                Text("${index + 1}", Modifier.width(28.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (artwork) Cover(row.cover, 48.dp)
-            },
-            trailing = row.plays.toString(), divider = false,
-        )
+private fun Rankings(
+    stats: ListeningStats, fromServer: Boolean, chosen: Ranking, choose: (Ranking) -> Unit,
+    expanded: Boolean, toggle: () -> Unit, actions: ActionsViewModel, vm: HistoryViewModel,
+) {
+    val options = remember(stats) {
+        buildList {
+            if (stats.topSongs.isNotEmpty()) add(Ranking.SONGS)
+            if (stats.topArtists.isNotEmpty()) add(Ranking.ARTISTS)
+            if (stats.topAlbums.isNotEmpty()) add(Ranking.ALBUMS)
+            if (stats.topGenres.isNotEmpty()) add(Ranking.GENRES)
+        }
     }
+    if (options.isEmpty()) return
+    val selected = chosen.takeIf { it in options } ?: options.first()
+    val words = say
+    ListeningTabs(selected, options, {
+        when (it) {
+            Ranking.SONGS -> words.songs
+            Ranking.ARTISTS -> words.artists
+            Ranking.ALBUMS -> words.albums
+            Ranking.GENRES -> words.genres
+        }
+    }, choose)
+    val limit = if (expanded) Int.MAX_VALUE else TOP_PREVIEW
+    val nav = LocalNav.current
+    val count = if (selected == Ranking.SONGS) {
+        val songs = remember(stats) { stats.topSongs.map { it.song } }
+        val state = rememberSongListState(actions)
+        val sheet = LocalPlayerSheet.current
+        val artwork = songs.any { it.coverArt != null }
+        stats.topSongs.take(limit).forEachIndexed { index, top ->
+            val song = top.song
+            val current = song.key == state.playing
+            NavRow(
+                song.title, subtitle = song.artist, lit = current, trailing = top.plays.toString(), divider = false,
+                leading = {
+                    RankNumber(index)
+                    if (artwork) Cover(vm.cover(song.coverArt, CoverSize.ROW), 40.dp, mark = song.source)
+                },
+                onClick = { if (actions.tap(songs, index, playing = current)) sheet.open() },
+                onLongClick = { state.menu(song) },
+            )
+        }
+        songs.size
+    } else {
+        val rows = when (selected) {
+            Ranking.ARTISTS -> stats.topArtists
+            Ranking.ALBUMS -> stats.topAlbums
+            else -> stats.topGenres
+        }
+        val artwork = selected == Ranking.ALBUMS && rows.any { it.coverArt != null }
+        rows.take(limit).forEachIndexed { index, row ->
+            val open: (() -> Unit)? = when {
+                selected == Ranking.GENRES -> ({ nav.genre(row.name) })
+                row.id.isBlank() -> null
+                selected == Ranking.ARTISTS -> ({ nav.artist(row.id, source = row.source) })
+                else -> ({ nav.album(row.id, source = row.source) })
+            }
+            NavRow(
+                row.name, open, trailing = row.plays.toString(), divider = false,
+                subtitle = if (selected == Ranking.ARTISTS) words.statsDuration(row.listenedMs, fromServer) else null,
+                leading = {
+                    RankNumber(index)
+                    if (artwork) {
+                        val art = if (open == null) Modifier else Modifier.opensFrom("album/${row.id}", Radius.cover)
+                        Cover(vm.cover(row.coverArt, CoverSize.ROW), 40.dp, art, mark = row.source)
+                    }
+                },
+            )
+        }
+        rows.size
+    }
+    if (count > TOP_PREVIEW) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TextAction(if (expanded) words.showLess else words.showAll, toggle)
+        }
+    }
+}
+
+@Composable
+private fun RankNumber(index: Int) {
+    Text("${index + 1}", Modifier.width(28.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

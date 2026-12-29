@@ -499,8 +499,10 @@ mod tests {
         let (aes, legacy) = (include_bytes!("../tests/data/client-aes.p12"), include_bytes!("../tests/data/client-legacy.p12"));
         let saved = import_client_cert(data, SavedServer { id: "p1".into(), ..Default::default() }, aes.to_vec(), "secret".into()).unwrap();
         let draft = import_client_cert(data, saved.clone(), legacy.to_vec(), "secret".into()).unwrap();
-        assert_eq!(client_identity(data, saved.clone()).unwrap(), Some(read(aes, "secret").unwrap()), "the saved one as it was");
-        assert_eq!(client_identity(data, draft.clone()).unwrap(), Some(read(legacy, "secret").unwrap()));
+        assert_eq!(std::fs::read(dir.join("certs").join(&saved.client_cert)).unwrap(), aes.as_slice(), "the saved file as it was");
+        assert_eq!(std::fs::read(dir.join("certs").join(&draft.client_cert)).unwrap(), legacy.as_slice());
+        assert_eq!(client_identity(data, saved.clone()).unwrap().unwrap().chain, [CERT, CA]);
+        assert_eq!(client_identity(data, draft.clone()).unwrap().unwrap().chain, [CERT]);
         forget_unused_client_certs(data, vec![saved.clone(), SavedServer::default()]);
         assert_eq!(client_identity(data, draft), Err(CertError::ReadIdentity), "the unsaved import is gone");
         assert!(client_identity(data, saved).unwrap().is_some());

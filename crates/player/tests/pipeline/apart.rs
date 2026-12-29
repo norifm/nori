@@ -62,6 +62,7 @@ fn no_mix_asks_for_nothing() {
     p.play_from(0);
     p.seek(150_000);
     assert!(p.run_to_end(120_000));
+    assert!(p.tracks.asked_apart.is_empty(), "transitions are off");
     let mut p = player(Some(true));
     p.app.held_back = None;
     p.replan();

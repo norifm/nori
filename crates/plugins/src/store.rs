@@ -267,20 +267,18 @@ mod tests {
     }
 
     /// A replacement that fails leaves the store as it was.
-    #[cfg(unix)]
     #[test]
     fn a_replacement_that_fails_keeps_the_store() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = nori_testdir::TempDir::new("plugin-store");
         let path = dir.join("plugin");
         fs::create_dir(&path).unwrap();
         let s = Store::new(&path);
         assert!(s.set("a", b"kept"));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
-        let replaced = s.replace(&BTreeMap::from([("b".into(), vec![2])]));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(replaced.is_err());
+        // The second key is too long for a file name, even when the test runs as root.
+        let replacement = BTreeMap::from([("b".into(), vec![2]), ("z".repeat(4096), vec![3])]);
+        s.replace(&replacement).expect_err("the second value cannot be written");
         assert_eq!(s.values(""), BTreeMap::from([("a".into(), b"kept".to_vec())]));
+        assert!(!path.join(STAGED_STORE).exists(), "the partial replacement was discarded");
     }
 
     /// A replacement stopped between setting the store aside and putting the new one in leaves the store

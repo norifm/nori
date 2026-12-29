@@ -56,7 +56,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -861,7 +860,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
             Column(dim) {
                 GroupField(
                     text, { text = it }, label = r.label, placeholder = say.notSet, supporting = r.hint, enabled = enabled, divider = divider && !changed,
-                    visualTransformation = if (r.kind == RowKind.SECRET) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    masked = r.kind == RowKind.SECRET,
                     onDone = { if (changed) vm.set(card.id, r.id, Value.Text(text)) },
                 )
                 if (changed) {

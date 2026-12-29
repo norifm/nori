@@ -314,6 +314,7 @@ mod tests {
             let (mut at, mut dt, mut draws_made) = (10_000i64, 0.0f32, 0);
             while at < 20_000 {
                 let wait = p.step(at, 100_000, dt, 1000.0, 1.0);
+                assert!(wait > 0, "playback at {at} ms returned a wait of {wait} ms");
                 assert_eq!(p.times().0, at / 1000);
                 draws_made += 1;
                 at += wait as i64;

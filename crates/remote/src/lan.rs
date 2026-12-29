@@ -197,7 +197,8 @@ mod tests {
         assert!(!verified("sesame", "GET", &t, b"{}", 1_000_000), "another method");
         assert!(!verified("sesame", "POST", &t.replace("dev=a", "dev=b"), b"{}", 1_000_000), "another device");
         assert!(!verified("sesame", "POST", &t, b"{}", 1_000_001 + SKEW_MS), "too old");
-        assert_eq!(tag("ann", "pw"), tag("ann", "pw"));
+        // Other versions must recognize the same mDNS tag (HMAC-SHA256 of "nori-account:ann").
+        assert_eq!(tag("ann", "pw"), "5892dcf34d6638a4");
         assert_ne!(tag("ann", "pw"), tag("ann", "pw2"));
         assert_ne!(tag("ann", "pw"), tag("bob", "pw"));
     }

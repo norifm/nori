@@ -184,7 +184,7 @@ jobs:
             cargo build "${workspace[@]}" --profile test --examples
           fi
           if [[ $SHARDS == 1 || $SHARD == 2 ]]; then
-            cargo test "${workspace[@]}" --doc
+            cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           fi
       - if: "!cancelled() && strategy.job-total > 1"
         uses: actions/cache/save@v6

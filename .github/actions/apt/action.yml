@@ -32,7 +32,12 @@ runs:
         echo "packages-of=apt-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
         # An archive's files fit only the image it was made on.
         echo "tree=apt-tree-$ImageOS-$RUNNER_ARCH-$list-$ImageVersion" >> "$GITHUB_OUTPUT"
-        echo "index=apt-index-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+        # _apt must be able to traverse the parents of both download directories.
+        # The runner's home and temporary directories can be private.
+        dir=/var/cache/nori-apt
+        sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0711 "$dir"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "index=apt-index-v2-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
     - id: tree
       if: inputs.parallel == 'true'
       uses: actions/cache/restore@v6
@@ -46,15 +51,15 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: |
-          ${{ runner.temp }}/nori-apt/lists/*_InRelease
-          ${{ runner.temp }}/nori-apt/lists/*_Packages*
+          ${{ steps.key.outputs.dir }}/lists/*_InRelease
+          ${{ steps.key.outputs.dir }}/lists/*_Packages*
         key: ${{ steps.key.outputs.index }}
         restore-keys: ${{ steps.key.outputs.index }}-
     - id: cache
       if: inputs.refresh == 'true' || steps.tree.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v6
       with:
-        path: ~/apt-debs/*.deb
+        path: ${{ steps.key.outputs.dir }}/debs/*.deb
         key: ${{ steps.key.outputs.prefix }}
         # Another list's packages leave less to download.
         restore-keys: |
@@ -64,6 +69,7 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ steps.key.outputs.packages }}
+        NORI_APT_DIR: ${{ steps.key.outputs.dir }}
         WARM: ${{ inputs.refresh != 'true' && steps.index.outputs.cache-matched-key != '' && steps.cache.outputs.cache-matched-key != '' }}
         PARALLEL: ${{ inputs.parallel }}
         PREFIX: ${{ steps.key.outputs.prefix }}
@@ -81,13 +87,13 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: |
-          ${{ runner.temp }}/nori-apt/lists/*_InRelease
-          ${{ runner.temp }}/nori-apt/lists/*_Packages*
+          ${{ steps.key.outputs.dir }}/lists/*_InRelease
+          ${{ steps.key.outputs.dir }}/lists/*_Packages*
         key: ${{ steps.install.outputs.index }}
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != '' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
       uses: actions/cache/save@v6
       with:
-        path: ~/apt-debs/*.deb
+        path: ${{ steps.key.outputs.dir }}/debs/*.deb
         key: ${{ steps.install.outputs.key }}
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.archived == 'true'
       uses: actions/cache/save@v6

@@ -147,27 +147,23 @@ fn gif(sw: u16, sh: u16, left: u16, top: u16, fw: u16, fh: u16) -> Vec<u8> {
     g
 }
 
-/// Reference EXIF orientation of `w` x `h` RGBA `px`.
+/// Orient the stored rows by flipping whole axes and transposing, independently of the
+/// decoder's per-pixel coordinate mapping. Pillow's reference files check the result too.
 fn turn(px: &[u8], w: usize, h: usize, turn: u8) -> Vec<u8> {
-    let quarter = turn >= 5;
-    let (ow, oh) = if quarter { (h, w) } else { (w, h) };
-    let mut out = Vec::with_capacity(px.len());
-    for y in 0..oh {
-        for x in 0..ow {
-            let (sx, sy) = match turn {
-                2 => (w - 1 - x, y),
-                3 => (w - 1 - x, h - 1 - y),
-                4 => (x, h - 1 - y),
-                5 => (y, x),
-                6 => (y, h - 1 - x),
-                7 => (w - 1 - y, h - 1 - x),
-                8 => (w - 1 - y, x),
-                _ => (x, y),
-            };
-            out.extend_from_slice(&px[(sy * w + sx) * 4..][..4]);
+    let mut rows: Vec<_> = px.as_chunks::<4>().0.chunks_exact(w).map(<[_]>::to_vec).collect();
+    assert_eq!(rows.len(), h);
+    if matches!(turn, 2 | 3 | 7 | 8) {
+        for row in &mut rows {
+            row.reverse();
         }
     }
-    out
+    if matches!(turn, 3 | 4 | 6 | 7) {
+        rows.reverse();
+    }
+    if turn >= 5 {
+        return (0..w).flat_map(|x| rows.iter().flat_map(move |row| row[x])).collect();
+    }
+    rows.into_iter().flatten().flatten().collect()
 }
 
 #[test]
@@ -182,6 +178,13 @@ fn orientation() {
         // And Pillow's exif_transpose.
         close(&name, &turned, &file(&format!("{name}.rgba")), 1.0, 12);
     }
+    // The remaining EXIF case is a vertical flip. Change only the orientation field in the JPEG.
+    let mut flipped = file("turned-2.jpg");
+    let tag = flipped.windows(10).position(|w| w == [1, 0x12, 0, 3, 0, 0, 0, 1, 0, 2]).unwrap();
+    flipped[tag + 9] = 4;
+    let vertical = Decoder::new().decode(&flipped, 40, 30, Alpha::Straight).unwrap();
+    close("vertical", &vertical, &turn(&plain, 40, 30, 4), 0.0, 0);
+
     // PNG eXIf and WebP EXIF chunks.
     close("png", &decode("turned-6.png", 30, 40, Alpha::Straight), &turn(&decode("photo.png", 40, 30, Alpha::Straight), 40, 30, 6), 0.0, 0);
     let webp = decode("photo.webp", 40, 30, Alpha::Straight);

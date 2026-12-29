@@ -35,7 +35,7 @@ struct Told {
 impl Told {
     /// Waits until `what` holds, checked again whenever sync says something changed.
     fn wait_for(&self, what: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + nori_testdir::STUCK;
         let mut rung = self.bell.0.lock().unwrap();
         while !what() {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -113,6 +113,15 @@ impl Device {
         self.settings.put(prefs);
     }
 
+    /// Hold the writer until the test releases it. A timeout makes the release fail.
+    fn hold_writes(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        self.settings.writer.run(move || {
+            let _ = wait.recv_timeout(nori_testdir::STUCK);
+        });
+        release
+    }
+
     /// Whether the device's database says it is paired, once the writes sent so far are in it.
     fn paired(&self) -> bool {
         self.settings.writer.flush();
@@ -140,7 +149,7 @@ fn settle(devices: &[&Device]) {
 /// for it: for answers that come on other threads while the clock is the test's. A second passed before
 /// such an answer would leave the timer the answer sets waiting for good.
 fn pass_until(d: &Device, all: &[&Device], what: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
     loop {
         settle(all);
         if what() {
@@ -351,9 +360,10 @@ fn reunite_split(edit: Split, pc_scans: bool) {
     stable.set_sync(true);
     settle(&all);
     for &d in &all {
-        let hidden = d.settings.current().unwrap().servers.first().is_some_and(|s| s.sync_off);
+        let hidden = std::ptr::eq(d, &mac) && matches!(edit, Split::Hidden | Split::HiddenDisplay);
         let expected = if hidden || matches!(edit, Split::Hidden | Split::RedirectDeleted) { "Home" } else { "Renamed" };
         assert_eq!(d.names(), [expected], "PC scanned: {pc_scans}");
+        assert_eq!(d.settings.current().unwrap().servers[0].sync_off, hidden, "only the Mac opted out");
         assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
         assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), all.len() - 1, "PC scanned: {pc_scans}");
     }
@@ -897,7 +907,9 @@ fn merging_two_addresses_of_the_same_server_keeps_both_local_histories() {
     let prefs = mac.settings.current().unwrap();
     assert_eq!(prefs.active_server_id, "mac");
     assert_eq!(prefs.servers.len(), 1);
-    assert_eq!(db.lock().query_row("SELECT count(*) FROM plays WHERE server='mac'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    let plays = db.lock().prepare("SELECT song_id FROM plays WHERE server='mac' ORDER BY song_id").unwrap()
+        .query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(plays, ["newer", "older"]);
     assert!(!mac.told.synced.lock().unwrap().iter().any(|s| s.removed.iter().any(|id| id == "mac")));
 }
 
@@ -998,8 +1010,13 @@ fn a_device_that_lost_its_settings_gets_its_profiles_back_and_takes_none_from_th
         phone.settings.change(|p| StoredPrefs { servers: added_since.clone(), ..p.clone() });
         phone.set_sync(true);
         settle(&[&desk, &phone]);
+        let mut expected = vec!["https://music.example"];
+        expected.extend(added_since.iter().map(|s| s.url.as_str()));
         for d in [&desk, &phone] {
-            assert_eq!(d.names().len(), 1 + added_since.len());
+            let prefs = d.settings.current().unwrap();
+            let mut urls: Vec<_> = prefs.servers.iter().map(|s| s.url.as_str()).collect();
+            urls.sort_unstable();
+            assert_eq!(urls, expected);
         }
     }
 }
@@ -1129,10 +1146,8 @@ fn a_browser_keeps_a_picture_private_until_its_profile_syncs_again_after_reload(
     tab.net = Net::new(&hub, None);
     let tasks = tab.tasks.clone();
     tab.syncing = Syncing::new(tab.settings.clone(), tab.net.clone(), tab.told.clone(), Reach::Computer, Box::new(move || tasks.clone()));
-    for name in tab.syncing.pictures_unsent() {
-        assert_eq!(name, "new.png");
-        tab.syncing.hand_picture(name, png.to_vec());
-    }
+    assert_eq!(tab.syncing.pictures_unsent(), ["new.png"]);
+    tab.syncing.hand_picture("new.png".into(), png.to_vec());
     settle(&[&tab, &desk]);
     assert_eq!(tab.syncing.synced_picture("new.png".into()), None, "the private picture stays out of the sync book");
     assert_eq!(desk.settings.current().unwrap().servers[0].own_picture.as_deref(), Some("old.png"));
@@ -1208,10 +1223,7 @@ fn switching_sync_back_on_sees_the_pairing_before_the_writer_catches_up() {
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
     let laptop = Device::new(&hub, Reach::Computer, vec![]);
     let both = [&desk, &laptop];
-    let (release, wait) = std::sync::mpsc::channel::<()>();
-    laptop.settings.writer.run(move || {
-        let _ = wait.recv_timeout(Duration::from_secs(10));
-    });
+    let release = laptop.hold_writes();
     pair(&desk, &laptop);
     assert_eq!(laptop.syncing.state(), SyncState::Connected);
     laptop.set_sync(false);
@@ -1326,19 +1338,21 @@ fn a_dropped_connection_comes_back_quietly_and_a_refusal_is_a_state() {
     settle(&[&pixel, &mac]);
     let SyncState::Refused { refused: Refusal::DailyWall, retry_ms } = mac.syncing.state() else { panic!("refused: {:?}", mac.syncing.state()) };
     let day = 24 * 60 * 60 * 1000;
-    assert!(retry_ms > nori_time::unix_ms() && retry_ms % day <= 30 * 60 * 1000, "after midnight UTC");
+    let now = Syncing::unix_ms(&mac.syncing.inner(), mac.tasks.now_us());
+    let midnight = (now / day + 1) * day;
+    assert!((midnight..=midnight + 30 * 60 * 1000).contains(&retry_ms), "after the next midnight UTC");
     assert_eq!(mac.told.events.lock().unwrap()[..], [SyncEvent::Refused { reason: Refusal::DailyWall }]);
-    // The retry time is on the real clock, which the device read when sync started; its own clock has
-    // since moved ahead of the real one by what the test passed, a few seconds.
-    let until_retry = Duration::from_millis((retry_ms - nori_time::unix_ms()).max(0) as u64);
+    // The screen reports milliseconds. Cross the displayed time by one millisecond each way.
+    let ms = Duration::from_millis(1);
+    let until_retry = Duration::from_millis((retry_ms - now) as u64);
     let opened = mac.net.opened.load(Ordering::Relaxed);
     mac.syncing.network_back();
-    mac.tasks.pass(until_retry.saturating_sub(60 * S));
+    mac.tasks.pass(until_retry - ms);
     settle(&[&pixel, &mac]);
     assert_eq!(mac.net.opened.load(Ordering::Relaxed), opened, "and does not try again before then");
-    mac.tasks.pass(120 * S);
+    mac.tasks.pass(2 * ms);
     settle(&[&pixel, &mac]);
-    assert!(mac.net.opened.load(Ordering::Relaxed) > opened, "but does once it is past");
+    assert_eq!(mac.net.opened.load(Ordering::Relaxed), opened + 1, "one retry at the time shown");
 }
 
 /// A screen hears each change it shows: this device's connection, and another device going and coming back.
@@ -1796,7 +1810,7 @@ fn profiles_sync_directly_when_the_server_refuses_both() {
     prefs.servers.push(navidrome("w", "https://work.example"));
     pixel.settings.put(prefs);
     settle(&[&pixel, &mac]);
-    assert!(on_pixel.take().contains(&"changed".to_string()), "the remote is told, to say it directly");
+    assert!(on_pixel.take().iter().any(|event| event == "changed"), "the remote is told, to say it directly");
     exchange(&pixel, &mac);
     let mut names = mac.names();
     names.sort();
@@ -2002,11 +2016,7 @@ fn a_settings_change_right_after_a_first_pairing_keeps_sync_running() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
     let mac = Device::new(&hub, Reach::Computer, vec![]);
-    // The Mac's database writes wait behind this one.
-    let (write, waits) = std::sync::mpsc::channel::<()>();
-    mac.settings.writer.run(move || {
-        let _ = waits.recv();
-    });
+    let release = mac.hold_writes();
     pair(&pixel, &mac);
     settle(&[&pixel, &mac]);
     // A second handle sees only committed rows. The live handle also sees its queued pairing.
@@ -2018,7 +2028,7 @@ fn a_settings_change_right_after_a_first_pairing_keeps_sync_running() {
     settle(&[&pixel, &mac]);
     assert_eq!(mac.syncing.state(), SyncState::Connected);
     assert_eq!(pixel.syncing.devices().iter().map(|d| (d.name.as_str(), d.online)).collect::<Vec<_>>(), [("MacBook", true)]);
-    drop(write);
+    release.send(()).unwrap();
     assert!(mac.paired(), "written once the thread is free");
     assert!(crate::paired(&disk));
 }

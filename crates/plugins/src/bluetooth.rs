@@ -455,8 +455,9 @@ mod tests {
         radio.heard(link, b"hello");
         assert_eq!(radio.read(link, 3, Duration::ZERO).unwrap(), b"hel");
         assert_eq!(radio.take(link), b"lo");
-        radio.heard(link, &vec![1; KEPT_MOST + 10]);
-        assert_eq!(radio.take(link).len(), KEPT_MOST, "only the newest are kept");
+        let bytes: Vec<u8> = (0..KEPT_MOST + 10).map(|i| i as u8).collect();
+        radio.heard(link, &bytes);
+        assert!(radio.take(link) == bytes[10..], "only the newest are kept");
         radio.lost(link);
         assert_eq!(radio.read(link, 8, Duration::from_secs(1)).unwrap(), b"", "the end of the channel");
     }

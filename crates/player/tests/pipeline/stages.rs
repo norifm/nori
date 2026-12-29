@@ -32,8 +32,8 @@ fn speed_and_pitch() {
     assert!(p.sink.gaps.is_empty(), "no hole when the speed changed: {:?}", p.sink.gaps);
     // Everything after the change played in two thirds of its time, give or take the stretcher's edges.
     let rest = p.sink.heard_frames as usize - heard_before;
-    let want = (frames(60.0) - heard_before) as f64;
-    assert!((rest as f64 - want).abs() < want / 3.0 + frames(0.5) as f64, "{rest} frames for {want}");
+    let want = (frames(60.0) - heard_before) * 2 / 3;
+    assert!(rest.abs_diff(want) < frames(0.5), "heard {rest} frames after switching to 1.5x, expected about {want}");
     let heard = left(&p.sink.heard_samples());
     let hz = pitch_hz(&heard[heard.len() - frames(6.0)..heard.len() - frames(1.0)], RATE as f64);
     assert!((hz - 440.0).abs() < 2.0, "the pitch stays: {hz:.1} Hz");
@@ -139,7 +139,9 @@ fn through_tremolo(song: &[i16], remade_ms: Option<i64>) -> Vec<i16> {
     p.play_from(0);
     if let Some(ms) = remade_ms {
         p.run_for(ms);
+        let before = p.app.splices.len();
         p.remake();
+        assert_eq!(p.app.splices.len(), before + 1, "the buffered audio was made again");
     }
     assert!(p.run_to_end(60_000));
     p.sink.heard_samples()
@@ -150,9 +152,13 @@ fn a_stage_made_again_mid_song_sounds_the_same() {
     let song = centred(440.0, 0.4, 20.0);
     let straight = through_tremolo(&song, None);
     let heard = left(&straight);
-    let (quiet, loud) = (rms(&heard[frames(5.0)..frames(5.0) + 400]), rms(&heard));
-    assert!(quiet != loud, "the stage changes the sound");
-    assert_eq!(through_tremolo(&song, Some(7_300)), straight, "its state is kept where the output is made again");
+    // At 3 Hz the first trough and crest after 5 s are at 5 1/12 and 5 1/4 s.
+    let quiet = rms(&heard[frames(5.06)..frames(5.11)]);
+    let loud = rms(&heard[frames(5.225)..frames(5.275)]);
+    assert!(quiet < 0.07 && loud > 0.27, "expected 80% tremolo, heard {quiet:.3} to {loud:.3}");
+    let remade = through_tremolo(&song, Some(7_300));
+    assert_eq!(remade.len(), song.len());
+    assert!(remade == straight, "the stage keeps its phase when the output is made again");
 }
 
 #[test]
@@ -233,6 +239,7 @@ impl StageMaker for MakesMarker {
 struct Prepared {
     data: Mutex<Vec<(String, u8)>>,
     heard: Arc<Mutex<Vec<(String, u64, bool)>>>,
+    asked: Mutex<Vec<String>>,
 }
 
 struct Heard(Arc<Mutex<Vec<(String, u64, bool)>>>, usize);
@@ -253,6 +260,7 @@ impl Preparing for Prepared {
         Some(Box::new(Heard(self.heard.clone(), h.len() - 1)))
     }
     fn prepared(&self, id: &ItemKey) -> Vec<(String, Arc<[u8]>)> {
+        self.asked.lock().unwrap().push(id.id.clone());
         self.data.lock().unwrap().iter().filter(|(s, _)| *s == id.id).map(|(_, v)| ("marker".to_string(), Arc::from(&[*v][..]))).collect()
     }
     fn on_prepared(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
@@ -260,11 +268,6 @@ impl Preparing for Prepared {
 
 fn marker(slot: Slot, counting: bool) -> StageSpec {
     StageSpec { maker: Arc::new(MakesMarker { counting }), slot, rows: Vec::new() }
-}
-
-/// The left channel's level where it is held steady from `secs` on.
-fn level_at(heard: &[f64], secs: f64) -> f64 {
-    heard[frames(secs)]
 }
 
 #[test]
@@ -276,6 +279,10 @@ fn a_stage_reads_each_songs_facts_from_its_first_frame() {
     p.set_preparing(Some(prepared.clone()));
     p.set_stages(vec![marker(Slot::Master, false)]);
     p.play_from(0);
+    p.run_for(8_000);
+    prepared.asked.lock().unwrap().clear();
+    p.facts_changed();
+    assert_eq!(*prepared.asked.lock().unwrap(), ["b"], "only the song still playing needs its data refreshed");
     assert!(p.run_to_end(30_000));
     let heard = left(&p.sink.heard_samples());
     let edge = frames(6.0);
@@ -293,16 +300,18 @@ fn data_that_comes_while_its_song_plays_is_spliced_in() {
     p.set_stages(vec![marker(Slot::Master, false)]);
     p.play_from(0);
     p.run_for(5_000);
-    let at = p.position_ms();
-    *prepared.data.lock().unwrap() = vec![("a".into(), 30)];
+    let at = p.sink.heard_frames as usize;
+    assert!(p.sink.queued_us() > 200_000, "the change must reach already buffered music");
+    // The marker is above the tone's peak, so no unprocessed sample can match it.
+    *prepared.data.lock().unwrap() = vec![("a".into(), 50)];
     p.facts_changed();
     assert!(p.run_to_end(60_000));
     assert!(p.sink.gaps.is_empty(), "{:?}", p.sink.gaps);
-    let heard = left(&p.sink.heard_samples());
-    assert!((level_at(&heard, 2.0) - 0.3).abs() > 0.01, "before: the song as it is");
-    let from = heard.iter().position(|v| (v - 0.3).abs() < 1e-3).expect("the data is heard") as f64 / RATE as f64;
-    assert!(from * 1000.0 < (at + 200) as f64, "heard at once, {:.0} ms after it came at {at} ms", from * 1000.0 - at as f64);
-    assert!((level_at(&heard, 19.0) - 0.3).abs() < 1e-3, "and on to the end");
+    let heard = p.sink.heard_samples();
+    assert_eq!(heard.len(), song.len());
+    assert!(at >= frames(4.9) && heard[..at * 2] == song[..at * 2], "the original tone until the data arrived");
+    let deadline = at + frames(0.2) - 1;
+    assert!(heard[deadline * 2..].iter().all(|&s| s == 16_384), "the marker on both channels within 200 ms and through the end");
 }
 
 #[test]

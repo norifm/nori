@@ -750,8 +750,10 @@ mod tests {
     fn a_line_without_a_token_names_its_server_alone() {
         let _turn = crate::no_spawns();
         let named = Given { server: Some(given()), link: None, activation: None };
-        let old = String::from_utf8(given_line(&named)).unwrap();
-        assert_eq!(given_of(&old), named);
+        // A launch from before activation tokens, independent of today's encoder.
+        let old = "server 68747470733a2f2f6d757369632e6578616d706c652f612062 616e6e 7077207769746820737061636573\n";
+        assert_eq!(given_of(old), named);
+        assert_eq!(given_line(&named), old.as_bytes());
         assert_eq!(given_of("none\n"), Given::default());
         assert_eq!(given_of("link\n"), Given::default(), "a link's line without its link");
         for garbage in ["", "server zz\n", "server 61 62\n", "hello 6869\n"] {

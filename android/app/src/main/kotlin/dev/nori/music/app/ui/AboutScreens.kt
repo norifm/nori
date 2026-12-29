@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Build
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
@@ -12,8 +14,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.nori.music.app.BuildConfig
 import dev.nori.music.ffi.settings.Credit
@@ -35,7 +35,6 @@ internal fun AboutContent(
     report: (header: String, share: (android.net.Uri?) -> Unit) -> Unit, updates: @Composable () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val tell = LocalMessages.current
     val facts = remember(say) {
         say.about(
@@ -44,7 +43,9 @@ internal fun AboutContent(
         )
     }
     section("nori") {
-        InfoRow(facts.title, facts.build, end = say.copyIt) { clipboard.setText(AnnotatedString(facts.report)) }
+        InfoRow(facts.title, facts.build, end = say.copyIt) {
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, facts.report))
+        }
         InfoRow(say.reportProblem, say.reportProblemDetail, divider = false) {
             report(facts.report) { uri ->
                 if (uri == null) tell(say.reportFailed)

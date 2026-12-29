@@ -391,7 +391,11 @@ object TestActions {
                         when (focus) {
                             "artist" -> { putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE); putString(android.provider.MediaStore.EXTRA_MEDIA_ARTIST, query) }
                             "album" -> { putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE); putString(android.provider.MediaStore.EXTRA_MEDIA_ALBUM, query) }
-                            "playlist" -> { putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE); putString(android.provider.MediaStore.EXTRA_MEDIA_PLAYLIST, query) }
+                            "playlist" -> {
+                                // Match the playlist keys still sent by voice search.
+                                @Suppress("DEPRECATION") putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE)
+                                @Suppress("DEPRECATION") putString(android.provider.MediaStore.EXTRA_MEDIA_PLAYLIST, query)
+                            }
                             "genre" -> { putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Genres.ENTRY_CONTENT_TYPE); putString(android.provider.MediaStore.EXTRA_MEDIA_GENRE, query) }
                             "song" -> { putString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, android.provider.MediaStore.Audio.Media.ENTRY_CONTENT_TYPE); putString(android.provider.MediaStore.EXTRA_MEDIA_TITLE, query) }
                         }

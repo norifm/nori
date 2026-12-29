@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nori_db::repair::{first, marked, now, ready, sound, Disk, Files, Repair, UserData};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 const DOWNLOADS: usize = 600;
 const PLAYS: usize = 3000;
@@ -68,7 +68,7 @@ fn all(prefix: &str, n: usize) -> BTreeSet<String> {
 
 /// What the repair said, as the settings read it from the app database.
 fn said(c: &Connection) -> Option<Repair> {
-    c.query_row("SELECT value FROM app_kv WHERE key=?1", [nori_db::repair::REPAIR_KEY], |r| r.get::<_, String>(0)).ok().map(|j| serde_json::from_str(&j).unwrap())
+    c.query_row("SELECT value FROM app_kv WHERE key=?1", [nori_db::repair::REPAIR_KEY], |r| r.get::<_, String>(0)).optional().unwrap().map(|j| serde_json::from_str(&j).unwrap())
 }
 
 /// The leaf pages of `table`, in key order.
@@ -293,18 +293,15 @@ fn a_marked_file_opens_at_once_and_is_checked_beside_it() {
     assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::History], saved: true }));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_repair_that_cannot_be_written_is_kept_in_memory() {
     let _alone = alone();
-    use std::os::unix::fs::PermissionsExt;
     let dir = nori_testdir::TempDir::new("repair-readonly");
     let path = fixture(&dir);
     scribble(&path, 0, 100);
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-    let opened = ready(&path, &Disk::default());
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    let ready = opened.unwrap();
+    // Block the replacement file even when the test can write through read-only permissions.
+    fs::create_dir(format!("{path}-repair")).unwrap();
+    let ready = ready(&path, &Disk::default()).unwrap();
     assert!(ready.path.starts_with("file:/") && ready.path.ends_with("vfs=memdb"), "{}", ready.path);
     assert_eq!(said(&ready.connection), Some(Repair { lost: vec![], saved: false }));
     // Another connection of the run, as a profile's core opens it, reads the same rows.
@@ -365,11 +362,18 @@ fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
         scribble(&path, 0, 100);
         drop(ready(&path, &files).unwrap());
         let first = copies(&dir);
+        assert_eq!(first.len(), 1);
+        // Give the first repair and its sidecars an older timestamp even on a coarse clock.
+        let older = "nori.db.damaged-1";
+        for name in aside(&dir) {
+            let suffix = name.strip_prefix(first.first().unwrap().as_str()).unwrap();
+            fs::rename(dir.join(&name), dir.join(format!("{older}{suffix}"))).unwrap();
+        }
         scribble(&path, 0, 100);
         drop(ready(&path, &files).unwrap());
         let left = copies(&dir);
         assert_eq!(left.len(), kept, "{left:?}");
-        assert!(left.iter().any(|n| !first.contains(n)), "the newest stays: {left:?}");
+        assert_eq!(left.contains(older), files.reachable(), "{left:?}");
     }
 }
 

@@ -332,16 +332,26 @@ mod tests {
         };
         if std::env::var_os(CHILD).is_some() {
             let before = Before::now();
-            let mut raw = read();
+            let original = read();
+            let mut raw = original;
             // SAFETY: sets descriptor 0 raw, as the crashed run would have.
             unsafe {
                 libc::cfmakeraw(&mut raw);
-                libc::tcsetattr(0, libc::TCSANOW, &raw);
+                assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &raw), 0);
             }
             assert_eq!(read().c_lflag & libc::ICANON, 0, "raw");
             before.put_back();
             let back = read();
             assert!(back.c_lflag & libc::ICANON != 0 && back.c_lflag & libc::ECHO != 0, "line editing and echo back");
+            let settings = |t: libc::termios| {
+                let local = t.c_lflag;
+                // BSD terminals can mark pending input for retyping when ICANON returns.
+                // PENDIN is kernel state, not a setting saved by the application.
+                #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+                let local = local & !libc::PENDIN;
+                (t.c_iflag, t.c_oflag, t.c_cflag, local, t.c_cc)
+            };
+            assert_eq!(settings(back), settings(original), "terminal modes and control characters restored");
             return;
         }
         let (mut leader, mut follower) = (0, 0);
@@ -357,7 +367,8 @@ mod tests {
             .stdin(std::process::Stdio::from(follower))
             .output()
             .unwrap();
-        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && output.contains("1 passed"), "{output}{}", String::from_utf8_lossy(&run.stderr));
     }
 
     #[test]
@@ -365,10 +376,12 @@ mod tests {
         const LOG: &str = "NORI_TEST_STDERR_LOG";
         const DEBUG: &str = "NORI_TEST_STDERR_DEBUG";
         const LINE: &str = "a private diagnostic";
+        const NOTICE: &str = "a message for the terminal";
         if let Some(log) = std::env::var_os(LOG) {
             set_debug(std::env::var_os(DEBUG).is_some());
             stderr_to(Path::new(&log));
             io::stderr().write_all(LINE.as_bytes()).unwrap();
+            to_terminal(NOTICE);
             return;
         }
         let data = nori_testdir::TempDir::new("term-stderr");
@@ -378,9 +391,12 @@ mod tests {
             child.args(["--exact", "term::tests::detailed_log_requires_debugging", "--nocapture"]).env(LOG, &log);
             if debug {
                 child.env(DEBUG, "1");
+            } else {
+                child.env_remove(DEBUG);
             }
             let run = child.output().unwrap();
-            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success() && stderr.contains(NOTICE) && !stderr.contains(LINE), "debug {debug}: {stderr}");
             if debug {
                 assert_eq!(std::fs::read_to_string(&log).unwrap(), LINE);
             } else {

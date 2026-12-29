@@ -621,7 +621,7 @@ impl Offload {
         self.stage.reserve(STAGE_BYTES + 64 * 1024);
         self.stop_after = None;
         // A skipped song (explicit) gives way to the next that is not.
-        let i = if queue.skips(i) { self.next_of(i, queue).unwrap_or(i) } else { i };
+        let i = queue.playable(i);
         let id = queue.read(|q| q.ids()[i].clone());
         let opened = tracks.open_packets(&id, from_ms, false, patience);
         self.t.writer = Writer::Starting { index: i, from_ms, opened };
@@ -1054,21 +1054,7 @@ impl Offload {
 
     /// The next song after `i` that is not skipped; None after the sleep timer's song.
     fn next_of<Q: Queue>(&self, i: usize, queue: &Known<Q>) -> Option<usize> {
-        if self.stop_after == Some(i) {
-            return None;
-        }
-        let first = queue.read(|q| q.next_of(i, q.repeat()))?;
-        let mut at = first;
-        for _ in 0..queue.read(|q| q.len()) {
-            if !queue.skips(at) {
-                return Some(at);
-            }
-            match queue.read(|q| q.next_of(at, q.repeat())) {
-                Some(n) if n != first => at = n,
-                _ => return Some(at),
-            }
-        }
-        Some(at)
+        queue.next_playable(i, self.stop_after)
     }
 
     /// One turn: place the starting song once open, top up the track, step the fade. `gain` gives each
@@ -1717,19 +1703,24 @@ mod tests {
         assert_eq!(out[pages[0] + 5], 0x02, "the first page begins the stream");
         let granule = u64::from_le_bytes(out[pages[2] + 6..pages[2] + 14].try_into().unwrap());
         assert_eq!(granule, 960, "20 ms at 48 kHz");
-        // CRC computed with its field zeroed.
+        // Independent page checksums from FFmpeg's av_crc (AV_CRC_32_IEEE, initial 0,
+        // checksum field zeroed), in Ogg's little-endian order.
+        let checksums = [0xf7c5_d51c, 0x5357_990b, 0x52c0_a045];
         for (k, &p) in pages.iter().enumerate() {
             let end = pages.get(k + 1).copied().unwrap_or(out.len());
             let mut page = out[p..end].to_vec();
             let said = u32::from_le_bytes(page[22..26].try_into().unwrap());
+            assert_eq!(said, checksums[k], "Ogg page {k}");
             page[22..26].fill(0);
             assert_eq!(ogg_crc(&page), said);
         }
         // 255 bytes or more take several lacing values.
         let mut out = Vec::new();
-        ogg.page(&vec![0x08; 300], &mut out);
-        assert_eq!(out[26], 2, "two lacing values");
-        assert_eq!((out[27], out[28]), (255, 45));
+        ogg.page(&[0x08; 300], &mut out);
+        assert_eq!(&out[26..29], &[2, 255, 45]);
+        out.clear();
+        ogg.page(&[0x08; 255], &mut out);
+        assert_eq!(&out[26..29], &[2, 255, 0], "a full segment needs an empty terminator");
 
         // Opus samples from toc.
         assert_eq!(opus_samples(&[0x08]), 960, "SILK 20 ms");

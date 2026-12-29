@@ -330,13 +330,20 @@ fn a_device_that_changes_or_fails_midway_never_stores() {
 }
 
 #[test]
-fn a_store_it_never_confirmed_is_unconfirmed() {
-    let r = rig(writable());
-    r.on_device();
-    r.fitted();
-    *r.fake.mute.lock().unwrap() = true;
-    r.eq.save();
-    assert_eq!(r.eq.view().save, OnboardSave::Unconfirmed);
+fn confirming_a_store_needs_both_its_acknowledgment_and_a_matching_read() {
+    for after_store in [None, Some(Meets::Silence), Some(Meets::Button)] {
+        let r = rig(writable());
+        r.on_device();
+        let draft = r.fitted();
+        r.fake.steps.lock().unwrap().clear();
+        // Either the store goes unacknowledged, or the final read fails or shows another slot.
+        *r.fake.mute.lock().unwrap() = after_store.is_none();
+        *r.fake.meets.lock().unwrap() = after_store.map(|m| (4, m));
+        r.eq.save();
+        assert_eq!(r.fake.sent(), ["write", "store"], "{after_store:?}");
+        assert_eq!(r.holds(), draft);
+        assert_eq!(r.eq.view().save, OnboardSave::Unconfirmed, "{after_store:?}");
+    }
 }
 
 #[test]

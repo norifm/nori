@@ -656,7 +656,7 @@ impl Device {
                 let settings = nori_core::settings_store::Settings::new();
                 let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
                 settings.put(prefs);
-                (Arc::new(nori_queue::Session::new(settings)), Some(dir))
+                (queue(settings), Some(dir))
             }
             false => (session, None),
         };
@@ -825,7 +825,8 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     let relay = Relay::new();
     let dir = nori_testdir::TempDir::new("remote-local");
     let mut bytes = nori_local::testing::flac(440., &["TITLE=On the computer", "ALBUM=Home", "ARTIST=Test"], None);
-    bytes.resize(600_000, 42);
+    // A seek into the next 256 KiB block must not return the same offset in the previous block.
+    bytes.extend((bytes.len()..600_000).map(|i| (i % 251) as u8));
     std::fs::write(dir.join("music.flac"), &bytes).unwrap();
     image::RgbImage::from_fn(700, 700, |x, y| image::Rgb([x as u8, y as u8, 150])).save(dir.join("cover.png")).unwrap();
     let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
@@ -888,7 +889,7 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     let mut source = file.open().unwrap();
     assert_eq!(source.byte_len(), Some(bytes.len() as u64));
     let mut buf = [0; 24];
-    for at in [0, 262140, 540000, 64] {
+    for at in [0, 262_140, 524_284, 540_000, 64] {
         source.seek(SeekFrom::Start(at as u64)).unwrap();
         source.read_exact(&mut buf).unwrap();
         assert_eq!(&buf[..], &bytes[at..at + 24]);
@@ -1138,12 +1139,15 @@ fn an_account_both_devices_had_is_one_profile_once_paired() {
     let dir = nori_testdir::TempDir::new("remote-account");
     let kinds = test_plugin(&dir);
     let had = |id: &str| SavedServer { id: id.into(), name: "signed in".into(), kind: plugin(), ..Default::default() };
+    let (changed, changes) = channel();
     let device = |kind: DeviceKind, name: &str, id: &str| {
         let settings = nori_core::settings_store::Settings::new();
         let dir = nori_testdir::TempDir::new("remote-account-device");
         let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
         let home = profile_of(&ann());
         settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: false, ..prefs });
+        let changed = changed.clone();
+        settings.watch(Some(Arc::new(move |_, _| { let _ = changed.send(()); })));
         let device = Device::with(&relay, ann(), kind, name, None, queue(settings));
         device.core.use_kinds(kinds.clone());
         device.client.clone().identify_synced_accounts(device.group.as_ref().unwrap().0.clone());
@@ -1152,14 +1156,22 @@ fn an_account_both_devices_had_is_one_profile_once_paired() {
     let (desk, _desk_dir) = device(DeviceKind::Desktop, "Desk", "on-desk");
     let (phone, _phone_dir) = device(DeviceKind::Phone, "Phone", "on-phone");
     let accounts = |d: &Device| d.core.session.settings.with_prefs(|p| p.servers.iter().filter(|s| s.kind == plugin()).map(|s| s.id.clone()).collect::<Vec<_>>()).unwrap();
-    // The plugin answers on a thread of its own, which the simulated clock knows nothing of.
+    // The plugin answers on its own thread. Wait for the saved profiles to change without
+    // advancing the simulated clock past the provider's deadline.
     let started = std::time::Instant::now();
+    relay.sim.settle();
     while accounts(&desk) != ["on-desk"] || accounts(&phone) != ["on-phone"] {
-        assert!(started.elapsed() < nori_testdir::STUCK, "still {:?} and {:?}", accounts(&desk), accounts(&phone));
+        changes.recv_timeout(nori_testdir::STUCK.saturating_sub(started.elapsed()))
+            .unwrap_or_else(|_| panic!("still {:?} and {:?}", accounts(&desk), accounts(&phone)));
         relay.sim.settle();
-        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(phone.group.as_ref().unwrap().0.unnamed_accounts().is_empty());
+    let shared = |d: &Device, id: &str| {
+        let sync = &d.group.as_ref().unwrap().0;
+        assert!(sync.unnamed_accounts().is_empty());
+        sync.remote_sources(id, std::iter::once(id.to_string())).pop().expect("profile synced").1
+    };
+    assert_eq!(shared(&desk, "on-desk"), shared(&phone, "on-phone"));
+    relay.close();
 }
 
 /// A jam is listed on the account's other devices while it runs, whatever profile they have open, and joined
@@ -1217,6 +1229,9 @@ fn a_computers_files_are_served_while_it_has_another_profile_open() {
     desk.remote.clone().serve(true);
     phone.until("the computer's library", |_| phone.core.library_waits().is_none().then_some(()));
     assert!(phone.shown.changes.load(Ordering::Relaxed) > told);
+    // The opposite order also has to work. Joining the room must not erase the owner's announcement.
+    phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    phone.until("the library already being shared", |_| phone.core.library_waits().is_none().then_some(()));
     // Off the network first: through the relay, before its files were ever looked through there.
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let Page::Found { v } = phone.sim.run("search over the relay", phone.client.read_now(reads.clone())).unwrap() else { panic!("no catalog") };
@@ -1241,7 +1256,7 @@ fn a_computers_files_are_served_while_it_has_another_profile_open() {
     // This rig opens each profile on a database of its own.
     desk.sim.run("scan", desk.client.sync_library()).unwrap();
 
-    // A group with those files, while the computer has them open alone.
+    // Read as soon as the group opens. The read itself waits for the member's new announcement.
     let members = phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Group);
     let member = Some(members[1].clone());
     let Page::Found { v } = phone.sim.run("search the member", phone.client.clone().read_now_in(member.clone(), reads.clone())).unwrap() else { panic!("no catalog") };
@@ -1249,7 +1264,8 @@ fn a_computers_files_are_served_while_it_has_another_profile_open() {
     desk.remote.clone().serve(false);
     phone.sim.pass(Duration::from_secs(1));
     let page = PageRead::AlbumById { id: v.songs[0].album_id.clone().unwrap() };
-    assert!(phone.sim.run("a page once it stopped sharing", phone.client.clone().read_now_in(member, page)).is_err());
+    let stopped = phone.sim.run("a page once it stopped sharing", phone.client.clone().read_now_in(member, page));
+    assert!(matches!(stopped, Err(nori_core::transport::NetError::Api { code: 0, ref reason }) if reason == "this profile has no connected device sharing this library"), "{stopped:?}");
     relay.close();
 }
 
@@ -1646,9 +1662,12 @@ fn a_paired_library_reads_just_the_favorites_shown_on_all() {
         let make = |page| phone.core.library_overview(vec![page, index.clone()], sort, true, 73).unwrap();
         assert_eq!(make(short), make(all.clone()));
     }
+    let mut saved = Vec::new();
     phone.sim.run("the saved albums", phone.client.read_each(PageRead::StarredAlbums, |page| {
-        assert!(matches!(page, Page::Albums { v } if v.len() == albums.len()));
+        let Page::Albums { v } = page else { panic!("no albums") };
+        saved.push(v.len());
     })).unwrap();
+    assert_eq!(saved, [albums.len()]);
     assert!(frames.lock().is_empty(), "the full list already holds every item");
     // Discard the complete answer so the next check starts with only a short shelf.
     phone.client.drop_cached(vec!["page:starred".into()]).unwrap();
@@ -2632,6 +2651,7 @@ fn a_handoff_counts_one_listen() {
         assert_eq!(donor.counted, None, "the old device no longer owns the listen");
         assert_eq!(receiver.counted.map(|s| s.id).as_deref(), Some("long"), "time heard on both devices qualifies");
         assert_eq!(receiver.counted_at, started, "the original start belongs to the same listen");
+        phone.core.session.settings.writer.flush();
         desk.core.session.settings.writer.flush();
         assert!(phone.core.history_recent(10, None, true).unwrap().0.is_empty(), "the donor does not record the listen again");
         let history = desk.core.history_recent(10, None, true).unwrap().0;
@@ -2802,14 +2822,14 @@ fn a_jam_takes_requests_through_its_host() {
     let said_before = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 9_000, index: Some(0), ..Default::default() });
     let m = gus.until("the host's queue in Gus's player", |r| r.jam_playing().filter(|m| m.rows.len() == 3));
-    assert_eq!(m.rows.iter().map(|r| r.song.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s5"], "in play order: what was asked for plays after what the host played");
+    assert_eq!(m.rows.iter().map(|r| r.song.id.as_str()).collect::<Vec<_>>(), ["s1", "s5", "s2"], "requests play before the host's list resumes");
     assert_eq!((m.name.as_str(), m.at, m.playing), ("Host", Some(0), true));
     assert_eq!((m.next, m.previous), (None, None), "a guest's skips reach nowhere");
     let admin = dee.until("the host's queue in Dee's player", |r| r.jam_playing().filter(|m| m.rows.len() == 3));
     assert_eq!((admin.next, admin.previous), (Some(1), None), "an admin's skip the host's queue");
     let latest = 9_000 + (relay.sim.now_us() - said_before) / 1_000;
     assert!((9_000..=latest).contains(&m.position_ms), "the published position advances from the report: {} outside 9000..={latest}", m.position_ms);
-    assert_eq!(gus.remote.jam_added().get(&2).map(String::as_str), Some("Dee"));
+    assert_eq!(gus.remote.jam_added().get(&1).map(String::as_str), Some("Dee"));
     assert!(host.remote.jam_playing().is_none(), "the host plays it itself");
 
     dee.remote.clone().jam_act(Op::Decide { request: pending.request, accept: true });
@@ -2817,8 +2837,8 @@ fn a_jam_takes_requests_through_its_host() {
     gus.until("the request gone", |r| r.jam_view().filter(|v| v.pending.is_empty()));
     host.core.session.take(3, vec![ItemKey::own("ext-deezer-song-9")], vec![Hand::Last]);
     let added = host.remote.jam_added();
-    assert_eq!(added.get(&3).map(String::as_str), Some("Gus"), "added by who asked, not who accepted");
-    assert_eq!(added.get(&2).map(String::as_str), Some("Dee"));
+    assert_eq!(added.get(&2).map(String::as_str), Some("Gus"), "added by who asked, not who accepted");
+    assert_eq!(added.get(&1).map(String::as_str), Some("Dee"));
     assert_eq!(added.len(), 2, "the host's own songs are nobody's: {added:?}");
 
     // Auto-accept appends a guest's pick even when they asked to play it next.
@@ -2829,20 +2849,20 @@ fn a_jam_takes_requests_through_its_host() {
     gus.remote.clone().jam_add(vec![pick.clone()], true);
     assert_eq!(host.told(), Op::Add { songs: vec![pick], next: false });
     host.core.session.take(4, vec![ItemKey::own("s6")], vec![Hand::Last]);
-    assert_eq!(host.remote.jam_added().get(&4).map(String::as_str), Some("Gus"));
+    assert_eq!(host.remote.jam_added().get(&3).map(String::as_str), Some("Gus"));
     assert!(host.remote.jam_view().unwrap().pending.is_empty());
     // A second copy must not overwrite the first guest's credit, even when it moves.
     gus.remote.clone().jam_add(vec![Song { id: "s5".into(), ..Default::default() }], false);
     assert!(matches!(host.told(), Op::Add { .. }));
     host.core.session.take(5, vec![ItemKey::own("s5")], vec![Hand::Last]);
     host.remote.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
-    assert_eq!(host.remote.jam_added()[&2], "Dee");
-    assert_eq!(host.remote.jam_added()[&5], "Gus");
-    host.core.session.move_range(5, 6, 1);
+    assert_eq!(host.remote.jam_added()[&1], "Dee");
+    assert_eq!(host.remote.jam_added()[&4], "Gus");
+    host.core.session.move_range(4, 5, 1);
     host.remote.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
     gus.until("the two requests after moving one", |r| {
         let added = r.jam_added();
-        (added.get(&1)?.as_str() == "Gus" && added.get(&3)?.as_str() == "Dee").then_some(())
+        (added.get(&1)?.as_str() == "Gus" && added.get(&2)?.as_str() == "Dee").then_some(())
     });
     host.remote.clone().jam_auto_accept(false);
 
@@ -3191,9 +3211,10 @@ fn a_door_whose_announcement_went_leaves_the_picker_once_closed() {
     phone.remote.clone().played(Playing { playing: false, position_ms: 9_000, ..Default::default() });
     desk.until("the pause through the door", |r| r.devices().into_iter().find(|d| d.nearby && d.state.as_ref().is_some_and(|s| !s.playing)));
     desk.remote.clone().lan_lost(door.name.clone());
-    assert!(desk.remote.devices().iter().all(|d| d.nearby), "nearby while the open picker follows it");
+    let nearby = || desk.remote.devices().into_iter().map(|d| (d.id, d.nearby)).collect::<Vec<_>>();
+    assert_eq!(nearby(), [(phone.remote.id(), true)], "nearby while the open picker follows it");
     desk.remote.clone().watch(false);
-    assert!(desk.remote.devices().iter().all(|d| !d.nearby), "no longer nearby once nothing follows it, listed through the group");
+    assert_eq!(nearby(), [(phone.remote.id(), false)], "no longer nearby once nothing follows it, listed through the group");
     desk.remote.clone().discover_active(true);
     assert!(!desk.remote.mirroring(), "losing the door undid a pause");
     assert!(!desk.remote.devices().into_iter().find(|d| d.id == phone.remote.id()).unwrap().state.unwrap().playing);
@@ -4676,13 +4697,45 @@ fn lyrics_show_as_the_device_playing_them_times_them() {
     relay.close();
 }
 
+/// (on the desk, what it did), in order.
+type Steps = &'static [(bool, Did)];
+
+/// The same listening history can lead to different choices when picking a device and casting through it.
+fn devices_after(relay: &Arc<Relay>, case: &str, steps: &[(bool, Did)]) -> (Device, Device) {
+    let phone = Device::account(relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(relay, DeviceKind::Desktop, "Desk");
+    phone.remote.clone().serve(true);
+    desk.remote.clone().serve(true);
+    let phone_id = phone.remote.id();
+    let state = || desk.remote.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state);
+    for &(on_desk, did) in steps {
+        let (d, ids) = if on_desk { (&desk, ["d1", "d2"]) } else { (&phone, ["p1", "p2"]) };
+        match did {
+            Did::Played => d.playing(&ids, 0),
+            Did::Paused => d.remote.clone().played(Playing { playing: false, position_ms: 6_000, ..Default::default() }),
+            Did::Queued => d.queued(&ids),
+        }
+        // Separate the timestamps so the devices can tell which played last.
+        relay.sim.pass(Duration::from_secs(1));
+        if !on_desk {
+            let playing = matches!(did, Did::Played);
+            relay.sim.until(&format!("{case}: the phone's state"), || state().filter(|s| s.playing == playing && s.index.is_some()));
+        }
+    }
+    relay.sim.until(&format!("{case}: the phone"), state);
+    (desk, phone)
+}
+
+fn assert_desk_queue(op: &Op, case: &str) {
+    let Op::Replace { songs, index: 0, .. } = op else { panic!("{case}: expected the desk's queue, got {op:?}") };
+    assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["d1", "d2"], "{case}");
+}
+
 /// Picking the phone from the desk moves the active device's playback there: the desk's when the desk
 /// is the active device, none when the phone is.
 #[test]
 fn picking_a_device_moves_the_active_ones_playback() {
     use Did::*;
-    /// (on the desk, what it did), in order.
-    type Steps = &'static [(bool, Did)];
     let cases: &[(&str, Steps, Picked)] = &[
         ("the phone plays", &[(true, Played), (true, Paused), (false, Played)], Picked::Mirrors),
         ("the desk plays", &[(false, Played), (false, Paused), (true, Played)], Picked::Transfers),
@@ -4693,43 +4746,21 @@ fn picking_a_device_moves_the_active_ones_playback() {
     ];
     for (case, steps, want) in cases {
         let relay = Relay::new();
-        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
-        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-        phone.remote.clone().serve(true);
-        desk.remote.clone().serve(true);
+        let (desk, phone) = devices_after(&relay, case, steps);
         let phone_id = phone.remote.id();
-        let heard = |what: &str, ok: &dyn Fn(&nori_remote::wire::DeviceState) -> bool| {
-            desk.until(&format!("{case}: {what}"), |r| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state).filter(|s| ok(s)));
-        };
-        for &(on_desk, did) in steps.iter() {
-            let (d, ids) = if on_desk { (&desk, ["d1", "d2"]) } else { (&phone, ["p1", "p2"]) };
-            match did {
-                Played => d.playing(&ids, 0),
-                Paused => d.remote.clone().played(Playing { playing: false, position_ms: 6_000, ..Default::default() }),
-                Queued => d.queued(&ids),
-            }
-            // A moment between a person's steps, so which came last is told apart.
-            relay.sim.pass(Duration::from_secs(1));
-            if !on_desk {
-                // The desk hears each of the phone's states.
-                let playing = matches!(did, Played);
-                heard("the phone's state", &|s| s.playing == playing && s.index.is_some());
-            }
-        }
-        heard("the phone", &|_| true);
         desk.remote.clone().pick(Some(phone_id.clone()));
-        let picked = if desk.ops.try_recv() == Ok(Op::Pause) { Picked::Transfers } else { Picked::Mirrors };
-        assert_eq!(picked, *want, "{case}");
+        assert_eq!(desk.ops.try_recv().ok(), matches!(want, Picked::Transfers).then_some(Op::Pause), "{case}");
         assert_eq!(desk.until(case, |r| r.active()).id, phone_id, "{case}: followed");
         match want {
             Picked::Transfers => {
-                assert!(matches!(phone.told(), Op::Replace { songs, .. } if songs[0].id == "d1"), "{case}: the desk's queue goes");
-                phone.queued(&["d1", "d2"]);
+                let queue = phone.told();
+                assert_desk_queue(&queue, case);
+                phone.took(&queue);
                 // Waited for in the mirror the pick goes by, not in the device list read before it.
                 desk.until(&format!("{case}: the queue there"), |r| r.active().filter(|m| m.at.is_some() && m.rows.first().is_some_and(|e| e.song.id == "d1")));
                 // Picked back, the queue comes here again.
                 desk.remote.clone().pick(None);
-                assert!(matches!(desk.told(), Op::Replace { songs, .. } if songs[0].id == "d1"), "{case}: pulled back");
+                assert_desk_queue(&desk.told(), case);
             }
             Picked::Mirrors => assert!({ relay.sim.pass(Duration::from_millis(300)); phone.ops.try_recv().is_err() }, "{case}: the phone's queue stays"),
         }
@@ -4742,7 +4773,6 @@ fn picking_a_device_moves_the_active_ones_playback() {
 #[test]
 fn casting_through_a_device_sends_this_ones_music() {
     use Did::*;
-    type Steps = &'static [(bool, Did)];
     let cases: &[(&str, Steps, Picked)] = &[
         ("the phone played last", &[(true, Played), (true, Paused), (false, Played), (false, Paused)], Picked::Transfers),
         ("the desk plays", &[(false, Played), (false, Paused), (true, Played)], Picked::Transfers),
@@ -4750,43 +4780,19 @@ fn casting_through_a_device_sends_this_ones_music() {
     ];
     for (case, steps, want) in cases {
         let relay = Relay::new();
-        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
-        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-        phone.remote.clone().serve(true);
-        desk.remote.clone().serve(true);
-        let phone_id = phone.remote.id();
-        for &(on_desk, did) in steps.iter() {
-            let (d, ids) = if on_desk { (&desk, ["d1", "d2"]) } else { (&phone, ["p1", "p2"]) };
-            match did {
-                Played => d.playing(&ids, 0),
-                Paused => d.remote.clone().played(Playing { playing: false, position_ms: 6_000, ..Default::default() }),
-                Queued => d.queued(&ids),
-            }
-            relay.sim.pass(Duration::from_secs(1));
-            if !on_desk {
-                let playing = matches!(did, Played);
-                desk.until(&format!("{case}: the phone's state"), |r| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state).filter(|s| s.playing == playing && s.index.is_some()));
-            }
-        }
+        let (desk, phone) = devices_after(&relay, case, steps);
         let output = nori_remote::wire::CastOutput { plugin: "p".into(), id: "kitchen".into(), name: "Kitchen".into(), look: Default::default() };
-        desk.remote.clone().cast_on(nori_core::remote::ReachedOutput { device: phone_id.clone(), via: "Phone".into(), output: output.clone() });
-        let mut replaced = None;
-        let mut cast = false;
+        desk.remote.clone().cast_on(nori_core::remote::ReachedOutput { device: phone.remote.id(), via: "Phone".into(), output: output.clone() });
         relay.sim.pass(Duration::from_millis(300));
-        while let Ok(op) = phone.ops.try_recv() {
-            match op {
-                ref op @ Op::Replace { ref songs, .. } => {
-                    replaced = Some(songs[0].id.clone());
-                    assert!(phone.ops.try_recv().is_err(), "{case}: wait for the queue before casting");
-                    phone.took(op);
-                    relay.sim.pass(Duration::from_millis(300));
-                }
-                Op::CastTo { output: o } => cast = o == output,
-                _ => {}
-            }
+        if matches!(want, Picked::Transfers) {
+            let queue = phone.ops.try_recv().unwrap_or_else(|_| panic!("{case}: no queue"));
+            assert_desk_queue(&queue, case);
+            assert!(phone.ops.try_recv().is_err(), "{case}: wait for the queue before casting");
+            phone.took(&queue);
+            relay.sim.pass(Duration::from_millis(300));
         }
-        assert!(cast, "{case}: the phone casts");
-        assert_eq!(replaced.as_deref(), matches!(want, Picked::Transfers).then_some("d1"), "{case}: the music cast");
+        assert_eq!(phone.ops.try_recv(), Ok(Op::CastTo { output }), "{case}");
+        assert!(phone.ops.try_recv().is_err(), "{case}: the phone casts once");
         relay.close();
     }
 }
@@ -5082,7 +5088,8 @@ fn a_device_knows_its_own_jams_invites_and_ended_ones() {
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     let join = |d: &Device, link: &str| relay.sim.run("a request", jam_join(relay.clone(), d.core.session.settings.clone(), Some(d.remote.clone()), link.into(), "Me".into())).unwrap();
     let link = opened(&host);
-    let app_link = link.replacen("http://octo:5274/nori/jam#", "nori://jam?", 1);
+    let (_, invite) = link.split_once('#').expect("a web invite");
+    let app_link = format!("nori://jam?{invite}");
     assert_eq!((join(&host, &link), join(&host, &app_link)), (JamJoin::Own, JamJoin::Own));
 
     host.remote.clone().jam_close();
@@ -5090,6 +5097,7 @@ fn a_device_knows_its_own_jams_invites_and_ended_ones() {
     host.remote.clone().stop();
     let again = Device::kept(&relay, &dir, DeviceKind::Phone, "Host");
     assert_eq!(join(&again, &link), JamJoin::Ended, "after the app started again");
+    assert_eq!(join(&again, &app_link), JamJoin::Ended);
     assert!(again.remote.jam_view().is_none());
 
     let desks = opened(&desk);
@@ -5407,14 +5415,16 @@ fn jam_controls_reach_by_role() {
     let dee_id = dee.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 3)).you;
     host.remote.clone().jam_act(Op::Promote { member: dee_id, admin: true });
     let admin = dee.until("Dee's role", |r| r.jam_controls().filter(|c| c.controls.skip == Reach::Jam));
-    assert_eq!(admin, JamControls { controls: Controls::of(Role::Admin, true), audio: Some(JamAudio::Listening), asks: false, playing: true, paused_here: false, waiting: false });
+    let controls = Controls { play_pause: Reach::Jam, skip: Reach::Jam, seek: Reach::Jam, reorder: Reach::Jam, volume: Reach::Here };
+    assert_eq!(admin, JamControls { controls, audio: Some(JamAudio::Listening), asks: false, playing: true, paused_here: false, waiting: false });
 
     // The guest's own pause: carried out here, nothing sent; the jam plays on.
     gus.until("Gus's controls", |r| r.jam_controls().filter(|c| c.playing));
     assert_eq!(gus.remote.clone().jam_press(Op::Pause), Reach::Here);
     gus.remote.clone().played(Playing { playing: false, held: true, position_ms: 31_000, index: Some(0), ..Default::default() });
     let paused = gus.until("paused here", |r| r.jam_controls().filter(|c| c.paused_here));
-    assert_eq!(paused, JamControls { controls: Controls::of(Role::Guest, true), audio: Some(JamAudio::Paused), asks: true, playing: false, paused_here: true, waiting: false });
+    let controls = Controls { play_pause: Reach::Here, skip: Reach::Nowhere, seek: Reach::Nowhere, reorder: Reach::Nowhere, volume: Reach::Here };
+    assert_eq!(paused, JamControls { controls, audio: Some(JamAudio::Paused), asks: true, playing: false, paused_here: true, waiting: false });
     // Playing on, its music does not come: that is no pause.
     gus.remote.clone().played(Playing { playing: false, position_ms: 31_000, index: Some(0), ..Default::default() });
     gus.until("no pause", |r| r.jam_controls().filter(|c| c.playing && !c.paused_here && c.audio == Some(JamAudio::Listening)));
@@ -6931,6 +6941,7 @@ fn a_stalled_local_connection_does_not_hold_up_a_transfer_or_expire_a_jam() {
         assert!(matches!(phone.ops.try_recv(), Ok(Op::Replace { play: true, .. })), "still waiting after {} ms, jam={jam}", (relay.sim.now_us() - start) / 1000);
         assert_eq!(phone.remote.jam_view().is_some_and(|v| v.hosting), jam);
         let waited = relay.door_backlog.lock().take().unwrap();
+        assert!(waited.iter().any(|r| r.url.contains("noriRemote.send")), "the handoff stalled at the door, jam={jam}");
         for request in waited.iter().filter(|r| r.url.contains("noriRemote.send")) {
             assert_eq!(relay.lan_exchange(request).unwrap().status, 200);
         }
@@ -7373,21 +7384,12 @@ fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
     relay.close();
 }
 
-/// What a jam's room tells one there by hand.
-struct RoomTold(Mutex<Vec<nori_sync::JamHeard>>);
-
-impl nori_sync::JamRoom for RoomTold {
-    fn heard(&self, heard: nori_sync::JamHeard) {
-        self.0.lock().push(heard);
-    }
-}
-
 /// One in a jam's room by its invite alone, speaking there by hand with a guest key of its own.
 struct Intruder {
     syncing: Arc<Syncing>,
     seal: nori_sync::JamSeal,
     key: nori_sync::JamGuest,
-    told: Arc<RoomTold>,
+    told: Arc<Ears>,
     sim: Arc<Native>,
 }
 
@@ -7400,7 +7402,7 @@ impl Intruder {
         let syncing = Syncing::new(settings, net.clone(), Arc::new(Synced), SyncReach::Computer, Box::new(move || sim.clone() as Arc<dyn Tasks>));
         net.tell(&syncing);
         let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
-        let told = Arc::new(RoomTold(Mutex::new(Vec::new())));
+        let told = Arc::new(Ears::default());
         syncing.jam_open(server, seal.room(), false, told.clone());
         let intruder = Intruder { syncing, seal, key: nori_sync::JamGuest::default(), told, sim: relay.sim.clone() };
         intruder.me();

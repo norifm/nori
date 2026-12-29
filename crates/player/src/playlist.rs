@@ -28,7 +28,7 @@ impl Hand {
         matches!(self, Hand::Next | Hand::Last)
     }
 
-    /// Chosen by the user: added by hand, or part of what they played. Add to queue goes after these.
+    /// Chosen by the user: added by hand, or part of what they played.
     pub fn chosen(self) -> bool {
         matches!(self, Hand::No | Hand::Next | Hand::Last)
     }
@@ -222,7 +222,7 @@ impl Playlist {
     }
 
     /// The list indexes in the order they play.
-    pub fn play_order(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn play_order(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let n = self.order.as_ref().map_or(self.ids.len(), Vec::len);
         (0..n).map(move |k| self.order.as_ref().map_or(k, |o| o[k]))
     }
@@ -267,12 +267,16 @@ impl Playlist {
         }
     }
 
-    /// Next/previous button targets: repeat-one skips like repeat-all.
+    /// Manual skips and neighboring entries wrap even when this song repeats.
+    pub fn walk_repeat(&self) -> u8 {
+        if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat }
+    }
+
     pub fn next(&self) -> Option<usize> {
-        self.next_of(self.cur?, if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat })
+        self.next_of(self.cur?, self.walk_repeat())
     }
     pub fn previous(&self) -> Option<usize> {
-        self.previous_of(self.cur?, if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat })
+        self.previous_of(self.cur?, self.walk_repeat())
     }
 
     /// Songs after the current one in play order, ignoring repeat.
@@ -395,13 +399,12 @@ impl Playlist {
         let count = ids.len();
         let Some(cur) = self.cur.filter(|_| !self.ids.is_empty()) else {
             let at = self.ids.len();
-            self.insert(at, ids, hand);
-            if self.cur.is_none() && !self.ids.is_empty() {
-                self.cur = Some(0);
-            }
+            // The first batch is the list. A second pick can arrive before the engine reports track one.
+            self.insert(at, ids, if at == 0 { Hand::No } else { hand });
+            self.moved_to(0);
             return at;
         };
-        let p = place(self.ids.len(), cur, |i| self.hand[i].chosen(), self.order.as_deref(), hand == Hand::Last, count);
+        let p = place(self.ids.len(), cur, |i| self.hand[i].by_user(), self.order.as_deref(), hand == Hand::Last, count);
         self.splice(p.at, ids, hand);
         if let Some(o) = p.order {
             self.order = Some(o);
@@ -423,11 +426,11 @@ impl Playlist {
         gone
     }
 
-    /// Songs from a controller at `at`, with a mark per song. If all are hand-added (and the queue is not
-    /// empty) they go where [`Playlist::add`] puts them (the first mark decides); otherwise at `at`, marked
-    /// [`Hand::Auto`] if all are the queue's own.
+    /// Songs from a controller, with a mark per song. In an empty queue the first hand-added batch
+    /// becomes the list so it can be shuffled. Later picks go where [`Playlist::add`] puts them
+    /// (the first mark decides). Other batches go at `at`, marked [`Hand::Auto`] if all are the queue's own.
     pub fn take(&mut self, at: usize, ids: Vec<ItemKey>, hands: &[Hand]) -> usize {
-        if !self.ids.is_empty() && !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
+        if !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
             return self.add(ids, hands[0]);
         }
         let at = at.min(self.ids.len());
@@ -982,12 +985,13 @@ mod tests {
     #[test]
     fn clearing_a_shuffled_queue_takes_what_plays_after() {
         let mut p = Playlist::default();
-        p.set(ids(&["a", "b", "c", "d", "e"]), Some(2), true, 7);
-        let order: Vec<usize> = p.play_order().collect();
-        let at = order.iter().position(|&i| i == 2).unwrap();
-        let mut want = order[at + 1..].to_vec();
-        want.sort_unstable_by(|a, b| b.cmp(a));
-        assert_eq!(p.clone().clear_upcoming(), want);
+        // The copy of a at index 4 has played. The one at index 0 is still to come, before d.
+        p.set_in_order(ids(&["a", "b", "c", "d", "a"]), 2, vec![4, 1, 2, 0, 3], 7);
+        let before = p.seqs().clone();
+        assert_eq!(p.clear_upcoming(), [3, 0]);
+        assert_eq!(p.seqs().as_slice(), [before[1], before[2], before[4]]);
+        assert_eq!(played(&p), ["a", "b", "c"]);
+        assert_eq!(p.current(), Some(1));
     }
 
     #[test]
@@ -997,7 +1001,7 @@ mod tests {
             p.set(ids(&["a", "b", "c", "d", "e", "f"]), Some(2), shuffling, 7);
             let was = p.clone();
             let gone = p.clear_upcoming();
-            assert_eq!(p.play_order().last(), p.current(), "the song playing ends the queue");
+            assert_eq!(p.play_order().next_back(), p.current(), "the song playing ends the queue");
             assert_eq!(p.current().map(|c| &p.ids()[c]), was.current().map(|c| &was.ids()[c]));
             assert_eq!(p.undoable().count(), gone.len());
             let back = p.restore_all_taken();
@@ -1035,7 +1039,10 @@ mod tests {
                 p.moved_to(draw(p.len()));
             }
             let mut slow = p.clone();
-            let gone = p.clear_upcoming();
+            let current = slow.current().unwrap();
+            let mut gone: Vec<_> = slow.play_order().skip_while(|&i| i != current).skip(1).collect();
+            gone.sort_unstable_by(|a, b| b.cmp(a));
+            assert_eq!(p.clear_upcoming(), gone, "round {round}");
             // Remember the original parked entry before individual removals advance it.
             slow.taken_parked = slow.parked.filter(|h| gone.contains(h));
             let taken: Vec<Taken> = gone
@@ -1048,6 +1055,7 @@ mod tests {
                 .collect();
             slow.taken = taken;
             same(&p, &slow, "cleared");
+            assert_eq!(p.seqs(), slow.seqs(), "surviving entries in round {round}");
             let entry = p.seqs[p.cur.unwrap()];
             // The queue may change before the undo.
             match round % 7 {
@@ -1194,10 +1202,9 @@ mod tests {
         p.add(ids(&["x"]), Hand::Last);
         p.add(ids(&["y"]), Hand::Last);
         p.add(ids(&["z"]), Hand::Next);
-        assert_eq!(&played(&p)[..2], ["b", "z"]);
-        assert_eq!(&played(&p)[5..], ["x", "y"], "add to queue: after the rest of what was played");
-        assert_eq!(list(&p), ["a", "b", "z", "c", "d", "x", "y"]);
-        assert_eq!(p.by_hand().collect::<Vec<_>>(), [2, 5, 6]);
+        assert_eq!(&played(&p)[..4], ["b", "z", "x", "y"]);
+        assert_eq!(list(&p), ["a", "b", "z", "x", "y", "c", "d"]);
+        assert_eq!(p.by_hand().collect::<Vec<_>>(), [2, 3, 4]);
         assert_eq!(current(&p), Some("b"));
 
         // Insert under shuffle plays last.
@@ -1213,14 +1220,12 @@ mod tests {
     fn take_places_by_mark() {
         let mut p = Playlist::default();
         p.set(ids(&["a", "b", "c"]), Some(0), false, 0);
-        assert_eq!(p.take(99, ids(&["x", "y"]), &[Hand::Last, Hand::Last]), 3, "add to queue: after the rest of what was played");
+        assert_eq!(p.take(99, ids(&["x", "y"]), &[Hand::Last, Hand::Last]), 1, "the first batch comes before the rest of the album");
         assert_eq!(p.take(99, ids(&["n"]), &[Hand::Next]), 1, "play next: right after the playing song");
-        assert_eq!(p.take(99, ids(&["l"]), &[Hand::Last]), 6, "add to queue: after the ones added before");
+        assert_eq!(p.take(99, ids(&["l"]), &[Hand::Last]), 4, "add to queue: after the ones added before");
+        assert_eq!(list(&p), ["a", "n", "x", "y", "l", "b", "c"]);
         assert_eq!(p.take(1, ids(&["m"]), &[Hand::Next, Hand::No]), 1, "not all by hand: the controller's own insert");
         assert_eq!(p.take(99, ids(&["e"]), &[Hand::No]), 8, "an insert past the end lands at the end");
-        let mut empty = Playlist::default();
-        assert_eq!(empty.take(5, ids(&["q"]), &[Hand::Next]), 0, "an empty queue takes them as its list");
-        assert_eq!(empty.hand(0), Hand::No);
 
         // Empty queue takes added songs.
         let mut p = Playlist::default();
@@ -1229,15 +1234,37 @@ mod tests {
     }
 
     #[test]
-    fn add_to_queue_goes_after_the_album_and_ahead_of_autofill() {
+    fn an_album_queued_from_idle_can_shuffle_around_later_picks() {
+        for hand in [Hand::Next, Hand::Last] {
+            let mut p = Playlist::default();
+            let album = ["a", "b", "c", "d", "e", "f"];
+            assert_eq!(p.take(5, ids(&album), &[hand; 6]), 0);
+            assert_eq!(p.hand(0), Hand::No);
+            assert_eq!(p.take(6, ids(&["x"]), &[Hand::Last]), 1, "before the engine reports the first song");
+            p.set_shuffle(true, 7);
+            assert_ne!(played(&p), list(&p));
+            p.take(7, ids(&["y"]), &[Hand::Last]);
+            assert_eq!(&played(&p)[..3], ["a", "x", "y"]);
+            p.set_shuffle(false, 0);
+            assert_eq!(played(&p), ["a", "x", "y", "b", "c", "d", "e", "f"]);
+        }
+    }
+
+    #[test]
+    fn add_to_queue_keeps_picks_in_order_before_the_album_and_autofill() {
         let album: Vec<ItemKey> = (1..=11).map(|n| ItemKey::own(format!("t{n}"))).collect();
         let mut p = Playlist::default();
         p.set(album, Some(9), false, 0);
         assert_eq!(p.take(11, ids(&["f1", "f2"]), &[Hand::Auto, Hand::Auto]), 11, "autofill past the end");
-        assert_eq!(p.add(ids(&["mine"]), Hand::Last), 11, "after song 11, ahead of what autofill added");
-        assert_eq!(p.add(ids(&["more"]), Hand::Last), 12, "and after what was added before it");
-        assert_eq!(list(&p)[10..], ["t11", "mine", "more", "f1", "f2"]);
+        assert_eq!(p.add(ids(&["mine"]), Hand::Last), 10);
+        assert_eq!(p.add(ids(&["more"]), Hand::Last), 11);
+        assert_eq!(list(&p)[10..], ["mine", "more", "t11", "f1", "f2"]);
         assert_eq!(p.hand(13), Hand::Auto);
+
+        p.moved_to(10);
+        p.add(ids(&["mine"]), Hand::Last);
+        assert_eq!(list(&p)[10..], ["mine", "more", "mine", "t11", "f1", "f2"]);
+        assert_ne!(p.seqs()[10], p.seqs()[12]);
     }
 
     #[test]

@@ -109,6 +109,17 @@ internal class FrameFades<T>(
         pieces.removeAll { it.leaving }
         pieces.forEach { it.level = 1f; it.rise = 1f; it.wait = 0f }
     }
+
+    /** Count the first frame immediately so the change is visible on the next draw. */
+    suspend fun animate(reduced: () -> Boolean) {
+        var last = -1L
+        while (moving) {
+            val now = withFrameNanos { it }
+            val ms = if (last < 0) FRAME_MS else ((now - last) / 1e6f).coerceIn(0f, FADE_MAX_STEP_MS)
+            if (reduced()) finish() else step(ms)
+            last = now
+        }
+    }
 }
 
 /** The longest a frame counts for in a [FrameCrossfade]: two frames at sixty a second. */
@@ -145,16 +156,7 @@ internal fun <T> FrameCrossfade(
     HoldIslands(fades.moving)
     LaunchedEffect(fades) {
         snapshotFlow { fades.moving }.collectLatest { moving ->
-            if (!moving) return@collectLatest
-            // The first frame counts as one frame, so the fade is under way on the next frame drawn
-            // rather than the one after it.
-            var last = -1L
-            while (fades.moving) {
-                val now = withFrameNanos { it }
-                val ms = if (last < 0) FRAME_MS else ((now - last) / 1e6f).coerceIn(0f, FADE_MAX_STEP_MS)
-                if (AppMotion.reduce) fades.finish() else fades.step(ms)
-                last = now
-            }
+            if (moving) fades.animate { AppMotion.reduce }
         }
     }
     Box(modifier) {

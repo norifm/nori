@@ -1,7 +1,7 @@
 //! Android Auto's calls: folders read as a screen reads them (stored answer first, so they open offline),
 //! the queue a picked row plays, search and spoken requests. The tree itself is nori-library's.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
@@ -193,7 +193,7 @@ impl Client {
                 _ => failed(),
             },
             "playlists" => match self.read_soon(Read::PlaylistList).await {
-                Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().map(playlist_folder).collect(), ..Default::default() },
+                Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().filter(|p| !crate::is_provider_id(&p.id)).map(playlist_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
             "genres" => match self.read_soon(Read::GenreList).await {
@@ -208,7 +208,7 @@ impl Client {
                 Ok(Some(Page::StarredPage { v })) => {
                     let mut p = self.songs_page(library_songs(v.songs), true);
                     p.folders = album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX);
-                    p.folders.extend(v.artists.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, Some(CarGroup::Artists))));
+                    p.folders.extend(v.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))));
                     if !p.folders.is_empty() {
                         p.songs_group = Some(CarGroup::Songs);
                     }
@@ -257,7 +257,7 @@ impl Client {
                 None => return failed(),
             },
             None if list == "artists" => match self.read_soon(Read::ArtistIndex).await {
-                Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, None)).collect(),
+                Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, None)).collect(),
                 _ => return failed(),
             },
             None => return BrowsePage::default(),
@@ -293,7 +293,7 @@ impl Client {
         v.playlists.extend(self.search_playlists(query).await);
         v.playlists = crate::search::distinct(v.playlists, Keyed::key);
         let mut p = self.songs_page(library_songs(v.songs), false);
-        p.folders = v.artists.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, Some(CarGroup::Artists))).collect();
+        p.folders = v.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))).collect();
         p.folders.extend(album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX));
         p.folders.extend(v.playlists.iter().filter(|pl| !crate::is_provider_id(&pl.id)).map(|pl| {
             let mut f = playlist_folder(pl);
@@ -310,13 +310,14 @@ impl Client {
             let Ok(Some(v)) = self.home_feed().await else { return failed() };
             let mut songs = Vec::new();
             let mut folders = Vec::new();
+            let mut seen = HashSet::new();
             for shelf in v {
                 for song in shelf.songs {
-                    if !songs.iter().any(|s: &Song| s.key() == song.key()) { songs.push(song); }
+                    if !song.is_provider() && seen.insert(song.key()) { songs.push(song); }
                 }
                 folders.extend(album_folders(&shelf.albums, Some(CarGroup::Albums), usize::MAX));
-                folders.extend(shelf.playlists.iter().map(playlist_folder));
-                folders.extend(shelf.artists.iter().map(|a| artist_folder(a, Some(CarGroup::Artists))));
+                folders.extend(shelf.playlists.iter().filter(|p| !crate::is_provider_id(&p.id)).map(playlist_folder));
+                folders.extend(shelf.artists.iter().filter(|a| !a.is_provider()).map(|a| artist_folder(a, Some(CarGroup::Artists))));
             }
             let mut page = self.songs_page(songs, false);
             page.folders = folders;
@@ -442,7 +443,7 @@ pub(crate) mod tests {
     }
 
     const ALBUM: &str = r#"{"subsonic-response":{"status":"ok","album":{"id":"a1","name":"Monster","artist":"Future","song":[
-        {"id":"s1","title":"One","album":"Monster"},{"id":"s2","title":"Two","album":"Monster"},{"id":"x","title":"Theirs","isExternal":true}]}}}"#;
+        {"id":"s1","title":"One","album":"Monster"},{"id":"ext-deezer-song-7","title":"External"},{"id":"s2","title":"Two","album":"Monster"},{"id":"x","title":"Theirs","isExternal":true}]}}}"#;
 
     #[test]
     fn albums_play_as_queue() {
@@ -713,29 +714,34 @@ pub(crate) mod tests {
     /// is waited for, as part of it would pass for the whole.
     #[test]
     fn a_slow_source_shows_what_is_kept() {
+        use futures_util::FutureExt;
+        let playlists = |name: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#);
+        let titles = |p: BrowsePage| p.folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        let (empty, first) = client(NetProfile { url: "h".into(), ..Default::default() });
+        first.answer(&playlists("Road"));
+        *first.held.lock() = true;
+        let mut opening = std::pin::pin!(empty.browse_children("playlists".into(), 0, 100));
+        assert!(opening.as_mut().now_or_never().is_none());
+        first.wait_for_request("getPlaylists");
+
+        // The same slow read on a client with an old list can show it while the first still waits.
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-        let has = |name: &str| fake.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#));
-        let listed = || block(c.browse_children("playlists".into(), 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
-        let slow = || *fake.held_route.lock() = Some("getPlaylists".into());
-        has("Road");
-        slow();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                fake.release();
-            });
-            assert_eq!(listed(), ["Road"], "waited for");
-        });
+        let listed = || titles(block(c.browse_children("playlists".into(), 0, 100)));
+        c.core.cache_put("page:playlists".into(), playlists("Road").into_bytes()).unwrap();
         c.core.cache_stale("page:playlists").unwrap();
-        fake.unroute("getPlaylists");
-        has("Trip");
-        slow();
+        fake.answer(&playlists("Trip"));
+        *fake.held.lock() = true;
         assert_eq!(listed(), ["Road"], "as kept");
+        fake.wait_for_request("getPlaylists");
+        assert!(opening.as_mut().now_or_never().is_none(), "without a list the car still waits");
+        first.release();
+        assert_eq!(titles(block(opening)), ["Road"]);
+
         fake.release();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while listed() != ["Trip"] {
-            assert!(std::time::Instant::now() < until, "the read went on");
-        }
+        // Wait for the background read to finish without starting another fetch.
+        drop(block(c.turn(&Read::PlaylistList)));
+        assert_eq!(listed(), ["Trip"]);
+        assert_eq!(fake.asked().len(), 1, "the background read supplied the next visit");
     }
 
     /// Out of the server's reach, an album never opened here lists and plays as the offline index has it.

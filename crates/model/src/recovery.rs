@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::alog::{self, CrashEvent};
@@ -95,13 +95,21 @@ pub enum Hang {
     Stuck(Step),
 }
 
+struct Active {
+    step: Step,
+    started: Option<Instant>,
+    profile: Option<Arc<str>>,
+}
+
 struct Marks {
     file: File,
     version: String,
     /// The crashes in each step in this version, of steps not skipped once.
     crashes: Vec<(Step, u32)>,
     /// Steps running now, the latest last, with when they started where hangs are watched.
-    running: Vec<(Step, Option<Instant>)>,
+    running: Vec<Active>,
+    /// A queue crash belongs to one profile. Older builds left only the step name.
+    skipped_profile: Option<String>,
     /// Running steps that have run past [`SLOW`].
     hung: Vec<Step>,
     /// Steps this run skips.
@@ -114,10 +122,11 @@ impl Marks {
     fn write(&mut self) {
         let names = |steps: &mut dyn Iterator<Item = Step>| steps.map(|s| s.name()).collect::<Vec<_>>().join(" ");
         let crashes = self.crashes.iter().map(|(s, n)| format!("{}:{n}", s.name())).collect::<Vec<_>>().join(" ");
-        let running = names(&mut self.running.iter().map(|(s, _)| *s));
+        let running = names(&mut self.running.iter().map(|a| a.step));
+        let profile = self.running.last().and_then(|a| a.profile.as_ref()).map(|p| format!("queue-profile {p}\n")).unwrap_or_default();
         let hung = names(&mut self.hung.iter().copied());
         let ended = if self.ended { ENDED } else { "" };
-        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\nhung {hung}\n{ended}", self.version);
+        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\nhung {hung}\n{profile}{ended}", self.version);
         let written = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(text.as_bytes())).and_then(|()| self.file.set_len(text.len() as u64));
         if let Err(e) = written {
             alog::info(&format!("recovery: the marks were not written: {e}"));
@@ -185,7 +194,8 @@ pub fn start(dir: &Path, version: &str) {
         alog::info(&format!("recovery: {step:?} is skipped, the last run ended in it"));
         alog::crash(CrashEvent::StepSkipped(step));
     }
-    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), hung: Vec::new(), skipped, ended: false };
+    let skipped_profile = text.lines().find_map(|l| l.strip_prefix("queue-profile ")).map(String::from);
+    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), hung: Vec::new(), skipped, skipped_profile, ended: false };
     marks.write();
     *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(marks);
 }
@@ -208,13 +218,27 @@ pub fn ended_by_signal() -> Option<(std::os::fd::RawFd, &'static [u8])> {
 
 /// Marks `step` running until the guard drops; None when this run skips it.
 pub fn step(step: Step) -> Option<Running> {
+    begin(step, None)
+}
+
+fn begin(step: Step, profile: Option<Arc<str>>) -> Option<Running> {
     let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(m) = marks.as_mut() {
         if m.skipped.contains(&step) {
-            return None;
+            if step != Step::RestoreQueue {
+                return None;
+            }
+            // A legacy mark has no ID. Bind it to the first profile restored, even if
+            // clearing that queue fails and a second profile opens in this run.
+            if m.skipped_profile.is_none() {
+                m.skipped_profile = profile.as_deref().map(String::from);
+            }
+            if m.skipped_profile.as_deref() == profile.as_deref() {
+                return None;
+            }
         }
         let watched = WATCHED.load(Ordering::Relaxed) && step.drawing();
-        m.running.push((step, watched.then(Instant::now)));
+        m.running.push(Active { step, started: watched.then(Instant::now), profile: profile.clone() });
         m.write();
         if watched {
             STARTED.notify_all();
@@ -222,7 +246,7 @@ pub fn step(step: Step) -> Option<Running> {
     }
     drop(marks);
     alog::crash(CrashEvent::StepStarted(step));
-    Some(Running(step))
+    Some(Running(step, profile))
 }
 
 /// Times the drawing steps from now on, on a thread of its own, and calls `on` once a step runs past
@@ -266,7 +290,7 @@ impl Marks {
     /// the way), else when to look again.
     fn overdue(&mut self, now: Instant) -> (Option<Hang>, Option<Instant>) {
         let mut next: Option<Instant> = None;
-        for &(step, started) in &self.running {
+        for &Active { step, started, .. } in &self.running {
             let Some(started) = started else { continue };
             let ran = now.saturating_duration_since(started);
             if ran >= STUCK {
@@ -296,11 +320,20 @@ pub struct RestoringQueue {
     _running: Running,
 }
 
-/// [`step`] of [`Step::RestoreQueue`] for the Android app; None when the last run ended in it, and this
-/// one starts with an empty queue.
+/// Marks this profile's restore. None once for the queue that crashed the last run.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn restoring_queue() -> Option<std::sync::Arc<RestoringQueue>> {
-    step(Step::RestoreQueue).map(|_running| std::sync::Arc::new(RestoringQueue { _running }))
+pub fn restoring_queue(profile: String) -> Option<Arc<RestoringQueue>> {
+    // Recovery marks use one line per field, including for imported profile IDs.
+    let key = Arc::from(profile.escape_default().to_string());
+    begin(Step::RestoreQueue, Some(key)).map(|_running| Arc::new(RestoringQueue { _running }))
+}
+
+/// Once the failed queue is gone, a new one in the same profile can open normally.
+pub fn queue_set_aside() {
+    if let Some(m) = MARKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.skipped.retain(|&s| s != Step::RestoreQueue);
+        m.skipped_profile = None;
+    }
 }
 
 /// True when this run skips `step`.
@@ -310,7 +343,7 @@ pub fn skips(step: Step) -> bool {
 
 /// A step running; its mark goes when it drops, except while a panic unwinds out of it: the step failed,
 /// and the next run skips it.
-pub struct Running(Step);
+pub struct Running(Step, Option<Arc<str>>);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -320,9 +353,9 @@ impl Drop for Running {
         alog::crash(CrashEvent::StepEnded(self.0));
         let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = marks.as_mut() {
-            if let Some(at) = m.running.iter().rposition(|&(s, _)| s == self.0) {
+            if let Some(at) = m.running.iter().rposition(|a| a.step == self.0 && a.profile == self.1) {
                 m.running.remove(at);
-                if !m.running.iter().any(|&(s, _)| s == self.0) {
+                if !m.running.iter().any(|a| a.step == self.0) {
                     m.hung.retain(|&s| s != self.0);
                 }
                 m.write();
@@ -337,7 +370,7 @@ impl Running {
     pub fn renew(&self) {
         let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(m) = marks.as_mut() else { return };
-        if let Some((_, started)) = m.running.iter_mut().rev().find(|(s, _)| *s == self.0) {
+        if let Some(Active { started, .. }) = m.running.iter_mut().rev().find(|a| a.step == self.0) {
             if started.is_some() {
                 *started = Some(Instant::now());
             }
@@ -390,15 +423,18 @@ mod tests {
         let dir = nori_testdir::TempDir::new("recovery-hung");
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(dir.join("recovery")).unwrap();
         let t0 = Instant::now();
-        let running = vec![(Step::MediaControls, None), (Step::Wgpu, Some(t0))];
-        let mut m = Marks { file, version: "1".into(), crashes: Vec::new(), running, hung: Vec::new(), skipped: Vec::new(), ended: false };
+        let running = vec![
+            Active { step: Step::MediaControls, started: None, profile: None },
+            Active { step: Step::Wgpu, started: Some(t0), profile: None },
+        ];
+        let mut m = Marks { file, version: "1".into(), crashes: Vec::new(), running, hung: Vec::new(), skipped: Vec::new(), skipped_profile: None, ended: false };
         let secs = |n| t0 + Duration::from_secs(n);
         assert_eq!(m.overdue(secs(5)), (None, Some(t0 + SLOW)));
         assert_eq!(m.overdue(secs(11)), (Some(Hang::Slow(Step::Wgpu)), None));
         assert!(std::fs::read_to_string(dir.join("recovery")).unwrap().contains("\nhung wgpu\n"), "the next run counts it hung");
         assert_eq!(m.overdue(secs(12)), (None, Some(t0 + STUCK)), "marked once");
         assert_eq!(m.overdue(secs(21)), (Some(Hang::Stuck(Step::Wgpu)), None));
-        m.running.retain(|(s, _)| *s != Step::Wgpu);
+        m.running.retain(|a| a.step != Step::Wgpu);
         assert_eq!(m.overdue(secs(60)), (None, None), "nothing timed is left");
     }
 
@@ -440,6 +476,18 @@ mod tests {
         *MARKS.lock().unwrap() = None;
         start(dir.path(), "2");
         assert!(!skips(Step::MovingCover), "no crash");
+
+        let other = restoring_queue("other".into()).unwrap();
+        let crashed = restoring_queue("bad\nended".into()).unwrap();
+        drop(other);
+        std::mem::forget(crashed);
+        run();
+        drop(restoring_queue("other".into()).expect("opening a healthy queue first must preserve it"));
+        assert!(restoring_queue("bad\nended".into()).is_none());
+        drop(restoring_queue("other".into()).expect("the next profile is safe too"));
+        assert!(restoring_queue("bad\nended".into()).is_none(), "a failed write must not retry the crash");
+        queue_set_aside();
+        drop(restoring_queue("bad\nended".into()).expect("a new queue in the recovered profile is safe"));
         *MARKS.lock().unwrap() = None;
     }
 }

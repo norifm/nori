@@ -284,11 +284,17 @@ mod tests {
     #[test]
     fn a_mix_card_wears_its_mixs_dye() {
         let (light, dark) = (of(Season::Summer, false), of(Season::Summer, true));
-        let id = CString::new("favourites").unwrap();
-        let mut out = NoriPalette { page: 0, surface: 0, ink: 0, accent: 0, on: 0, quiet: 0, idle: 0 };
-        unsafe { nori_ios_mix_card(id.as_ptr(), &light, &dark, 1, &mut out) };
-        let want = nori_core::mixes::board::mix_card_colours("favourites".into(), (&light).into(), (&dark).into(), true);
-        assert_eq!(out, want.into());
+        for night in [false, true] {
+            let card = |id: &CStr| {
+                let mut out = NoriPalette { page: 0, surface: 0, ink: 0, accent: 0, on: 0, quiet: 0, idle: 0 };
+                unsafe { nori_ios_mix_card(id.as_ptr(), &light, &dark, i32::from(night), &mut out) };
+                out
+            };
+            let season = Season::Summer.palette(night);
+            let favorites = Palette { page: roles(season).container, ..season };
+            assert_eq!(card(c"favourites"), favorites.into());
+            assert_ne!(card(c"discover").page, favorites.page);
+        }
     }
 
     #[test]

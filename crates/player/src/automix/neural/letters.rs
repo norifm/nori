@@ -421,6 +421,11 @@ mod tests {
         let frames: Vec<_> = (0..n).map(|t| std::array::from_fn(|b| ((t * 13 + b * 3) % 97) as f32 / 24.)).collect();
         let mut all = Sung::default();
         model.run(&frames, 0..n, &mut all);
+        assert_eq!((all.letters.len(), all.events.len()), (2 * n, n));
+        for row in &all.letters {
+            let mass: f32 = row.iter().map(|p| p.exp()).sum();
+            assert!((mass - 1.0).abs() < 1e-5, "letter probabilities sum to {mass}");
+        }
         // Both cuts are inside one slow group. The final group is incomplete.
         let mut joined = Sung::default();
         for keep in [0..EDGE + 1, EDGE + 1..EDGE + 2, EDGE + 2..n] {
@@ -431,7 +436,9 @@ mod tests {
 
     #[test]
     fn stereo_windows_use_only_the_spectrum_the_bands_cover() {
-        for rate in [16_000, 44_100, 48_000, 96_000] {
+        // The 8,192 complete stereo frames yield one spectrum per 512
+        // samples at 22,050 Hz. The trailing half-frame contributes nothing.
+        for (rate, count) in [(16_000, 22), (44_100, 8), (48_000, 7), (96_000, 3)] {
             let samples: Vec<f32> = (0..16_385).map(|i| (i as f32 * 0.13).sin()).collect();
             let mono: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|c| (c[0] + c[1]) * 0.5).collect();
             let mut reference = Spectrum::new(rate, 1);
@@ -445,6 +452,8 @@ mod tests {
                 stereo.feed(chunk, &mut actual);
             }
             stereo.finish(&mut actual);
+            assert_eq!(actual.len(), count, "{rate} Hz");
+            assert!(actual.iter().flatten().any(|&v| v > 0.0), "silent spectrum at {rate} Hz");
             assert_eq!(actual, expected);
         }
     }

@@ -896,18 +896,21 @@ mod tests {
             }).collect();
             let mut buf = vec![0f32; 2048 * 2];
             let (mut pos, mut made, mut content) = (0, 0usize, 0.0);
-            let mut checked = false;
+            let mut during_hold = None;
             while pos < x.len() && !s.bypassed() {
                 let end = (pos + 512 * 2).min(x.len());
                 let (u, m) = s.process(&x[pos..end], &mut buf);
+                assert!(u > 0 || m > 0, "keep_pitch {keep}: stalled at input frame {}", pos / 2);
                 made += m;
                 content += s.take_content();
                 pos += u * 2;
-                if !checked && made >= rate {
-                    checked = true;
-                    assert!((content - made as f64 * ratio).abs() < 2.0, "keep_pitch {keep}: {content} for {made} frames");
+                if made >= rate {
+                    during_hold.get_or_insert((made, content));
                 }
             }
+            let (frames, heard) = during_hold.expect("at least a second of stretched output");
+            assert!((heard - frames as f64 * ratio).abs() < 2.0, "keep_pitch {keep}: {heard} for {frames} frames");
+            assert!(s.bypassed() && made >= 3 * rate, "keep_pitch {keep}: expected the handoff after the two-second hold and one-second ramp, got {made} frames");
             loop {
                 let m = s.drain(&mut buf);
                 content += s.take_content();

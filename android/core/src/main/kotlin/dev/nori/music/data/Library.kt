@@ -348,17 +348,17 @@ class Library(
     suspend fun artistsIn(scope: dev.nori.music.ffi.library.LibraryFilter): List<Artist> = withContext(Dispatchers.IO) { core.artistsIn(scope) }
 
 
-    /** What carries the queue on past the song playing (see the core's autofill.rs); nothing on any failure. */
-    suspend fun autofill(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.autofill() }
+    /** Keep the client that made the picks so the same profile records them on acceptance. */
+    suspend fun autofill(): Pair<Client, dev.nori.music.ffi.Refill> = withContext(Dispatchers.IO) {
+        val asked = client
+        asked to asked.autofill()
+    }
 
     /** The rest of the songs of the page the queue was started from, joined to it once they came (the core's `queue_follow`); null when none joined. */
     suspend fun queueFollow(): dev.nori.music.ffi.queue.Followed? = withContext(Dispatchers.IO) { client.queueFollow() }
 
     /** What a plugin plays when the queue ended; empty while none decides. */
     suspend fun queueEnded(last: ItemKey?): List<Song> = withContext(Dispatchers.IO) { client.queueEnded(last) }
-
-    /** The songs of [fresh] to append (empty: none); the core records what it picked. */
-    suspend fun autofillArrived(fresh: dev.nori.music.ffi.Refill): List<Song> = withContext(Dispatchers.IO) { client.autofillArrived(fresh) }
 
     /**
      * Draws mix [id] unless this period's draw is there already ([again]: a different one); the core

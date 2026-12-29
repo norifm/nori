@@ -189,13 +189,10 @@ fn a_pushed_song_opened_mid_way_and_refused_fails_at_once() {
     let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), WHOLE, Some(60_000), None, None, None, Waits::default(), Patience::Full, false);
     let mut fill = pushes.0.lock().pop().expect("the fetching was pushed");
     let mut d = Demuxed::load_from(loader, std::thread::current(), Some("wav"), 30_000, 30_000, Some(60_000), false, Encoding::Pcm16, Default::default());
-    for _ in 0..10 {
-        if d.ready() {
-            break;
-        }
-        if let Poll::Ready(Next::Open(from)) = fill.poll_next(&mut Context::from_waker(Waker::noop())) {
-            fill.opened(from, Err(OpenError::Refused("not found".into())));
-        }
-    }
-    assert!(d.ready() && d.error().is_some(), "ready with the failure: ready {}, {:?}", d.ready(), d.error());
+    assert!(!d.ready(), "waiting for the transcode");
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(0))));
+    assert_eq!(fill.opened(0, Err(OpenError::Refused("not found".into()))), None);
+    assert!(d.ready(), "the refusal ends the wait on the next turn");
+    assert_eq!(d.error(), Some((nori_player::queue::PlaybackError::Source, "not found".into())));
 }

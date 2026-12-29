@@ -259,10 +259,16 @@ fn a_removal_marker_is_dropped_after_ninety_days() {
     a.meet(&mut b);
     a.servers.clear();
     let removal = a.say();
-    b.now_ms += MARKER_MS;
+    let ninety_days = 90 * 24 * 60 * 60 * 1000_i64;
+    let mut earlier = Device::new("earlier", b.servers.clone());
+    earlier.book = b.book.clone();
+    earlier.now_ms += ninety_days - 1;
+    earlier.hear(removal.clone());
+    assert!(earlier.servers.is_empty(), "the marker still applies just before ninety days");
+    b.now_ms += ninety_days;
     b.hear(removal);
     assert_eq!(b.names(), ["Home"], "a marker that old arrives too late");
-    a.now_ms += MARKER_MS;
+    a.now_ms += ninety_days;
     a.say();
     a.meet(&mut b);
     assert_eq!(a.names(), ["Home"], "a device away that long brings the profile back");

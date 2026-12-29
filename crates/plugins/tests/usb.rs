@@ -92,16 +92,20 @@ impl Rig {
 
     /// What action `id` says.
     fn act(&self, id: &str) -> Vec<String> {
+        self.side.notices.lock().unwrap().clear();
         self.plugins.act(ID.into(), id.into());
-        nori_tasks::block_on(self.plugins.worker(ID).unwrap().call(|_, _| Ok(())));
-        self.side.notices.lock().unwrap().iter().rfind(|(w, _)| w == id).map(|(_, a)| a.clone()).unwrap_or_default()
+        assert_eq!(nori_tasks::block_on(self.plugins.worker(ID).unwrap().call(|_, _| Ok(()))), Some(()));
+        let (action, answer) = self.side.notices.lock().unwrap().pop().expect("the action answered");
+        assert_eq!(action, id);
+        answer
     }
 }
 
 #[test]
 fn only_its_own_devices_and_the_reports_it_lists() {
     let r = Rig::new();
-    r.plugins.cards("en".into()).iter().for_each(|c| assert!(c.usb && !c.bluetooth));
+    let cards = r.plugins.cards("en".into());
+    assert!(matches!(cards.as_slice(), [c] if c.id == ID && c.usb && !c.bluetooth));
     assert!(r.usb.take().is_empty(), "installed and on, it looks for nothing by itself");
     assert_eq!(r.act("seen"), ["dac 1209:0001 Test DAC"]);
     assert_eq!(r.act("ask"), ["[7, 1, 2, 42]"]);
@@ -145,14 +149,24 @@ fn nothing_opens_before_the_user_allows_it() {
 #[test]
 fn a_plugin_turned_off_lets_its_device_go_at_once() {
     let r = Rig::new();
+    let worker = r.plugins.worker(ID).unwrap();
     r.plugins.act(ID.into(), "wait".into());
     let sent = r.usb.sent.lock().unwrap();
-    drop(r.usb.came.wait_timeout_while(sent, STUCK, |s| s.is_empty()).unwrap());
+    let (sent, _) = r.usb.came.wait_timeout_while(sent, STUCK, |s| s.is_empty()).unwrap();
+    assert!(!sent.is_empty(), "the plugin started sending reports");
+    drop(sent);
     r.plugins.turn(ID.into(), false);
     assert_eq!(r.usb.take().last().unwrap(), "close");
     let sent = r.usb.sent.lock().unwrap().len();
-    std::thread::sleep(Duration::from_millis(30));
+    // The old worker runs this only after the send loop has ended.
+    let (done, ended) = std::sync::mpsc::channel();
+    worker.post(move |_, _| {
+        done.send(()).unwrap();
+        Ok(())
+    });
+    ended.recv_timeout(STUCK).expect("the send loop ended after the plugin stopped");
     assert_eq!(r.usb.sent.lock().unwrap().len(), sent);
+    assert_eq!(*r.side.notices.lock().unwrap(), [("wait".to_string(), vec![sent.to_string()])]);
     assert!(r.plugins.usb_waiting(ID.into()).is_empty() && !r.usb.take().iter().any(|a| a == "attached"), "off, no one looks for its devices");
     r.plugins.uninstall(ID.into());
     assert!(r.usb.take().is_empty());

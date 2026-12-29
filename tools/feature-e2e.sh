@@ -127,7 +127,7 @@ forget_added() {
 # Every saved profile but the fixture's, one a line, as forget names it: another account by its user, any other
 # kind by its kind (kindTag in LoginScreen.kt; a plugin's is stored as its id).
 other_profiles() {
-  adb shell "run-as $pkg sqlite3 files/nori.db \"select value from settings where key='servers'\"" | python3 -c '
+  device_query "select value from settings where key='servers'" | python3 -c '
 import json, sys
 seen = set()
 for p in json.loads(json.loads(sys.stdin.read())["s"]):
@@ -416,11 +416,8 @@ if want lyrics; then section lyrics
     check "fixture lyrics arrive through the Android binding" wait_for lyricLines ">0" 10
     check "the fixture keeps its line timing" test "$(field lyricsSynced)" = True
     next_id=$(song_id "Long Track 06")
-    downloaded_song() {
-      [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$next_id' and done=1\"" | tr -d '\r')" = "$1" ]
-    }
     "$app" do "undownload song:$next_id" >/dev/null
-    check "the upcoming fixture has no download" wait_until 10 downloaded_song 0
+    check "the upcoming fixture has no download" wait_until 10 download_is "$next_id" absent
     # The songs ahead are warmed only while the lyrics are open (Client::lyrics_view).
     "$app" open lyrics >/dev/null
     watch_from_now
@@ -433,7 +430,7 @@ if want lyrics; then section lyrics
     check "the cached upcoming answer has lines" test "$(field lyricsAnswerLines)" -gt 0
     online
     "$app" do "download song:$next_id" >/dev/null
-    check "the upcoming fixture song is downloaded" wait_until 30 downloaded_song 1
+    check "the upcoming fixture song is downloaded" wait_until 30 download_is "$next_id" saved
     offline
     "$app" do next >/dev/null
     check "the downloaded upcoming song plays offline" wait_for title "Long Track 06" 15
@@ -514,7 +511,9 @@ WIDGET
   echo "     playing '$(field title)' by '$(field artist)'"
   yt_first=$(field songId); yt_title=$(field title)
   "$app" do 'playnext search:daft punk harder better faster stronger' >/dev/null
-  yt_analyzed() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from vocal_curve join track_analysis using(server,song_id) where song_id='$1' and length(curve)>0\"" | tr -d '\r')" -gt 0 ]; }
+  yt_analyzed() {
+    [ "$(device_query "select count(*) from vocal_curve join track_analysis using(server,song_id) where song_id=$(sql_text "$1") and length(curve)>0")" -gt 0 ]
+  }
   check "YouTube playback bytes are analyzed" wait_until 120 yt_analyzed "$yt_first"
   "$app" open lyrics >/dev/null
   check "YouTube lyrics arrive" wait_for lyricLines '>0' 40
@@ -529,10 +528,9 @@ WIDGET
   check "and keeps sounding" sounds 10
   check "the incoming song plays beyond the transition" wait_for positionMs '>15000' 30
   "$app" do "undownload song:$yt_first" >/dev/null
-  yt_saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$yt_first' and done=1\"" | tr -d '\r')" = "$1" ]; }
-  check "the YouTube fixture has no download" wait_until 10 yt_saved 0
+  check "the YouTube fixture has no download" wait_until 10 download_is "$yt_first" absent
   "$app" do "download song:$yt_first" >/dev/null
-  check "a YouTube song downloads through its resolver" wait_until 60 yt_saved 1
+  check "a YouTube song downloads through its resolver" wait_until 60 download_is "$yt_first" saved
   offline
   watch_from_now
   "$app" play "downloaded:$yt_first" >/dev/null
@@ -639,24 +637,26 @@ if want notification; then section "the notification's seal and shuffle"
   if [ "$NORI_E2E_SERVER" = local ]; then
     check "the notification fixture is the current song" wait_for title "Far Song Three" 10
   fi
-  buttons=$(field notification); echo "     buttons: $buttons"
-  check "the notification has a seal and a shuffle button" bash -c '[[ "'"$buttons"'" == *seal* && "'"$buttons"'" == *shuffle* ]]'
+  was=$(field starred); flip=$([ "$was" = True ] && echo False || echo True)
+  check "the notification has the song's seal" wait_until 10 notification_is "$was"
   # What the system's notification and lock screen draw: the platform session's custom actions, by name.
   system_actions() { adb shell dumpsys media_session | grep -o "custom actions=\[.*" | grep -o "mName='[^,]*"; }
   seal_and_shuffle() { local a; a=$(system_actions); [[ "$a" == *Shuffle*favorites* ]]; }
   check "the system's notification has the seal and shuffle ($(system_actions | tr '\n' ' '))" wait_until 10 seal_and_shuffle
-  was=$(field starred); flip=$([ "$was" = True ] && echo False || echo True)
   "$app" do "notification favourite" >/dev/null
   check "the notification's seal stars the song in the app ($was -> $flip)" wait_for starred "$flip" 10
-  buttons=$(field notification)
-  check "the notification's seal redraws ($buttons)" bash -c '[[ "'"$flip"'" == True && "'"$buttons"'" == *sealed* ]] || [[ "'"$flip"'" == False && "'"$buttons"'" != *sealed* ]]'
-  "$app" do "notification favourite" >/dev/null; wait_for starred "$was" 10 >/dev/null   # put it back
-  shuffle=$(field notification | grep -o 'shuffle_o[nf]*')
+  check "the notification's seal redraws" wait_until 10 notification_is "$flip"
+  "$app" do "notification favourite" >/dev/null
+  check "the original favorite returns" wait_for starred "$was" 10
+  check "the original seal returns" wait_until 10 notification_is "$was"
+  shuffle=$(field notification | grep -oE 'shuffle_(on|off)')
+  check "the notification has a shuffle button" test -n "$shuffle"
   "$app" do "notification shuffle" >/dev/null
   flipped=$([ "$shuffle" = shuffle_on ] && echo shuffle_off || echo shuffle_on)
-  shuffled() { [ "$(field notification | grep -o 'shuffle_o[nf]*')" = "$1" ]; }
+  shuffled() { [ "$(field notification | grep -oE 'shuffle_(on|off)')" = "$1" ]; }
   check "the notification's shuffle toggles ($shuffle -> $flipped)" wait_until 5 shuffled "$flipped"
-  "$app" do "notification shuffle" >/dev/null; wait_until 5 shuffled "$shuffle"   # put it back
+  "$app" do "notification shuffle" >/dev/null
+  check "the original shuffle button returns" wait_until 5 shuffled "$shuffle"
   # The song's cover as the notification, the lock screen and the headphones open it (CarArtProvider):
   # drawn once, then read from the disk, with nothing in the app woken to draw it again.
   art="content://$pkg.carart/c/$(field cover)?s=800"
@@ -823,12 +823,7 @@ if want paused-card; then section "a paused card closes from the system's contro
   "$app" set autoFill off >/dev/null
   "$app" launch >/dev/null
   "$app" play "$PLAIN" >/dev/null; sounds 20
-  # Repeat cycles Off, All, One: pressed until Off, each press seen before the next.
-  for _ in 1 2; do
-    was=$(field repeat); [ "$was" = OFF ] && break
-    "$app" do repeat >/dev/null; wait_for repeat '!'"$was" 10 >/dev/null
-  done
-  check "repeat is off" wait_for repeat OFF 5
+  check "repeat is off" repeat_off
   "$app" do "seek $(( $(field durationMs) - 3000 ))" >/dev/null
   played_out() { stopped && [ "$(field playing)" = False ]; }
   check "the queue plays to its end" wait_until 15 played_out
@@ -1006,13 +1001,12 @@ if want background-download; then section "a download that starts while nori is 
   # A kept playlist's change and the car ask for downloads then. Android refuses their service the foreground,
   # which ended the app; nori downloads without it, and has its notification again once on screen.
   dl=$(song_id "Long Track 03")
-  saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=1\"" | tr -d '\r')" = "$1" ]; }
   worker_in_front() { adb shell dumpsys activity services "$pkg" | tr -d '\r' | awk '/ServiceRecord/{w=/DownloadWorker/} w&&/isForeground=true/{f=1} END{exit !f}'; }
   # Music left playing by another section would let nori start it.
   adb shell am force-stop "$pkg"
   app_up >/dev/null; "$app" open home >/dev/null
   "$app" do "undownload song:$dl" >/dev/null
-  check "the song starts with no download" wait_until 10 saved 0
+  check "the song starts with no download" wait_until 10 download_is "$dl" absent
   adb shell input keyevent KEYCODE_HOME
   # Android goes on allowing it for some seconds after the app has left.
   SECONDS=0; away_long() { [ "$SECONDS" -ge 12 ]; }
@@ -1026,7 +1020,7 @@ if want background-download; then section "a download that starts while nori is 
   "$app" start >/dev/null
   check "back on screen, its notification is up" wait_until 10 worker_in_front
   curl -s "$URL/_slow?ids=" >/dev/null; slowed=0
-  check "and the song is downloaded" wait_until 60 saved 1
+  check "and the song is downloaded" wait_until 60 download_is "$dl" saved
   check "nothing crashed" test "$(dropbox_since data_app_crash "$background_since")" = 0
   "$app" do "undownload song:$dl" >/dev/null
 fi
@@ -1035,20 +1029,19 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   # Whether the phone is on mobile data is Android's (ConnectivityManager); asking first is the app's.
   check "the emulator starts on Wi-Fi" wait_until 30 active_network WIFI
   dl=$(song_id "Long Track 02")
-  saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=1\"" | tr -d '\r')" = "$1" ]; }
   "$app" do "undownload song:$dl" >/dev/null
-  check "the song starts with no download" wait_until 10 saved 0
+  check "the song starts with no download" wait_until 10 download_is "$dl" absent
   "$app" open home >/dev/null
   "$app" do "download song:$dl" >/dev/null
-  check "on Wi-Fi it downloads without asking" wait_until 60 saved 1
+  check "on Wi-Fi it downloads without asking" wait_until 60 download_is "$dl" saved
   check "and nothing asks" off_screen 'text="Download on mobile data?"'
   "$app" do "undownload song:$dl" >/dev/null
-  wait_until 10 saved 0
+  check "the previous download was removed" wait_until 10 download_is "$dl" absent
   adb shell svc wifi disable; adb shell svc data enable
   check "the emulator is on mobile data" wait_until 30 active_network MOBILE
   "$app" do "download song:$dl" >/dev/null
   check "on mobile data it asks first" wait_until 10 on_screen 'text="Download on mobile data?"'
-  check "and has not downloaded" saved 0
+  check "and has not downloaded" download_is "$dl" absent
   # The song sent slowly keeps the download's connection busy past the switch to Wi-Fi; once done, the
   # connection goes back to the pool. A request on Wi-Fi taking it would wait out its timeout: Android lets
   # the app send nothing more over mobile data once Wi-Fi is the default network.
@@ -1056,37 +1049,35 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   tapnode text "Download"
   check "a yes starts it" wait_for dlActive ">0" 10
   online
-  check "it is still coming over mobile data when Wi-Fi takes over" saved 0
+  check "it is still coming over mobile data when Wi-Fi takes over" download_is "$dl" queued
   curl -s "$URL/_slow?ids=" >/dev/null; slowed=0
-  check "and then done" wait_until 60 saved 1
+  check "and then done" wait_until 60 download_is "$dl" saved
   check "and Wi-Fi is back" active_network WIFI
   "$app" do "undownload song:$dl" >/dev/null
-  wait_until 10 saved 0
+  check "the previous download was removed" wait_until 10 download_is "$dl" absent
   "$app" do "download song:$dl" >/dev/null
-  check "the next download starts at once, not on the connection kept from mobile data" wait_until 15 saved 1
+  check "the next download starts at once, not on the connection kept from mobile data" wait_until 15 download_is "$dl" saved
   # A connection kept from mobile data is no use once Wi-Fi takes over: the next request would still go
   # over mobile data or, with it gone, wait out its read timeout (30 s) on a network that is no more.
   "$app" do "undownload song:$dl" >/dev/null
-  wait_until 10 saved 0
+  check "the previous download was removed" wait_until 10 download_is "$dl" absent
   adb shell svc data disable
   "$app" do "download song:$dl" >/dev/null
-  check "with mobile data gone, the next download starts at once" wait_until 15 saved 1
+  check "with mobile data gone, the next download starts at once" wait_until 15 download_is "$dl" saved
   "$app" do "undownload song:$dl" >/dev/null
-  wait_until 10 saved 0
+  check "the previous download was removed" wait_until 10 download_is "$dl" absent
   # No network at all is no mobile data: the download waits for a network without asking. Asked from its row
   # on the album page opened before the network goes, as a person would: `do download` looks the song up on
   # the server first.
   "$app" open "album/$(mix_album)" >/dev/null
   scrolled_to 'text="Long Track 02"'
   adb shell svc wifi disable
-  no_network() { adb shell dumpsys connectivity | grep -q '^Active default network: none'; }
   check "the emulator has no network" wait_until 30 no_network
-  queued() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=0\"" | tr -d '\r')" = 1 ]; }
   "$here/ui-dump.sh" --long-click text "Long Track 02" >/dev/null 2>&1 && tapnode content-desc Download
-  check "with no network the download is queued" wait_until 10 queued
+  check "with no network the download is queued" wait_until 10 download_is "$dl" queued
   check "and nothing asks about mobile data" off_screen 'text="Download on mobile data?"'
   adb shell svc wifi enable
-  check "and it downloads once Wi-Fi is back" wait_until 60 saved 1
+  check "and it downloads once Wi-Fi is back" wait_until 60 download_is "$dl" saved
   adb shell svc data enable
   "$app" do "undownload song:$dl" >/dev/null
 fi
@@ -1096,16 +1087,15 @@ if want no-internet; then section "a download runs on a network that reaches onl
   # media3's network requirement waits for a validated one. no_internet makes the emulator's Wi-Fi such a
   # network, with mobile data off and the server still in reach.
   dl=$(song_id "Long Track 04")
-  saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=1\"" | tr -d '\r')" = "$1" ]; }
   "$app" do "undownload song:$dl" >/dev/null
-  check "the song starts with no download" wait_until 10 saved 0
+  check "the song starts with no download" wait_until 10 download_is "$dl" absent
   no_internet
   check "the Wi-Fi is up and not validated" wait_until 60 unvalidated_wifi
   host=$(printf '%s' "$APP_URL" | sed -E 's#https?://##; s#[/:].*##')
   pings() { adb shell "ping -c 1 -W 1 $host" >/dev/null 2>&1; }
   check "the server is in reach" wait_until 30 pings
   "$app" do "download song:$dl" >/dev/null
-  check "the song downloads" wait_until 60 saved 1
+  check "the song downloads" wait_until 60 download_is "$dl" saved
   internet_again
   check "and the Wi-Fi is validated again" wait_until 60 validated_wifi
   "$app" do "undownload song:$dl" >/dev/null
@@ -1113,42 +1103,71 @@ fi
 
 if want downloads; then section "downloads run side by side through media3 and survive a force stop"
   # How the batch is counted, its speed and time left are transfers.rs; here media3 running them.
-  # A library album of at least six songs with nothing of it downloaded yet (every run downloads one).
-  held=$(adb shell "run-as $pkg sqlite3 files/nori.db 'select distinct album_id from downloads'" 2>/dev/null | tr -d '\r')
+  # Choose one untouched album. The server supplies the expected songs independently of the phone.
+  held=$(download_rows 'distinct album_id' '1') || exit 1
   if [ "$NORI_E2E_SERVER" = local ]; then
-    # The generated albums: a few hundred to take from before any is used twice. Never the Long Album,
-    # which the bridge needs with nothing of it downloaded.
-    aids=$(api getAlbumList2 "&type=alphabeticalByName&size=500" | python3 -c "
-import sys,json
-for a in json.load(sys.stdin)['subsonic-response']['albumList2'].get('album',[]):
-    if a.get('songCount',0) >= 3: print(a['id'])" | grep -vxF -e "${held:-none}" -e "$(mix_album)" | head -12 | tr '\n' ' ')
+    # Keep the Long Album free for the offline bridge.
+    listing="&type=alphabeticalByName&size=500"; minimum=3; held+=$'\n'"$(mix_album)"
   else
-    aids=$(api getAlbumList2 "&type=random&size=100" | python3 -c "
-import sys,json
-for a in json.load(sys.stdin)['subsonic-response']['albumList2'].get('album',[]):
-    if not a['id'].startswith('ext-') and a.get('songCount',0) >= 6: print(a['id'])" | grep -vxF -e "${held:-none}" | while read -r a; do
-      api getAlbum "&id=$a" | python3 -c "
-import sys,json
-s=json.load(sys.stdin)['subsonic-response']['album']['song']
-print('$a' if all(not x['id'].startswith('ext-') and x.get('suffix')!='Remote' for x in s) else '')"; done | grep . | head -12 | tr '\n' ' ')
+    listing="&type=random&size=100"; minimum=6
   fi
-  if [ -n "$aids" ]; then
-    before=$(field downloaded)
-    # An album already downloaded has nothing left to fetch, so ask each candidate until one has work.
-    active=0
-    for a in $aids; do
+  candidates=$(api getAlbumList2 "$listing" | python3 -c '
+import sys,json
+held=set(sys.argv[1].splitlines())
+for album in json.load(sys.stdin)["subsonic-response"]["albumList2"].get("album",[]):
+    if album.get("songCount",0)>=int(sys.argv[2]) and album["id"] not in held and not album["id"].startswith("ext-"):
+        print(album["id"])' "$held" "$minimum") || exit 1
+  expected=""
+  for a in $candidates; do
+    expected=$(api getAlbum "&id=$a" | python3 -c '
+import sys,json
+songs=json.load(sys.stdin)["subsonic-response"]["album"]["song"]
+if len(songs)>=int(sys.argv[1]) and all(not s["id"].startswith("ext-") and s.get("suffix")!="Remote" for s in songs):
+    for song in songs: print(song["id"])' "$minimum" | sort) || exit 1
+    [ -z "$expected" ] || break
+  done
+  if [ -n "$expected" ]; then
+    album_filter="album_id=$(sql_text "$a")"
+    album_is() {
+      local ids
+      ids=$(download_rows id "$album_filter and done=$1" | sort) && [ "$ids" = "$expected" ]
+    }
+    # Only live notifications count. Downloads used to replace playback's notification (1001).
+    download_notified() { adb shell cmd notification list | grep -F -e "|$pkg|2001|" -e "|$pkg|2002|" >/dev/null; }
+    if [ "$NORI_E2E_SERVER" = local ]; then
+      # Keep the small fixture files in flight until the force stop.
+      slowed=1
+      curl -fsS -G "$URL/_slow" --data-urlencode "ids=$(paste -sd, - <<< "$expected")" >/dev/null || exit 1
       "$app" do "download album:$a" >/dev/null
-      wait_for dlActive ">1" 5 2>/dev/null && { active=$WAITED; break; }
-    done
-    check "several songs download at once ($active)" test "${active:-0}" -ge 2
-    # Under its own id: it used to share the playback notification's (1001) and replace it. 2001 while
-    # songs are coming, 2002 once they are done (the local server can finish before this looks).
-    notifs=$(adb shell dumpsys notification --noredact 2>/dev/null | grep -o "$pkg|[0-9]*" | sort -u | tr '\n' ' ')
-    check "the download notification posts under its own id ($notifs)" bash -c "[[ '$notifs' == *'|2001'* || '$notifs' == *'|2002'* ]]"
-    adb shell am force-stop "$pkg" >/dev/null 2>&1; app_up >/dev/null
-    resumed() { local v; v=$(fields downloading dlActive | tr '\n' ' '); set -- $v; [ "${1:-1}" = 0 ] || [ "${2:-0}" -gt 0 ]; }
-    check "after a force stop the queue picks up again" wait_until 15 resumed
-    check "the interrupted album finishes (was $before downloaded)" wait_for downloading 0 180
+      check "several songs download at once" wait_for dlActive ">1" 10
+      check "the download notification posts under its own id" wait_until 10 download_notified
+    else
+      # A real server has no throttle. Queue from the loaded page without a network,
+      # so even the smallest album still has work when Android stops the app.
+      "$app" open "album/$a" >/dev/null
+      check "the album offers Download" wait_until 20 on_screen 'content-desc="Download"' || exit 1
+      offline || exit 1
+      check "the album accepts Download offline" tapnode content-desc Download || exit 1
+      check "the entire album waits for a network" wait_until 20 album_is 0 || exit 1
+    fi
+    check "the app is force-stopped with downloads pending" adb shell am force-stop "$pkg"
+    check "the stopped app has unfinished songs in this album" test -n "$(download_rows id "$album_filter and done=0")"
+    if [ "$NORI_E2E_SERVER" = local ]; then
+      curl -fsS "$URL/_slow?ids=" >/dev/null || exit 1; slowed=0
+    fi
+    check "the app restarts" app_up
+    if [ "$NORI_E2E_SERVER" = local ]; then
+      resumed() { [ "$(field dlActive)" -gt 0 ] 2>/dev/null || album_is 1; }
+      check "after a force stop the queue picks up again" wait_until 15 resumed
+    else
+      # Only the throttled fixture guarantees overlapping transfers last long enough to sample.
+      check "the server is back in reach" online
+      check "the download notification posts under its own id" wait_until 45 download_notified
+    fi
+    check "every song in the interrupted album finishes" wait_until 180 album_is 1
+    check "the download queue drains" wait_for downloading 0 10
+    # Leave this local fixture available for the next run.
+    if [ "$NORI_E2E_SERVER" = local ]; then "$app" do "undownload album:$a" >/dev/null; fi
   else
     echo "     no library-only album with work left found; skipped"
   fi
@@ -1313,9 +1332,6 @@ if want restored-seals; then section "a restored queue's seals as each account h
     for who in "$USER $PASS" "$user2 $pass2"; do
       for song in "$x" "$y" "$z"; do seals_before+=("$who $song $(seal_of $who "$song")"); done
     done
-    # The notification's seal as the session last published its buttons: True, False, or nothing.
-    notification_seal() { local b; b=" $(field notification) "; [[ "$b" == *" sealed "* ]] && echo True || { [[ "$b" == *" seal "* ]] && echo False; }; }
-    notification_is() { [ "$(notification_seal)" = "$1" ]; }
     # Home's For you, up as the app starts, reads the favorites too: kept for less than two minutes
     # (cache_policy.rs BROWSE), it takes them as kept, and only the restored queue asks the server.
     keep_favorites() { "$app" open mix/favourites >/dev/null; wait_for route "mix/{id}" 8 >/dev/null; }
@@ -1628,13 +1644,22 @@ if want search; then section "search: the keyboard's Search key, the kind chips 
   read -r x1 y1 x2 y2 <<<"$(ui | grep -oE '<node [^>]*class="android.widget.EditText"[^>]*>' | head -1 | grep -oE 'bounds="[^"]*"' | grep -oE '[0-9]+' | tr '\n' ' ')"
   adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
   check "the field takes the keyboard" wait_until 10 field_focused
+  # Both answers have the same heading. Wait for the song on that card before sending the next query.
+  top_song() {
+    ui | python3 -c '
+import re, sys, xml.etree.ElementTree as ET
+labels = (node.get("text") for node in ET.parse(sys.stdin).iter("node") if node.get("text"))
+if "Top result" not in labels: sys.exit(1)
+next(labels)  # kind
+sys.exit(not re.fullmatch(sys.argv[1], next(labels)))' "$1" 2>/dev/null
+  }
   fill_field "long track"
-  check "the answer comes with its top result" wait_until 20 on_screen 'text="Top result"'
+  check "the answer comes with a Long Track as its top result" wait_until 20 top_song 'Long Track \d\d'
   fill_field "lossless song"
-  check "the newer answer replaces the old result" wait_until 20 on_screen 'text="Lossless Song"'
+  check "the newer answer replaces the old result" wait_until 20 top_song 'Lossless Song'
   fill_field "long track"
-  check "the broader answer comes back" wait_until 20 on_screen 'text="Top result"'
-  "$here/ui-dump.sh" --ime-enter >/dev/null
+  check "the broader answer comes back" wait_until 20 top_song 'Long Track \d\d'
+  check "the field accepts the keyboard's Search action" "$here/ui-dump.sh" --ime-enter
   keyboard_away() { adb shell dumpsys input_method | grep -q "mInputShown=false"; }
   check "the keyboard's Search key puts the keyboard away" wait_until 10 keyboard_away
   tapnode text "Albums"
@@ -1900,8 +1925,12 @@ if want queue-panel; then section "the song playing, tapped in the queue"
   check "the song plays a few seconds" wait_for positionMs '>3000' 15
   "$app" do pause >/dev/null; check "paused" wait_for playing False 5
   # The position comes to rest a few ms after the pause shows.
-  at=$(field positionMs); sleep 0.5
-  while [ "$(field positionMs)" != "$at" ]; do at=$(field positionMs); sleep 0.5; done
+  at=""
+  position_settled() {
+    local last=$at
+    at=$(field positionMs) && [[ "$at" =~ ^[0-9]+$ ]] && [ "$at" = "$last" ]
+  }
+  check "the paused position settles" wait_until 5 position_settled
   "$app" open queue >/dev/null
   check "the queue opens" wait_until 10 on_screen 'content-desc="Shuffle"'
   check "it says Playing next once" test "$(ui | grep -oi 'text="Playing next"' | wc -l | tr -d ' ')" = 1
@@ -1927,25 +1956,25 @@ if want queue-panel; then section "the song playing, tapped in the queue"
   shots="$here/../build/e2e/$ANDROID_SERIAL/queue"; mkdir -p "$shots"
   # The playing row's cover, left of its title (the first on screen; the player's own is below it), from two
   # screenshots taken one after the other: whether they differ.
-  bars_moved() {
-    local tree a b
+  bars() {
+    local tree
     tree=$(ui) || return 2
     adb exec-out screencap -p > "$shots/bars-a.png"; adb exec-out screencap -p > "$shots/bars-b.png"
-    python3 - "$tree" "$(field title)" "$shots/bars-a.png" "$shots/bars-b.png" <<'PY'
+    python3 - "$tree" "$(field title)" "$shots/bars-a.png" "$shots/bars-b.png" "$1" <<'PY'
 import re, sys
 from PIL import Image
-tree, title, a, b = sys.argv[1:]
+tree, title, a, b, expected = sys.argv[1:]
 m = re.search(r'text="' + re.escape(title) + r'"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tree)
 if not m: sys.exit(2)
 l, t, r, bottom = map(int, m.groups())
 box = (0, max(0, t - (bottom - t)), l, bottom + (bottom - t))
-sys.exit(0 if Image.open(a).crop(box).tobytes() != Image.open(b).crop(box).tobytes() else 1)
+moved = Image.open(a).crop(box).tobytes() != Image.open(b).crop(box).tobytes()
+sys.exit(moved != (expected == "moving"))
 PY
   }
-  bars_still() { bars_moved; [ $? = 1 ]; }
-  check "the playing row's bars move while it plays" wait_until 5 bars_moved
+  check "the playing row's bars move while it plays" wait_until 5 bars moving
   "$app" do pause >/dev/null; check "paused again" wait_for playing False 5
-  check "and stand still while paused" wait_until 5 bars_still
+  check "and stand still while paused" wait_until 5 bars still
   # The head's buttons end on two lines, whatever room each has around its drawing: + over Repeat, Clear over
   # Shuffle. The last column $1 draws in.
   glyph_end() {
@@ -2494,8 +2523,7 @@ remote_checks() {
     was=$(field starred); flip=$([ "$was" = True ] && echo False || echo True)
     "$app" do "notification favourite" >/dev/null
     check "the notification's seal stars the peer's song ($was -> $flip)" wait_for starred "$flip" 10
-    peer_seal() { local b; b=$(field notification); [[ "$flip" == True && "$b" == *sealed* ]] || [[ "$flip" == False && "$b" != *sealed* ]]; }
-    check "the notification's seal redraws for the peer's song" wait_until 10 peer_seal
+    check "the notification's seal redraws for the peer's song" wait_until 10 notification_is "$flip"
     "$app" do "notification favourite" >/dev/null; wait_for starred "$was" 10 >/dev/null   # put it back
     adb shell am broadcast -a com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG -p com.android.systemui --es package_name "$pkg" >/dev/null
     check "the system's output switcher opens" wait_until 10 on_screen 'package="com.android.systemui"'

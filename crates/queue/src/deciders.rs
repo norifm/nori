@@ -242,18 +242,20 @@ pub(crate) mod tests {
 
     #[test]
     fn a_shuffle_decided_is_kept_only_when_it_fits() {
-        // History and the song playing (index 1) stay put, each index once.
-        let s = queued(4, 1);
-        deciding(&s, Fake { on: true, order: Some(vec![0, 1, 3, 2]), ..Default::default() });
-        s.shuffle(true);
-        assert_eq!(s.playlist(|p| p.shuffle_order().unwrap().to_vec()), [0, 1, 3, 2]);
-        for wrong in [vec![1, 3, 2, 0], vec![0, 3, 1, 2], vec![0, 1, 3, 3], vec![0, 1, 2]] {
+        use crate::playlist::Hand;
+        let shuffled = |order| {
             let s = queued(4, 1);
-            deciding(&s, Fake { on: true, order: Some(wrong.clone()), ..Default::default() });
+            // One song left in the list and one autofill pick. Only a plugin can put the pick first.
+            s.mark(vec![Hand::No, Hand::No, Hand::No, Hand::Auto]);
+            let f = deciding(&s, Fake { on: true, order: Some(order), ..Default::default() });
             s.shuffle(true);
-            let o = s.playlist(|p| p.shuffle_order().unwrap().iter().map(|&i| i as u32).collect::<Vec<_>>());
-            assert_ne!(o, wrong, "nori's order stands");
-            assert_eq!(o[..2], [0, 1]);
+            assert_eq!(*f.asked.lock(), 1);
+            s.playlist(|p| p.shuffle_order().unwrap().to_vec())
+        };
+        assert_eq!(shuffled(vec![0, 1, 3, 2]), [0, 1, 3, 2]);
+        // History and the song playing (index 1) stay put, each index once.
+        for wrong in [vec![3, 1, 2, 0], vec![0, 3, 1, 2], vec![0, 1, 3, 3], vec![0, 1, 2], vec![0, 1, 2, 4]] {
+            assert_eq!(shuffled(wrong.clone()), [0, 1, 2, 3], "rejected {wrong:?}");
         }
     }
 

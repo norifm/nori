@@ -185,6 +185,7 @@ class Incremental(unittest.TestCase):
             # TMPDIR: a queue of its own, not a turn behind the machine's builds.
             env = dict(os.environ, CARGO_INCREMENTAL="1", CARGO_TARGET_DIR=str(target), RUSTC_WRAPPER="", TMPDIR=str(root))
             env.pop("CARGO_BUILD_BUILD_DIR", None)
+            env.pop("NORI_HELD_RESOURCES", None)
             command = [sys.executable, tools / "with-resource.py", "build", "cargo", "build", "--offline"]
             subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
 

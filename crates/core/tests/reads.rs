@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nori_core::cache_policy::{Page, Read};
 use nori_core::share::ShareKind;
 use nori_core::client::{Client, NetProfile};
-use nori_core::transport::{block_on, Exchange, Transport, TransportError, TransportResponse};
+use nori_core::transport::{block_on, Exchange, NetError, Transport, TransportError, TransportResponse};
 use nori_core::Core;
 
 struct Answer(String);
@@ -135,6 +135,13 @@ fn every_read_makes_page_and_index() {
         assert_eq!(said(&page), want, "{read:?}");
         let n = core.index_size().unwrap();
         assert_eq!((n.artists, n.albums, n.songs), (artists, albums, songs), "indexed by {read:?}");
+        // A provider row in place of a library row would leave the counts unchanged.
+        if songs > 0 {
+            assert_eq!(ids(&core.local_search("One".into(), 5).unwrap().songs, |s| &s.id), "s1", "{read:?}");
+        }
+        if albums > 0 {
+            assert_eq!(ids(&core.local_search("Al".into(), 5).unwrap().albums, |a| &a.id), "al1", "{read:?}");
+        }
     }
 }
 
@@ -143,7 +150,8 @@ fn an_empty_share_is_no_share() {
     let core = Core::new(String::new(), "reads".into(), Default::default()).unwrap();
     let client = Client::new(core, Arc::new(Answer(r#"{"subsonic-response":{"status":"ok","shares":{"share":[{"url":""}]}}}"#.into())), Default::default());
     client.set_profile(NetProfile { url: "http://h".into(), ..Default::default() });
-    assert!(block_on(client.read_now(Read::ShareLink { kind: ShareKind::Song, id: "s".into(), expires: 0, downloadable: false })).is_err());
+    let share = block_on(client.read_now(Read::ShareLink { kind: ShareKind::Song, id: "s".into(), expires: 0, downloadable: false }));
+    assert!(matches!(share, Err(NetError::Parse { .. })), "{share:?}");
 }
 
 #[test]

@@ -94,9 +94,17 @@ test("a changed queue brings only its new rows, over the ones held when it was a
 test("a shuffle brings only where each row stood, two copies of a song each its own", async () => {
   const reads = new PlaybackReads();
   const first = await reads.read(0, async () => report(rows));
-  const shuffled = await reads.read(0, async () => report({ places: [2, 0, 1] }));
-  assert.deepEqual(shuffled.now.queue.map((row) => row.index), [1, 2, 0]);
-  shuffled.now.queue.forEach((row, at) => assert.equal(row, first.now.queue[[2, 0, 1][at]]));
+  // Both requests refer to the same snapshot. The second answer must not shuffle the first answer again.
+  const shuffle = (ms) => reads.read(0, async () => report({ places: [2, 0, 1] }, ms));
+  const [shuffled, later] = await Promise.all([shuffle(0), shuffle(500)]);
+  const [other, firstCopy, secondCopy] = first.now.queue;
+  for (const { now } of [shuffled, later]) {
+    assert.deepEqual(now.queue.map((row) => row.index), [1, 2, 0]);
+    assert.equal(now.queue[0], secondCopy);
+    assert.equal(now.queue[1], other);
+    assert.equal(now.queue[2], firstCopy);
+  }
+  assert.equal(later.now.positionMs, 500);
   assert.notEqual(shuffled.key, first.key);
   assert.deepEqual(first.now.queue, rows, "the rows drawn before are left as they were");
   // The next change is told from the rows as shuffled.

@@ -1031,7 +1031,13 @@ pub fn stats_duration(ms: i64, estimated: bool) -> String {
     if estimated && ms <= 0 {
         return String::new();
     }
-    let time = numbers::clock(ms / 1000, false);
+    let seconds = ms.max(0) / 1000;
+    let time = match (seconds / 3600, seconds / 60 % 60) {
+        (0, 0) => tr("%ds").replace("%d", &seconds.to_string()),
+        (0, m) => tr("%1$dm").replace("%1$d", &m.to_string()),
+        (h, 0) => tr("%1$dh").replace("%1$d", &h.to_string()),
+        (h, m) => tr("%1$dh %2$dm").replace("%1$d", &h.to_string()).replace("%2$d", &m.to_string()),
+    };
     if estimated { format!("≈{time}") } else { time }
 }
 
@@ -2891,7 +2897,7 @@ mod tests {
         let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()), digest: String::new() };
         assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Connects to your server. Asks to connect to any website. Reaches USB audio devices. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
-        assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
+        assert!(preview_note(&p, false, &[]).iter().any(|line| line == "Unsigned"));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();
         assert_eq!((last(false).as_deref(), last(true).as_deref()), (Some("Unsigned"), Some(installed_on())), "only what turns on says so");
     }
@@ -2900,7 +2906,11 @@ mod tests {
     fn stats_say_when_and_how_long() {
         assert_eq!(stats_plays(1), "1 play");
         assert_eq!(stats_plays(1_234_567), "1,234,567 plays");
-        assert_eq!(stats_time(3_723_000, false), "1:02:03 listened");
+        assert_eq!(stats_duration(0, true), "");
+        assert_eq!(stats_duration(59_999, false), "59s");
+        assert_eq!(stats_duration(60_000, false), "1m");
+        assert_eq!(stats_duration(3_600_000, true), "≈1h");
+        assert_eq!(stats_time(3_723_000, false), "1h 2m listened");
         assert_eq!(stats_day(4), "Most plays on Fridays");
     }
 

@@ -377,7 +377,7 @@ impl Library for Songs {
         let url = self.server.moved.lock().iter().find(|(i, _)| i == id).map_or(id.to_string(), |m| m.1.clone());
         let source = match (&self.store, &self.pieces) {
             (_, Some(dir)) => Source::File((0..PIECES).map(|k| dir.join(format!("{id}.{k}"))).collect()),
-            (Some(store), None) => Source::Cached { url, bytes, store: store.clone(), key: format!("{id}:0") },
+            (Some(store), None) => Source::Cached { key: format!("{url}:0"), url, bytes, store: store.clone() },
             (None, None) => Source::Url { url, bytes },
         };
         let from_second = self.server.transcodes.lock().iter().any(|t| t == id).then(|| nori_engine::FromSecond { url: id.to_string(), bytes: self.server.clone() });
@@ -829,6 +829,26 @@ fn paused_jump_fetches_nothing() {
     assert!(rig.wait_for(5, |r| { let s = r.engine.status(); s.state == State::Playing && s.index == Some(2) }), "{:?}", rig.engine.status());
 }
 
+#[test]
+fn paused_skips_wrap_under_repeat_one() {
+    let (a, b) = (music(20.0, 91), music(20.0, 92));
+    for next in [true, false] {
+        let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+        rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+        rig.engine.park_at(usize::from(next), 0);
+        let (want, song) = if next {
+            rig.engine.next();
+            (0, &a)
+        } else {
+            rig.engine.previous();
+            (1, &b)
+        };
+        assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize));
+        assert_eq!(rig.engine.status().index, Some(want));
+        assert!(rig.heard.lock().starts_with(&song[..RATE as usize]));
+    }
+}
+
 /// Well into a song, previous restarts it, or goes to the song before with "previous always skips";
 /// playing or paused.
 #[test]
@@ -1143,8 +1163,8 @@ fn slow_link_slowing_down_buffers_and_plays_on() {
     assert!(rig.wait_for(40, Rig::ended));
     assert!(*rig.heard.lock() == a, "all of it, in order");
     let events = rig.events.lock().clone();
-    let said: Vec<_> = events.iter().filter(|e| matches!(e, Event::Buffering(_))).collect();
-    assert!(said.len() >= 4 && said.iter().step_by(2).all(|e| **e == Event::Buffering(true)), "buffering said again once the bytes fell behind: {said:?}");
+    let said: Vec<_> = events.iter().filter_map(|e| if let Event::Buffering(on) = e { Some(*on) } else { None }).collect();
+    assert!(said.len() >= 4 && said.chunks(2).all(|pair| pair == [true, false]), "each wait ended, including the one when the bytes fell behind: {said:?}");
 }
 
 #[test]
@@ -1452,6 +1472,26 @@ fn a_seek_after_the_stream_moved_reads_the_new_one() {
     let heard = rig.heard.lock().len();
     assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + 3 * RATE as usize * 2));
     assert!(heard_in(&rig, &Placed::new(&low)).is_some(), "the new stream plays: {:?}", rig.server.requests.lock());
+}
+
+#[test]
+fn a_seek_after_a_quality_change_uses_the_cached_copy() {
+    let (a, low) = (music(20.0, 91), music(20.0, 92));
+    let dir = nori_testdir::TempDir::new("cached-quality");
+    let store = Store::open(dir.path(), 64 << 20).unwrap();
+    let file = wav(&low);
+    let mut entry = store.writer("a-low:0").unwrap();
+    assert!(entry.write(0, &file) && entry.finish(file.len() as u64));
+    let extra = Extra { store: Some(store), ..Extra::default() };
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.server.moved.lock().push(("a".into(), "a-low".into()));
+    rig.engine.seek(8_000);
+    let heard = rig.heard.lock().len();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + 3 * RATE as usize * 2), "{:?}", rig.server.requests.lock());
+    assert!(heard_in(&rig, &Placed::new(&low)).is_some());
+    assert_eq!(&*rig.server.requests.lock(), &[("a".into(), 0)]);
 }
 
 /// A seek's place is the status's at once, and through the switch's dip.
@@ -1798,6 +1838,14 @@ fn replacement_queue_waits_while_paused_and_cancels_the_old_disk_plan() {
     assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
     rig.engine.pause();
     assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+    assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("b")));
+    rig.queue.lock().clear_upcoming();
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(*rig.server.ahead.lock(), None, "cleared all entries after a");
+    rig.queue.lock().restore_all_taken();
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
     assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("b")));
     rig.queue.lock().set(vec![ItemKey::own("c")], Some(0), false, 0);
     rig.engine.queue_changed();
@@ -2369,7 +2417,7 @@ fn failed_songs() {
     assert_eq!((st.state, st.buffering, st.index), (State::Playing, true, Some(0)), "still playing a, as far as anyone can tell");
     let heard = rig.heard.lock().len();
     // b needs the same network: the player stays on a rather than skip to fail again.
-    assert!(heard < a.len(), "nothing of b: {heard} heard");
+    assert!((1..=4 * RATE as usize * 2).contains(&heard), "only the first four seconds of a were available: {heard} samples heard");
     // The network comes back: a goes on from where it broke, at the next try.
     rig.server.cut.lock().clear();
     assert!(rig.wait_for(40, Rig::ended), "{:?}", rig.events.lock());
@@ -2377,8 +2425,10 @@ fn failed_songs() {
     assert!(after[..heard] == a[..heard], "what came of a first");
     let tail = &after[heard..];
     assert!(tail.len() >= b.len() && tail[tail.len() - b.len()..] == b[..], "then b, whole");
-    let resumed = tail.len() - b.len();
-    assert!(resumed <= a.len() - heard + RATE as usize / 5 && a[a.len() - resumed.min(a.len() - heard)..] == tail[resumed - resumed.min(a.len() - heard)..resumed], "a went on near where it broke, not from its start: {resumed} samples");
+    let resumed = &tail[..tail.len() - b.len()];
+    let remaining = a.len() - heard;
+    assert!(resumed.len().abs_diff(remaining) <= RATE as usize / 5, "a resumed within 100 ms of the break: {} samples, expected {remaining}", resumed.len());
+    assert!(a.ends_with(resumed), "a played through to its end in order");
     assert!(rig.events.lock().contains(&Event::Waiting(false)));
 
     // A pause ends the wait; play tries the song at once.
@@ -2404,7 +2454,9 @@ fn failed_songs() {
     assert!(rig.wait_for(30, |r| r.engine.status().waiting), "{:?}", rig.events.lock());
     rig.server.cut.lock().clear();
     rig.engine.network_back();
-    assert!(rig.wait_for(4, Rig::ended), "played well before the first try at 5 s: {:?}", rig.events.lock());
+    rig.run(4_000);
+    assert!(rig.ended(), "played before the first retry at 5 s: {:?}", rig.events.lock());
+    assert!(*rig.heard.lock() == a, "the whole song played once the network came back");
 }
 
 /// A cast's device taking the songs during a network wait ends the wait: the device plays on from
@@ -2443,7 +2495,7 @@ fn a_card_put_in_during_a_network_wait_plays_the_song() {
     let heard = rig.heard.lock().len();
     let next = Recorder::new(rig.card.clone());
     rig.engine.set_card(Box::new(next), None, false);
-    assert!(rig.wait_for(4, |r| r.heard.lock().len() > heard + RATE as usize * 2), "played before the first try at 5 s");
+    assert!(rig.time.until(Duration::from_secs(4), || rig.heard.lock().len() > heard + RATE as usize * 2), "played before the first retry at 5 s");
     rig.engine.look();
     rig.run(10);
     let st = rig.engine.status();
@@ -2476,6 +2528,17 @@ fn skipped_explicit_song_never_heard() {
     assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
     assert!(*rig.heard.lock() == [a.clone(), b.clone()].concat(), "a joined straight to b");
     assert!(!server.requests.lock().iter().any(|(u, _)| u == "x"), "x not even fetched");
+
+    // When every song is explicit, Repeat One stays on the selected song.
+    let extra = Extra { skip: vec!["a".into(), "x".into()], ..Extra::default() };
+    let rig = Rig::build(files(&songs[..2]), sim::App::new(), Settings::default(), extra);
+    rig.queue.lock().set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(15, |r| r.heard.lock().len() >= 2 * a.len()));
+    assert!(rig.heard.lock().starts_with(&a.repeat(2)), "a plays twice");
+    assert!(!rig.server.requests.lock().iter().any(|(u, _)| u == "x"), "x never fetched on repeat");
+    assert_eq!(*rig.server.ahead.lock(), None);
 }
 
 #[test]
@@ -4053,8 +4116,7 @@ fn made_again(app: &Measuring) -> bool {
 #[test]
 fn songs_queued_near_end() {
     // At 30 % nothing of a's ending is made: replanned, nothing remade.
-    // Add to queue puts b after c, so only play next has a song ahead of it.
-    for (how, with_c) in [(Queued::PlayNext, false), (Queued::PlayNext, true), (Queued::AddToQueue, false)] {
+    for (how, with_c) in [(Queued::PlayNext, false), (Queued::PlayNext, true), (Queued::AddToQueue, false), (Queued::AddToQueue, true)] {
         let (_rig, app, order) = queued_while_playing(0.3, with_c, how);
         mixed(&app, "a", "b");
         assert_eq!(order, if with_c { vec!["a", "b", "c"] } else { vec!["a", "b"] }, "{:?}", app.log());
@@ -4075,8 +4137,8 @@ fn songs_queued_near_end() {
 
     // Song queued ahead of next is mixed into.
     // Before a's mix into c is made: b takes c's place.
-    {
-        let (_rig, app, order) = queued_while_playing(0.65, true, Queued::PlayNext);
+    for how in [Queued::PlayNext, Queued::AddToQueue] {
+        let (_rig, app, order) = queued_while_playing(0.65, true, how);
         mixed(&app, "a", "b");
         mixed(&app, "b", "c");
         assert_eq!(order, vec!["a", "b", "c"], "{:?}", app.log());
@@ -4748,7 +4810,7 @@ fn fades_through(heard: &[i16], from: usize, out_hz: f64, in_hz: f64, dur_ms: i6
     assert!(overlap_ms >= dur_ms * 8 / 10, "{what}: heard together {overlap_ms} ms of a {dur_ms} ms mix (from {:.2} s)", first_b as f64 / 50.0);
     let after = &b[last_a + 5..b.len() - 5];
     let top = after.iter().copied().fold(0.0, f64::max);
-    assert!(after.iter().all(|&v| v > 0.9 * top), "{what}: the incoming song steady after the mix");
+    assert!(top > 0.02 * full && after.iter().all(|&v| v > 0.9 * top), "{what}: the incoming song audible and steady after the mix");
     assert_eq!(reference::clicks(heard, RATE, 4.0), Vec::<usize>::new(), "{what}: no clicks");
 }
 
@@ -4834,9 +4896,10 @@ fn mixes_keep_their_length() {
         if !matches!(meddle, Seek(_)) {
             assert_eq!(rig.heard.lock().len(), heard_ms(start - 15_000 + 40_000), "{what}: a to the mix, then the whole of b, nothing skipped");
         }
-        if mixed < dur || from >= rig.heard.lock().len() {
+        if mixed < dur {
             return;
         }
+        assert!(from < rig.heard.lock().len(), "{what}: playback reached the mix");
         fades_through(&rig.heard.lock(), from, 200.0, 900.0, mixed, &what);
     });
 }
@@ -5264,7 +5327,7 @@ fn next_while_waiting_for_the_network_waits_for_the_next_songs_server() {
     *rig.server.refusing.lock() = Some((502, (rig.now_ms() + 5_000) * 1_000_000));
     rig.engine.next();
     assert!(rig.wait_for(20, Rig::ended), "{:?}", rig.events.lock());
-    assert!(!failures(&rig).0.contains(&"b".to_string()), "{:?}", rig.events.lock());
+    assert!(!failures(&rig).0.iter().any(|id| id == "b"), "{:?}", rig.events.lock());
     assert!(!rig.server.refused_at("b").is_empty(), "the 502 was met");
     let heard = rig.heard.lock();
     assert!(heard.len() >= b.len() && heard[heard.len() - b.len()..] == b[..], "b whole, last");
@@ -5599,7 +5662,9 @@ fn places_through(rig: &Rig, from_ms: i64, to_ms: i64) -> Vec<(i64, (Option<usiz
     let ear = |r: &Rig| 20_000 + (r.heard.lock().len() / 2) as i64 * 1000 / RATE as i64;
     assert!(rig.wait_for(60, |r| ear(r) >= from_ms));
     let mut places = vec![(ear(rig), place(rig))];
+    let deadline = rig.now_ms() + 60_000;
     while places.last().is_some_and(|&(at, _)| at < to_ms) {
+        assert!(rig.now_ms() < deadline, "playback stalled before {to_ms} ms: {:?}", rig.engine.status());
         rig.run(40);
         places.push((ear(rig), place(rig)));
     }

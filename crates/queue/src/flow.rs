@@ -190,7 +190,7 @@ mod tests {
 
     /// A session with AutoMix `mode` that knows songs `f0`, `f1`... at 120 BPM and `s0`, `s1`... at 90, which never
     /// mix with each other, and `x0`... of which nothing is known.
-    fn session(mode: AutoMixMode) -> (nori_testdir::TempDir, Session) {
+    fn session(mode: AutoMixMode) -> (nori_testdir::TempDir, Arc<parking_lot::Mutex<rusqlite::Connection>>, Session) {
         let (dir, s) = crate::playlist::tests::opened(|p| p.auto_mix = mode);
         let db = Arc::new(parking_lot::Mutex::new(nori_db::open("", "t").unwrap()));
         s.db.set(&db);
@@ -205,9 +205,8 @@ mod tests {
                 }).unwrap();
             }
         }
-        // Kept while the session lives.
-        std::mem::forget(db);
-        (dir, s)
+        // The session keeps only a weak reference to its profile database.
+        (dir, db, s)
     }
 
     /// The songs from the one playing on, in play order.
@@ -226,7 +225,7 @@ mod tests {
 
     #[test]
     fn songs_that_mix_follow_each_other() {
-        let (_dir, s) = session(AutoMixMode::Smooth);
+        let (_dir, _db, s) = session(AutoMixMode::Smooth);
         let songs: Vec<String> = (0..12).flat_map(|i| [format!("f{i}"), format!("s{i}")]).collect();
         shuffle(&s, &songs.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(kinds(&coming(&s)[..12]), "fsfsfsfsfsfs");
@@ -249,7 +248,7 @@ mod tests {
 
     #[test]
     fn an_order_not_drawn_now_keeps_its_next_songs() {
-        let (_dir, s) = session(AutoMixMode::Dj);
+        let (_dir, _db, s) = session(AutoMixMode::Dj);
         let songs: Vec<String> = (0..12).flat_map(|i| [format!("f{i}"), format!("s{i}")]).collect();
         let list: Vec<&str> = songs.iter().map(String::as_str).collect();
         s.set_shuffled(ids(&list), (0..24).collect(), Some(0), None);
@@ -264,7 +263,7 @@ mod tests {
         // Off, or with an output that must not be touched, neither.
         s.planner.transition_setup(true);
         assert!(!s.arranges() && !s.arrange());
-        let (_off, off) = session(AutoMixMode::Off);
+        let (_off, _off_db, off) = session(AutoMixMode::Off);
         shuffle(&off, &list);
         assert!(!off.arranges() && !off.arrange());
         assert_eq!(coming(&off), songs);
@@ -273,7 +272,7 @@ mod tests {
     /// A plugin's shuffle is what the user chose to hear.
     #[test]
     fn a_plugins_order_stands() {
-        let (_dir, s) = session(AutoMixMode::Smooth);
+        let (_dir, _db, s) = session(AutoMixMode::Smooth);
         let songs = ["f0", "s0", "f1", "s1", "f2", "s2"];
         s.use_deciders(Some(Arc::new(crate::deciders::tests::Fake { on: true, order: Some((0..6).collect()), ..Default::default() })));
         shuffle(&s, &songs);
@@ -287,7 +286,7 @@ mod tests {
 
     #[test]
     fn songs_added_by_hand_and_by_the_queue_keep_their_places() {
-        let (_dir, s) = session(AutoMixMode::Smooth);
+        let (_dir, _db, s) = session(AutoMixMode::Smooth);
         shuffle(&s, &["f0", "s0", "x0", "f1", "f2"]);
         s.take(1, ids(&["s7"]), vec![Hand::Next]);
         s.take(6, ids(&["f8", "f9"]), vec![Hand::Auto; 2]);
@@ -302,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_song_moved_by_the_user_stays_where_it_was_put() {
-        let (_dir, s) = session(AutoMixMode::Smooth);
+        let (_dir, _db, s) = session(AutoMixMode::Smooth);
         let songs: Vec<String> = (0..12).flat_map(|i| [format!("f{i}"), format!("s{i}")]).collect();
         shuffle(&s, &songs.iter().map(String::as_str).collect::<Vec<_>>());
         s.arrange();

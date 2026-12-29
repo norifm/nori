@@ -801,7 +801,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     }
                     page("smart/{id}", inset = false) { SmartScreen(it.arguments!!.getString("id")!!, actions) }
                     page("smartEdit/{id}") { SmartEditScreen(it.arguments!!.getString("id")!!.let { i -> if (i == "new") "" else i }) }
-                    page("stats") { StatsScreen() }
+                    page("stats") { StatsScreen(actions) }
                     if (!dev.nori.music.app.BuildConfig.STORE) page("support") { SupportScreen(viewModel()) }
                     page("perf") { dev.nori.music.app.PerfHooks.recorder?.Page() }
                     page("downloads") { DownloadsScreen(actions) }
@@ -862,6 +862,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               JamCalls(chromeLook)
               // Swipe or the X dismisses.
               SnackbarHost(snackbar) { data ->
+                  // Dismiss on release. onDismiss waits for the swipe animation to settle.
+                  @Suppress("DEPRECATION")
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
                           if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) {

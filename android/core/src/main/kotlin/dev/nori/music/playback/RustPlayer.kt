@@ -12,6 +12,7 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Looper
 import android.os.PowerManager
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -158,7 +159,7 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun open(url: String, key: String, from: Long, end: Long, ticket: Long): RustBody? = player.open(url, key, from, end, ticket)
     /** The Rust side lets a request go that has not answered or sends nothing: its call is cancelled. From any of its threads. */
     fun cancel(ticket: Long) = player.tickets.cancel(ticket)
-    fun openLive(url: String): RustBody? = player.openLive(url)
+    fun openLive(url: String, ticket: Long): RustBody? = player.openLive(url, ticket)
     /** The engine asks for the audio focus ([take]; whether granted) or gives it back. On the engine's thread. */
     fun focus(take: Boolean): Boolean = player.platformFocus(take)
     /** The files that hold every byte of download [key], in order, for the engine to read in place; null while any is missing. */
@@ -735,25 +736,30 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        // A clear or an offline bridge edit. The bridge sends its own seek after all its edits.
+        removeRange(fromIndex, toIndex, null)
+        return done()
+    }
+
+    /** A controller removal, with the core's new list index in play order. */
+    internal fun removeFromQueue(fromIndex: Int, toIndex: Int, next: Int?) {
+        removeRange(fromIndex, toIndex, next)
+        invalidateState()
+    }
+
+    private fun removeRange(fromIndex: Int, toIndex: Int, next: Int?) {
         val to = toIndex.coerceAtMost(items.size)
-        if (fromIndex >= to) return done()
+        if (fromIndex < 0 || fromIndex >= to) return
         val gone = current in fromIndex until to
-        items.subList(fromIndex, to).clear()
-        uids.subList(fromIndex, to).clear()
-        when {
-            current >= to -> current -= to - fromIndex
-            gone -> current = fromIndex.coerceAtMost(items.size - 1).coerceAtLeast(0)
-        }
+        current = removeQueueEntries(items, uids, current, fromIndex, to, next)
         edited()
         if (items.isEmpty()) {
             outputPlaying = false
             parkPlayback()
         } else if (gone) {
-            // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
             outputPlaying = false
             goTo(current, 0)
         }
-        return done()
     }
 
     /**
@@ -1191,7 +1197,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             // getDirectPlaybackSupport, whose answer a phone may give where getPlaybackOffloadSupport says no.
             when {
                 Build.VERSION.SDK_INT >= 33 -> (3 shl 8) or (AudioManager.getDirectPlaybackSupport(format, PLATFORM_ATTRIBUTES) and 0xFF)
-                Build.VERSION.SDK_INT >= 31 -> (2 shl 8) or (AudioManager.getPlaybackOffloadSupport(format, PLATFORM_ATTRIBUTES) and 0xFF)
+                Build.VERSION.SDK_INT >= 31 -> {
+                    @Suppress("DEPRECATION")
+                    val support = AudioManager.getPlaybackOffloadSupport(format, PLATFORM_ATTRIBUTES)
+                    (2 shl 8) or (support and 0xFF)
+                }
                 else -> (1 shl 8) or (if (AudioManager.isOffloadedPlaybackSupported(format, PLATFORM_ATTRIBUTES)) 1 else 0)
             }
         }.getOrDefault(-1)
@@ -1232,15 +1242,16 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     @Volatile private var offloadTrack: AudioTrack? = null
 
     /** A radio station's stream, straight from the network, its announcements asked for. Called on a loader thread. */
-    internal fun openLive(url: String): RustBody? {
+    internal fun openLive(url: String, ticket: Long): RustBody? {
         val (source, every) = try {
-            nori.sources.openLive(url)
+            nori.sources.openLive(url, tickets.start(ticket) ?: return null)
         } catch (e: Exception) {
+            tickets.end(ticket)
             dev.nori.music.NoriLog.w("rust player: the station would not open: $e")
             return null
         }
         loaded(+1)
-        return RustBody(source, -1, every) { loaded(-1) }
+        return RustBody(source, -1, every) { tickets.end(ticket); loaded(-1) }
     }
 
     /**
@@ -1358,6 +1369,18 @@ private class OffloadEvents(private val tell: (AudioTrack, Int) -> Unit) : Audio
     override fun onTearDown(track: AudioTrack) { OffloadCalls.tornDown++; tell(track, 2) }
 }
 
+/** Mirror a removal. Under shuffle the next entry can be anywhere, including another copy of the same song. */
+internal fun <T> removeQueueEntries(items: ArrayList<T>, uids: ArrayList<Long>, current: Int, from: Int, to: Int, next: Int?): Int {
+    items.subList(from, to).clear()
+    uids.subList(from, to).clear()
+    return when {
+        current < from -> current
+        current >= to -> current - (to - from)
+        next != null && next in items.indices -> next
+        else -> from.coerceAtMost(items.lastIndex).coerceAtLeast(0)
+    }
+}
+
 /**
  * The queue as media3's timeline: one window per song, walked in the core's play order under shuffle
  * ([PlaylistJni.order]) so that next and previous, the notification and the controllers' queue land where
@@ -1377,8 +1400,10 @@ private class QueueTimeline(private val items: List<MediaItem>, private val uids
     override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
         window.set(uids[windowIndex], items[windowIndex], null, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, true, false, null, 0, durationUs(windowIndex), windowIndex, windowIndex, 0)
 
-    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
-        period.set(if (setIds) uids[periodIndex] else null, if (setIds) uids[periodIndex] else null, periodIndex, durationUs(periodIndex), 0)
+    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period {
+        val uid = if (setIds) uids[periodIndex] else null
+        return period.set(uid, uid, periodIndex, durationUs(periodIndex), 0, AdPlaybackState.NONE, false)
+    }
 
     override fun getIndexOfPeriod(uid: Any): Int = byUid[uid] ?: C.INDEX_UNSET
     override fun getUidOfPeriod(periodIndex: Int): Any = uids[periodIndex]

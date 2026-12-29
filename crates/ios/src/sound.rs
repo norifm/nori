@@ -398,8 +398,10 @@ mod tests {
 
     #[test]
     fn choice_codes_round_trip_and_unknown_codes_are_refused() {
-        for c in [ChoiceKind::Automatic, ChoiceKind::Quiet, ChoiceKind::Flat, ChoiceKind::Profile, ChoiceKind::Bypass] {
-            assert_eq!(choice_of(choice_code(c)), Some(c));
+        // The choices in nori_ios.h must agree in both directions.
+        for (code, choice) in [(0, ChoiceKind::Automatic), (1, ChoiceKind::Quiet), (2, ChoiceKind::Flat), (3, ChoiceKind::Profile), (4, ChoiceKind::Bypass)] {
+            assert_eq!(choice_code(choice), code);
+            assert_eq!(choice_of(code), Some(choice));
         }
         assert_eq!(choice_of(9), None);
     }

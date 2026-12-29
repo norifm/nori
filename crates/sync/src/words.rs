@@ -57,12 +57,11 @@ mod tests {
 
     #[test]
     fn one_digest_reads_as_the_same_words_and_another_as_others() {
-        let a = words(&[7; 32]);
-        assert_eq!(a.len(), 3);
-        assert_eq!(words(&[7; 32]), a);
-        let mut other = [7; 32];
-        other[2] = 8;
-        assert_ne!(words(&other), a);
+        // Two versions pairing must agree on both the word list and the bit order.
+        let mut digest = [7; 32];
+        assert_eq!(words(&digest), ["marcato", "sampler", "tablature"]);
+        digest[2] = 8;
+        assert_eq!(words(&digest), ["allegro", "sardana", "tablature"]);
         assert_eq!(distance("kitten", "sitting"), 3, "the distance the list is checked with");
     }
 }

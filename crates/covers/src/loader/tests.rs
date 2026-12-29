@@ -304,11 +304,16 @@ fn answers(rx: &mpsc::Receiver<Result<Arc<Image>, Error>>, n: usize) -> Vec<Resu
 
 #[test]
 fn trim_drops_decoded_covers() {
-    let loader = Loader::new(config(None, 1), CoverNet::new());
-    loader.inner.memory.put(Sized { key: Key([1; 16]), width: 1, height: 1 }, Arc::new(Image { width: 1, height: 1, pixels: Box::new([9, 8, 7, 6]) }), 4);
-    assert!(loader.inner.memory.bytes() >= 4);
+    let server = Server::new(200);
+    let loader = Loader::new(config(None, 1), CoverNet::over(server.clone()));
+    let first = loader.load(PHOTO, 8, 8).unwrap();
+    assert!(Arc::ptr_eq(&first, &loader.load(PHOTO, 8, 8).unwrap()));
+    assert_eq!(server.calls(), 1);
     loader.trim();
     assert_eq!(loader.inner.memory.bytes(), 0);
+    let reloaded = loader.load(PHOTO, 8, 8).unwrap();
+    assert!(!Arc::ptr_eq(&first, &reloaded));
+    assert_eq!(server.calls(), 2, "with no disk cache the cover is fetched again");
 }
 
 #[test]
@@ -461,17 +466,15 @@ fn dropped_tickets() {
     let (tx, rx) = mpsc::channel();
     let busy = loader.request("http://s/busy", 8, 8, |_| {});
     server.wait_calls(1);
-    let tx2 = tx.clone();
-    let gone = loader.request(PHOTO, 8, 8, move |r| tx.send(r).unwrap());
-    let kept = loader.request(PHOTO, 8, 8, move |r| tx2.send(r).unwrap());
+    let (called, dropped) = mpsc::channel();
+    let gone = loader.request(PHOTO, 8, 8, move |_| called.send(()).unwrap());
+    let kept = loader.request(PHOTO, 8, 8, move |r| tx.send(r).unwrap());
     drop(gone);
     server.release();
-    let got = answers(&rx, 1).remove(0).expect("the view still there gets the cover");
+    let got = rx.recv_timeout(STUCK).expect("the view still there gets the cover").unwrap();
     assert_eq!((got.width, got.height), (8, 8));
-    // The worker has moved on, so the dropped ticket would have been called back by now.
-    loader.load("http://s/after", 8, 8).unwrap();
-    assert!(rx.try_recv().is_err(), "the view that let go was called back");
-    assert_eq!(*server.asked.lock(), ["http://s/busy", PHOTO, "http://s/after"], "one fetch for the two views");
+    assert_eq!(dropped.recv_timeout(STUCK), Err(mpsc::RecvTimeoutError::Disconnected), "the view that let go was called back");
+    assert_eq!(*server.asked.lock(), ["http://s/busy", PHOTO], "one fetch for the two views");
     drop((busy, kept));
 
     // Ticket dropped during fetch skips decode and callback.
@@ -1235,7 +1238,8 @@ fn a_kept_rendition_stands_in_until_the_cover_comes() {
     let _larger = ask(50);
     assert_eq!(rx.try_recv(), Ok((Shown::StandIn, Ok(40))), "at once, from memory, at another size");
     assert_eq!(next(), (Shown::Own, Ok(50)));
-    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "nothing after its own");
+    drop(tx);
+    assert_eq!(rx.recv_timeout(STUCK), Err(mpsc::RecvTimeoutError::Disconnected), "nothing after its own");
 }
 
 /// A square stand-in can serve a row again, but never as the exact picture for a larger view.

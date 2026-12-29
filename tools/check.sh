@@ -16,7 +16,17 @@ case "${1:-}" in
   # Joins the queue itself, when something is left to check.
   changed) workspace_features; exec python3 "$here/check-changed.py" ;;
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
-  rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
+  rust-doc)
+    shift
+    workspace_features
+    # Cargo --doc requests even the cdylib and staticlib targets, which rustdoc cannot test.
+    for arg in "$@"; do
+      case "$arg" in
+        --workspace|--all) set -- --exclude nori-android --exclude nori-ios "$@"; break ;;
+        --) break ;;
+      esac
+    done
+    exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
     # CI's wasm clippy, every module, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"

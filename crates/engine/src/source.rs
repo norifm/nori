@@ -281,6 +281,14 @@ impl Cancel {
         self.stalls(Progress::Start);
     }
 
+    /// Clear a seek's cancellation for the new range. Pushed requests use the platform's stall timer.
+    fn resume_pushed(&self) {
+        let mut s = self.0.lock();
+        if !s.closed && matches!(s.request, Request::Off(Off::Asked)) {
+            s.request = Request::Idle;
+        }
+    }
+
     /// Arm the deadline and clear cancellation atomically when starting a new request.
     fn stalls(&self, progress: Progress) {
         let mut s = self.0.lock();
@@ -1335,6 +1343,7 @@ impl Run {
     /// The open body is let go, ending its burst.
     fn let_go(&mut self, s: &mut State) {
         self.open = false;
+        s.asked = None;
         s.burst_from = None;
     }
 }
@@ -1400,6 +1409,11 @@ impl Filling {
         self.begin();
         let loaded = self.loaded.clone();
         let mut s = loaded.state.lock();
+        if s.restart.is_some() && loaded.cancel.cancelled() {
+            // The abandoned request may have been reading forward from the start.
+            self.rewound = None;
+            self.skipping = None;
+        }
         match self.next_locked(&mut s) {
             Next::Wait => {
                 s.pusher = Some(cx.waker().clone());
@@ -1543,6 +1557,11 @@ impl Tuning {
     /// The station was let go or failed, even if a request is still opening.
     pub fn stopped(&self) -> bool {
         self.loaded.state.lock().stopped()
+    }
+
+    /// Lets the platform interrupt a pending connection or read when the listener leaves.
+    pub fn cancel(&self) -> &Cancel {
+        &self.loaded.cancel
     }
 
     /// A connection is open. False during setup and between connections.
@@ -2304,6 +2323,7 @@ impl Loaded {
             }
             // Wanted from there, whatever an opening's try read since.
             if s.pushed {
+                self.cancel.resume_pushed();
                 s.reader_at = at;
             }
             s.base = at;
@@ -2356,6 +2376,9 @@ impl Loaded {
     /// A request from `from` answered: its body's length, or why there is none. The rest to take before
     /// the next step, if any.
     fn opened(&self, run: &mut Run, from: u64, answer: Result<Option<u64>, OpenError>) -> Option<Duration> {
+        if answer.is_err() {
+            self.state.lock().asked = None;
+        }
         match answer {
             // Another way to the song: opened at once before any bytes came; after, not spliced on.
             Err(OpenError::Moved) => {
@@ -2724,8 +2747,8 @@ impl Read for LoadedReader {
             }
             if !s.live && s.far(self.pos, l.now()) {
                 s.restart = Some(self.pos);
-                // The body bringing bytes from elsewhere is let go at once, not after its next read.
-                if s.burst_from.is_some() {
+                // A pushed request can be interrupted even while it waits for headers or its first byte.
+                if s.burst_from.is_some() || (s.pushed && s.asked.is_some()) {
                     l.cancel.call_off(false);
                 }
             }
@@ -3586,24 +3609,86 @@ mod tests {
         assert_eq!(*s.0.opens.lock(), vec![0, 4_000_000]);
     }
 
+    #[test]
+    fn a_far_seek_cancels_only_the_old_pushed_request() {
+        #[derive(Default)]
+        struct Takes(Mutex<Option<Filling>>);
+        impl ByteSource for Takes {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                unreachable!("the platform asks for it")
+            }
+            fn push(&self, fill: Filling) -> Option<Filling> {
+                *self.0.lock() = Some(fill);
+                None
+            }
+        }
+        let (off, called) = std::sync::mpsc::channel();
+        let source = Arc::new(Takes::default());
+        let l = start(source.clone(), "song", LOAD, Some(50_000));
+        let mut fill = source.0.lock().take().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
+        let first = off.clone();
+        fill.cancel().on_cancel(move || first.send(0).unwrap());
+        fill.opened(0, Ok((0, Some(5_000_000))));
+        fill.took(0, Ok(&[1; 1000]));
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Read(1000)));
+
+        let mut reader = l.reader();
+        reader.seek(SeekFrom::Start(4_000_000)).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(called.try_recv(), Ok(0));
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(4_000_000)));
+        let second = off.clone();
+        fill.cancel().on_cancel(move || second.send(1).unwrap());
+        assert!(called.try_recv().is_err(), "the new range is still wanted");
+
+        reader.seek(SeekFrom::Start(2_000_000)).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(called.try_recv(), Ok(1), "cancel the open before its headers arrive");
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(2_000_000)));
+        fill.cancel().on_cancel(move || off.send(2).unwrap());
+        assert!(called.try_recv().is_err(), "the new range is still wanted");
+        drop(reader);
+        drop(l);
+        assert_eq!(called.try_recv(), Ok(2));
+    }
+
     // ---- requests called off ----
 
     /// Never answers (or never sends a byte) until cancelled; counts requests and cancellations. A
     /// cancellation is counted as the client's hook runs: a request called off before its body was
     /// read is never read.
-    #[derive(Default)]
     struct Silent {
         headers: bool,
-        asked: Signal,
+        asked: Arc<Signal>,
+        reading: Arc<Signal>,
         called_off: Arc<Signal>,
+        gone: Arc<Signal>,
+    }
+
+    impl Silent {
+        fn new(headers: bool) -> Self {
+            Self { headers, asked: Arc::default(), reading: Arc::default(), called_off: Arc::default(), gone: Arc::default() }
+        }
+    }
+
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            self.gone.bump();
+        }
     }
 
     /// A body that blocks until its request is called off.
-    struct Nothing(Arc<Signal>);
+    struct Nothing {
+        reading: Arc<Signal>,
+        off: Arc<Signal>,
+    }
 
     impl Read for Nothing {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            self.0.reach(1);
+            self.reading.bump();
+            self.off.reach(1);
             Err(io::Error::other("Canceled"))
         }
     }
@@ -3625,7 +3710,7 @@ mod tests {
                 off.reach(1);
                 return Err("Canceled".into());
             }
-            Ok(Body { start: from, len: Some(1_000_000), reader: Box::new(Nothing(off)) })
+            Ok(Body { start: from, len: Some(1_000_000), reader: Box::new(Nothing { reading: self.reading.clone(), off }) })
         }
     }
 
@@ -3640,7 +3725,7 @@ mod tests {
     fn download_fallback_limits_the_initial_stall() {
         let clock = Virtual::default();
         let fetching = Arc::new(Fetching::timed(clock.clone()));
-        let server = Arc::new(Silent { headers: true, ..Silent::default() });
+        let server = Arc::new(Silent::new(true));
         let l = Loader::start_with(&fetching, server.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full, false, true);
         server.asked.reach(1);
         stall_out(&fetching, &clock, 2_000);
@@ -3654,7 +3739,7 @@ mod tests {
         // Headers that never come: called off once the stall runs out on the fetches' clock.
         let clock = Virtual::default();
         let fetching = Arc::new(Fetching::timed(clock.clone()));
-        let s = Arc::new(Silent { headers: true, ..Silent::default() });
+        let s = Arc::new(Silent::new(true));
         let cancel = Cancel::stalling_after(&fetching, 100);
         let (asked, called) = (s.clone(), cancel.clone());
         let opening = std::thread::spawn(move || open_watched(&*asked, "ext-1", None, 0, &called).err());
@@ -3662,10 +3747,11 @@ mod tests {
         stall_out(&fetching, &clock, 100);
         assert_eq!(opening.join().unwrap(), Some(OpenError::TimedOut));
         // A body whose bytes stop fails its read as timed out.
-        let s = Silent { headers: false, ..Silent::default() };
+        let s = Silent::new(false);
         let cancel = Cancel::stalling_after(&fetching, 100);
         let Ok(mut b) = open_watched(&s, "ext-1", None, 0, &cancel) else { panic!("the headers came") };
         let reading = std::thread::spawn(move || b.reader.read(&mut [0u8; 16]).unwrap_err().kind());
+        s.reading.reach(1);
         stall_out(&fetching, &clock, 200);
         assert_eq!(reading.join().unwrap(), io::ErrorKind::TimedOut);
 
@@ -3708,24 +3794,34 @@ mod tests {
     /// patience: no try counts as a failure.
     #[test]
     fn a_locked_account_is_waited_for() {
-        struct Locked(Mutex<u32>, u32);
+        struct Locked {
+            clock: Virtual,
+            unlock_ms: Option<i64>,
+            asked_ms: Mutex<Vec<i64>>,
+        }
         impl ByteSource for Locked {
             fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
-                let mut asked = self.0.lock();
-                *asked += 1;
-                match *asked > self.1 {
-                    true => Ok(Body { start: 0, len: Some(4), reader: Box::new(std::io::Cursor::new(vec![7u8; 4])) }),
-                    false => Err(OpenError::Locked),
+                let now = self.clock.now_ms();
+                self.asked_ms.lock().push(now);
+                if self.unlock_ms.is_none_or(|unlock| now < unlock) {
+                    return Err(OpenError::Locked);
                 }
+                Ok(Body { start: 0, len: Some(4), reader: Box::new(std::io::Cursor::new([7u8; 4])) })
             }
         }
-        for (locked, plays) in [(20, true), (u32::MAX, false)] {
-            let s = Arc::new(Locked(Mutex::new(0), locked));
+        for (unlock_ms, last_try) in [(Some(20_000), 20), (None, 25)] {
             let d = Driven::new();
+            let s = Arc::new(Locked { clock: d.clock.clone(), unlock_ms, asked_ms: Mutex::default() });
             let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Short, false);
             until(&l, "the song comes or fails", State::done);
-            assert_eq!(l.playback_failure().is_none(), plays);
-            assert_eq!(*s.0.lock(), if plays { locked + 1 } else { LOCKED_TRIES + 1 });
+            let expected = (0i64..=last_try).map(|second| second * 1_000).collect::<Vec<_>>();
+            assert_eq!(*s.asked_ms.lock(), expected, "one request per second, unlock_ms = {unlock_ms:?}");
+            if unlock_ms.is_none() {
+                assert_eq!(l.playback_failure(), Some((PlaybackError::Source, OpenError::Locked.to_string())));
+            } else {
+                assert_eq!(l.playback_failure(), None);
+                assert_eq!(read(&mut l.reader(), 4), [7; 4]);
+            }
         }
     }
 
@@ -3832,12 +3928,19 @@ mod tests {
 
         // Dropped song cancels hung request.
         for headers in [true, false] {
-            let s = Arc::new(Silent { headers, ..Silent::default() });
+            let s = Arc::new(Silent::new(headers));
             let l = start(s.clone(), "ext-1", LOAD, Some(3_000));
-            s.asked.reach(1);
-            drop(l);
-            s.called_off.reach(1);
-            assert_eq!(*s.asked.0.lock(), 1, "and not asked again (headers {headers})");
+            if headers {
+                s.asked.reach(1);
+            } else {
+                s.reading.reach(1);
+            }
+            let (asked, called_off, gone) = (s.asked.clone(), s.called_off.clone(), s.gone.clone());
+            drop((l, s));
+            called_off.reach(1);
+            // The cancel hook wakes the loader. Only once it exits can we rule out a retry.
+            gone.reach(1);
+            assert_eq!(*asked.0.lock(), 1, "and not asked again (headers {headers})");
         }
     }
 
@@ -3989,7 +4092,10 @@ mod tests {
         let mut t = source.0.lock().take().unwrap();
         assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
         assert!(!t.open() && !t.stopped(), "still tuning");
+        let (off, called) = std::sync::mpsc::channel();
+        t.cancel().on_cancel(move || off.send(()).unwrap());
         drop(l);
+        assert_eq!(called.try_recv(), Ok(()), "interrupt the outstanding station request");
         assert!(t.stopped(), "no second request after leaving during setup");
         assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Stop));
     }

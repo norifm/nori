@@ -328,6 +328,8 @@ fun <T : Any> NoriSheet(
     var held by remember { mutableStateOf<T?>(null) }
     SideEffect { if (asked != null && held !== asked) held = asked }
     val shown = asked ?: held ?: return
+    // The newer state changes when a short sheet can open partially.
+    @Suppress("DEPRECATION")
     val state = rememberModalBottomSheetState(skipPartiallyExpanded)
     val depth = sheetDepth(state)
     val open = asked != null

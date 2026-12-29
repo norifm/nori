@@ -2196,7 +2196,7 @@ mod tests {
     #[test]
     fn a_form_saves_only_what_it_shows() {
         let proxy = crate::proxy::proxy_from_form("proxy.lan".into(), String::new(), String::new()).unwrap();
-        let saved = SavedServer { id: "p1".into(), name: "Home".into(), wifi_only: true, alt_max_bit_rate: 128, ..Default::default() };
+        let saved = SavedServer { id: "p1".into(), name: "Home".into(), user: "ann".into(), password: "saved".into(), wifi_only: true, alt_max_bit_rate: 128, ..Default::default() };
         let typed = SavedServer {
             name: "Away".into(),
             url: "https://m".into(),
@@ -2212,7 +2212,7 @@ mod tests {
         };
         let fields = form_fields(&subsonic::Subsonic::default().info(), Platform::Computer, &typed, false);
         let kept = form_taken(saved.clone(), &typed, &fields);
-        let want = SavedServer { name: saved.name.clone(), wifi_only: true, user: String::new(), password: String::new(), id: "p1".into(), alt_max_bit_rate: 128, ..typed.clone() };
+        let want = SavedServer { name: saved.name.clone(), wifi_only: true, user: saved.user.clone(), password: saved.password.clone(), id: "p1".into(), alt_max_bit_rate: 128, ..typed.clone() };
         assert_eq!(kept, want, "Name, Wi-Fi only, user and password aren't on this form");
         assert_eq!(form_taken(saved.clone(), &typed, &[]), saved);
     }

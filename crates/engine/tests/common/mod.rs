@@ -55,6 +55,11 @@ impl Gate {
 
 pub use nori_engine::testing::{wav, wav_bits, sine};
 
+thread_local! {
+    // Platform factories are function pointers. The file decodes run on the calling test's thread.
+    pub static PLATFORM_DRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `f` over every item, on up to four threads.
 pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -91,11 +96,15 @@ pub fn ffmpeg() -> bool {
 fn ffmpeg_version() -> Option<&'static str> {
     static VER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     VER.get_or_init(|| {
-        let out = std::process::Command::new("ffmpeg").arg("-version").output().ok()?;
-        if !out.status.success() {
-            eprintln!("ffmpeg is not installed: skipped");
-            return None;
-        }
+        let out = match std::process::Command::new("ffmpeg").arg("-version").output() {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("ffmpeg is not installed: skipped");
+                return None;
+            }
+            Err(e) => panic!("could not run ffmpeg: {e}"),
+        };
+        assert!(out.status.success(), "ffmpeg -version failed: {out:?}");
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     })
     .as_deref()

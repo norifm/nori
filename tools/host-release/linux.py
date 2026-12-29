@@ -7,6 +7,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,15 +68,23 @@ def package(binaries, output, version, arch, parts, write_sums=True):
     return made
 
 
+def install_appimage_metadata(app, desktop, metainfo):
+    """Check the files we ship. appimagetool 1.9.1 only looks for the older .appdata.xml name."""
+    (app / desktop.name).write_text(desktop.read_text().replace(f"Icon={APP_ID}", "Icon=nori"))
+    metainfo_dir = app / "usr/share/metainfo"
+    metainfo_dir.mkdir(parents=True)
+    shutil.copy2(metainfo, metainfo_dir / metainfo.name)
+    component = ET.parse(metainfo_dir / metainfo.name)
+    if component.findtext("id") != APP_ID or component.findtext("launchable[@type='desktop-id']") != desktop.name:
+        raise ValueError(f"{metainfo.name} must identify {APP_ID} and launch {desktop.name}")
+
+
 def appimage(binaries, output, version, arch, work, icon, desktop, metainfo):
     app = work / "AppDir"
     (app / "usr/bin").mkdir(parents=True)
     shutil.copy2(binaries / "nori-desktop", app / "usr/bin/nori-desktop")
     shutil.copy2(icon, app / "nori.png")
-    (app / desktop.name).write_text(desktop.read_text().replace(f"Icon={APP_ID}", "Icon=nori"))
-    metainfo_dir = app / "usr/share/metainfo"
-    metainfo_dir.mkdir(parents=True)
-    shutil.copy2(metainfo, metainfo_dir / metainfo.name)
+    install_appimage_metadata(app, desktop, metainfo)
     licenses = app / "usr/share/licenses/nori"
     licenses.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", licenses / "LICENSE")
@@ -87,7 +96,7 @@ def appimage(binaries, output, version, arch, work, icon, desktop, metainfo):
     # Installed by appimagetool.sh.
     tool = Path("/usr/local/lib/appimagetool.AppImage")
     image = output / f"nori-desktop-{version}-linux-{arch}.AppImage"
-    run(appimage_executable(tool, work), app, image, env=env)
+    run(appimage_executable(tool, work), "--no-appstream", app, image, env=env)
     result = subprocess.run([str(appimage_executable(image, work)), "--appimage-extract-and-run", "--help"], capture_output=True, text=True)
     assert "usage: nori-desktop" in result.stdout + result.stderr, result.stderr
     return image

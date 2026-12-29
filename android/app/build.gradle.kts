@@ -171,6 +171,14 @@ android {
     }
 }
 
+// Source checks read these files directly, including the TestDriver twin missing from the debug classpath.
+tasks.withType<Test>().configureEach {
+    inputs.files(fileTree("src") {
+        include("main/kotlin/**/*.kt", "main/res/values/themes.xml", "main/AndroidManifest.xml")
+        include("debug/kotlin/**/TestDriver.kt", "noTest/kotlin/**/TestDriver.kt")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // A debug install runs its dex uncompiled, from the APK: stored, the dex is mapped as it is; compressed,
 // every cold start inflates it first (a second of the first frame on the emulator, many on CI's). Releases
 // are compiled as they install, and keep the smaller download.

@@ -123,7 +123,9 @@ mod tests {
         first(9, From::History(None));
         assert!(answered(9, From::History(None), Some(From::History(Some(place)))));
         let next = with(9, Paged::ask).flatten().unwrap();
-        assert_eq!(From::history(&next.arg()), Some(place), "the place goes over as words and back");
-        assert_eq!(From::history(&From::History(None).arg()), None, "the newest");
+        assert_eq!(next.arg(), "1780000000000\n42");
+        assert_eq!(From::history("1780000000000\n42"), Some(place));
+        assert_eq!(From::History(None).arg(), "");
+        assert_eq!(From::history(""), None, "the newest");
     }
 }

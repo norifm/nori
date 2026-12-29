@@ -261,7 +261,7 @@ private fun Pill(shape: androidx.compose.ui.graphics.Shape, chrome: ChromeColour
     } else null
     var at by remember { mutableStateOf(Offset.Zero) }
     Box(modifier.onGloballyPositioned { at = it.placeInRoot() }.clip(shape)) {
-        if (adaptive && backdrop != null && effect != null) {
+        if (adaptive && effect != null) {
             val layers = List(steps) { rememberBackdropLayer() }
             Box(Modifier.matchParentSize().drawBehind {
                 // Align the padded band to whole texels at the coarsest level.

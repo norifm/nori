@@ -376,6 +376,7 @@ mod tests {
         };
         assert_eq!(toggled("keepAwake", "CHARGING"), "CHARGING");
         assert_eq!(toggled("hideStatusBar", "PROTECTED"), "SIDEWAYS,PROTECTED");
+        assert_eq!(toggled("hideStatusBar", "SIDEWAYS"), "");
         assert!(flag_on("SIDEWAYS,PROTECTED".into(), "PROTECTED".into()) && !flag_on("SIDEWAYS".into(), "SIDE".into()));
     }
 
@@ -419,25 +420,33 @@ mod tests {
         }
     }
 
-    /// Every set of `all`.
-    fn sets<T: Copy>(all: &[T]) -> Vec<Vec<T>> {
-        (0..1u32 << all.len()).map(|m| all.iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, t)| *t).collect()).collect()
+    /// Expected [upright, sideways] results with the extra condition off, then on.
+    fn conditions<T: Copy>(upright: T, sideways: T, extra: T) -> [(Vec<T>, [bool; 2], [bool; 2]); 8] {
+        let never = [false, false];
+        let tall = [true, false];
+        let wide = [false, true];
+        let always = [true, true];
+        [
+            (vec![], never, never),
+            (vec![upright], tall, tall),
+            (vec![sideways], wide, wide),
+            (vec![upright, sideways], always, always),
+            (vec![extra], never, always),
+            (vec![upright, extra], tall, always),
+            (vec![sideways, extra], wide, always),
+            (vec![upright, sideways, extra], always, always),
+        ]
     }
 
     #[test]
     fn a_bar_hides_while_any_chosen_condition_holds() {
         use crate::settings::HideBarWhen::*;
-        for h in sets(&[Sideways, Upright, Protected]) {
-            for (wide, protecting) in [(false, false), (false, true), (true, false), (true, true)] {
-                let any = h.iter().any(|c| match c {
-                    Sideways => wide,
-                    Upright => !wide,
-                    Protected => protecting,
-                });
-                assert_eq!(bar_hidden(h.clone(), wide, protecting), any, "{h:?} wide {wide} protecting {protecting}");
+        for (hide, normal, protected) in conditions(Upright, Sideways, Protected) {
+            for (i, wide) in [false, true].into_iter().enumerate() {
+                assert_eq!(bar_hidden(hide.clone(), wide, false), normal[i], "{hide:?} wide {wide}");
+                assert_eq!(bar_hidden(hide.clone(), wide, true), protected[i], "{hide:?} wide {wide}");
                 // The room is kept where protection alone decides.
-                let follows = bar_hidden(h.clone(), wide, true) != bar_hidden(h.clone(), wide, false);
-                assert_eq!(bar_room_kept(h.clone(), wide), follows, "{h:?} wide {wide}");
+                assert_eq!(bar_room_kept(hide.clone(), wide), normal[i] != protected[i], "{hide:?} wide {wide}");
             }
         }
     }
@@ -445,18 +454,12 @@ mod tests {
     #[test]
     fn the_screen_stays_on_while_any_chosen_condition_holds() {
         use crate::settings::AwakeWhen::*;
-        for k in sets(&[Sideways, Upright, Charging]) {
-            for (wide, charging) in [(false, false), (false, true), (true, false), (true, true)] {
-                let any = k.iter().any(|c| match c {
-                    Sideways => wide,
-                    Upright => !wide,
-                    Charging => charging,
-                });
-                assert_eq!(keep_awake(k.clone(), wide, charging), any, "{k:?} wide {wide} charging {charging}");
-            }
+        for (keep, battery, powered) in conditions(Upright, Sideways, Charging) {
+            let awake = |charging| [false, true].map(|wide| keep_awake(keep.clone(), wide, charging));
+            assert_eq!(awake(false), battery, "{keep:?} on battery");
+            assert_eq!(awake(true), powered, "{keep:?} charging");
             // The charger is watched where it decides.
-            let decides = [false, true].into_iter().any(|wide| keep_awake(k.clone(), wide, true) != keep_awake(k.clone(), wide, false));
-            assert_eq!(keep_awake_watches_charging(k.clone()), decides, "{k:?}");
+            assert_eq!(keep_awake_watches_charging(keep.clone()), battery != powered, "{keep:?}");
         }
     }
 
@@ -464,8 +467,8 @@ mod tests {
     fn dimming_rules() {
         use crate::settings::DimIdle::*;
         use crate::settings::DimLevel::*;
-        let waits = [HalfMinute, Minute, FiveMinutes].map(|i| dim_after_ms(i).unwrap());
-        assert!(dim_after_ms(Never).is_none() && waits.windows(2).all(|w| w[0] < w[1]), "{waits:?}");
+        let waits = [Never, HalfMinute, Minute, FiveMinutes].map(dim_after_ms);
+        assert_eq!(waits, [None, Some(30_000), Some(60_000), Some(300_000)]);
         let amounts = [Light, Medium, Strong].map(dim_amount);
         assert!(amounts.windows(2).all(|w| w[0] < w[1]) && amounts.iter().all(|a| (0.0..1.0).contains(a)), "{amounts:?}");
     }

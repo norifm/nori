@@ -20,8 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
@@ -159,13 +157,12 @@ private fun ScrobblerFormPart(vm: SettingsViewModel, profile: SavedServer, kind:
 /** [asks]' fields, a hairline under each but the [last] one's. */
 @Composable
 private fun Fields(asks: List<ScrobblerAsk>, kind: ScrobblerKind, form: ScrobblerForm, last: Boolean, changed: (ScrobblerForm) -> Unit) {
-    val hidden = remember { PasswordVisualTransformation() }
     asks.forEachIndexed { i, a ->
         val f = a.field
         GroupField(
             scrobblerFormValue(form, f), { changed(scrobblerFormWith(form, f, it)) }, Modifier.testTag("scrobbler-${f.name.lowercase()}"),
             label = say.scrobblerField(f), stacked = true, supporting = say.scrobblerFieldHint(kind, f), divider = !last || i < asks.lastIndex,
-            visualTransformation = if (f in listOf(ScrobblerField.TOKEN, ScrobblerField.SECRET, ScrobblerField.PASSWORD)) hidden else VisualTransformation.None,
+            masked = f in listOf(ScrobblerField.TOKEN, ScrobblerField.SECRET, ScrobblerField.PASSWORD),
             keyboardOptions = when (f) {
                 ScrobblerField.PASSWORD -> KeyboardOptions(keyboardType = KeyboardType.Password)
                 ScrobblerField.ADDRESS -> KeyboardOptions(keyboardType = KeyboardType.Uri)

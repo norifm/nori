@@ -459,6 +459,7 @@ struct PageView<Top: View, Lead: View>: View {
     // MARK: words
 
     private func heading(_ s: Section) -> String? {
+        if page.kind == NORI_PAGE_HISTORY { return s.title.isEmpty ? nil : s.title }
         if scoped || page.kind == NORI_PAGE_STARRED || page.kind == NORI_PAGE_SHELF { return nil }
         if page.kind == NORI_PAGE_ARTIST, s.key == "topSongs" { return L("Top songs") }
         // The albums and songs say what they are, after playlists they are named.
