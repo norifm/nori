@@ -81,9 +81,15 @@ struct HeroPicture: View {
     let page: PageModel
     let place: HeroPlace
     let scroll: HeroScroll
-    /// The sharp picture, once it is there; until then what the tile drew, from the first frame.
+    /// The displayed picture may still be a stand-in. Retry only incomplete pictures on reconnect.
     @State private var sharp: SleevePicture?
+    @State private var resolved: [String]?
     @Environment(\.look) private var look
+
+    private struct Request: Equatable {
+        let covers: [String]
+        let returns: Int
+    }
 
     private var picture: SleevePicture? {
         // Before the page is laid out the band has no shape to make a picture of.
@@ -101,12 +107,15 @@ struct HeroPicture: View {
     }
 
     var body: some View {
-        Drawn(picture: picture, mark: covers.isEmpty ? emptyMark : nil, place: place.sleeve, whole: place.banner, scroll: scroll)
-            .task(id: covers) {
-                let found = await HeroPicture.load(covers, tall: HeroPicture.tall(place)) { near in
-                    if picture == nil { withAnimation(Theme.shared.fade) { sharp = near } }
+        let request = Request(covers: covers, returns: Nori.shared.returns)
+        Drawn(picture: picture, mark: request.covers.isEmpty ? emptyMark : nil, place: place.sleeve, whole: place.banner, scroll: scroll)
+            .task(id: request) {
+                guard !request.covers.isEmpty, resolved != request.covers else { return }
+                let found = await HeroPicture.load(request.covers, tall: HeroPicture.tall(place)) { near in
+                    if covers == request.covers, picture == nil { withAnimation(Theme.shared.fade) { sharp = near } }
                 }
                 guard !Task.isCancelled, let found else { return }
+                resolved = request.covers
                 // The same covers, sharper, or others in their place.
                 withAnimation(picture?.cover == found.cover ? nil : Theme.shared.fade) { sharp = found }
             }
@@ -126,8 +135,19 @@ struct HeroPicture: View {
         guard let first = ids.first else { return nil }
         if ids.count == 1, tall == 1 { return await Covers.load(first, px: SleevePicture.px, meanwhile: { meanwhile(SleevePicture(first, $0)) }).map { SleevePicture(first, $0) } }
         var parts: [UIImage] = []
-        for id in ids { if let image = await Covers.load(id, px: ids.count == 1 ? SleevePicture.px : SleevePicture.px / 2) { parts.append(image) } }
-        return joined(ids, parts, tall: tall, px: SleevePicture.px)
+        var complete = true
+        let px = ids.count == 1 ? SleevePicture.px : SleevePicture.px / 2
+        for id in ids {
+            guard !Task.isCancelled else { return nil }
+            var fallback: UIImage?
+            let image = await Covers.load(id, px: px, meanwhile: { fallback = $0 })
+            if image == nil { complete = false }
+            if let part = image ?? fallback { parts.append(part) }
+        }
+        let picture = joined(ids, parts, tall: tall, px: SleevePicture.px)
+        if complete { return picture }
+        if let picture { meanwhile(picture) }
+        return nil
     }
 
     /// What of them is in memory, as the tile drew it: there in the page's first frame.

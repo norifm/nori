@@ -223,7 +223,14 @@ final class SleeveDeck {
 
     private func ask(_ id: String, tries: Int) {
         Task {
-            guard let image = await Covers.load(id, px: SleevePicture.px) else {
+            var fallback: UIImage?
+            let fetched = await Covers.load(id, px: SleevePicture.px, meanwhile: { fallback = $0 })
+            guard let image = fetched else {
+                // Keep the stand-in on the current record only. Only a completed load enters pictures.
+                if let fallback, art(here.song) == id, here.picture == nil {
+                    here.picture = SleevePicture(id, fallback)
+                    show(over: last)
+                }
                 // Not here yet: the server was just waking up, or the network came back.
                 guard tries > 0, [here, before, after].contains(where: { $0.map { art($0.song) } == id }) else {
                     asking.remove(id)
@@ -345,8 +352,10 @@ final class SleeveDeck {
         } else { send(go, speed: velocity, stiffness: Self.drag, down: 240) }
     }
 
-    /// The player comes up: a picture that never came is asked for again.
-    func seen() { for r in [here, after, before].compactMap({ $0 }) where r.picture == nil { load(r.song) } }
+    /// Ask again for missing pictures, including one still showing a stand-in.
+    func seen() {
+        for r in [here, after, before].compactMap({ $0 }) where !pictures.contains(where: { $0 === r.picture }) { load(r.song) }
+    }
 
     /// Put away: everything lies where it belongs.
     func rest() {

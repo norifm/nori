@@ -133,13 +133,19 @@ class CoverLoader private constructor(context: Context) {
      * [done] is called on the main thread with the Bitmap, or null when there is none (no such cover, a
      * format the core does not decode, the network), unless the request is cancelled first. Main thread.
      */
-    fun load(url: String, width: Int, height: Int, done: (Bitmap?) -> Unit): Request = request(url, width, height) { b, _ -> done(b) }
+    fun load(url: String, width: Int, height: Int, done: (Bitmap?) -> Unit): Request {
+        // A widget waits for one answer. An older download can stand in if the network is down.
+        var fallback: Bitmap? = null
+        return request(url, width, height) { bitmap, status ->
+            if (status == CoverPixels.STAND_IN) fallback = bitmap else done(bitmap ?: fallback)
+        }
+    }
 
     /**
      * [load], told why there is no picture: [done] gets the Bitmap and [CoverPixels.OK], or null and what
      * stopped it ([CoverPixels.UNKNOWN], [CoverPixels.CLOSED], [CoverPixels.NETWORK] plus the failure's
-     * kind, [CoverPixels.HTTP] plus the status, ...). Before it, the first of [standIns] kept on disk may
-     * come with [CoverPixels.STAND_IN].
+     * kind, [CoverPixels.HTTP] plus the status, ...). Before it, the first of [standIns] kept on disk
+     * or an older download when offline may come with [CoverPixels.STAND_IN].
      */
     fun request(url: String, width: Int, height: Int, standIns: List<String> = emptyList(), done: (Bitmap?, Int) -> Unit): Request =
         Request(url, width, height, false, standIns, done).also { it.start() }

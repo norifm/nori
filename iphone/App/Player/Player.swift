@@ -57,6 +57,7 @@ struct Player: View {
         .onChange(of: panel == .lyrics && PlayerSheet.shared.shown && (now.jam ? Nori.shared.jam?.playing ?? false : now.playing)) { _, on in Awake.shared.lyrics = on }
         .onChange(of: PanelAsked.shared.panel, initial: true) { _, asked in if let asked { PanelAsked.shared.panel = nil; show(asked) } }
         .onChange(of: PlayerSheet.shared.shown) { _, on in if on { deck.seen() } else { deck.rest() } }
+        .onChange(of: Nori.shared.returns) { if PlayerSheet.shared.shown { deck.seen() } }
         // A station has no lyrics.
         .onChange(of: now.song?.station == true) { _, station in if station, panel == .lyrics { show(.art) } }
     }
