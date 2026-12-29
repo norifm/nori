@@ -13,8 +13,8 @@ ARG TARGETARCH
 ENV RUSTFLAGS="-C linker=rust-lld"
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-ADD --checksum=sha256:2a288e2b8ddba9c555526369f52df5bcb85db90155cb77e27acd986235a1b154 \
-    https://codeload.github.com/norifm/nori-sync/tar.gz/85bc36812b839dc4eb52cce0e6fa09220d0bd536 /tmp/relay.tar.gz
+ADD --checksum=sha256:ce6ec311c5f4848ee575709c927342073b6995681ae99135e5727d2097d9a7ad \
+    https://codeload.github.com/norifm/nori-sync/tar.gz/4dc80b956f468641e99dba97e7acfdfb5e6f3fe0 /tmp/relay.tar.gz
 RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
     && case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "no relay for $TARGETARCH" >&2; exit 1 ;; esac \
     && rustup target add "$arch-unknown-linux-musl" \
