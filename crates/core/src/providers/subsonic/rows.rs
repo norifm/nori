@@ -276,10 +276,13 @@ impl Client {
                 write
             }
         };
-        let repeatable = write.repeatable();
+        // A second address can fail to connect after the first applied a move.
+        // Recheck the order before retrying a move across another copy.
+        let repeatable = write.repeatable() && edit.to.as_ref().is_none_or(|p| p.sent_order.is_none());
         let (endpoint, params) = request(write).expect("a playlist's change");
         let sent = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await);
-        if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+        // Even a protocol error can be queued if the follow-up ping fails.
+        if matches!(&sent, Err(e) if !e.nothing_sent()) {
             *queued = kept_params(&id, &edit);
         }
         sent
@@ -431,6 +434,38 @@ mod tests {
         fake.answer(OK);
         change(&c, PlaylistChange::Move { songs: ids("abcd"), from: 0, to: 2 });
         assert_eq!(wrote(&fake), ["songId=b&songId=c&songId=a&songId=d&songId=x&songId=y"]);
+    }
+
+    #[test]
+    fn a_bad_reply_and_a_failed_ping_do_not_lose_the_move_order() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(&list("abac"));
+        fake.fail(FailureKind::Other);
+        fake.fail(FailureKind::Connect);
+        check_uncertain_move(&c, &fake);
+    }
+
+    #[test]
+    fn an_unreachable_second_address_cannot_hide_a_lost_move_reply() {
+        let (c, fake) = client(crate::client::tests::two_addresses());
+        fake.answer(&list("abac"));
+        fake.fail(FailureKind::Timeout);
+        fake.fail(FailureKind::Timeout);
+        fake.fail(FailureKind::Connect);
+        check_uncertain_move(&c, &fake);
+    }
+
+    fn check_uncertain_move(c: &Arc<Client>, fake: &Fake) {
+        change(c, PlaylistChange::Move { songs: ids("abac"), from: 0, to: 3 });
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        let mut preview = ids("baca");
+        assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+        assert_eq!(preview, ids("baca"), "the first move already landed");
+        let before = fake.asked().len();
+        fake.route("getPlaylist", &list("baca"));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        assert_eq!(fake.asked().len(), before + 1, "only read the playlist");
     }
 
     #[test]
