@@ -283,12 +283,22 @@ pub fn lyrics_lookup(p: &StoredPrefs) -> LyricsLookup {
     let paxsenix_key = p.paxsenix_key.trim().to_string();
     let better_lyrics_key = p.better_lyrics_key.trim().to_string();
     let services = if p.third_party_lookups && p.lyrics_online { switched_on(p).into_iter().filter(|s| !s.needs_key() || !paxsenix_key.is_empty()).collect() } else { Vec::new() };
-    LyricsLookup { services, plugins: p.third_party_lookups && p.lyrics_online, prefer_words: p.lyrics_prefer_words, paxsenix_key, better_lyrics_key }
+    LyricsLookup { services, plugins: p.third_party_lookups && p.lyrics_online, prefer_words: p.lyrics_sweep, paxsenix_key, better_lyrics_key }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_preference_guides_lookup_even_without_automatic_timing() {
+        for lyrics_auto_sync in [false, true] {
+            for lyrics_sweep in [false, true] {
+                let p = StoredPrefs { lyrics_auto_sync, lyrics_sweep, ..Default::default() };
+                assert_eq!(lyrics_lookup(&p).prefer_words, lyrics_sweep);
+            }
+        }
+    }
 
     fn named(v: &[&str]) -> Vec<LyricsService> {
         v.iter().map(|s| LyricsService::named(s).unwrap()).collect()

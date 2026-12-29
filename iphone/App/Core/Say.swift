@@ -476,11 +476,12 @@ enum Say {
                 ("limiter", L("Limiter")),
             ]),
             ("Display", L("Display"), [
+                ("lyricsAutoSync", L("Sync lyrics automatically")),
+                ("lyricsSweep", L("Prefer highlighting")),
                 ("lyricsTranslation", L("Show translations")),
             ]),
             ("Sources", L("Online lyrics"), [
                 ("lyricsOnline", L("Find missing lyrics online")),
-                ("lyricsPreferWords", L("Prefer word-by-word lyrics")),
             ]),
             ("Lists", L("Song actions"), [
                 ("swipeRight", L("Swipe right")),

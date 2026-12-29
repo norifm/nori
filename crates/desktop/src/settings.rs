@@ -626,10 +626,10 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "season" => (tr("Season"), ""),
         "language" => (tr("Language"), ""),
         "systemTitleBar" => (tr("System title bar"), ""),
-        "lyricsSweep" => (tr("Fill in words as they're sung"), ""),
+        "lyricsAutoSync" => (tr("Sync lyrics automatically"), tr("Use the vocals to add or correct timing on this device")),
+        "lyricsSweep" => (tr("Prefer highlighting"), ""),
         "lyricsTranslation" => (tr("Show translations"), ""),
         "lyricsOnline" => (tr("Find missing lyrics online"), ""),
-        "lyricsPreferWords" => (tr("Prefer word-by-word lyrics"), ""),
         "tasteModel" => (tr("Keep listening history"), ""),
         "thirdPartyLookups" => (tr("Look things up online"), ""),
         "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
@@ -650,6 +650,8 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
 /// A setting's value in words.
 fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
+        ("lyricsSweep", "false") => tr("Lines").into(),
+        ("lyricsSweep", "true") => tr("Words").into(),
         ("crossfadeSec", "0") => tr("Off").into(),
         ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
         ("castVolumeStep", v) => format!("{v}%"),
@@ -1624,15 +1626,20 @@ fn model(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
 /// `groups` as the page's rows: each group's heading, then its rows on their plate.
 fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Today) -> Vec<SettingRow> {
     let mut out = Vec::new();
-    for (title, rows) in groups {
-        let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
-        // A page starts with no room for a heading it doesn't have.
-        if rows.first().is_some_and(|r| matches!(r.kind, LINK | PAGE) && r.title == title) {
+    for (title, mut rows) in groups {
+        // The switch governs the entire list. Keep it outside the plate and the drag order.
+        if rows.first().is_some_and(|r| r.name == "lyricsOnline") && rows.iter().any(|r| r.kind == RANKED) {
+            let master = rows.remove(0);
+            out.push(SettingRow {
+                kind: HEADING, name: master.name.into(), title: master.title.into(), on: master.on, enabled: master.enabled,
+                ..Default::default()
+            });
+        } else if rows.first().is_some_and(|r| matches!(r.kind, LINK | PAGE) && r.title == title) {
             if !out.is_empty() {
                 out.push(SettingRow { kind: SPACE, ..Default::default() });
             }
         } else if !title.is_empty() || !out.is_empty() {
-            out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
+            out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), ..Default::default() });
         }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.

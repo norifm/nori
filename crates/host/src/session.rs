@@ -2094,6 +2094,9 @@ impl Handle {
         let (before, remote_before) = (self.core.session.settings.prefs(|p| p.auto_mix), self.core.session.settings.in_effect(remote));
         let change = self.core.session.settings.edit_by_name(name, value)?;
         self.took(&change);
+        if matches!(name, "lyricsAutoSync" | "lyricsSweep") {
+            self.lyrics_timing_changed();
+        }
         if name == "musicFolders" && change.server {
             self.sync_when_due();
         }

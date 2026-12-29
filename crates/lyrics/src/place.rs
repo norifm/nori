@@ -395,13 +395,28 @@ fn places(chain: &Chain, sung: &Sung, found: &[(u32, u32)]) -> Vec<Place> {
     out
 }
 
-/// Whether [`placed`] can do something for `lyrics`: they have words, in letters it knows, without times.
-pub fn untimed(lyrics: &Lyrics) -> bool {
-    !lyrics.word_timed && Chain::of(lyrics).is_some()
+/// Whether the model knows enough of the text to place it or check existing words.
+pub fn can_place(lyrics: &Lyrics) -> bool {
+    let Some(chain) = Chain::of(lyrics) else { return false };
+    !lyrics.word_timed || chain.words.chunk_by(|a, b| a.line == b.line).any(|words| checkable(&lyrics.lines[words[0].line], words))
+}
+
+fn checkable(line: &LyricLine, words: &[Word]) -> bool {
+    if words.len() < 3 || words.len() != line.words.len() || line.background || !line.backing.is_empty() || line.voice != 0 {
+        return false;
+    }
+    words.iter().zip(&line.words).all(|(w, t)| {
+        t.start == utf16_at(&line.text, w.from) && t.end == utf16_at(&line.text, w.to) && t.start_ms >= 0 && t.end_ms > t.start_ms
+    }) && line.words.windows(2).all(|w| w[0].end_ms <= w[1].start_ms)
 }
 
 /// `lyrics` with their times on the song's own clock, as [`placed`] takes them; without times that do not fit it.
 pub fn on_time(lyrics: &Lyrics) -> Lyrics {
+    // Keep supplied words on their original clock. A whole-song shift belongs to the separate
+    // vocal check or the listener, and is never baked into the cached corrections.
+    if lyrics.word_timed {
+        return Lyrics { timing: LyricsTiming::NotChecked, ..lyrics.clone() };
+    }
     let offset = lyrics.timing.offset_ms();
     let mut out = Lyrics { synced: lyrics.synced && lyrics.timing != LyricsTiming::DoesNotFit, timing: LyricsTiming::NotChecked, ..lyrics.clone() };
     for line in &mut out.lines {
@@ -418,6 +433,12 @@ pub fn on_time(lyrics: &Lyrics) -> Lyrics {
 pub fn placed(lyrics: &Lyrics, sung: &Sung) -> Option<Lyrics> {
     let chain = Chain::of(lyrics)?;
     let starts = starts(sung);
+    if lyrics.word_timed {
+        // Never move a chorus to a different repetition to improve a word.
+        let near = chain.near(lyrics, sung.letters.len());
+        let (_, found) = Search::new(&near, sung, &starts).run()?;
+        return corrected(lyrics, sung, &near, &places(&near, sung, &found));
+    }
     let letters = (chain.codes.len() - chain.words.len()) as f32;
     let anywhere = Search::new(&chain, sung, &starts);
     // Without times the words are sought anywhere, and with them only when they do not fit there.
@@ -440,8 +461,75 @@ pub fn placed(lyrics: &Lyrics, sung: &Sung) -> Option<Lyrics> {
     Some(put(lyrics, &chain, &places(&chain, sung, &found?.1)))
 }
 
+fn ms(frame: u32) -> i64 {
+    (frame as f64 * 1000. / RATE).round() as i64
+}
+
+/// A new start needs a clear word boundary and syllable onset. Even a strong one is ambiguous
+/// if the source has a comparable boundary anywhere within a tenth of a second of its mark.
+fn clearer(sung: &Sung, place: &Place, old: i64) -> bool {
+    // A larger jump can land on another word or phrase. Leave it to the whole-song check.
+    if !(250..=600).contains(&old.abs_diff(ms(place.from))) {
+        return false;
+    }
+    let frame = place.from as usize;
+    let boundary = sung.letters[frame][SPACE as usize];
+    let near = (0.1 * RATE).round() as usize;
+    let before = (old as f64 * RATE / 1000.).round() as usize;
+    let old_peak = sung.letters[before.saturating_sub(near).min(sung.letters.len())..(before + near + 1).min(sung.letters.len())]
+        .iter().map(|row| row[SPACE as usize]).fold(f32::NEG_INFINITY, f32::max);
+    // At least even odds of a boundary, and ten times as likely as at the old time.
+    boundary >= -std::f32::consts::LN_2 && boundary - old_peak >= std::f32::consts::LN_10
+        && sung.events.iter().skip((frame / 2).saturating_sub(2)).take(5).any(|e| e[0] > 0. && e[1] > 1.)
+}
+
+/// Keep the source's segmentation, ends, and voices. Change isolated starts only on lines
+/// where at least two thirds of the marks already agree with the recording.
+fn corrected(lyrics: &Lyrics, sung: &Sung, chain: &Chain, places: &[Place]) -> Option<Lyrics> {
+    let mut out = None;
+    let mut at = 0;
+    for (i, line) in lyrics.lines.iter().enumerate() {
+        let n = chain.words[at..].iter().take_while(|w| w.line == i).count();
+        let words = &chain.words[at..at + n];
+        let found = &places[at..at + n];
+        at += n;
+        if !checkable(line, words) {
+            continue;
+        }
+        let agrees = |k: usize| line.words[k].start_ms.abs_diff(ms(found[k].from)) <= 100;
+        if (0..n).filter(|&k| agrees(k)).count() * 3 < n * 2 {
+            continue;
+        }
+        for (k, p) in found.iter().enumerate() {
+            let w = &line.words[k];
+            let start = ms(p.from);
+            if (k > 0 && !agrees(k - 1)) || (k + 1 < n && !agrees(k + 1))
+                || start >= w.end_ms || p.heard < -2. * (words[k].len - 1) as f32 || !clearer(sung, p, w.start_ms) {
+                continue;
+            }
+            if k == 0 {
+                if line.start_ms != w.start_ms || (i > 0 && lyrics.lines[i - 1].end_ms > start) {
+                    continue;
+                }
+            } else {
+                let prev = &line.words[k - 1];
+                if start <= prev.start_ms || (prev.end_ms != w.start_ms && prev.end_ms > start) {
+                    continue;
+                }
+            }
+            let changed = &mut out.get_or_insert_with(|| lyrics.clone()).lines[i];
+            if k == 0 {
+                changed.start_ms = start;
+            } else if changed.words[k - 1].end_ms == w.start_ms {
+                changed.words[k - 1].end_ms = start;
+            }
+            changed.words[k].start_ms = start;
+        }
+    }
+    out
+}
+
 fn put(lyrics: &Lyrics, chain: &Chain, places: &[Place]) -> Lyrics {
-    let ms = |frame: u32| (frame as f64 * 1000. / RATE).round() as i64;
     let near = chain.windows.is_some();
     let letters = |words: &[Word]| words.iter().map(|w| w.len - 1).sum::<usize>();
     let heard = |words: &[Word], places: &[Place]| places.iter().map(|p| p.heard).sum::<f32>() / letters(words).max(1) as f32;
@@ -572,6 +660,43 @@ mod tests {
         let found = placed(&on_time(&lyrics), &song).unwrap();
         assert!(off(&found, &VERSES) <= 12, "as far off as the check against the voice says");
         assert_eq!(found.timing.offset_ms(), 0);
+    }
+
+    #[test]
+    fn only_clear_errors_in_supplied_word_starts_move() {
+        let song = heard(50., &VERSES);
+        let mut source = placed(&timed(&VERSES, 0.), &song).unwrap();
+        source.timing = LyricsTiming::NotChecked;
+        source.lines[0].translation = Some("translation".into());
+        source.lines[0].words[3].start_ms += 75;
+        source.lines[1].words[0].end_ms -= 35;
+        let mut early = source.clone();
+        let line = &mut early.lines[0];
+        line.start_ms -= 600;
+        line.words[0].start_ms = line.start_ms;
+        let words = &mut early.lines[1].words;
+        words[2].start_ms += 300;
+        words[1].end_ms = words[2].start_ms;
+        assert_eq!(placed(&on_time(&early), &song), Some(source.clone()));
+        assert_eq!(placed(&on_time(&source), &song), None, "already accurate");
+        let mut far = source.clone();
+        far.lines[0].start_ms -= 850;
+        far.lines[0].words[0].start_ms -= 850;
+        assert_eq!(placed(&on_time(&far), &song), None, "outside the correction window");
+        let mut uncertain = song.clone();
+        uncertain.events.iter_mut().for_each(|e| e[1] = -5.);
+        assert_eq!(placed(&on_time(&early), &uncertain), None, "no supporting syllables");
+        let mut competing = song.clone();
+        for (i, k) in [(0, 0), (1, 2)] {
+            let frame = (early.lines[i].words[k].start_ms as f64 * RATE / 1000.).round() as usize;
+            competing.letters[frame][SPACE as usize] = -0.5;
+        }
+        assert_eq!(placed(&on_time(&early), &competing), None, "both starts are plausible");
+        early.lines[0].background = true;
+        early.lines[1].words[2].start += 1;
+        assert_eq!(placed(&on_time(&early), &song), None, "backing or different word boundaries");
+        early.lines.iter_mut().for_each(|l| l.voice = 1);
+        assert!(!can_place(&early), "no eligible lines, no analysis");
     }
 
     #[test]

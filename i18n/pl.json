@@ -1207,7 +1207,6 @@
     "Files as they are on your server": "Pliki takie, jak na serwerze",
     "Fill in what's asked first": "Najpierw wypełnij wymagane pola",
     "Fill in what's asked first.": "Najpierw wypełnij wymagane pola.",
-    "Fill in words as they're sung": "Podświetlaj słowa w rytm śpiewu",
     "Filling the offline index…": "Tworzenie indeksu offline…",
     "Filter": "Filtruj",
     "Filter albums": "Filtruj albumy",
@@ -1250,7 +1249,6 @@
     "Follows the headphone's correction within %1$s dB. Parametric follows it more closely.": "Odchylenie od krzywej słuchawek wynosi do %1$s dB. Dokładniejsze dopasowanie uzyskasz w trybie parametrycznym.",
     "Follows the headphone's correction within %1$s dB. Parametric or 31 bands follow it more closely.": "Odchylenie od krzywej słuchawek wynosi do %1$s dB. Aby lepiej dopasować krzywą, wybierz 31 pasm lub tryb parametryczny.",
     "Fonts and data": "Czcionki i dane",
-    "For lyrics timed word by word": "Do tekstów synchronizowanych słowo po słowie",
     "For you": "Dla ciebie",
     "For {output}": "Dla: {output}",
     "Forget": "Zapomnij",
@@ -1467,7 +1465,6 @@
     "Keep this version": "Zachowaj tę wersję",
     "Keep up to %1$@ of cache": "Limit pamięci podręcznej: %1$@",
     "Keep up to %1$s of cache": "Limit pamięci podręcznej: %1$s",
-    "Keeps looking past lyrics timed line by line": "Szuka dalej, gdy tekst jest zsynchronizowany tylko z początkiem każdego wersu",
     "Keeps up to {value} MB of cache.": "Pamięć podręczna zajmuje do {value} MB.",
     "Key": "Klucz",
     "Key confidence": "Pewność tonacji",
@@ -2037,7 +2034,6 @@
     "Pre-amp": "Preamp",
     "Pre-amp %1$s": "Wstępne wzmocnienie %1$s",
     "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70": "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70",
-    "Prefer word-by-word lyrics": "Preferuj synchronizację słów",
     "Prefer word-timed lyrics": "Preferuj synchronizację słów",
     "Preload, prefetch, buffer and cache upcoming songs and lyrics": "Pobieranie i buforowanie kolejnych utworów i tekstów",
     "Prepare ahead on mobile": "Buforuj przez sieć komórkową",
@@ -3436,6 +3432,11 @@
     "Use with a library": "Połącz z biblioteką",
     "Use {name} with": "Połącz {name} z",
     "Using %1$@ with %2$@": "Połączono %1$@ z %2$@",
-    "Why the original?": "Dlaczego oryginał?"
+    "Why the original?": "Dlaczego oryginał?",
+    "Lines": "Wersy",
+    "Prefer highlighting": "Preferowane podświetlanie",
+    "Sync lyrics automatically": "Synchronizuj tekst automatycznie",
+    "Use the vocals to add or correct timing on this device": "Dopasuj tekst do wokalu na tym urządzeniu, nawet gdy brakuje znaczników czasu",
+    "Words": "Słowa"
   }
 }

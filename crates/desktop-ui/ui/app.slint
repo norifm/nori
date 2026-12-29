@@ -9729,9 +9729,7 @@ component SettingLine inherits VerticalLayout {
         return (i > 0 ? shares[0] : 0) + (i > 1 ? shares[1] : 0) + (i > 2 ? shares[2] : 0) + (i > 3 ? shares[3] : 0) + (i > 4 ? shares[4] : 0);
     }
     in property <SettingRow> item;
-    in property <bool> details;
     in property <bool> in-group;
-    callback show-details();
     // The row's width as the page gives it, where a few values' chips fall back to their value and chevron when
     // they don't fit on one line; 0: unknown, the chips as they are. A property of the page's, not the row's own
     // width, which its contents would size.
@@ -9748,6 +9746,7 @@ component SettingLine inherits VerticalLayout {
     // A lyrics service among the ranked ones: its switch, and its key behind a button where it takes one.
     if root.item.kind == 6: RankPlate {
         item: root.item;
+        movable: root.item.enabled;
         placed(id, by) => { root.placed(id, by); }
         VerticalLayout {
             alignment: center;
@@ -9757,16 +9756,13 @@ component SettingLine inherits VerticalLayout {
                 text: root.item.title;
                 color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
                 font-size: 14px;
-            }
-            if root.details: Wrapped {
-                text: root.item.detail;
-                color: Theme.dim;
-                font-size: 12px;
+                Tooltip { Hint { label: root.item.detail; } }
             }
         }
         if root.item.button != "": SmallButton {
             y: (parent.height - self.height) / 2;
             text: root.item.button;
+            enabled: root.item.enabled;
             // A key kept shows as Change key (settings.rs).
             clicked => { root.ask-key(root.item.name, root.item.title, root.item.button == "Change key"); }
         }
@@ -9880,9 +9876,38 @@ component SettingLine inherits VerticalLayout {
         }
     }
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
-    if root.item.kind == 0 && !root.flat: HorizontalLayout {
+    // A named heading switches the group below it on or off.
+    if root.item.kind == 0 && root.item.name != "": HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 14px;
+        padding-top: 32px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        heading := Wrapped {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: root.item.title;
+            color: root.item.enabled ? Theme.text : Theme.dim;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Toggle {
+            // Inter's visible letters sit slightly below the middle of the line box.
+            y: heading.y + (heading.height - self.height) / 2 + 2px;
+            on: root.item.on;
+            enabled: root.item.enabled;
+            accessible-role: checkbox;
+            accessible-label: root.item.title;
+            accessible-enabled: self.enabled;
+            accessible-checkable: true;
+            accessible-checked: self.on;
+            accessible-action-default => { if self.enabled { self.toggled(!self.on); } }
+            toggled(v) => { root.toggled(root.item.name, v); }
+        }
+    }
+    if root.item.kind == 0 && root.item.name == "" && !root.flat: HorizontalLayout {
         padding-left: 16px;
-        padding-right: root.item.button == "" ? 16px : 6px;
+        padding-right: 16px;
         padding-top: root.in-group ? 10px : 22px;
         padding-bottom: root.in-group && root.item.title == "" ? 0px : 8px;
         if !root.in-group || root.item.title != "": Text {
@@ -9894,10 +9919,6 @@ component SettingLine inherits VerticalLayout {
             font-weight: 600;
             letter-spacing: 0.7px;
             overflow: elide;
-        }
-        if root.item.button != "": TextButton {
-            text: root.details ? L10n.t("Less") : root.item.button;
-            clicked => { root.show-details(); }
         }
     }
     if root.item.kind == 9: HorizontalLayout {
@@ -18455,7 +18476,6 @@ export component AppWindow inherits Window {
                 // Support too: it shows in the column beside the rail, Support raised in it.
                 if root.view == View.settings || root.view == View.support: settings-page := Fade {
                     // A plugin page and Your devices take the whole column: their own head, no categories.
-                    property <bool> source-details;
                     property <bool> finding: root.view == View.settings && root.settings-query != "";
                     property <bool> whole: !self.finding && ((root.plugins-tab && root.plugin-top.back) || YourDevices.open);
                     property <length> block-x: Frame.column-x(self.width);
@@ -18596,8 +18616,6 @@ export component AppWindow inherits Window {
                             }
                             for r in root.settings: SettingLine {
                                 item: r;
-                                details: settings-page.source-details;
-                                show-details => { settings-page.source-details = !settings-page.source-details; }
                                 room: settings-page.column-w;
                                 toggled(name, on) => { root.setting-toggled(name, on); }
                                 chosen(name, i) => { root.setting-chosen(name, i); }

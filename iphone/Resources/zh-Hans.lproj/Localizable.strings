@@ -443,7 +443,6 @@
 "Fetched again when needed." = "需要时重新获取。";
 "File size" = "文件大小";
 "Files as they are on your server" = "与服务器上的文件相同";
-"Fill in words as they're sung" = "随演唱逐字填色";
 "Filling the offline index…" = "正在填充离线索引…";
 "Filter" = "筛选";
 "Filter albums" = "筛选专辑";
@@ -464,7 +463,6 @@
 "Follow lyrics" = "跟随歌词";
 "Follow the seasons" = "跟随季节";
 "Fonts and data" = "字体和数据";
-"For lyrics timed word by word" = "用于逐字对时的歌词";
 "For you" = "为你推荐";
 "Forget" = "忘记";
 "Forget %@?" = "忘记 %@？";
@@ -590,7 +588,6 @@
 "Keep there" = "在其他设备上保留";
 "Keep this version" = "保留此版本";
 "Keep up to %1$@ of cache" = "最多保留 %1$@ 缓存";
-"Keeps looking past lyrics timed line by line" = "遇到逐行歌词时继续查找";
 "Kind" = "类型";
 "KuGou" = "酷狗";
 "LRCLIB" = "LRCLIB";
@@ -628,6 +625,7 @@
 "Liked Songs" = "喜欢的歌曲";
 "Limit" = "上限";
 "Limiter" = "限幅器";
+"Lines" = "逐行";
 "Link copied" = "链接已复制";
 "Link works for" = "链接有效期";
 "Listen Here" = "在此收听";
@@ -951,7 +949,7 @@
 "Polish Zloty" = "波兰兹罗提";
 "Position in the song" = "播放进度";
 "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70" = "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70";
-"Prefer word-by-word lyrics" = "优先逐字歌词";
+"Prefer highlighting" = "高亮偏好";
 "Preload, prefetch, buffer and cache upcoming songs and lyrics" = "预加载、缓冲和缓存即将播放的歌曲和歌词";
 "Prepare ahead on mobile" = "移动数据下预先准备";
 "Prepare songs ahead on Wi-Fi" = "Wi-Fi 下预先准备歌曲";
@@ -1213,6 +1211,7 @@
 "Sync" = "同步";
 "Sync failed. Restart nori." = "同步失败，请重启 nori。";
 "Sync imported playlists" = "同步导入的歌单";
+"Sync lyrics automatically" = "自动同步歌词";
 "Sync server" = "同步服务器";
 "Sync server address" = "同步服务器地址";
 "Sync this profile" = "同步此档案";
@@ -1417,6 +1416,7 @@
 "Use floating point when supported." = "在支持的设备上使用浮点音频。";
 "Use for playback only" = "仅用于播放";
 "Use the other" = "使用另一个版本";
+"Use the vocals to add or correct timing on this device" = "在此设备上根据人声添加或校正歌词时间";
 "Use this address on all devices?" = "在所有设备上使用此地址？";
 "Use with a library" = "与音乐库搭配使用";
 "Use your own sync server" = "使用自己的同步服务器";
@@ -1477,6 +1477,7 @@
 "Wider" = "更宽";
 "Winter" = "冬季";
 "Wired headphones" = "有线耳机";
+"Words" = "逐字";
 "Working…" = "正在处理…";
 "Works for 5 minutes" = "5 分钟内有效";
 "Works only on your home network (%1$@)" = "仅在你的家庭网络（%1$@）中可用";

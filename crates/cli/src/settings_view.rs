@@ -1794,10 +1794,10 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "season" => tr("Season"),
         "theme" => tr("Appearance"),
         "language" => tr("Language"),
-        "lyricsSweep" => tr("Fill in words as they're sung"),
+        "lyricsAutoSync" => tr("Sync lyrics automatically"),
+        "lyricsSweep" => tr("Prefer highlighting"),
         "lyricsTranslation" => tr("Show translations"),
         "lyricsOnline" => tr("Find missing lyrics online"),
-        "lyricsPreferWords" => tr("Prefer word-by-word lyrics"),
         "playlistNotes" => tr("Playlist notes"),
         "tasteModel" => tr("Keep listening history"),
         "queueOffer" => tr("Continue from other devices"),
@@ -1825,6 +1825,8 @@ fn key_input(id: &str, title: &str) -> Opened {
 fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
+        ("lyricsSweep", "false") => tr("Lines").into(),
+        ("lyricsSweep", "true") => tr("Words").into(),
         ("crossfadeSec", v) => off_or(v, &|v| tr("%1$s s").replace("%1$s", v)),
         ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),

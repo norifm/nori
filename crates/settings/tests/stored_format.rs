@@ -138,6 +138,7 @@ fn sample() -> StoredPrefs {
         profile_per_output: false,
         auto_eq_auto: true,
         auto_eq_enabled: true,
+        lyrics_auto_sync: false,
         lyrics_sweep: false,
         lyrics_keep_screen_on: false,
         lyrics_translation: false,
@@ -149,7 +150,6 @@ fn sample() -> StoredPrefs {
             o
         },
         lyrics_on: vec![nori_settings::lyrics_sources::LyricsService::Lrclib, nori_settings::lyrics_sources::LyricsService::Kugou],
-        lyrics_prefer_words: false,
         paxsenix_key: "pax".into(),
         better_lyrics_key: "better".into(),
         season: ThemeSeason::Winter,
@@ -238,6 +238,7 @@ fn sample_round_trips_and_differs() {
     let raw: HashMap<String, PrefValue> = save(&p);
     assert_eq!(load(&raw), p);
     for (removed, values) in [
+        ("separate lyrics lookup preference", &[("lyricsPreferWords", PrefValue::Flag { v: true })][..]),
         ("scrolling titles", &[("scrollTitles", PrefValue::Flag { v: false })][..]),
         ("sing mode", &[("sing", PrefValue::Flag { v: true }), ("singVocalLevel", PrefValue::Decimal { v: 0.25 })][..]),
     ] {
