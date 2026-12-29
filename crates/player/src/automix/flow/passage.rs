@@ -68,7 +68,7 @@ impl Passage {
         })
     }
 
-    fn distance(&self, next: &Self) -> f64 {
+    pub(super) fn distance(&self, next: &Self) -> f64 {
         // Keep the perceived pace here. Two tempos an octave apart
         // can share a grid yet still feel like a sudden change of speed.
         let balance = 0.45 * (self.level - next.level).abs() + 0.5 * (self.mids - next.mids).abs()

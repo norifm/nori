@@ -4463,7 +4463,11 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     if apart {
         bits.push("voices kept apart".to_string());
     }
-    if riser && p.high_pass.is_some_and(|h| !arrival::bright_finish(&p, a, b, h.end_ms)) {
+    if riser && p.high_pass.is_some_and(|h| {
+        let at = h.end_ms as f64;
+        !arrival::bright_finish(&p, a, b, h.end_ms)
+            && !moves::shared_groove(&p, a, b, at, k.beat / p.out_ratio_at(at))
+    }) {
         // With the sweep, wherever locking the beats has moved it.
         p.noise = p.high_pass.map(|h| {
             let window = crate::types::Window { start_ms: h.start_ms, end_ms: h.end_ms };
@@ -5118,6 +5122,53 @@ mod tests {
         assert!(clean(Some(5.0)) > loud(Some(18.0)));
         assert!(loud(Some(80.0)) >= loud(None) - 0.25);
         assert!(clean(Some(0.0)) <= clean(None) + 0.25);
+    }
+
+    #[test]
+    fn a_singer_can_anticipate_the_first_hit_by_less_than_a_bar() {
+        let n = Edge::LEVELS;
+        let mut b = TrackAnalysis {
+            vocal_start_ms: 8_640, vocal_end_ms: 90_000,
+            head: Some(Edge { parts: vec![160; 4 * n], ..Edge::default() }), ..track(86.0)
+        };
+        let vocal = 3 * n;
+        b.head.as_mut().unwrap().parts[vocal + 43..vocal + 51].fill(32);
+        assert!(moves::enters_mid_line(&b, 9_300.0));
+        assert!(!moves::enters_mid_line(&b, 8_700.0), "the attack belongs on the hit");
+        b.head.as_mut().unwrap().parts[vocal + 43..vocal + 46].fill(160);
+        assert!(!moves::enters_mid_line(&b, 9_300.0), "the voice starts on the hit");
+    }
+
+    #[test]
+    fn a_drop_over_two_already_locked_grooves_needs_no_roll() {
+        let mut a = profiled(track(120.0), band);
+        let mut b = a.clone();
+        a.outro_beats = beats_at(180_120.0, 240_000.0, |_| 0.0);
+        b.intro_beats = beats_at(120.0, 60_000.0, |_| 0.0);
+        let mut p = blank(TransitionKind::BeatMatched, 220_120, 120, 20_000, String::new());
+        p.in_fade_end_ms = 2_000;
+        p.out_fade_start_ms = 12_000;
+        let original = p.clone();
+        assert!(!moves::roll(&mut p, &a, &b, 500.0, false));
+        assert_eq!(p, original, "keep the original handoff and fade");
+        // The BPM tags agree in both cases. Here the new song actually
+        // stops for a bar, so the old kick can supply the missing build.
+        b.intro_beats.retain(|beat| !(10_120..12_120).contains(&beat.at_ms));
+        assert!(moves::roll(&mut p, &a, &b, 500.0, false));
+    }
+
+    #[test]
+    fn a_half_time_count_can_share_the_beat_but_an_offbeat_cannot() {
+        let mut a = profiled(track(120.0), band);
+        let mut b = a.clone();
+        a.outro_beats = beats_at(180_120.0, 240_000.0, |_| 0.0);
+        b.intro_bpm = 60.0;
+        b.intro_beats = beats_at(120.0, 60_000.0, |_| 0.0);
+        b.intro_beats.retain(|beat| beat.at_ms % 1_000 == 120);
+        let p = blank(TransitionKind::BeatMatched, 220_120, 120, 20_000, String::new());
+        assert!(moves::shared_groove(&p, &a, &b, 12_000.0, 500.0));
+        for beat in &mut b.intro_beats { beat.at_ms += 250; }
+        assert!(!moves::shared_groove(&p, &a, &b, 12_000.0, 500.0));
     }
 
     #[test]

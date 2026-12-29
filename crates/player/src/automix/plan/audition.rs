@@ -422,7 +422,8 @@ pub(super) fn repair(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysi
         return;
     }
     if let Some(next) = foreground::support(m, &records, swap.at_ms + swap.len_ms)
-        .or_else(|| foreground::early(m, &records, swap.at_ms + swap.len_ms)) {
+        .or_else(|| foreground::early(m, &records, swap.at_ms + swap.len_ms))
+        .or_else(|| foreground::last_line(m, &records)) {
         *m = next;
         return;
     }
@@ -688,8 +689,12 @@ fn ease_hit(m: &TransitionPlan, records: &Records, room: Room) -> Option<Transit
     let (a, b) = (records.a, records.b);
     let at = m.in_delay_ms;
     let cue = m.in_start_ms;
-    if m.bass_swap.is_none() || m.in_fade_end_ms - at > 100 || m.out_fade_end_ms < at + STEP
-        || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some() { return None; }
+    // A reverb tail can hide the end of the old recording but cannot
+    // soften a much louder entrance. Leave that send and both cues alone.
+    if let Some(r) = m.reverb {
+        if r.fill_break || r.freeze_ms != 0 || !(0..=STEP).contains(&(m.out_fade_end_ms - at)) { return None; }
+    } else if m.bass_swap.is_none() || m.out_fade_end_ms < at + STEP { return None; }
+    if m.in_fade_end_ms - at > 100 || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some() { return None; }
     let measure = |p: &TransitionPlan| records.attack(p, at, false);
     let (rise, jump, floor, later) = measure(m)?;
     if rise < 6.0 { return None; }
@@ -697,7 +702,7 @@ fn ease_hit(m: &TransitionPlan, records: &Records, room: Room) -> Option<Transit
     let lead = (2 * beat).min(at).min(cue - b.silence_start_ms);
     let from = cue - lead;
     let exit = m.out_start_ms + at;
-    let pickup = lead >= 3 * STEP && m.duration_ms - at + lead <= room.max_len
+    let pickup = m.reverb.is_none() && lead >= 3 * STEP && m.duration_ms - at + lead <= room.max_len
         && !super::sings_before(b, cue as f64) && !moves::enters_mid_line(b, from as f64)
         && moves::lead_from(b, from).is_none_or(|t| t >= cue)
         && moves::no_drums(b, from as f64, cue as f64)
@@ -898,11 +903,14 @@ pub(super) fn check_switch(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         || m.tempo_ratio != 1.0 || m.in_key.is_some() || m.out_unsung_from_ms.is_some()
         || m.in_loop.is_some() || m.out_loop.is_some() || m.opening.is_some() || m.out_tail.is_some()
         || m.held_back.is_some() || m.brake.is_some() || m.roll.is_some() || m.echo.is_some()
-        || m.reverb.is_some() || m.fader_ride.is_some() || m.in_eq.is_some() || m.out_eq.is_some()
+        || m.fader_ride.is_some() || m.in_eq.is_some() || m.out_eq.is_some()
         || m.vocal_duck.is_some() || m.in_low_pass.is_some() || m.in_high_pass.is_some()
         || m.bend.is_some() || m.out_glide.is_some() || m.room_tail_ms > 0
         || !m.in_rates.is_empty() || !m.out_rates.is_empty() { return None; }
     let records = Records::new(a, b, glide)?;
+    if m.reverb.is_some() {
+        return ease_hit(m, &records, room);
+    }
     let restart = pickup::restart(m, &records, room);
     if !glide {
         if let Some(next) = pickup::ease_capped(restart.as_ref().unwrap_or(m), a, b) { return Some(next); }
@@ -1069,6 +1077,36 @@ mod tests {
     }
 
     fn line(start_ms: i64, end_ms: i64) -> VocalSpan { VocalSpan { start_ms, end_ms } }
+
+    #[test]
+    fn let_the_last_words_finish_over_a_loud_incoming_riff() {
+        let (m, mut a, mut b) = pair();
+        let n = Edge::LEVELS;
+        a.vocal_end_ms = 48_000;
+        b.vocal_start_ms = 13_000;
+        let old = a.tail.as_mut().unwrap();
+        old.parts[VOICE * n + 220..VOICE * n + 240].fill(32);
+        let head = b.head.as_mut().unwrap();
+        head.parts[ear::BAND * n..(ear::BAND + 1) * n].fill(30);
+        let mix = |b: &TrackAnalysis| {
+            let mut next = m.clone();
+            repair(&mut next, &a, b, true);
+            next
+        };
+        let next = mix(&b);
+        let eq = next.in_eq.expect("the riff masks four seconds of the final line");
+        let mid = eq.mid.unwrap();
+        assert_eq!(mid.window.start_ms, 8_000);
+        assert!(mid.window.end_ms <= 13_000 && mid.db < 0.0);
+        assert!(eq.low.is_none() && eq.high.is_none());
+        assert_eq!(next.bass_swap, m.bass_swap);
+        assert_eq!(next.out_fade_start_ms, m.out_fade_start_ms);
+        b.head.as_mut().unwrap().parts[VOICE * n + 24] = 24;
+        assert!(mix(&b).in_eq.is_none(), "never bury the other singer");
+        b.head.as_mut().unwrap().parts[VOICE * n + 24] = 160;
+        b.head.as_mut().unwrap().parts[ear::BAND * n + 22..(ear::BAND + 1) * n].fill(160);
+        assert!(mix(&b).in_eq.is_none(), "a short pickup can answer the singer");
+    }
 
     #[test]
     fn make_room_for_a_quieter_verse_before_the_bass_changes_hands() {
@@ -1419,6 +1457,35 @@ mod tests {
         b.head.as_mut().unwrap().parts.fill(160);
         b.head.as_mut().unwrap().levels[61..70].fill(24);
         assert!(pickup::restart(&m, &Records::new(&a, &b, false).unwrap(), room).is_none());
+    }
+
+    #[test]
+    fn reflections_do_not_hide_a_sudden_loud_entrance() {
+        let (mut m, mut a, mut b, room) = dry_switch();
+        m.out_fade_start_ms = 1_750;
+        m.out_fade_end_ms = 2_020;
+        m.bass_swap = None;
+        m.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 2_020 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0,
+            freeze_ms: 0, fill_break: false, phrase_db: None, landing_db: None,
+        });
+        let old = a.tail.as_mut().unwrap();
+        old.levels.fill(44);
+        old.mids.fill(52);
+        old.highs.fill(70);
+        let r = Records::new(&a, &b, true).unwrap();
+        let next = check_switch(&m, &a, &b, room, true).expect("a sustained ten dB step");
+        let before = r.attack(&m, m.in_delay_ms, false).unwrap();
+        let after = r.attack(&next, m.in_delay_ms, false).unwrap();
+        assert!(after.0 < before.0 - 2.0 && after.2 >= before.2 - 0.5);
+        assert_eq!(next.reverb, m.reverb);
+        assert_eq!((next.in_start_ms, next.in_delay_ms), (m.in_start_ms, m.in_delay_ms));
+        assert_eq!(next.out_fade_end_ms, m.out_fade_end_ms);
+        let new = b.head.as_mut().unwrap();
+        new.levels[51..].fill(44);
+        new.mids[51..].fill(52);
+        new.highs[51..].fill(70);
+        assert!(check_switch(&m, &a, &b, room, true).is_none(), "keep an isolated accent");
     }
 
     #[test]

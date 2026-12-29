@@ -178,6 +178,8 @@ fn into_drop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: 
     if sings_after(a, outgoing) || sings_before(b, (incoming + 1_000) as f64)
         || !arrives(b, incoming) || moves::lead_from(b, m.in_start_ms).is_some_and(|t| t < incoming) { return; }
     let (Some(tail), Some(head)) = (&a.tail, &b.head) else { return };
+    let beat = 60_000.0 / a.outro_bpm / m.out_ratio_at(hit as f64);
+    if moves::shared_groove(m, a, b, hit as f64, beat) { return; }
     let end = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
     let Some(old) = Levels::ending(a, &tail.highs).db(end - 10 * STEP, 10) else { return };
     let Some(bright) = Levels::starting(&head.highs).db(incoming - 10 * STEP, 10) else { return };
