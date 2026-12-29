@@ -937,12 +937,16 @@ pub enum ProfilePart {
     AddScrobbler,
     /// A group's items showing the member each comes from, switched.
     ShowSources,
+    PlaybackOnly(String),
     /// Sync this profile, switched.
     Sync,
 }
 
 impl ProfilePart {
     pub fn of(name: &str) -> Option<ProfilePart> {
+        if let Some(id) = name.strip_prefix("playback-only:") {
+            return Some(ProfilePart::PlaybackOnly(id.into()));
+        }
         if let Some(id) = name.strip_prefix("scrobbler-remove:") {
             return Some(ProfilePart::RemoveScrobbler(id.to_string()));
         }
@@ -967,6 +971,7 @@ impl ProfilePart {
             ProfilePart::RemoveScrobbler(id) => format!("scrobbler-remove:{id}"),
             ProfilePart::AddScrobbler => "scrobbler-add".into(),
             ProfilePart::ShowSources => "show-sources".into(),
+            ProfilePart::PlaybackOnly(id) => format!("playback-only:{id}"),
             ProfilePart::Sync => "profile-sync".into(),
         }
     }
@@ -981,7 +986,21 @@ pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, signed_out: b
     // A group's members sign in and scrobble on their own.
     if sv.is_group() {
         let sources = Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show sources").into(), on: !sv.hides_sources, enabled: true, ..Default::default() };
-        return model(vec![(String::new(), vec![sources])], p, f, today);
+        let mut groups = vec![(String::new(), vec![sources])];
+        let choices = nori_core::settings::group_playback_choices(p.servers.clone(), sv.clone());
+        if !choices.is_empty() {
+            let mut rows: Vec<_> = choices.into_iter().map(|choice| Row {
+                kind: TOGGLE,
+                name: ProfilePart::PlaybackOnly(choice.id).name(),
+                title: if choice.label.is_empty() { words::provider_of(kinds, &choice.kind).name } else { choice.label },
+                on: choice.on,
+                enabled: choice.enabled,
+                ..Default::default()
+            }).collect();
+            rows.push(note(tr("Play matching songs from these sources without showing them in Home, Library or Search.")));
+            groups.push((tr("Playback only").into(), rows));
+        }
+        return model(groups, p, f, today);
     }
     let mut groups = Vec::new();
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {

@@ -3687,6 +3687,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let visible = crate::app::picker_visible_options(options, target);
             let note = match target {
                 Target::Device => Some(output_note()),
+                Target::PlaybackOnly(_) => Some(tr("Play matching songs from these sources without showing them in Home, Library or Search.")),
                 Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
                 // The keys a saved profile answers to, where there are any.
                 Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
@@ -3709,7 +3710,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             // A long note gets a wide sheet; a short one fits on a line of its own.
             let w = match (&*target, note) {
-                (Target::MoveDownloads(_) | Target::Device, _) => w.max(64),
+                (Target::MoveDownloads(_) | Target::Device | Target::PlaybackOnly(_), _) => w.max(64),
                 (_, Some(note)) => w.max(note.width() as u16 + 4),
                 _ => w,
             }
@@ -3744,7 +3745,10 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             if visible.is_empty() {
                 put(f, Paragraph::new(Line::from(Span::styled(format!(" {}", tr("Nothing matches")), t.dim()))), row_of(list_area, 0));
             } else {
-                list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
+                list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| {
+                    let line = Line::from(fit(&format!(" {}", opts[i]), w).into_owned());
+                    if matches!(target, Target::PlaybackOnly(_)) && visible[i].1.is_empty() { line.style(t.dim()) } else { line }
+                });
             }
         }
         Overlay::JamSettings => {

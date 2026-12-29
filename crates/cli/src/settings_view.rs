@@ -811,11 +811,29 @@ impl SettingsView {
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
-    /// The selected group's menu: whether its items show the member each comes from, picking it switching it.
-    pub fn group_menu(&self) -> Option<Overlay> {
+    /// The selected group's menu. Show playback roles only for groups with a choice.
+    pub fn group_menu(&self, prefs: &StoredPrefs) -> Option<Overlay> {
         let Some(Row::Server { id, label, sources: Some(on), .. }) = self.selected() else { return None };
-        let options = vec![(text::sources_line(*on), if *on { "off" } else { "on" }.to_string())];
+        let mut options = vec![(text::sources_line(*on), if *on { "off" } else { "on" }.to_string())];
+        let group = prefs.servers.iter().find(|p| p.id == *id)?;
+        let choices = nori_core::settings::group_playback_choices(prefs.servers.clone(), group.clone());
+        if !choices.is_empty() {
+            options.push((tr("Playback only").into(), "playback".into()));
+        }
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Sources(id.clone()) })
+    }
+
+    pub fn playback_menu(&self, prefs: &StoredPrefs, id: String) -> Option<Overlay> {
+        let group = prefs.servers.iter().find(|p| p.id == id)?;
+        let choices = nori_core::settings::group_playback_choices(prefs.servers.clone(), group.clone());
+        if choices.is_empty() { return None }
+        let options = choices.into_iter().map(|choice| {
+            let label = if choice.label.is_empty() { text::provider_of(&self.own.kinds, &choice.kind).name } else { choice.label };
+            let state = if choice.on { tr("on") } else { tr("off") };
+            let value = if choice.enabled { format!("{}:{}", if choice.on { "off" } else { "on" }, choice.id) } else { String::new() };
+            (format!("{label} · {state}"), value)
+        }).collect();
+        Some(Overlay::Picker { title: tr("Playback only").into(), options, sel: Sel::default(), target: Target::PlaybackOnly(id) })
     }
 
     pub fn plugin_menu(&self) -> Option<Overlay> {

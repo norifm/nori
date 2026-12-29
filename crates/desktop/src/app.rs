@@ -8034,7 +8034,7 @@ impl App {
         ui.set_login_profile(profile.id.as_str().into());
         ui.set_login_mark(crate::settings::profile_mark(&self.plugged, &profile, &label));
         if profile.is_group() {
-            // A group has no form: its page holds its picture and its switch.
+            // A group has no form: its page holds its picture and its switches.
             ui.set_login_form(LoginKind { name: label.into(), ..Default::default() });
             ui.set_login_plain(ModelRc::default());
             ui.set_login_advanced(ModelRc::default());
@@ -8088,6 +8088,14 @@ impl App {
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
             ProfilePart::ShowSources => {
                 nori_host::sources_shown(settings, &id, on);
+                self.profiles_shown();
+            }
+            ProfilePart::PlaybackOnly(member) => {
+                match nori_host::group_playback_only(settings, &id, &member, on) {
+                    Ok(Some(true)) => self.reopen(),
+                    Ok(_) => {}
+                    Err(e) => self.profiles_unsaved(e),
+                }
                 self.profiles_shown();
             }
             ProfilePart::Sync if on => nori_host::profile_look(settings, &id, |p| p.sync_off = false),
@@ -22541,6 +22549,24 @@ pub(crate) mod tests {
         let shut = shown(vec!["home".into()]);
         assert!(middle(&ui, "Local Music").is_none() && middle(&ui, "Navidrome, Local Music").is_some(), "shut: named under the group");
         keep_shot(&shut, "profiles-folder-shut");
+
+        ui.set_view(View::Login);
+        ui.set_login_choosing(false);
+        ui.set_login_editing(true);
+        ui.set_login_form(LoginKind { name: "Everything".into(), ..Default::default() });
+        let facts = crate::settings::Facts::default();
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &prefs.servers[0], false, false, &prefs, &facts, today));
+        keep_shot(&settled(&ui), "group-editor");
+        let choices = |ui: &AppWindow| ui.get_profile_rows().iter().filter_map(|row| match crate::settings::ProfilePart::of(&row.name) {
+            Some(crate::settings::ProfilePart::PlaybackOnly(id)) => Some((id, row.on, row.enabled)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(choices(&ui), [("nd".into(), false, true), ("local".into(), false, true)]);
+        let mut copy = prefs.servers[0].clone();
+        copy.playback_only.push("local".into());
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &copy, false, false, &prefs, &facts, today));
+        keep_shot(&settled(&ui), "group-editor-local");
+        assert_eq!(choices(&ui), [("nd".into(), false, false), ("local".into(), true, true)]);
     }
 
     #[test]
