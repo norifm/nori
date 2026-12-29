@@ -1215,22 +1215,18 @@ impl Core {
                 ..Default::default()
             }));
         }
-        let metric = |a: &crate::Artist| {
-            let (ts, plays) = plays.of(a);
-            match sort {
-                ArtistSort::Recent => ts as u64,
-                ArtistSort::Frequent => plays,
-                ArtistSort::ByName | ArtistSort::Favorite => 0,
+        // Look up each artist once. A miss by ID also folds the name for a second lookup.
+        let order = if sort == ArtistSort::Recent { LibrarySort::Recent } else { LibrarySort::Frequent };
+        Ok(crate::overview::ranked(artists, order, reversed, 0, |a| {
+            let (last, count) = plays.of(a);
+            crate::overview::Rank {
+                name: std::borrow::Cow::Borrowed(&a.name),
+                // Unlike the overview, the Frequent list breaks ties directly by name.
+                played: if sort == ArtistSort::Recent { last } else { 0 },
+                plays: count,
+                ..Default::default()
             }
-        };
-        artists.sort_by(|a, b| {
-            let (ma, mb) = (metric(a), metric(b));
-            (ma == 0)
-                .cmp(&(mb == 0))
-                .then_with(|| if reversed { ma.cmp(&mb) } else { mb.cmp(&ma) })
-                .then_with(|| db::natural_cmp(&a.name, &b.name))
-        });
-        Ok(artists)
+        }))
     }
 
     /// Home's playlists shelf of `playlists`: the first `take` in the Favorite order, the sealed first,
@@ -2387,6 +2383,27 @@ pub(crate) mod tests {
             assert!(!album_page_repeats(&listed, &next), "First and Other share an ID across sources");
             assert_eq!(names(listed), first);
             assert_eq!(names(next), second);
+        }
+    }
+
+    #[test]
+    fn artist_play_ties_keep_natural_name_and_input_order() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let artist = |id: &str, name: &str| crate::Artist { id: id.into(), name: name.into(), ..Default::default() };
+        let artists = vec![artist("a", "Å 10"), artist("b", "Å 2"), artist("c", "å 2"), artist("d", "Air")];
+        let song = |id: &str, day| Song {
+            id: id.into(),
+            artist_id: Some(id.into()),
+            play_count: 2,
+            played: Some(format!("2025-01-0{day}T00:00:00Z")),
+            ..Default::default()
+        };
+        db::index(&mut core.db.lock(), &artists, &[], &[song("a", 2), song("b", 1), song("c", 1)]).unwrap();
+        let ids = |sort, reversed| core.artists_in_order(artists.clone(), sort, reversed).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(ArtistSort::Recent, false), ["a", "b", "c", "d"]);
+        assert_eq!(ids(ArtistSort::Recent, true), ["b", "c", "a", "d"]);
+        for reversed in [false, true] {
+            assert_eq!(ids(ArtistSort::Frequent, reversed), ["b", "c", "a", "d"]);
         }
     }
 
