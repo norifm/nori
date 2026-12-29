@@ -3582,6 +3582,44 @@ pub(crate) mod tests {
         assert_eq!((opened(None), opened(Some("acct2"))), (vec!["Mine".to_string()], vec!["Theirs".to_string()]));
     }
 
+    #[test]
+    fn downloaded_playlists_follow_the_groups_current_members() {
+        let dir = nori_testdir::TempDir::new("group-downloads");
+        let db = dir.join("nori.db").display().to_string();
+        let open = |members: &[&str]| {
+            let group = plain(&db, "g", crate::browse::profile_rules(false));
+            group.core.configure_profile(SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+            for &id in members {
+                group.core.source_added(id.into(), plain(&db, id, crate::browse::profile_rules(false))).unwrap();
+            }
+            group
+        };
+        let song = |member: &str| crate::Song { id: "1".into(), source: Some(member.into()), ..Default::default() };
+        let (a, b) = (song("a"), song("b"));
+        let mixed = {
+            let group = open(&["a", "b"]);
+            for song in [&a, &b] {
+                group.core.download_playlist("p".into(), vec![song.clone()]).unwrap();
+            }
+            group.core.download_settle(vec![a.key(), b.key()], vec![true, true]).unwrap();
+            let pending = crate::Song { id: "2".into(), ..a.clone() };
+            group.core.download_queue(vec![pending.clone()]).unwrap();
+            group.core.mixed_playlist_create("Both".into(), vec![b.clone(), a.clone(), pending, a.clone()]).unwrap()
+        };
+        let tracks = |core: &Core| {
+            let detail = core.downloaded_playlist(mixed.id.clone(), None, true).unwrap().unwrap();
+            detail.songs.iter().map(Keyed::key).collect::<Vec<_>>()
+        };
+        let group = open(&["a"]);
+        let listed = group.core.downloaded_library().unwrap().playlists;
+        assert_eq!(listed.iter().find(|p| p.mixed).unwrap().song_count, Some(2));
+        assert_eq!(tracks(&group.core), [a.key(), a.key()]);
+        assert!(group.core.downloaded_playlist("p".into(), b.source.clone(), false).unwrap().is_none());
+        assert_eq!(group.core.downloaded_playlist("p".into(), a.source.clone(), false).unwrap().unwrap().songs[0].key(), a.key());
+
+        assert_eq!(tracks(&open(&["a", "b"]).core), [b.key(), a.key(), a.key()], "the device playlist keeps its original order");
+    }
+
     /// The car opens an album of another source, and its downloaded albums, in that source.
     #[test]
     fn the_car_opens_another_sources_album_there() {

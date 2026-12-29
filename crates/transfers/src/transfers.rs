@@ -1776,7 +1776,9 @@ impl Held {
         let Some(owner) = &named.source else {
             let by_song = |key: &ItemKey| self.ids.get(key).is_some_and(|r| r.named != Some(Named::Owner));
             let held = std::iter::once(None).chain(self.sources.iter().cloned().map(Some)).map(|source| ItemKey { source, id: named.id.clone() }).find(by_song);
-            return held.or(Some(named));
+            // A bare id in the platform's queue may be another profile's old download.
+            // Only fall back to our own song if it has no row specifying a different name.
+            return held.or_else(|| (!self.ids.contains_key(&named)).then_some(named));
         };
         let key = match owner == &self.own {
             true => ItemKey::own(named.id),
@@ -2524,6 +2526,7 @@ mod tests {
         // (what, a name, the song it is read as)
         let read = [
             ("a profile neither own nor a source", "t-1\u{1f}t", None),
+            ("a bare id for a pending download named by its owner", "o-new", None),
             ("the owner's form of a row named by its song", "s-song\u{1f}s", None),
             ("the owner's form of a row from before", "o-old\u{1f}p", None),
             ("a song's form without a row", "none", Some(ItemKey::own("none"))),

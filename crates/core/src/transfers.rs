@@ -355,15 +355,22 @@ impl Core {
 
     /// A kept or device playlist's downloaded tracks, in playlist order.
     pub fn downloaded_playlist(&self, id: String, source: Option<String>, mixed: bool) -> crate::Result<Option<crate::PlaylistDetail>> {
+        // A device playlist or an old page can still name a former member. Its downloads
+        // stay in the shared database, outside this group's Downloads list.
+        let members = self.others();
+        let in_profile = |source: &Option<String>| source.as_ref().is_none_or(|id| members.iter().any(|(member, _)| member == id));
         if mixed {
             let Some(detail) = self.mixed_playlist(id)? else { return Ok(None) };
             let mut songs = Vec::new();
             for s in detail.songs {
-                if self.download_finished(&s.key())? {
+                if in_profile(&s.source) && self.download_finished(&s.key())? {
                     songs.push(s);
                 }
             }
             return Ok(crate::library::downloaded_playlist(detail.playlist, songs));
+        }
+        if !in_profile(&source) {
+            return Ok(None);
         }
         let (stored_name, songs) = {
             let c = self.db.lock();
