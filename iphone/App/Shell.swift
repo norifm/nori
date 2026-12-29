@@ -80,6 +80,11 @@ struct Root: View {
         }
         .modifier(SystemScheme())
         .modifier(Protected())
+        .overlay {
+            if nori.showingLaunch {
+                LaunchMark().ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 }
 

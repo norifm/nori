@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_paper">#151318</color>
+    <color name="launch_ink">#FFFFFF</color>
+    <item type="drawable" name="launch_record">@drawable/nori_mark_mono</item>
+</resources>
