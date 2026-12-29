@@ -82,14 +82,28 @@ impl Session {
             let mixing = p.auto_mix.on() && !self.planner.transitions_off();
             (p.songs_ahead_wifi.max(p.songs_ahead_mobile).max(i32::from(mixing)) as usize, mixing && p.skip_explicit)
         });
-        let n = if self.planner.measures() { 1 + ahead } else { 0 };
+        if !self.planner.measures() { return Vec::new(); }
+        let n = (1 + ahead).min(UPCOMING);
         self.playlist(|p| {
-            // The first two entries get beat analysis. Keep the playing song even if the
-            // skip setting changed since it started, then follow playback's arrival rule.
-            p.upcoming()
-                .filter(|&i| !skip || Some(i) == p.current() || !self.skips(p, i))
-                .take(n.min(UPCOMING))
-                .map(|i| &p.ids()[i]).filter(|id| crate::queue::analysable(&id.id)).cloned().collect()
+            let Some(current) = p.current() else { return Vec::new() };
+            // Walk at most one lap. Calling next_of for every explicit entry would
+            // search the entire shuffle order each time.
+            let wrap = skip && p.repeat() == nori_player::playlist::REPEAT_ALL;
+            let last = p.play_order().next_back();
+            let mut order = p.upcoming().skip(1).chain(p.play_order().take(if wrap { p.len() } else { 0 })).take(p.len() - 1).peekable();
+            let first = order.peek().copied();
+            let mut songs = Vec::with_capacity(n);
+            songs.push(p.ids()[current].clone());
+            let playable = order.filter(|&i| !skip || (!wrap && Some(i) == last) || !self.explicit(&p.ids()[i]));
+            songs.extend(playable.take(n - 1).map(|i| p.ids()[i].clone()));
+            // Like playback, keep the original next entry when every song is skipped.
+            if wrap && songs.len() == 1 && self.explicit(&songs[0]) {
+                if let Some(i) = first {
+                    songs.push(p.ids()[i].clone());
+                }
+            }
+            songs.retain(|id| crate::queue::analysable(&id.id));
+            songs
         })
     }
 
@@ -377,6 +391,13 @@ mod tests {
         s.set(ids(&["playing", "skipped", "next", "last"]), Some(0), false, None);
         assert_eq!(s.measure(), before, "the current song stays and the last explicit song has no successor");
         assert_eq!(plain(before), ["playing", "next", "last"]);
+
+        s.repeat(nori_player::playlist::REPEAT_ALL);
+        assert_eq!(plain(s.measure()), ["playing", "next"], "an explicit final entry can now be skipped");
+        s.set_shuffled(ids(&["playing", "next", "skipped"]), vec![1, 0, 2], Some(0), None);
+        assert_eq!(plain(s.measure()), ["playing", "next"], "the playable song is across the wrap");
+        s.set(ids(&["playing", "skipped"]), Some(0), false, None);
+        assert_eq!(plain(s.measure()), ["playing", "skipped"], "playback falls back to the original next entry when all are explicit");
     }
 
     #[test]
