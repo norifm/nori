@@ -110,8 +110,8 @@ fn every_read_makes_page_and_index() {
         (Read::SongById { id: id() }, r#"song Some("s1")"#, (0, 0, 1)),
         // A jam's playlist is never listed.
         (Read::PlaylistList, "playlists p1", (0, 0, 0)),
-        (Read::PlaylistById { id: id() }, "playlist p1 songs s1", (0, 0, 1)),
-        (Read::PlaylistSongs { id: id() }, "songs s1", (0, 0, 1)),
+        (Read::PlaylistById { id: "p1".into() }, "playlist p1 songs s1", (0, 0, 1)),
+        (Read::PlaylistSongs { id: "p1".into() }, "songs s1", (0, 0, 1)),
         (Read::StarredItems, "starred ar1 al1 s1", (1, 1, 1)),
         (Read::GenreList, "genres Rock,Jazz", (0, 0, 0)),
         (Read::RadioList, "stations r1", (0, 0, 0)),
