@@ -6876,20 +6876,23 @@ fn history_opens_the_listening_stats() {
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::Device, sync: false }, Ok(Data::Stats(Box::new(stats_page(StatsSource::Device)), None))));
     let s = draw(&mut a, 120, 40);
     dump("stats", &s);
-    for want in ["Listening", "1284 plays · 77:38:00 listened", "211 skips", "When you listen", "Most around 21:00, mostly on Fridays", "Top songs", "Top artists", "10:58:00"] {
+    for want in ["Listening", "1284 plays · 77h 38m listened", "211 skips", "When you listen", "Most around 21:00, mostly on Fridays", "Top songs", "Top artists", "Glass Harbour"] {
         assert!(s.contains(want), "{want}:\n{s}");
     }
-    assert!(s.lines().any(|l| l.contains("Top songs") && l.contains("Top artists")), "two across in a wide window:\n{s}");
-    let s = draw(&mut a, 70, 60);
+    assert!(!s.contains("Alpha Waves"));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 0, .. }) if songs.len() == 1 && songs[0].id == "1"));
+    key(&mut a, KeyCode::Char('#'));
+    let s = draw(&mut a, 70, 32);
     dump("stats-narrow", &s);
-    assert!(!s.lines().any(|l| l.contains("Top songs") && l.contains("Top artists")), "one under another:\n{s}");
+    assert!(s.contains("Alpha Waves") && s.contains("10h 58m") && !s.contains("Glass Harbour"), "{s}");
 
     key(&mut a, KeyCode::Char('*'));
     assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::Year, StatsSource::ServerAccount, true), "the server's plays asked for the first time");
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::ServerAccount, sync: true }, Ok(Data::Stats(Box::new(stats_page(StatsSource::ServerAccount)), Some(ServerHistory::Unavailable)))));
     let s = draw(&mut a, 120, 40);
     dump("stats-server", &s);
-    assert!(s.contains("1284 plays · ≈77:38:00 listened") && s.contains("Navidrome 0.59") && !s.contains("skips") && s.contains("≈10:58:00"), "{s}");
+    assert!(s.contains("1284 plays · ≈77h 38m listened") && s.contains("Navidrome 0.59") && !s.contains("skips") && s.contains("≈10h 58m"), "{s}");
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::AllTime, StatsSource::ServerAccount, false), "asked once");
     // An answer to an earlier choice is not shown.
@@ -6900,7 +6903,7 @@ fn history_opens_the_listening_stats() {
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::AllTime, source: StatsSource::ServerAccount, sync: false }, Ok(Data::Stats(Box::new(recent), Some(ServerHistory::Recent)))));
     let s = draw(&mut a, 120, 40);
     dump("stats-recent", &s);
-    assert!(s.contains("≈3:20 listened") && s.contains("recent account") && !s.contains("Year") && !s.contains("period") && !s.contains("When you listen"), "{s}");
+    assert!(s.contains("≈3m listened") && s.contains("recent account") && !s.contains("Year") && !s.contains("period") && !s.contains("When you listen"), "{s}");
     let sent = a.cmds.len();
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.cmds.len(), sent);
@@ -6908,6 +6911,31 @@ fn history_opens_the_listening_stats() {
     assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::AllTime, StatsSource::Device, false));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::History);
+}
+
+#[test]
+fn listening_stats_expand_one_ranking_and_open_the_right_member() {
+    use nori_core::browse::{StatsPeriod, StatsSource};
+    let mut a = app();
+    a.rules.sections.push(nori_core::browse::LibrarySection::History);
+    a.go(View::Stats);
+    let mut page = stats_page(StatsSource::Device);
+    page.stats.top_songs.clear();
+    page.stats.top_artists = (1..=7).map(|i| nori_core::TopEntry {
+        name: format!("Singer {i}"), id: i.to_string(), source: Some("two".into()), ..Default::default()
+    }).collect();
+    a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::Device, sync: false }, Ok(Data::Stats(Box::new(page), None))));
+    let s = draw(&mut a, 100, 32);
+    assert!(s.contains("Show all") && !s.contains("Singer 6"));
+    key(&mut a, KeyCode::End);
+    key(&mut a, KeyCode::Enter);
+    assert!(draw(&mut a, 100, 32).contains("Singer 6"));
+    key(&mut a, KeyCode::End);
+    key(&mut a, KeyCode::Enter);
+    assert!(!draw(&mut a, 100, 32).contains("Singer 6"));
+    key(&mut a, KeyCode::Home);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.page(), Some(crate::app::Page::Artist { id, source: Some(src), .. }) if id == "1" && src == "two"));
 }
 
 /// History is read again on each visit, as the desktop's is: what played since shows.

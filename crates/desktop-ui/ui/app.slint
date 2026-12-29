@@ -176,7 +176,10 @@ export struct ListeningSummary {
 
 // A place in a top list of the listening stats: what it is, under it its artist or time heard, how often it
 // played, and its cover.
+export enum Ranking { songs, artists, albums, genres }
+
 export struct RankLine {
+    available: bool,
     title: string,
     sub: string,
     count: string,
@@ -185,6 +188,7 @@ export struct RankLine {
 
 // Reserve a cover slot for every row when any entry in the ranking has artwork.
 export struct TopList {
+    kind: Ranking,
     title: string,
     rows: [RankLine],
     artwork: bool,
@@ -12340,14 +12344,22 @@ component TopColumn inherits VerticalLayout {
     pure callback art(string, int, int) -> image;
     horizontal-stretch: 1;
     alignment: start;
-    SectionTitle {
-        text: root.list.title;
-    }
-    Rectangle {
-        height: 6px;
-    }
-    for r[i] in root.list.rows: Rectangle {
+    in property <bool> expanded;
+    callback activate(Ranking, int);
+    for i in root.expanded ? root.list.rows.length : min(5, root.list.rows.length): item := Rectangle {
+        property <RankLine> line: root.list.rows[i];
         height: 56px;
+        border-radius: 7px;
+        background: Theme.wash(hit.has-hover && item.line.available, hit.pressed, transparent);
+        hit := TouchArea {
+            accessible-role: button;
+            accessible-enabled: item.line.available;
+            accessible-label: item.line.title + " " + item.line.sub + " " + item.line.count;
+            accessible-action-default => { if item.line.available { root.activate(root.list.kind, i); } }
+            enabled: item.line.available;
+            mouse-cursor: pointer;
+            clicked => { root.activate(root.list.kind, i); }
+        }
         HorizontalLayout {
             spacing: 12px;
             Text {
@@ -12364,27 +12376,27 @@ component TopColumn inherits VerticalLayout {
                 width: 44px;
                 height: 44px;
                 border-radius: 8px;
-                source: root.art(r.art, 0, root.rev);
+                source: root.art(item.line.art, 0, root.rev);
             }
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
                 Text {
-                    text: r.title;
+                    text: item.line.title;
                     color: Theme.text;
                     font-size: 14px;
                     font-weight: 500;
                     overflow: elide;
                 }
-                if r.sub != "": Text {
-                    text: r.sub;
+                if item.line.sub != "": Text {
+                    text: item.line.sub;
                     color: Theme.dim;
                     font-size: 13px;
                     overflow: elide;
                 }
             }
             Text {
-                text: r.count;
+                text: item.line.count;
                 color: Theme.dim;
                 font-size: 13px;
                 vertical-alignment: center;
@@ -12549,7 +12561,12 @@ component StatsView inherits Rectangle {
     callback period-chosen(int);
     property <length> gutter: Frame.gutter(self.width);
     property <bool> wide: self.width - 2 * self.gutter >= 880px;
-    property <int> across: root.wide ? 2 : 1;
+    callback activate(Ranking, int);
+    property <int> selected;
+    property <bool> expanded;
+    changed source => { self.expanded = false; }
+    changed period => { self.expanded = false; }
+    changed tops => { if root.selected >= root.tops.length { root.selected = 0; } }
     property <bool> has-activity: root.summary.activity != "";
     filters := VerticalLayout {
         y: 0;
@@ -12636,39 +12653,38 @@ component StatsView inherits Rectangle {
                     background: Theme.hairline;
                 }
             }
-            if root.ready && !root.wide && root.has-activity && root.tops.length == 0: ListeningDay {
+            if root.ready && root.tops.length > 0: VerticalLayout {
+                opacity: root.answer;
+                padding-bottom: 24px;
+                spacing: 8px;
+                HorizontalLayout {
+                    ranking-tabs := TabStrip {
+                        gap: 12px;
+                        for l[i] in root.tops: ScrollingTab {
+                            text: l.title;
+                            lit: i == root.selected;
+                            reveal(left, span) => { ranking-tabs.reveal(left, span); }
+                            mark(l, t, w, a) => { ranking-tabs.mark(l, t, w, a); }
+                            clicked => { root.selected = i; root.expanded = false; }
+                        }
+                    }
+                    if root.tops[root.selected].rows.length > 5: TextButton {
+                        text: root.expanded ? L10n.t("Show less") : L10n.t("Show all");
+                        clicked => { root.expanded = !root.expanded; }
+                    }
+                }
+                TopColumn {
+                    list: root.tops[root.selected];
+                    expanded: root.expanded;
+                    rev: root.rev;
+                    art(a, s, r) => { return root.art(a, s, r); }
+                    activate(k, i) => { root.activate(k, i); }
+                }
+            }
+            if root.ready && !root.wide && root.has-activity: ListeningDay {
                 opacity: root.answer;
                 summary: root.summary;
-            }
-            for row in root.ready ? ceil(root.tops.length / root.across) : 0: VerticalLayout {
-                top-row := HorizontalLayout {
-                    opacity: root.answer;
-                    property <int> at: row * root.across;
-                    // Two across share the row evenly, whatever their names' widths.
-                    property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
-                    spacing: 48px;
-                    padding-bottom: 32px;
-                    TopColumn {
-                        width: top-row.column;
-                        list: root.tops[top-row.at];
-                        rev: root.rev;
-                        art(a, s, r) => { return root.art(a, s, r); }
-                    }
-                    if root.wide && top-row.at + 1 < root.tops.length: TopColumn {
-                        width: top-row.column;
-                        list: root.tops[top-row.at + 1];
-                        rev: root.rev;
-                        art(a, s, r) => { return root.art(a, s, r); }
-                    }
-                    if root.wide && top-row.at + 1 >= root.tops.length: Rectangle {
-                        horizontal-stretch: 1;
-                    }
-                }
-                if !root.wide && root.has-activity && row == 0: ListeningDay {
-                    opacity: root.answer;
-                    summary: root.summary;
-                    padding-bottom: 32px;
-                }
+                padding-bottom: 24px;
             }
             if root.ready && !root.summary.warning && root.summary.note != "": Text {
                 text: root.summary.note;
@@ -13324,6 +13340,8 @@ export component AppWindow inherits Window {
     in property <bool> stats-ready;
     in property <ListeningSummary> stats-summary;
     in property <[TopList]> stats-tops;
+    callback stats-activate(Ranking, int);
+    in property <[string]> history-dates;
     callback stats-source-chosen(int);
     callback stats-period-chosen(int);
     // A long list's page offers a field that narrows its songs (the core's `filter_offered`).
@@ -17151,7 +17169,9 @@ export component AppWindow inherits Window {
                 }
 
                 // What was played here, the newest first, a page at a time; and a way to forget it.
-                if root.view == View.history: Fade {
+                if root.view == View.history: history-page := Fade {
+                    // Date changes stay alongside the rows. The list still has one slot per play.
+                    property <length> dates: root.history-dates.length > 0 ? 104px : 0px;
                     push: true;
                     VerticalLayout {
                         HorizontalLayout {
@@ -17175,7 +17195,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         HorizontalLayout {
-                            padding-left: root.page-gutter - 8px;
+                            padding-left: root.page-gutter - 8px + history-page.dates;
                             padding-right: root.page-gutter - 8px;
                             SongHeads {
                                 height: 28px;
@@ -17226,10 +17246,19 @@ export component AppWindow inherits Window {
                                         song: s;
                                         step: 56px;
                                         place: i;
+                                        if i < root.history-dates.length && (i == 0 || root.history-dates[i] != root.history-dates[i - 1] || i == ceil(-history-list.content-y / 56px)): Text {
+                                            x: root.page-gutter;
+                                            width: history-page.dates;
+                                            height: parent.height;
+                                            text: root.history-dates[i];
+                                            color: Theme.dim;
+                                            font-size: 13px;
+                                            vertical-alignment: center;
+                                        }
                                         SongLine {
                                             y: parent.dy + history-end.offset;
-                                            x: root.page-gutter - 8px;
-                                            width: parent.width - 2 * self.x;
+                                            x: root.page-gutter - 8px + history-page.dates;
+                                            width: parent.width - self.x - root.page-gutter + 8px;
                                             song: s;
                                             number: i + 1;
                                             table: true;
@@ -17269,6 +17298,7 @@ export component AppWindow inherits Window {
                         ready: root.stats-ready;
                         summary: root.stats-summary;
                         tops: root.stats-tops;
+                        activate(k, i) => { root.stats-activate(k, i); }
                         rev: root.covers-rev;
                         art(a, s, r) => { return root.art(a, s, r); }
                         source-chosen(i) => { root.stats-source-chosen(i); }

@@ -708,6 +708,8 @@ internal fun LazyListScope.songRows(
     pageWhole: Boolean = false,
     /** What the row at a place in [songs] offers to change, shown in its menu: a playlist's own rows. */
     edits: ((Int) -> dev.nori.music.app.vm.RowEdits?)? = null,
+    /** Optional section heading above a visible song, indexed in the original queue. */
+    heading: (@Composable (Int) -> Unit)? = null,
     reorder: PlaylistDrag? = null,
 ) {
     val (onRight, onLeft) = actions.swipes
@@ -735,6 +737,7 @@ internal fun LazyListScope.songRows(
         val motion = if (moving && reorder?.drag?.from == null) itemMotion() else Modifier
         val modifier = if (reorder != null) reorder.row(motion, at) else motion
         val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
+        heading?.invoke(at)
         SongRow(
             s, if (numbered) null else remember(s) { cover(s) },
             onClick = { if (actions.tap(songs, at, from, playing = playing, stream = stream)) sheet.open() }, onMenu = opened,
