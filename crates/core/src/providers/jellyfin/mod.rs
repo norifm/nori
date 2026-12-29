@@ -21,6 +21,7 @@ use crate::transport::{NetError, Transport};
 use crate::{Core, ServerInfo};
 
 pub(super) use auth::{base, first_answers};
+pub(super) use writes::queued_star_kind;
 use auth::{segment, Login};
 
 pub(super) fn media_key(profile: &SavedServer) -> String {
