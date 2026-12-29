@@ -4179,6 +4179,27 @@ fn automix_measurements_follow_a_parked_queue() {
 }
 
 #[test]
+fn parked_shuffle_refreshes_the_selected_pair() {
+    let a = music(30.0, 17);
+    let app = Measuring::new(TransitionPrefs { auto_mix: true, ..prefs_off() });
+    let rig = playing(&[("a", &a), ("b", &a), ("c", &a), ("d", &a), ("e", &a), ("f", &a)], app.clone(),
+        Settings { auto_mix: true, ..Settings::default() });
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+    rig.engine.go_to(2, 0);
+    rig.time.clock.settle();
+    assert!(app.live.0.lock().analyses.contains_key("d"));
+    app.live.0.lock().analyses.clear();
+    // The audible reader still has A followed by B. The paused selection is C.
+    rig.queue.lock().set_shuffle(true, 7);
+    assert!(rig.queue.lock().reorder(vec![0, 1, 2, 5, 4, 3]));
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    let live = app.live.0.lock();
+    assert!(live.analyses.contains_key("f") && !live.analyses.contains_key("d"));
+}
+
+#[test]
 fn songs_queued_near_end() {
     // At 30 % nothing of a's ending is made: replanned, nothing remade.
     // Add to queue puts b after c, so only play next has a song ahead of it.

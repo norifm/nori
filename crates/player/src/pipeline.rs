@@ -1403,8 +1403,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             if self.measure_on_move {
                 self.measure_ahead();
             }
-        } else if ahead_of.is_none() {
-            self.refresh_parked_measurements();
+        } else if self.measuring && (ahead_of.is_none() || self.queue.read(|q| q.current()) != ahead_of) {
+            // A paused selection can have a new successor even when the
+            // audible reader still has the same song prefetched.
+            self.refresh_measurements();
         }
     }
 

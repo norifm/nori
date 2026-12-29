@@ -306,7 +306,9 @@ fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
     let beat = 60_000.0 / a.outro_bpm;
     if ((hit - m.in_fade_end_ms) as f64) < 16.0 * beat { return None; }
     let cue = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
-    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms.abs_diff(cue) <= 35)?.at_ms;
+    // The incoming fader only reaches full gain at the planned hit.
+    // Leave an early attack and its recorded pickup together.
+    let down = b.intro_beats.iter().find(|x| x.sure && x.downbeat && (cue..=cue + 35).contains(&x.at_ms))?.at_ms;
     let head = Levels::intro(b)?;
     let landing = head.db(down, 5)?;
     if !recorded_build(b, down)? || landing < b.lufs - 3.0 || landing - head.db(down - 4 * STEP, 4)? < 6.0
@@ -450,6 +452,11 @@ mod tests {
             assert!(plain.roll.is_none());
         }
         m.bass_swap = Some(BassSwap { at_ms: 8_000, len_ms: 2_000, cut_hz: 180.0 });
+        let mut early = b.clone();
+        early.intro_beats[0].at_ms -= 30;
+        let mut plain = m.clone();
+        shape(&mut plain, &a, &early, None);
+        assert!(plain.roll.is_none(), "the fill would still be muted on the recorded attack");
         shape(&mut m, &a, &b, None);
         let roll = m.roll.expect("the roll leads into the recorded downbeat");
         assert!(!roll.incoming && roll.solo_finish);

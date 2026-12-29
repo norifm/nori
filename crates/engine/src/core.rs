@@ -1477,6 +1477,10 @@ impl Schedule {
         Some((look, self.songs[..n].to_vec()))
     }
 
+    fn wants_beats(&self, entry: &(ItemKey, i64)) -> bool {
+        self.beats && self.songs.iter().take(LISTEN_AHEAD).any(|s| s == entry)
+    }
+
     /// Only whole files reach this point. A smaller one can replace stale bytes after
     /// the queue has already announced the new duration.
     fn worth(&self, song: &(ItemKey, i64), bytes: u64, listen: bool) -> bool {
@@ -1538,8 +1542,9 @@ impl Measurer {
     pub fn ask(self: &Arc<Self>, ids: Vec<ItemKey>) {
         #[cfg(feature = "neural-beats")]
         self.hears();
-        let beats = !ids.is_empty() && cfg!(feature = "neural-beats") && self.analyses.client().is_some_and(|c| beats_enabled(c.core()));
-        let songs = match self.analyses.client() {
+        let client = self.analyses.client();
+        let beats = !ids.is_empty() && cfg!(feature = "neural-beats") && client.as_ref().is_some_and(|c| beats_enabled(c.core()));
+        let songs = match client {
             Some(client) => client.core().session.durations(ids),
             None => ids.into_iter().map(|id| (id, 0)).collect(),
         };
@@ -1643,7 +1648,7 @@ impl Measurer {
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
             for entry @ (id, _) in todo {
-                if !missing.contains(id) && !self.plan.lock().beats {
+                if !missing.contains(id) && !self.plan.lock().wants_beats(entry) {
                     continue;
                 }
                 // Measured as it arrives: that decode's end is news here.
@@ -1721,7 +1726,8 @@ impl Measurer {
             let now = self.asked.load(Ordering::Acquire);
             if asked != Some(now) {
                 let plan = self.plan.lock();
-                if !plan.songs.contains(entry) || (!classical && !plan.beats) {
+                let wanted = if classical { plan.songs.contains(entry) } else { plan.wants_beats(entry) };
+                if !wanted {
                     return false;
                 }
                 asked = Some(now);
@@ -1746,9 +1752,15 @@ impl Measurer {
         let stored = measured.is_some();
         let mut heard = model.is_some();
         if let (Some(model), Some(ends), Some(measured)) = (model, ends, measured) {
-            heard = listen(core, id, model, ends, measured);
-            if !heard {
-                self.beats_stopped(core);
+            // The classical read can finish after a shuffle moved this song
+            // outside the pair. Save that work but leave the model free.
+            if self.plan.lock().wants_beats(entry) {
+                heard = listen(core, id, model, ends, measured);
+                if !heard {
+                    self.beats_stopped(core);
+                }
+            } else {
+                heard = false;
             }
             crate::arriving::give_memory_back();
         }
@@ -2543,6 +2555,22 @@ mod tests {
         assert_eq!(s.next(), Some((Look::Queue, ids(&["a", "b"]))), "one more look for both arrivals");
         assert_eq!(s.next(), None);
         assert!(s.arrived(), "a later arrival starts a thread again");
+    }
+
+    #[test]
+    fn beat_only_work_follows_the_next_pair() {
+        let dir = nori_testdir::TempDir::new("move-beats");
+        let m = Measurer::new(Analyses::new(|| None), Store::open(dir.join("cache"), 16 << 20).unwrap());
+        let entry = (ItemKey::own("b"), 0);
+        let mut lyrics = m.keep_decoding(&entry, true);
+        let mut beats = m.keep_decoding(&entry, false);
+        m.plan.lock().want_beats(true, &m.asked);
+        m.plan.lock().ask(ids(&["a", "b", "c"]));
+        assert!(beats() && lyrics());
+        m.plan.lock().ask(ids(&["a", "c", "b"]));
+        m.asked.fetch_add(1, Ordering::AcqRel);
+        assert!(lyrics());
+        assert!(!beats(), "the song moved beyond the next mix");
     }
 
     #[test]
