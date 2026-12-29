@@ -7780,8 +7780,9 @@ fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, wraps: bool
         None => (index as usize).min(songs.len()),
     };
     let mut kept = vec![false; songs.len()];
-    // When Next wraps, the first turn follows the last, even under repeat-one.
-    let before = (0..at).map(|i| if wraps { i } else { at - 1 - i });
+    // Keep Previous once the tail fits. When Next wraps (even under repeat-one),
+    // use the remaining space for the start of the play order.
+    let before = (0..at).map(|i| if wraps && i > 0 { i - 1 } else { at - 1 - i });
     for turn in (at..songs.len()).chain(before) {
         let i = order.map_or(turn, |o| o[turn] as usize);
         let Some(song) = songs.get(i) else { break };
@@ -7792,7 +7793,8 @@ fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, wraps: bool
 }
 
 /// `op` with no more songs than fit in `most` bytes, or the other device never gets it: of a queue the song
-/// it starts at, those after it in play order, then those closest before it.
+/// it starts at, those after it in play order, then those closest before it. A repeating handoff
+/// keeps the preceding turn and continues from the start instead.
 fn fitted(op: Op, most: usize) -> Op {
     fitted_with(op, most, false, |_| {})
 }
@@ -9267,6 +9269,7 @@ mod tests {
             receiver.playlist(|p| {
                 assert_eq!(p.current_id().unwrap().id, "s000");
                 assert_eq!(p.ids()[p.next().unwrap()].id, "s299");
+                assert_eq!(p.ids()[p.previous().unwrap()].id, "s001");
             });
         }
     }
