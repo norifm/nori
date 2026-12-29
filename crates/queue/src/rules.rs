@@ -88,7 +88,7 @@ impl Session {
             let Some(current) = p.current() else { return Vec::new() };
             // Walk at most one lap. Calling next_of for every explicit entry would
             // search the entire shuffle order each time.
-            let wrap = skip && p.repeat() == nori_player::playlist::REPEAT_ALL;
+            let wrap = skip && p.walk_repeat() == nori_player::playlist::REPEAT_ALL;
             let last = p.play_order().next_back();
             let mut order = p.upcoming().skip(1).chain(p.play_order().take(if wrap { p.len() } else { 0 })).take(p.len() - 1).peekable();
             let first = order.peek().copied();
@@ -97,7 +97,7 @@ impl Session {
             let playable = order.filter(|&i| !skip || (!wrap && Some(i) == last) || !self.explicit(&p.ids()[i]));
             songs.extend(playable.take(n - 1).map(|i| p.ids()[i].clone()));
             // Like playback, keep the original next entry when every song is skipped.
-            if wrap && songs.len() == 1 && self.explicit(&songs[0]) {
+            if wrap && p.repeat() == nori_player::playlist::REPEAT_ALL && songs.len() == 1 && self.explicit(&songs[0]) {
                 if let Some(i) = first {
                     songs.push(p.ids()[i].clone());
                 }
@@ -392,6 +392,8 @@ mod tests {
         assert_eq!(s.measure(), before, "the current song stays and the last explicit song has no successor");
         assert_eq!(plain(before), ["playing", "next", "last"]);
 
+        s.repeat(nori_player::playlist::REPEAT_ONE);
+        assert_eq!(plain(s.measure()), ["playing", "next"], "manual skips under repeat one can pass the last explicit entry");
         s.repeat(nori_player::playlist::REPEAT_ALL);
         assert_eq!(plain(s.measure()), ["playing", "next"], "an explicit final entry can now be skipped");
         s.set_shuffled(ids(&["playing", "next", "skipped"]), vec![1, 0, 2], Some(0), None);
