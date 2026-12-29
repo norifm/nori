@@ -1576,7 +1576,8 @@ mod tests {
         assert_eq!(queue(&old, true), []);
         assert_eq!(queue(&old, false), []);
         assert_eq!(queue(&current, true), ["a", "b"].map(nori_core::ItemKey::own));
-        assert_eq!(queue(&current, false), ["a", "b", "a"].map(nori_core::ItemKey::own));
+        assert_eq!(queue(&current, false), ["a", "a", "b"].map(nori_core::ItemKey::own));
+        assert_eq!(current.core().session.marks().queued, [1], "the second copy is the manual pick");
     }
 
     #[test]

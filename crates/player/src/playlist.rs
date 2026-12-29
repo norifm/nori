@@ -395,10 +395,9 @@ impl Playlist {
         let count = ids.len();
         let Some(cur) = self.cur.filter(|_| !self.ids.is_empty()) else {
             let at = self.ids.len();
-            self.insert(at, ids, hand);
-            if self.cur.is_none() && !self.ids.is_empty() {
-                self.cur = Some(0);
-            }
+            // The first batch is the list. A second pick can arrive before the engine reports track one.
+            self.insert(at, ids, if at == 0 { Hand::No } else { hand });
+            self.moved_to(0);
             return at;
         };
         let p = place(self.ids.len(), cur, |i| self.hand[i].by_user(), self.order.as_deref(), hand == Hand::Last, count);
@@ -427,7 +426,7 @@ impl Playlist {
     /// becomes the list so it can be shuffled. Later picks go where [`Playlist::add`] puts them
     /// (the first mark decides). Other batches go at `at`, marked [`Hand::Auto`] if all are the queue's own.
     pub fn take(&mut self, at: usize, ids: Vec<ItemKey>, hands: &[Hand]) -> usize {
-        if !self.ids.is_empty() && !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
+        if !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
             return self.add(ids, hands[0]);
         }
         let at = at.min(self.ids.len());
@@ -1231,11 +1230,10 @@ mod tests {
             let mut p = Playlist::default();
             let album = ["a", "b", "c", "d", "e", "f"];
             assert_eq!(p.take(5, ids(&album), &[hand; 6]), 0);
-            p.moved_to(0);
-            p.set_shuffle(true, 7);
-            assert_ne!(played(&p), album);
             assert_eq!(p.hand(0), Hand::No);
-            p.take(6, ids(&["x"]), &[Hand::Last]);
+            assert_eq!(p.take(6, ids(&["x"]), &[Hand::Last]), 1, "before the engine reports the first song");
+            p.set_shuffle(true, 7);
+            assert_ne!(played(&p), list(&p));
             p.take(7, ids(&["y"]), &[Hand::Last]);
             assert_eq!(&played(&p)[..3], ["a", "x", "y"]);
             p.set_shuffle(false, 0);
