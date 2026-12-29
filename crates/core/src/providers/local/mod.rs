@@ -583,6 +583,33 @@ mod tests {
         assert!(v.songs.is_empty(), "a deleted file's song is gone");
     }
 
+    #[test]
+    fn a_renamed_copy_keeps_its_id_and_seal_while_another_is_missing() {
+        let dir = TempDir::new("local-moved-copy");
+        let music = dir.join("music");
+        // Without a title tag, the two identical files are searchable by name.
+        let track = flac(440.0, &["ARTIST=Ann", "ALBUM=First"], None);
+        put(&music, "Archive.flac", &track);
+        put(&music, "Library.flac", &track);
+        let c = opened(&music, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let archive_id = song(&c, "Archive").id;
+        let library_id = song(&c, "Library").id;
+        star(&c, Starrable::Song, &library_id);
+
+        std::fs::rename(music.join("Archive.flac"), dir.join("Archive.flac")).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 1);
+        std::fs::rename(music.join("Library.flac"), music.join("Renamed.flac")).unwrap();
+        block(c.sync_library()).unwrap();
+        let renamed = song(&c, "Renamed");
+        assert_eq!((renamed.id, renamed.starred), (library_id, true));
+
+        std::fs::rename(dir.join("Archive.flac"), music.join("Archive.flac")).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 2);
+        assert_eq!(song(&c, "Archive").id, archive_id);
+        assert_eq!(starred(&c), ["Renamed"]);
+    }
+
     /// A deleted file's song id is never given to another file: what names it (its plays, a saved queue,
     /// its AutoMix analysis, a mix exclusion, its lyrics) doesn't take that file for it. A database as
     /// 1.2.1 left it, which kept no record of the ids given, holds them too.
