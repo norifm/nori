@@ -648,29 +648,29 @@ impl Clone for Stages {
 }
 
 impl Stages {
-    /// Each filter feeds the next on its channels. After a retune, their downstream
-    /// history belongs to the old signal, even where the coefficients did not change.
+    /// Each channel keeps the history of its unchanged filter prefix. A band on the
+    /// other side can appear or disappear without changing this channel's signal.
     fn set_filters(&mut self, filters: impl Iterator<Item = Biquad>) {
-        let mut changed = 0;
-        let mut len = 0;
-        for (i, filter) in filters.enumerate() {
-            if let Some(old) = self.filters.get_mut(i) {
-                if *old != filter {
-                    changed |= old.chans | filter.chans;
-                    *old = filter;
+        // Build the new chain in the same buffers so repeated retunes reuse the space.
+        let len = self.filters.len();
+        self.filters.extend(filters);
+        let (old, new) = self.filters.split_at(len);
+        self.state.resize(self.filters.len(), Default::default());
+        let (history, fresh) = self.state.split_at_mut(len);
+        for ch in 0..self.channels {
+            let bit = 1u8 << ch;
+            let before = old.iter().zip(history.iter()).filter(|(f, _)| f.chans & bit != 0);
+            let after = new.iter().zip(fresh.iter_mut()).filter(|(f, _)| f.chans & bit != 0);
+            for ((a, src), (b, dst)) in before.zip(after) {
+                // Both route here. Only the coefficients matter for this channel.
+                if (Biquad { chans: b.chans, ..*a }) != *b {
+                    break;
                 }
-                for (ch, state) in self.state[i].iter_mut().enumerate() {
-                    if changed & (1 << ch) != 0 {
-                        *state = [0.0; 2];
-                    }
-                }
-            } else {
-                self.filters.push(filter);
+                dst[ch] = src[ch];
             }
-            len = i + 1;
         }
-        self.filters.truncate(len);
-        self.state.resize(len, Default::default());
+        self.filters.drain(..len);
+        self.state.drain(..len);
     }
 
     fn is_identity(&self) -> bool {
@@ -1973,10 +1973,13 @@ mod tests {
         let left = |gain| Band { channel: CH_LEFT, ..b(EqKind::Peaking, 90.0, gain, 3.0) };
         eq.configure(&[left(-1.0), right], 0.0, 0.0);
         eq.process_f32(&x, &mut y);
-        eq.configure(&[left(-2.0), right], 0.0, 0.0);
-        eq.process_f32(&x, &mut y);
-        let loudest = y.iter().skip(1).step_by(2).map(|v| v.abs()).fold(0.0f32, f32::max);
-        assert!(loudest < 0.2, "right channel peaked at {loudest}");
+        // A zero gain removes the left filter, moving the right filter to slot zero.
+        for gain in [-2.0, 0.0, -1.0] {
+            eq.configure(&[left(gain), right], 0.0, 0.0);
+            eq.process_f32(&x, &mut y);
+            let loudest = y.iter().skip(1).step_by(2).map(|v| v.abs()).fold(0.0f32, f32::max);
+            assert!(loudest < 0.2, "left gain {gain}, right channel peaked at {loudest}");
+        }
     }
 
     #[test]
