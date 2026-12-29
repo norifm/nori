@@ -559,6 +559,8 @@
     <string name="add_scrobbler_title">Add a scrobbler</string>
     <string name="scrobbler_built_in">Built in</string>
     <string name="show_sources">Show sources</string>
+    <string name="playback_only">Playback only</string>
+    <string name="playback_only_detail">Play matching songs from these sources without showing them in Home, Library or Search.</string>
     <string name="edit_picture">Edit picture</string>
     <string name="lastfm_cost">Needs Last.fm Pro</string>
     <string name="lastfm_help">Get an API key</string>

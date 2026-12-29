@@ -224,6 +224,15 @@ fn song(title: String) -> Song {
 /// The library's songs, in its order.
 const LIBRARY: [&str; 3] = ["one", "two", "three"];
 
+impl nori_plugin_sdk::PlaylistRows for Test {
+    fn edit_row(&mut self, id: String, order: Vec<String>, from: u32, to: Option<u32>) -> Result<(), Error> {
+        if id == "test-repeat" && order == ["a", "b", "a"] && from == 2 && to == Some(0) {
+            return Ok(());
+        }
+        Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Refused, detail: "wrong occurrence".into() })
+    }
+}
+
 impl nori_plugin_sdk::Listening for Test {
     fn recent_plays(&mut self) -> Result<Vec<Song>, Error> {
         let play = || Song { duration: 180, artist: CHANNELS[self.channel].0.into(), ..song("Single".into()) };
@@ -482,7 +491,7 @@ const MANIFEST: Manifest = Manifest {
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
 #[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library")))]
-nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening);
+nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows);
 #[cfg(feature = "library")]
 const LIBRARY_MANIFEST: Manifest = Manifest { net: &["allowed.example"], ..Manifest::new("fm.nori.test") };
 #[cfg(feature = "library")]

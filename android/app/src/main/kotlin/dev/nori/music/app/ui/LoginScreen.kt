@@ -414,11 +414,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 if (adding && words.hint.isNotEmpty()) Text(words.hint, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
                 if (saved != null) ProfileHead(vm, saved)
-                if (saved != null && saved.kind == ServerKind.Group) GroupCard(Modifier.padding(top = 8.dp)) {
-                    GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
-                        Spacer(Modifier.width(12.dp))
-                        NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                if (saved != null && saved.kind == ServerKind.Group) {
+                    GroupCard(Modifier.padding(top = 8.dp)) {
+                        GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
+                            Spacer(Modifier.width(12.dp))
+                            NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                        }
                     }
+                    PlaybackSources(vm, saved.id)
                 }
                 if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
                 if (!asksNothing) sections.filter { !it.advanced }.forEach { Section(it) }
@@ -567,6 +570,30 @@ private fun ProxySheet(proxy: dev.nori.music.ffi.settings.SavedProxy?, close: ()
             TextAction(say.save, save, Modifier.testTag("proxy-save"))
         }
     }
+}
+
+@Composable
+private fun PlaybackSources(vm: SettingsViewModel, group: String) {
+    val choices by remember(vm, group) { vm.playbackChoices(group) }.collectAsStateWithLifecycle(emptyList())
+    if (choices.isEmpty()) return
+    GroupLabel(say.playbackOnly)
+    GroupCard {
+        choices.forEachIndexed { index, choice ->
+            val toggle = { vm.playbackOnly(group, choice.id, !choice.on) }
+            GroupRow(
+                choice.label.ifBlank { say.provider(choice.kind).name },
+                if (choice.enabled) toggle else null, Modifier.testTag("playback-only-${choice.id}"),
+                divider = index != choices.lastIndex,
+            ) {
+                Spacer(Modifier.width(12.dp))
+                NoriSwitch(choice.on, { vm.playbackOnly(group, choice.id, it) }, enabled = choice.enabled)
+            }
+        }
+    }
+    Text(
+        say.playbackOnlyDetail, Modifier.padding(horizontal = GROUP_MARGIN + GROUP_INSET).padding(top = Space.tight),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 /**

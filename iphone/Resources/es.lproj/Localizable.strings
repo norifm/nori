@@ -896,11 +896,13 @@
 "Play" = "Reproducir";
 "Play downloads when offline" = "Sin conexión, usar descargas";
 "Play from search" = "Buscar y reproducir";
+"Play matching songs from these sources without showing them in Home, Library or Search." = "Reproduce las canciones que coincidan en estas fuentes sin mostrarlas en Inicio, Biblioteca ni en los resultados de búsqueda.";
 "Play music as a music source" = "Reproducir música como fuente de música";
 "Play next" = "Reproducir siguiente";
 "Play on" = "Reproducir en";
 "Play or pause" = "Reproducir o pausar";
 "Playback" = "Reproducción";
+"Playback only" = "Solo reproducción";
 "Played" = "Escuchado";
 "Player" = "Reproductor";
 "Playing %@" = "Reproduciendo %@";

@@ -221,6 +221,20 @@ impl Session {
         f(&self.queue.lock().list)
     }
 
+    /// Next from the song shown, which can trail the queue during a crossfade.
+    /// An index from a replaced list no longer identifies that entry.
+    pub fn next_after(&self, index: Option<usize>, list_rev: u64) -> Option<usize> {
+        self.playlist(|p| {
+            if p.list_rev() != list_rev {
+                return None;
+            }
+            // Seek past the end is a manual skip, including when one song repeats.
+            use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+            let repeat = if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() };
+            p.next_of(index?, repeat)
+        })
+    }
+
     /// The plan out of the audible entry and, while mixing, the plan into it.
     /// The queue may have changed since the player reported the song.
     pub fn transition_notes(&self, index: Option<usize>, id: &ItemKey, mixing: bool) -> (Option<TransitionNote>, Option<TransitionNote>) {
@@ -917,6 +931,19 @@ pub(crate) mod tests {
         s.remove_at(0, 1, NOW);
         s.set(ids(&["n1", "p1"]), Some(0), false, None);
         assert_eq!(s.restore_at(&ItemKey::own("p1"), NOW).at, None, "a new queue forgets it");
+    }
+
+    #[test]
+    fn next_follows_the_entry_shown_until_the_list_changes() {
+        let s = session(&[], 0);
+        s.set_shuffled(ids(&["a", "b", "a"]), vec![2, 0, 1], None, None);
+        let rev = s.playlist(|p| p.list_rev());
+        s.moved_to(0);
+        assert_eq!(s.next_after(Some(2), rev), Some(0), "the two copies of a are distinct");
+        s.repeat(nori_player::playlist::REPEAT_ONE);
+        assert_eq!(s.next_after(Some(1), rev), Some(2), "Next still skips on repeat one");
+        s.set(ids(&["a", "b"]), Some(0), false, None);
+        assert_eq!(s.next_after(Some(0), rev), None, "the old index belongs to a different list");
     }
 
     #[test]

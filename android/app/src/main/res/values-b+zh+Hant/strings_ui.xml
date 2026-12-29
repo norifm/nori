@@ -545,6 +545,8 @@
     <string name="add_scrobbler_title">新增記錄服務</string>
     <string name="scrobbler_built_in">內建</string>
     <string name="show_sources">顯示來源</string>
+    <string name="playback_only">僅用於播放</string>
+    <string name="playback_only_detail">使用這些來源播放相符的歌曲，不在首頁、音樂庫或搜尋結果中顯示這些來源。</string>
     <string name="edit_picture">編輯圖片</string>
     <string name="lastfm_cost">需要 Last.fm Pro</string>
     <string name="lastfm_help">取得 API 金鑰</string>

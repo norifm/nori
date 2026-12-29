@@ -277,11 +277,16 @@ impl Record {
             if server.sync_off {
                 continue;
             }
-            for member in server.members.iter_mut().filter(|id| **id == old) {
+            for member in server.members.iter_mut().chain(&mut server.playback_only).filter(|id| **id == old) {
                 member.clone_from(&self.local);
             }
         }
     }
+}
+
+fn merge_source(group: &mut SavedServer, drop: &String, keep: &String) {
+    merge_member(&mut group.members, drop, keep);
+    merge_member(&mut group.playback_only, drop, keep);
 }
 
 /// A group that contained both profiles keeps the merged one at their first position.
@@ -713,7 +718,8 @@ impl Book {
         if let Some(into) = &m.into {
             let (drop, keep) = (Value::from(m.id.clone()), Value::from(into.clone()));
             for record in &mut self.records {
-                if let Some(Value::Array(members)) = record.shared.profile.get_mut("members") {
+                for key in ["members", "playbackOnly"] {
+                    let Some(Value::Array(members)) = record.shared.profile.get_mut(key) else { continue };
                     merge_member(members, &drop, &keep);
                 }
             }
@@ -723,7 +729,7 @@ impl Book {
             let keep = self.records.iter().find(|r| r.shared.id == *into).map_or(into, |r| &r.local);
             let mut changed = false;
             for group in servers.iter_mut().filter(|s| s.members.contains(&m.id)) {
-                merge_member(&mut group.members, &m.id, keep);
+                merge_source(group, &m.id, keep);
                 changed = true;
             }
             return changed;
@@ -739,7 +745,7 @@ impl Book {
             // Turning sync back on brings the member back with a new local ID.
             // Keep its place by sync ID, as for a member that has yet to arrive.
             for group in servers {
-                merge_member(&mut group.members, &gone.local, &m.id);
+                merge_source(group, &gone.local, &m.id);
             }
             return true;
         };
@@ -804,7 +810,7 @@ impl Book {
             // The merged one has not arrived: this profile waits as it, behind every change to it.
             None => {
                 for group in servers.iter_mut() {
-                    merge_member(&mut group.members, into, &gone.local);
+                    merge_source(group, into, &gone.local);
                 }
                 if let Some(s) = servers.iter_mut().find(|s| s.id == gone.local) {
                     s.own_address |= !gone.from_sync && !address(&s.url).is_empty();
@@ -816,7 +822,7 @@ impl Book {
         };
         servers.retain(|s| s.id != drop);
         for group in servers {
-            merge_member(&mut group.members, &drop, keep);
+            merge_source(group, &drop, keep);
         }
         self.replaced.push((drop, keep.clone()));
         true
@@ -913,7 +919,7 @@ impl Book {
         self.members_in(&mut made);
         let shared = Shared { profile: self.members_out(body(&made, here, Some(&p.profile))), ..p };
         // A group that came first named this profile by its sync id.
-        for m in servers.iter_mut().flat_map(|s| s.members.iter_mut()).filter(|m| **m == shared.id) {
+        for m in servers.iter_mut().flat_map(|s| s.members.iter_mut().chain(&mut s.playback_only)).filter(|m| **m == shared.id) {
             m.clone_from(&id);
         }
         servers.push(made);
@@ -1009,7 +1015,8 @@ impl Book {
 
     /// `profile` with a group's members named by their sync ids, as the group's devices know them.
     fn members_out(&self, mut profile: Map<String, Value>) -> Map<String, Value> {
-        if let Some(Value::Array(members)) = profile.get_mut("members") {
+        for key in ["members", "playbackOnly"] {
+            let Some(Value::Array(members)) = profile.get_mut(key) else { continue };
             for m in members.iter_mut() {
                 // A member whose sync is off here keeps its identity: it still syncs on the others.
                 if let Some(r) = m.as_str().and_then(|local| self.records.iter().find(|r| r.local == local)) {
@@ -1025,10 +1032,10 @@ impl Book {
         // A concurrent edit can still name a source from before a merge.
         for marker in &self.removed {
             if let Some(into) = &marker.into {
-                merge_member(&mut server.members, &marker.id, into);
+                merge_source(server, &marker.id, into);
             }
         }
-        for m in &mut server.members {
+        for m in server.members.iter_mut().chain(&mut server.playback_only) {
             if let Some(r) = self.records.iter().find(|r| r.shared.id == *m) {
                 m.clone_from(&r.local);
             }
@@ -1187,7 +1194,7 @@ impl Book {
         r.verified = Some(account.into());
         servers.retain(|s| s.id != temporary);
         for group in servers {
-            merge_member(&mut group.members, &temporary, &r.local);
+            merge_source(group, &temporary, &r.local);
         }
         self.replaced.push((temporary, r.local.clone()));
         true

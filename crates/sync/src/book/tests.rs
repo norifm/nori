@@ -490,6 +490,24 @@ fn a_merge_passes_no_device_s_address_for_itself_on() {
 }
 
 #[test]
+fn a_playback_only_member_keeps_its_role_under_another_devices_ids() {
+    let home = named("Home", "https://home.example");
+    let archive = named("Archive", "https://archive.example");
+    let group = SavedServer {
+        id: "g".into(), name: "Group".into(), kind: ServerKind::Group,
+        members: vec![home.id.clone(), archive.id.clone()], playback_only: vec![archive.id.clone()], ..Default::default()
+    };
+    let mut a = Device::new("a", vec![group, home, archive]);
+    let mut b = Device::new("b", vec![]);
+    let first = a.say();
+    let (groups, sources) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+    b.hear(Changes { profiles: groups, ..Default::default() });
+    b.hear(Changes { profiles: sources, order: first.order, ..Default::default() });
+    assert_eq!(b.get("Group").playback_only, [b.get("Archive").id.clone()]);
+    assert!(b.say().is_empty());
+}
+
+#[test]
 fn merging_profiles_keeps_their_groups_playable_on_both_devices() {
     let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
     let mut b = Device::new("b", vec![named("Public", "https://music.example")]);

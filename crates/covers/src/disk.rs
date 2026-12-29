@@ -32,6 +32,12 @@ impl Key {
         Key(h.finalize().into())
     }
 
+    /// What a download kept before version and size parameters were distinguished on other sites.
+    pub(crate) fn previous(net: &CoverNet, url: &str) -> Option<Key> {
+        let mut h = Md5::new();
+        net.previous_key_parts(url, |p| h.update(p)).then(|| Key(h.finalize().into()))
+    }
+
     /// Legacy key: MD5 of the full URL. Checked on a miss and migrated to [`Key::of`].
     pub fn of_address(url: &str) -> Key {
         Key(Md5::digest(url.as_bytes()).into())

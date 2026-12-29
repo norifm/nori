@@ -549,6 +549,8 @@
     <string name="add_scrobbler_title">Añadir un scrobbler</string>
     <string name="scrobbler_built_in">Integrado</string>
     <string name="show_sources">Mostrar fuentes</string>
+    <string name="playback_only">Solo reproducción</string>
+    <string name="playback_only_detail">Reproduce las canciones que coincidan en estas fuentes sin mostrarlas en Inicio, Biblioteca ni en los resultados de búsqueda.</string>
     <string name="edit_picture">Editar imagen</string>
     <string name="lastfm_cost">Requiere Last.fm Pro</string>
     <string name="lastfm_help">Obtener una clave de API</string>

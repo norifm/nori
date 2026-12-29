@@ -896,11 +896,13 @@
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
 "Play from search" = "搜索并播放";
+"Play matching songs from these sources without showing them in Home, Library or Search." = "使用这些来源播放匹配的歌曲，不在首页、音乐库或搜索结果中显示这些来源。";
 "Play music as a music source" = "作为音乐来源播放音乐";
 "Play next" = "下一首播放";
 "Play on" = "播放设备";
 "Play or pause" = "播放或暂停";
 "Playback" = "播放";
+"Playback only" = "仅用于播放";
 "Played" = "播放";
 "Player" = "播放器";
 "Playing %@" = "正在播放 %@";

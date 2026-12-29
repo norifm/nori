@@ -59,6 +59,53 @@ impl Core {
 }
 
 impl Client {
+    /// One indexed copy for the queued song. Never ask a service to search or fetch a candidate.
+    /// The queue, its history and all library operations keep the original ItemKey.
+    pub fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+        let source = id.source.as_ref()?;
+        let members = {
+            let sources = self.core.sources.read();
+            if !sources.iter().any(|s| s.playback_only) || !sources.iter().any(|s| &s.id == source && !s.playback_only) {
+                return None;
+            }
+            sources.iter().filter(|s| s.playback_only).map(|s| (s.id.clone(), s.client.clone())).collect::<Vec<_>>()
+        };
+        if nori_model::is_shared(&id.id) || crate::queue::is_radio(&id.id) || self.core.transfers().held().state(id) == crate::transfers::HeldState::Done {
+            return None;
+        }
+        let song = self.core.session.song(id)?;
+        if song.title.trim().is_empty() || self.source_file(id).is_some() || self.copy_file(id).is_some() { return None }
+        let title = db::natural_key(&song.title);
+        // Keep the user's order within each tier. An unplugged drive is not a match.
+        for local in [true, false] {
+            for (member, client) in &members {
+                if client.core.provider.read().hosted || client.core.holds() == SourceKind::Service { continue }
+                if (client.core.holds() == SourceKind::Device) != local || !self.core.still_has(member) { continue }
+                if !local && (self.offline() || self.offline_mode() || (self.metered() && client.wifi_only())) { continue }
+                let Some(copy) = client.indexed_copy(&song, &title) else { continue };
+                let key = ItemKey { source: Some(member.clone()), id: copy };
+                if !local || self.source_file(&key).is_some_and(|file| file.available()) { return Some(key) }
+            }
+        }
+        None
+    }
+
+    fn indexed_copy(&self, song: &Song, title: &[u8]) -> Option<String> {
+        // Use the member's title index, then the same recording and tag checks as merged lists.
+        // Fail closed on ambiguous editions or a partial read of the index.
+        let c = self.core.db.lock();
+        let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE i.server=sid() AND i.kind=2 AND i.title_key=?1", db::items::SONG)).ok()?;
+        let mut rows = st.query([title]).ok()?;
+        let mut found = None;
+        while let Some(row) = rows.next().ok()? {
+            let candidate = db::items::song(row, 0).ok()?;
+            if candidate.is_provider() || !candidate.same(song) { continue }
+            if found.is_some() { return None }
+            found = Some(candidate.id);
+        }
+        found
+    }
+
     /// The file server song `id` plays from, its copy's, while it is there: a song whose file is on a
     /// drive unplugged since, or deleted, streams.
     pub(crate) fn copy_file(&self, id: &ItemKey) -> Option<crate::providers::local::SongFile> {
@@ -457,6 +504,65 @@ mod tests {
     /// A server's song plays from its file in the group's local profile and is not fetched ahead; the
     /// group shows the server's copy; the group opened again still plays it from the file, before any
     /// sync; once the file is gone, it streams.
+    #[test]
+    fn playback_only_files_are_scanned_but_never_browsed_or_queued() {
+        let dir = TempDir::new("playback-only");
+        let music = dir.join("music");
+        let tags = ["TITLE=Opening", "ARTIST=Ann", "ALBUM=First"];
+        put(&music, "Song.flac", &tags);
+        put(&music, "Secret.flac", &["TITLE=Secret", "ARTIST=Ann", "ALBUM=First"]);
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let core = crate::Core::new(db.clone(), "g".into(), Arc::default()).unwrap();
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["service".into(), "nd".into(), "local".into()], playback_only: vec!["nd".into(), "local".into()], ..Default::default() };
+        let service = SavedServer { id: "service".into(), kind: ServerKind::Plugin { id: "fake".into() }, ..Default::default() };
+        let nd = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
+        core.session.settings.open(&db).unwrap();
+        core.session.settings.change(|p| crate::settings::StoredPrefs { servers: vec![group.clone(), service, nd.clone(), local.clone()], active_server_id: "g".into(), ..p.clone() }).unwrap();
+        core.configure_profile(group).unwrap();
+        let kinds = crate::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        core.use_kinds(kinds);
+        let wire = Arc::new(Fake::default());
+        wire.fail(FailureKind::Connect);
+        core.source_added("service".into(), crate::providers::fake::source(db.clone(), "service")).unwrap();
+        for source in [nd, local] {
+            core.clone().open_source(db.clone(), source, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        }
+        let g = Client::new(core, wire, crate::covers::CoverNet::new());
+        assert_eq!(g.core.others().len(), 1);
+        assert!(!g.library_home(), "a playback source cannot take over the service feed");
+        let song = Song { source: Some("service".into()), ..indexed("ext-1", "Opening", "", 0) };
+        let id = song.key();
+        g.core.session.register(vec![song.clone()]);
+        g.core.session.set(vec![id.clone()], Some(0), false, None);
+        assert!(g.playback_copy(&id).is_none());
+        block(g.sync_library()).unwrap();
+        assert!(g.core.members_found("Secret".into(), 10).unwrap().songs.is_empty());
+        let server = g.core.source("nd").unwrap();
+        db::index(&mut server.core.db.lock(), &[], &[], &[indexed("owned", "Opening", "Opening.flac", 120)]).unwrap();
+        let copy = g.playback_copy(&id).expect("a single exact match");
+        assert_eq!(copy.source.as_deref(), Some("local"));
+        assert!(g.file_of(&copy).is_some());
+        assert_eq!(g.core.session.song(&id).unwrap().key(), id);
+        let different = Song { id: "another".into(), album: "Live".into(), ..song };
+        g.core.session.register(vec![different.clone()]);
+        assert!(g.playback_copy(&different.key()).is_none());
+        g.core.session.settings.change(|p| crate::settings::StoredPrefs { offline_mode: true, ..p.clone() }).unwrap();
+        put(&music, "Duplicate.flac", &tags);
+        block(g.sync_library()).unwrap();
+        assert!(g.playback_copy(&id).is_none(), "ambiguous copies");
+        std::fs::remove_file(music.join("Duplicate.flac")).unwrap();
+        block(g.sync_library()).unwrap();
+        assert!(g.playback_copy(&id).is_some());
+        std::fs::remove_file(music.join("Song.flac")).unwrap();
+        assert!(g.playback_copy(&id).is_none(), "a file can disappear between scans");
+        g.core.session.settings.change(|p| crate::settings::StoredPrefs { offline_mode: false, ..p.clone() }).unwrap();
+        let owned = g.playback_copy(&id).expect("a matching server recording when back online");
+        assert_eq!(owned, ItemKey { source: Some("nd".into()), id: "owned".into() });
+        assert!(g.resolve(owned, false, false).unwrap().url.starts_with("http://nd/"));
+    }
+
     #[test]
     fn a_groups_server_song_plays_from_its_local_file() {
         let dir = TempDir::new("copies-group");

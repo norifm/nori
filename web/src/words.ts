@@ -567,6 +567,8 @@ export const W = localized({
   /** The profile's own server, first among where its plays go. */
   scrobblerBuiltIn: "Built in",
   showSources: "Show sources",
+  playbackOnly: "Playback only",
+  playbackOnlyDetail: "Play matching songs from these sources without showing them in Home, Library or Search.",
   editPicture: "Edit picture",
   advanced: "Advanced",
   addScrobblerTitle: "Add a scrobbler",

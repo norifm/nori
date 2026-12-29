@@ -267,7 +267,7 @@ fn host_of(base: &str) -> &str {
     base.split_once("://").map_or(base, |(_, rest)| rest)
 }
 
-/// Auth and protocol query params, excluded from cover keys.
+/// Auth and protocol query params on Subsonic's getCoverArt requests.
 const SIGNATURE: [&str; 8] = ["u", "t", "s", "p", "apiKey", "v", "c", "f"];
 
 /// Whether cover URL `url` is a provider's ([`provider_cover_id`]); such covers are not cached since they
@@ -344,10 +344,25 @@ impl CoverNet {
         alike.push((a.to_string(), p.to_string()));
     }
 
-    /// Feeds a cover URL's cache key to `part` without allocating: the primary host, the path and every
-    /// param except [`SIGNATURE`], so the key survives new tokens, passwords and the other address.
-    pub fn key_parts(&self, url: &str, mut part: impl FnMut(&[u8])) {
+    /// Feeds the primary host, path and query to `part` without allocating. Only Subsonic covers omit
+    /// [`SIGNATURE`] since other sites can use those parameters for the image's version or size.
+    pub fn key_parts(&self, url: &str, part: impl FnMut(&[u8])) {
+        self.cover_key(url, false, part);
+    }
+
+    /// Older downloads omitted Subsonic's parameters on every site. Returns true only when that
+    /// key differs from the current one. It can stand in for several versions of a picture.
+    pub fn previous_key_parts(&self, url: &str, part: impl FnMut(&[u8])) -> bool {
+        self.cover_key(url, true, part)
+    }
+
+    fn cover_key(&self, url: &str, previous: bool, mut part: impl FnMut(&[u8])) -> bool {
         let (head, query) = url.split_once('?').unwrap_or((url, ""));
+        let subsonic = head.ends_with("/rest/getCoverArt") || head.ends_with("/rest/getCoverArt.view");
+        let signature = |pair: &str| SIGNATURE.contains(&pair.split_once('=').map_or(pair, |(k, _)| k));
+        if previous && (subsonic || query.is_empty() || !query.split('&').any(signature)) {
+            return false;
+        }
         let (base, path) = match head.find("/rest/") {
             Some(i) => (&head[..i], &head[i..]),
             // Another site's image (a provider's own): its path names it.
@@ -363,12 +378,13 @@ impl CoverNet {
         }
         part(path.as_bytes());
         for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let name = pair.split_once('=').map_or(pair, |(k, _)| k);
-            if !SIGNATURE.contains(&name) {
-                part(b"&");
-                part(pair.as_bytes());
+            if (subsonic || previous) && signature(pair) {
+                continue;
             }
+            part(b"&");
+            part(pair.as_bytes());
         }
+        true
     }
 
     /// The transport, waiting up to [`TRANSPORT_WAIT`] for [`CoverNet::set_transport`].
@@ -542,7 +558,12 @@ mod tests {
         };
         net.alike("http://keys.lan:4533/", "https://keys.example");
         assert_eq!(key("http://keys.lan:4533/rest/getCoverArt?u=a&t=x&s=y&id=al-1&size=320"), key("https://keys.example/rest/getCoverArt?u=b&id=al-1&size=320"));
+        assert_eq!(key("https://keys.example/music/rest/getCoverArt.view?u=a&s=x&id=al-1"), key("https://keys.example/music/rest/getCoverArt.view?u=b&s=y&id=al-1"));
         assert_ne!(key("https://other.example/rest/getCoverArt?id=al-1&size=320"), key("https://keys.example/rest/getCoverArt?id=al-1&size=320"));
+        // A station's revised logo and a plugin's larger rendition each need their own file.
+        assert_ne!(key("https://radio.example/apple-touch-icon.png?v=4&w=1"), key("https://radio.example/apple-touch-icon.png?v=5&w=1"));
+        let (large, stand_ins) = core.cover_addresses("https://img.example/rest/image?s={size}", FULL).unwrap();
+        assert_ne!(key(&large), key(&stand_ins[0]));
         // Images named by their path, not a query.
         assert_ne!(key("https://yt3.googleusercontent.com/abc=w320-h320-l90-rj"), key("https://yt3.googleusercontent.com/def=w320-h320-l90-rj"));
         assert_ne!(key("https://yt3.googleusercontent.com/abc=w320-h320-l90-rj"), key("https://yt3.googleusercontent.com/abc=w800-h800-l90-rj"));

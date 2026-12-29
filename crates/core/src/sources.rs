@@ -30,6 +30,7 @@ const FOLDER_AHEAD_KEPT_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct Source {
     pub(crate) id: String,
     pub(crate) client: Arc<Client>,
+    pub(crate) playback_only: bool,
 }
 
 /// Tells a group that a member's server refuses its login, or that its provider wants an account to play,
@@ -72,7 +73,13 @@ impl Core {
     /// where the source's rules have mixes.
     pub(crate) fn source_added(self: &Arc<Self>, id: String, client: Arc<Client>) -> crate::Result<()> {
         let again = self.sources.read().iter().any(|s| s.id == id);
-        {
+        let playback_only = self.is_group() && self.session.settings.with_prefs(|p| {
+            let Some(group) = p.servers.iter().find(|s| crate::settings::server_db_id(&s.id) == self.id) else { return false };
+            if !group.playback_only.contains(&id) { return false }
+            let members = crate::settings::group_members(p.servers.clone(), group.clone());
+            crate::settings::playback_members(&members, group).contains(&id)
+        }).unwrap_or(false);
+        if !playback_only {
             let c = self.db.lock();
             crate::db::source_read(&c, &id, client.core.rules().mixes)?;
             if !again {
@@ -85,11 +92,12 @@ impl Core {
             let mut sources = self.sources.write();
             match sources.iter_mut().find(|s| s.id == id) {
                 Some(open) => {
+                    open.playback_only = playback_only;
                     let old = std::mem::replace(&mut open.client, client);
                     (!Arc::ptr_eq(&old.core, &open.client.core)).then_some(old)
                 }
                 None => {
-                    sources.push(Source { id, client });
+                    sources.push(Source { id, client, playback_only });
                     None
                 }
             }
@@ -158,8 +166,13 @@ impl Core {
         self.others().into_iter().find(|(_, c)| c.core.account.read().is_some() && c.core.rules().remote)
     }
 
-    /// The profile's other sources, in order.
+    /// The sources contributing to Home, browsing, search, mixes and library writes.
     pub(crate) fn others(&self) -> Vec<(String, Arc<Client>)> {
+        self.sources.read().iter().filter(|s| !s.playback_only).map(|s| (s.id.clone(), s.client.clone())).collect()
+    }
+
+    /// Playback-only members keep their own index and transport, outside the merged library.
+    pub(crate) fn all_sources(&self) -> Vec<(String, Arc<Client>)> {
         self.sources.read().iter().map(|s| (s.id.clone(), s.client.clone())).collect()
     }
 
@@ -230,7 +243,7 @@ impl Core {
             let r = c.rules();
             r.indexed && !r.rescans && !c.has_indexed_song().unwrap_or(false)
         };
-        (!self.is_group() && empty(self)) || self.others().into_iter().any(|(_, c)| empty(&c.core))
+        (!self.is_group() && empty(self)) || self.all_sources().into_iter().any(|(_, c)| empty(&c.core))
     }
 }
 
@@ -238,7 +251,7 @@ impl Core {
 impl Core {
     /// Whether the profile or any of its other sources rescans files on open and resume.
     pub fn any_rescans(&self) -> bool {
-        (!self.is_group() && self.rules().rescans) || self.others().into_iter().any(|(_, c)| c.core.rules().rescans)
+        (!self.is_group() && self.rules().rescans) || self.all_sources().into_iter().any(|(_, c)| c.core.rules().rescans)
     }
 
     /// [`Core::starred`] for an item of `source`: that source's mark over its record. An item of a source
@@ -904,7 +917,7 @@ impl Client {
     /// Every source's resolver: each turns only its own addresses into URLs.
     pub(crate) fn resolvers(self: &Arc<Self>) -> Option<Arc<dyn ResolveStream>> {
         let own = self.core.provider().resolver(self);
-        let all: Vec<Arc<dyn ResolveStream>> = own.into_iter().chain(self.core.others().iter().filter_map(|(_, c)| c.core.provider().resolver(c))).collect();
+        let all: Vec<Arc<dyn ResolveStream>> = own.into_iter().chain(self.core.all_sources().iter().filter_map(|(_, c)| c.core.provider().resolver(c))).collect();
         match all.len() {
             0 => None,
             1 => all.into_iter().next(),
@@ -1247,9 +1260,9 @@ impl PlaylistChange {
     }
 
     /// The change of a row as it was meant, for a list that may be another by now.
-    fn edit(&self) -> Option<crate::providers::RowEdit> {
+    fn edit(&self) -> Option<(crate::providers::RowEdit, &[String])> {
         let (songs, from, to) = self.moved()?;
-        crate::providers::RowEdit::new(songs, from, to)
+        Some((crate::providers::RowEdit::new(songs, from, to)?, songs))
     }
 
     /// The songs as they were shown, the row changed and the one it moves to, None when taken out.
@@ -1283,16 +1296,21 @@ impl Client {
     }
 
     /// [`Client::playlist_row`] of a source that takes no edit later: made in the list as this device last
-    /// knew it, which has the edits before this one. `shown` is the same edit in the list on screen.
-    async fn kept_row(&self, id: &str, edit: crate::providers::RowEdit, shown: &crate::client::Write) -> NetResult<()> {
+    /// knew it, which has the edits before this one. `shown` is the original order on screen.
+    async fn kept_row(&self, id: &str, edit: crate::providers::RowEdit, shown: &[String]) -> NetResult<()> {
         use crate::client::Write;
         let _one = self.row_edits.lock().await;
         let kept = match self.read_stored(Read::PlaylistById { id: id.into() })?.page {
             Some(Page::PlaylistPage { v }) if !v.filling => v.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(),
-            _ => return self.write(shown.clone()).await,
+            _ => shown.to_vec(),
         };
         let Some((from, to)) = edit.within(&kept) else { return Ok(()) };
         let row = nori_remote::wire::PlaylistRow { from, to, order: nori_remote::wire::PlaylistRow::order(kept.iter().map(String::as_str)) };
+        match self.core.provider().edit_playlist_row(self, id, &kept, from, to).await {
+            Ok(true) => return self.row_result(id, row, Ok(())),
+            Err(e) => return self.row_result(id, row, Err(e)),
+            Ok(false) => {}
+        }
         let write = match to {
             None => Write::RemoveFromPlaylist { id: id.into(), index: from as i32 },
             Some(to) => crate::menus::playlist_move_write(id.into(), kept, from, to).ok_or_else(|| crate::providers::nowhere("such row"))?,
@@ -1435,7 +1453,20 @@ impl Client {
         }
         let local = c.core.kind() == crate::settings::ServerKind::Local;
         let row = if local { change.row() } else { None };
+        // A provider with its own occurrence IDs needs the original order,
+        // before playlist_move_write turns it into the requested new order.
         let edit = if local { None } else { change.edit() };
+        let edited = match edit {
+            Some((edit, _)) if c.core.provider().queues_writes() => {
+                c.playlist_row(&playlist.id, edit).await?;
+                true
+            }
+            Some((edit, shown)) => {
+                c.kept_row(&playlist.id, edit, shown).await?;
+                true
+            }
+            None => false,
+        };
         let write = match change {
             PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
             PlaylistChange::Edit { songs, index, edit } => match crate::menus::playlist_edit_write(id, songs, index, edit) {
@@ -1449,17 +1480,9 @@ impl Client {
             PlaylistChange::Details { name, .. } => Write::RenamePlaylist { id, name },
             PlaylistChange::Delete => Write::DeletePlaylist { id },
         };
-        let applied = match (row, edit) {
-            (Some(row), _) => c.edit_row(&playlist.id, row).await?,
-            (_, Some(edit)) if c.core.provider().queues_writes() => {
-                c.playlist_row(&playlist.id, edit).await?;
-                true
-            }
-            (_, Some(edit)) => {
-                c.kept_row(&playlist.id, edit, &write).await?;
-                true
-            }
-            _ => false,
+        let applied = match row {
+            Some(row) => c.edit_row(&playlist.id, row).await?,
+            None => edited,
         };
         if !applied { c.write(write.clone()).await?; }
         if let Write::DeletePlaylist { id } = &write {

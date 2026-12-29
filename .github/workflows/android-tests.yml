@@ -68,25 +68,17 @@ jobs:
           targets: ''
           ndk: false
           prebuilt-bindings: true
-      - name: Boot the emulator while waiting for the native build
+      - name: Prepare the Android image while building the app
+        id: avd
+        background: true
         shell: bash
         run: |
-          .github/actions/background.sh start emulator nice -n 10 bash -e -c '
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-            if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-              bash .github/actions/android-toolchain/install.sh emulator
-            fi
-            time tools/test-avd.sh
-            sudo chmod a+rw /dev/kvm
-            # The job tears down the device before the local two-hour idle timer could fire.
-            time NORI_EMULATOR_IDLE_MINUTES=0 NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
-          '
-      - id: dev-music
-        background: true
-        uses: actions/cache/restore@v6
-        with:
-          path: .dev/music
-          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            bash .github/actions/android-toolchain/install.sh emulator
+          fi
+          time tools/test-avd.sh
+          sudo chmod a+rw /dev/kvm
       - name: Prepare resources while waiting for Kotlin bindings
         id: bindings
         shell: bash
@@ -115,16 +107,15 @@ jobs:
           gradle :app:compileDebugKotlin :app:mergeLibDexDebug :app:mergeProjectDexDebug
           wait "$core"
           gradle :app:assembleDebug
-      - id: upload
-        background: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-apk-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 1
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
+      # Booting under a busy Kotlin compiler can leave a System UI error dialog over the app.
+      # Start the device at normal priority while the unit tests and APK upload run.
+      - wait: avd
+      - name: Boot the emulator
+        env:
+          ANDROID_AVD_HOME: ${{ runner.temp }}/avd
+          NORI_EMULATOR_IDLE_MINUTES: '0'
+          NORI_EMULATOR_BOOT_TIMEOUT: '300'
+        run: .github/actions/background.sh start emulator tools/emulator.sh nori-test
       # Both test suites use the same local build. Let each finish even if the other fails.
       - name: Run the core and app unit tests
         id: units
@@ -138,7 +129,20 @@ jobs:
         id: ui-dump
         background: true
         run: tools/with-resource.py build tools/ui-dump.sh --build
-      - wait: dev-music
+      # The upload action reads the event file at startup. A concurrent step can rewrite it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 1
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - id: dev-music
+        uses: actions/cache/restore@v6
+        with:
+          path: .dev/music
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
       - if: steps.dev-music.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt
         with:
@@ -166,7 +170,6 @@ jobs:
           }
           trap finish EXIT
           adb logcat -G 8M
-          # A cold APK build can outlast the screen timeout.
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
@@ -178,7 +181,7 @@ jobs:
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
           fi
-      - wait: [upload, units]
+      - wait: units
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:

@@ -206,6 +206,11 @@ impl nori_mpris::Controls for Keys {
     fn seek(&self, ms: i64) {
         self.engine.seek(ms);
     }
+    fn park_next(&self, shown: &nori_mpris::Now) {
+        if let Some(next) = self.core.session.next_after(shown.index, shown.queue) {
+            self.engine.skip_to(next, 0);
+        }
+    }
     fn now(&self) -> nori_mpris::Now {
         let s = self.engine.status();
         let song = s.index.and_then(|i| self.songs.lock().unwrap_or_else(|e| e.into_inner()).get(i).cloned()).unwrap_or_default();
