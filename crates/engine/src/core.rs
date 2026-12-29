@@ -1263,7 +1263,7 @@ impl Downloader {
             check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
                 // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
-                Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| then != now) => {
+                Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
                     drop(b);
                     part.anew(None);
                     (taker, idle, furthest) = (None, idle + 1, 0);
@@ -1298,22 +1298,31 @@ impl Downloader {
                     return Err((reason, e.to_string()));
                 }
             };
-            // A response from byte zero replaces the file, even if its length reveals a path we missed.
             let append = have > 0 && body.start == have;
-            if !append {
-                if have > 0 {
-                    taker = None;
+            // A server ignoring the range can send an empty response. Keep the part
+            // until the replacement's first bytes arrive.
+            let mut open_file = || {
+                if !append {
+                    part.anew(body.len);
                 }
-                part.anew(body.len);
-            }
-            let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path);
-            let mut file = file.map_err(storage)?;
+                std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path).map_err(storage)
+            };
+            let mut file = None;
             let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
             let read_error = loop {
                 check_network()?;
                 match reader.read(&mut chunk) {
                     Ok(0) => break None,
                     Ok(n) => {
+                        let file = match &mut file {
+                            Some(file) => file,
+                            None => {
+                                if !append && have > 0 {
+                                    taker = None;
+                                }
+                                file.insert(open_file()?)
+                            }
+                        };
                         file.write_all(&chunk[..n]).map_err(storage)?;
                         if let Some(t) = taker.as_mut() {
                             t.take(&chunk[..n]);
@@ -1327,10 +1336,10 @@ impl Downloader {
                     Err(e) => break Some(e),
                 }
             };
-            if read_error.is_none() && body.len.is_none_or(|l| at == l) {
-                file.flush().map_err(storage)?;
-                #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
-                drop(file);
+            if at > 0 && read_error.is_none() && body.len.is_none_or(|l| at == l) {
+                if let Some(mut file) = file {
+                    file.flush().map_err(storage)?;
+                }
                 let kept = Store::finish_download(&part.path, &name).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
