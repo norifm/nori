@@ -2176,20 +2176,19 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
                 n.lyrics_on.push(s);
             }
         }),
-        // `lyricsKey:PAXSENIX_SPOTIFY`: a service's key, kept and the service switched on; an empty
-        // PaxSenix key switches off every service that needs it.
+        // Adding a key switches the service on. Removing BetterLyrics' optional key leaves its
+        // switch alone. Removing the PaxSenix key switches off every service that needs it.
         _ if name.starts_with("lyricsKey:") => LyricsService::named(&name["lyricsKey:".len()..]).filter(|s| s.takes_key()).map(|s| {
-            let key = value.trim().to_string();
+            let key = value.trim();
             if s == LyricsService::BetterLyrics {
-                n.better_lyrics_key = key;
-            } else if key.is_empty() {
-                n.paxsenix_key = key;
-                n.lyrics_on.retain(|x| !x.needs_key());
-                return;
+                n.better_lyrics_key = key.to_string();
             } else {
-                n.paxsenix_key = key;
+                n.paxsenix_key = key.to_string();
+                if key.is_empty() {
+                    n.lyrics_on.retain(|x| !x.needs_key());
+                }
             }
-            if !n.lyrics_on.contains(&s) {
+            if !key.is_empty() && !n.lyrics_on.contains(&s) {
                 n.lyrics_on.push(s);
             }
         }),
@@ -3236,8 +3235,9 @@ pub fn storage_index_files(names: Vec<String>) -> Vec<u32> {
 }
 
 /// Reads an AutoEQ "ParametricEQ.txt" / Equalizer APO preset (`Preamp: -6.2 dB`,
-/// `Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70`); other lines are ignored. A file with no filters but
-/// a `GraphicEQ:` curve is fitted with parametric filters (`nori_player::eqfit`).
+/// `Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70`). The filter number is optional (`Filter: ON PK …`).
+/// A file with no filters but a `GraphicEQ:` curve is fitted with parametric filters (`nori_player::eqfit`).
+/// Other lines are ignored.
 pub fn parse_eq_preset(text: String) -> EqPreset {
     let mut preset = EqPreset::default();
     for line in text.lines() {
@@ -3245,7 +3245,7 @@ pub fn parse_eq_preset(text: String) -> EqPreset {
         let after = |key: &str| t.iter().position(|w| w.eq_ignore_ascii_case(key)).and_then(|i| t.get(i + 1)).and_then(|v| v.parse::<f32>().ok());
         if t.first().is_some_and(|w| w.eq_ignore_ascii_case("preamp:")) {
             preset.preamp_db = t.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        } else if t.first().is_some_and(|w| w.eq_ignore_ascii_case("filter")) {
+        } else if t.first().is_some_and(|w| w.eq_ignore_ascii_case("filter") || w.eq_ignore_ascii_case("filter:")) {
             let Some(on) = t.iter().position(|w| w.eq_ignore_ascii_case("ON")) else { continue };
             let token = t.get(on + 1).map(|k| k.to_ascii_uppercase()).unwrap_or_default();
             let kind = match token.as_str() {
@@ -4307,6 +4307,16 @@ mod tests {
                 band.gain_db += 0.5;
                 assert_eq!(index(&s), None);
             }
+        }
+    }
+
+    #[test]
+    fn imports_unnumbered_equalizer_apo_filters() {
+        let unnumbered = "Filter: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\nFilter: OFF PK Fc 500 Hz Gain 2 dB Q 1";
+        let numbered = "Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70";
+        for eq_mode in [EqMode::Parametric, EqMode::Graphic] {
+            let s = SoundSettings { eq_mode, ..sound() };
+            assert_eq!(import(s.clone(), unnumbered).unwrap(), import(s, numbered).unwrap());
         }
     }
 

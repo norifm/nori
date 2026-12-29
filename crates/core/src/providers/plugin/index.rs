@@ -394,6 +394,10 @@ mod tests {
         assert!(block_on(ada.songs_listed("title".into(), false, false, 0, 0, 0)).unwrap().songs.is_empty());
         assert!(group.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs.is_empty());
         assert!(ada.indexed_page(&Read::AlbumById { id: "album".into() }).unwrap().is_none());
+        let artist = Read::ArtistById { id: "artist".into() };
+        assert!(bea.page_ahead(&artist).unwrap().is_some());
+        assert!(ada.page_ahead(&artist).unwrap().is_none());
+        assert!(ada.indexed_page(&artist).unwrap().is_none());
         assert!(ada.core.indexed_song("a").is_none());
         assert!(group.albums_indexed(crate::browse::AlbumSort::ByName, false, 0, 5).unwrap().is_empty());
         let shelves = ada.core.library_overview(vec![], crate::browse::LibrarySort::Recent, false, 0).unwrap();

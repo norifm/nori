@@ -12,7 +12,7 @@ use nori_player::outputs::OutputKind;
 use nori_player::pcm::{Encoding, Format};
 use nori_player::stage::{Around, Inputs, Slot, SongFacts};
 use nori_player::types::{TrackAnalysis, TransitionKind};
-use nori_plugins::testing::FIXTURE;
+use nori_plugins::testing::{fixture, FIXTURE, SECOND};
 use nori_plugins::Value;
 
 use common::plugged;
@@ -51,7 +51,7 @@ fn dropping_the_host_releases_preparation() {
     let dir = nori_testdir::TempDir::new("plugins-preparation-drop");
     let settings = nori_settings::settings_store::Settings::new();
     let plugins = nori_plugins::open(dir.to_path_buf(), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
-    plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+    plugins.install(&fixture("")).unwrap();
     assert!(settings.layer().preparing.is_some());
     drop((plugins, settings));
     let (released, done) = mpsc::channel();
@@ -63,6 +63,22 @@ fn dropping_the_host_releases_preparation() {
     assert_eq!(done.recv_timeout(STUCK), Ok(()));
 }
 
+#[test]
+fn turning_plugins_back_on_restores_song_preparation() {
+    let dir = nori_testdir::TempDir::new("plugins-preparation-switch");
+    let settings = nori_settings::settings_store::Settings::new();
+    settings.open(dir.join("nori.db").to_str().unwrap()).unwrap();
+    let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+    settings.edit_by_name("pluginsOff", "true").unwrap();
+    plugins.switched();
+    plugins.install(&fixture("")).unwrap();
+    assert!(plugins.preparing().is_none(), "nothing prepares songs while every plugin is off");
+
+    settings.edit_by_name("pluginsOff", "false").unwrap();
+    plugins.switched();
+    assert!(settings.layer().preparing.and_then(|p| p.0.upgrade()).is_some(), "the player can prepare songs again");
+}
+
 /// The song `id` titled `title`, as the profile knows it.
 fn songs(titles: &'static [(&'static str, &'static str)]) -> nori_plugins::Songs {
     Arc::new(move |key: &nori_model::ItemKey| titles.iter().find(|(i, _)| *i == key.id).map(|(i, t)| Song { id: i.to_string(), title: t.to_string(), duration: 60, ..Default::default() }))
@@ -72,6 +88,9 @@ fn songs(titles: &'static [(&'static str, &'static str)]) -> nori_plugins::Songs
 fn a_plugin_prepares_and_analyses_the_songs_it_hears() {
     let dir = nori_testdir::TempDir::new("plugins-prepare");
     let (plugins, _) = plugged(&dir, "");
+    let other = fixture("second");
+    plugins.install(&other).unwrap();
+    plugins.turn(SECOND.into(), false);
     plugins.set_songs(songs(&[("s1", "fixture one"), ("s2", "other"), ("s3", "fixture three")]));
     let preparing = plugins.preparing().expect("it hears songs");
     let (told, came) = mpsc::channel();
@@ -95,6 +114,8 @@ fn a_plugin_prepares_and_analyses_the_songs_it_hears() {
     let nori = TrackAnalysis { song_id: "s1".into(), duration_ms: 60_000, bpm: 100.0, lufs: -12.0, ..Default::default() };
     let r = mixing.refine(&ItemKey::own("s1"), &nori).expect("refined");
     assert_eq!((r.bpm, r.key), (123.0, 7));
+    plugins.install(&other).unwrap();
+    assert!(mixing.refine(&ItemKey::own("s1"), &nori).is_some(), "updating a disabled plugin preserves the active plugin's analysis");
     assert_eq!(mixing.refine(&ItemKey::own("s3"), &TrackAnalysis { song_id: "s3".into(), ..nori.clone() }), None, "s3 was not analysed");
 
     // A song it doesn't want: nothing is made, and the tap stops copying.

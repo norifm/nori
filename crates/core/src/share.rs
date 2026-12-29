@@ -152,6 +152,8 @@ impl Shared {
             Some(rest) => rest.strip_prefix('?')?,
             None => {
                 let (page, fragment) = link.split_once('#')?;
+                // A service forwarding the link may add a query before the fragment.
+                let page = page.split('?').next()?;
                 let web = ["https://", "http://"].iter().any(|s| page.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
                 (web && page.trim_end_matches('/').ends_with(LINK_PAGE)).then_some(fragment)?
             }
@@ -493,6 +495,8 @@ mod tests {
             assert!(link.starts_with(&format!("{page}/share#t=a&i=al%201%2F%C3%A9&n=Blue%20%26%20Green%20%232&u=https%3A%2F%2F")), "{link}");
             assert_eq!(link.matches('#').count(), 1, "everything after the page is one fragment: {link}");
             assert_eq!(Shared::parse(&link), Some(item.clone()), "{link}");
+            let forwarded = link.replace('#', "?utm_source=chat#");
+            assert_eq!(app_link(&forwarded), Some(item.app_link()), "{forwarded}");
         }
         assert_eq!(Shared::parse(&item.app_link()), Some(item.clone()), "the app's form");
         for (kind, letter) in [(ShareKind::Song, "s"), (ShareKind::Album, "a"), (ShareKind::Playlist, "p")] {
@@ -544,6 +548,7 @@ mod tests {
             ("nori://share", None),
             ("nori://jam?t=a&i=al1&n=Blue", None),
             ("https://app.nori.fm/share?t=a&i=al1&n=Blue", None),
+            ("https://app.nori.fm/help?next=/share#t=a&i=al1&n=Blue", None),
             ("https://app.nori.fm/jam#t=a&i=al1&n=Blue", None),
             ("https://music.example/share/Ab1", None),
             ("ftp://app.nori.fm/share#t=a&i=al1&n=Blue", None),
