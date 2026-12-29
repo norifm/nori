@@ -2019,6 +2019,13 @@ pub struct DownloadQueueCounts {
 /// `again`, finished ones skipped.
 pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>, quality: Option<&str>) -> nori_model::Result<DownloadQueued> {
     let tx = c.transaction()?;
+    let out = queue_rows_in(&tx, songs, quality)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// [`queue_rows`] in the transaction that also saves the library membership.
+pub fn queue_rows_in(tx: &rusqlite::Transaction<'_>, songs: impl IntoIterator<Item = Song>, quality: Option<&str>) -> nori_model::Result<DownloadQueued> {
     let mut out = DownloadQueued::default();
     {
         // The queue is ordered by `ts`; counting on from the newest keeps order even if the clock goes back.
@@ -2044,7 +2051,6 @@ pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>, qua
             }
         }
     }
-    tx.commit()?;
     Ok(out)
 }
 
