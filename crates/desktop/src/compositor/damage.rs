@@ -51,10 +51,16 @@ mod tests {
     #[test]
     fn small_changes_far_apart_repaint_no_page_between() {
         let mut region = DirtyRegion::default();
+        let mut bars = Vec::new();
         for (x, y) in [(270.0, 400.0), (1600.0, 230.0)] {
             for bar in 0..4 {
-                region.add_rect(LogicalRect::new([x + 5.0 * bar as f32, y].into(), [3.0, 16.0].into()));
+                let rect = LogicalRect::new([x + 5.0 * bar as f32, y].into(), [3.0, 16.0].into());
+                region.add_rect(rect);
+                bars.push(rect.to_box2d());
             }
+        }
+        for bar in bars {
+            assert!(region.iter().any(|part| part.contains_box(&bar)), "missing {bar:?} in {region:?}");
         }
         let area: f32 = region.iter().map(|part| part.area()).sum();
         assert!(area < 700.0, "{region:?}");

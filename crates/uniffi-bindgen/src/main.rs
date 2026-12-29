@@ -27,7 +27,8 @@ fn pin_calls_in(dir: &std::path::Path) {
 }
 
 /// Upstream bug workaround: async exports end in `return completion.value!!`, which throws when a
-/// nullable return (`T?`) is null. Drops the `!!` for those. Remove once the pinned revision fixes it.
+/// nullable return (`T?`) is null. Keep one `?` on the completion field and drop the `!!` for those
+/// returns. Remove once the pinned revision fixes it.
 fn nullable_futures(kt: &str) -> String {
     let mut out = String::with_capacity(kt.len());
     let mut nullable = false;
@@ -35,7 +36,9 @@ fn nullable_futures(kt: &str) -> String {
         if let Some(ret) = line.trim_end().strip_prefix(") : ") {
             nullable = ret.ends_with('?');
         }
-        if nullable && line.trim() == "return completion.value!!" {
+        if line.trim_start().starts_with("var value: ") && line.trim_end().ends_with("?? = null;") {
+            out.push_str(&line.replacen("?? = null;", "? = null;", 1));
+        } else if nullable && line.trim() == "return completion.value!!" {
             out.push_str(&line.replacen("completion.value!!", "completion.value", 1));
         } else {
             out.push_str(line);
@@ -256,10 +259,12 @@ mod tests {
 
     #[test]
     fn nullable_future_drops_non_null_assertion() {
-        let kt = "suspend fun a(\n    f: kotlin.Long,\n) : kotlin.String?\n{\n                return completion.value!!\n}\nsuspend fun b(\n    f: kotlin.Long,\n) : kotlin.String\n{\n                return completion.value!!\n}\n";
+        let kt = "suspend fun a(\n    f: kotlin.Long,\n) : kotlin.String?\n{\n                return completion.value!!\n}\nclass CompleteRustFuture1 {\n    var value: kotlin.String?? = null;\n}\nsuspend fun b(\n    f: kotlin.Long,\n) : kotlin.String\n{\n                return completion.value!!\n}\n";
         let fixed = super::nullable_futures(kt);
         assert_eq!(fixed.matches("return completion.value!!").count(), 1);
         assert!(fixed.contains("kotlin.String?\n{\n                return completion.value\n}"));
+        assert!(fixed.contains("class CompleteRustFuture1 {\n    var value: kotlin.String? = null;\n}"));
+        assert!(fixed.contains("kotlin.String\n{\n                return completion.value!!\n}"));
     }
 
     #[test]

@@ -510,8 +510,8 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: Load.Failed?, acti
                 }
                 if (ui.info?.lastFmUrl != null || ui.info?.musicBrainzId != null) item(key = "links", contentType = "links") {
                     Row(late(arrival).padding(horizontal = 12.dp)) {
-                        ui.info?.lastFmUrl?.let { u -> TextAction("last.fm", { leave(u) }) }
-                        ui.info?.musicBrainzId?.let { m -> TextAction("MusicBrainz", { leave(dev.nori.music.ffi.library.musicbrainzArtistUrl(m)) }) }
+                        ui.info.lastFmUrl?.let { u -> TextAction("last.fm", { leave(u) }) }
+                        ui.info.musicBrainzId?.let { m -> TextAction("MusicBrainz", { leave(dev.nori.music.ffi.library.musicbrainzArtistUrl(m)) }) }
                     }
                 }
                 groups.forEach { group ->

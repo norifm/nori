@@ -131,7 +131,7 @@ impl Prepared {
 #[cfg(target_os = "linux")]
 const RESTART_IMAGE: i32 = 73;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "test-control")))]
 pub fn restart_image(code: i32) {
     if code == RESTART_IMAGE {
         if let Some((path, _)) = std::env::current_exe().ok().and_then(|exe| package(&exe)) {

@@ -21,29 +21,38 @@ fn listen_kept_by_its_profile() {
         let _ = wait.recv();
     });
     session.scrobble_track(None, TrackChange::Ended, false, 120_000, 121_000, 0);
-    let _second = Core::new(String::new(), "second".into(), session.clone()).unwrap();
+    let second = Core::new(String::new(), "second".into(), session.clone()).unwrap();
     go.send(()).unwrap();
     session.settings.writer.flush();
-    assert_eq!(first.history_recent(10, None, true).unwrap().0.len(), 1);
+    assert!(second.history_recent(10, None, true).unwrap().0.is_empty());
+    let history = first.history_recent(10, None, true).unwrap().0;
+    assert_eq!(history.len(), 1);
+    assert_eq!((history[0].song.id.as_str(), history[0].heard_ms), ("s", 120_000));
 }
 
 #[test]
 fn a_handed_listen_preserves_other_queue_entries() {
     use nori_core::Listen;
 
-    let session = Session::default();
+    let session = Arc::new(Session::default());
+    let core = Core::new(String::new(), "listens".into(), session.clone()).unwrap();
     let song = Song { id: "same".into(), duration: 200, ..Default::default() };
     session.register(vec![song.clone()]);
     session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Moved, true, 0, 1_000, 0);
-    session.receive_listen(Some(Listen { song_id: "same".into(), started_ms: 500, heard_ms: 60_000 }), Some(&song));
+    session.receive_listen(Some(Listen { song_id: "same".into(), started_ms: 500, heard_ms: 50_000 }), Some(&song));
     let old = session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Moved, true, 120_000, 121_000, 0);
     assert_eq!((old.counted.map(|s| s.id).as_deref(), old.counted_at), (Some("same"), 1_000), "the receiving device's old queue entry still counts");
     assert!(session.scrobble_playing(false, 140_000, 141_000).is_none());
     assert!(session.scrobble_playing(true, 200_000, 201_000).is_none());
     let handed = session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Looped, true, 240_000, 241_000, 0);
-    assert_eq!((handed.counted.map(|s| s.id).as_deref(), handed.counted_at), (Some("same"), 500), "the handed listen excludes the pause");
+    assert_eq!((handed.counted.map(|s| s.id).as_deref(), handed.counted_at), (Some("same"), 500));
     let repeated = session.scrobble_track(None, TrackChange::Ended, false, 300_000, 301_000, 0);
     assert_eq!(repeated.counted, None, "a repeated queue entry does not inherit handed time");
+    session.settings.writer.flush();
+    let history = core.history_recent(10, None, true).unwrap().0;
+    let mut heard = history.iter().map(|entry| entry.heard_ms).collect::<Vec<_>>();
+    heard.sort_unstable();
+    assert_eq!(heard, [60_000, 110_000, 120_000], "the handed listen adds 20 and 40 seconds to the original 50, excluding the pause");
 }
 
 #[test]
@@ -75,6 +84,8 @@ fn a_listen_left_after_a_profile_switch_stays_with_its_profile() {
     let left = session.scrobble_track(Some(ItemKey::own("b")), TrackChange::Moved, true, 150_000, 151_000, 0);
     session.settings.writer.flush();
     assert_eq!(left.counted, None, "not scrobbled to the second profile's server");
-    assert_eq!(second.history_recent(10, None, true).unwrap().0.len(), 0);
-    assert_eq!(first.history_recent(10, None, true).unwrap().0.len(), 1);
+    assert!(second.history_recent(10, None, true).unwrap().0.is_empty());
+    let history = first.history_recent(10, None, true).unwrap().0;
+    assert_eq!(history.len(), 1);
+    assert_eq!((history[0].song.id.as_str(), history[0].heard_ms), ("yt-a", 150_000));
 }

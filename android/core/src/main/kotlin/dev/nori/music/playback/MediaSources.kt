@@ -74,11 +74,11 @@ class ResizableEvictor(
     override fun onCacheInitialized() {}
     override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) = touch(cache, key)
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
-        touch(cache, span.key!!)
-        added(cache, span.key!!)
+        touch(cache, span.key)
+        added(cache, span.key)
     }
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) {}
-    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) = touch(cache, newSpan.key!!)
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) = touch(cache, newSpan.key)
     override fun requiresCacheSpanTouches() = true
 
     private fun touch(cache: Cache, key: String) = synchronized(this) {
@@ -412,7 +412,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
 
     /** A download cache keeps everything, and says when a piece of a song was written. */
     private class Arrivals(private val added: (Cache, String) -> Unit) : CacheEvictor by NoOpCacheEvictor() {
-        override fun onSpanAdded(cache: Cache, span: CacheSpan) = added(cache, span.key!!)
+        override fun onSpanAdded(cache: Cache, span: CacheSpan) = added(cache, span.key)
     }
 
     /** Whether [id]'s download is complete, from the core's memory of its downloads table. */

@@ -242,7 +242,10 @@ def jam_playlists():
     return {p["id"]: p["songCount"] for p in items.get("playlist", []) if p["name"].startswith("nori-jam-")}
 
 
-SHOWN = r"^pairing Code (\S+)(?: (\S+))?$"
+def shown_code(device, *, short=False):
+    # The meeting link and the short code can become ready on separate relay replies.
+    pattern = r"^pairing Code (\S+) (\S+)$" if short else r"^pairing Code (\S+)(?: \S+)?$"
+    return re.match(pattern, device.ask("code")) or device.until("a short code" if short else "a code", 20, "pairing", pattern)
 
 
 def typed(short):
@@ -252,18 +255,19 @@ def typed(short):
 
 def pair(old, new, by_short=False):
     """new shows a code, old takes it (its link, or its short code typed), and both confirm; whether both say so."""
-    shown = re.search(SHOWN, new.ask("code")) or new.until("a code", 20, "pairing", SHOWN)
-    if not shown or (by_short and not shown.group(2)):
+    shown = shown_code(new, short=by_short)
+    if not shown:
         return False
     old.ask(f"take {typed(shown.group(2)) if by_short else shown.group(1)}")
-    asked = old.until("what to confirm", 20, "pairing", r"Confirm")
+    asked = old.until("what to confirm", 20, "pairing", r"^pairing Confirm .*words: (\[[^]]+\])")
     if not asked:
         return False
-    if not new.until("the question", 20, "pairing", r"^pairing Join"):
+    join = new.until("the question", 20, "pairing", r"^pairing Join (\S+ \S+ \S+) ")
+    if not join or join[1].split() != json.loads(asked[1]):
         return False
     old.ask("confirm keep")
     new.ask("join")
-    return bool(new.until("paired", 20, "pairing", r"^pairing Paired")) and "Sent" in old.ask("pairing")
+    return bool(new.until("paired", 20, "pairing", r"^pairing Paired$")) and old.ask("pairing") == "pairing Sent"
 
 
 def main():
@@ -370,7 +374,8 @@ def check_both_ways(cli, server_binary, work, devices):
         check("the first terminal takes the second's code", pair(first, second))
         check("the second has the profile", second.until("the profile", 20, "profiles", r"^profiles Home$"))
         second.ask("reset")
-        check("after Reset pairing the second is alone", second.until("alone", 20, "devices", r"^devices $"))
+        # A code shown before the first hears the departure would invite the second back into its group.
+        check("after Reset pairing each is alone", all(d.until("alone", 20, "devices", r"^devices $") for d in (second, first)))
         check("the second types the first's short code", pair(second, first, by_short=True))
         check("and both list each other", first.until("the second", 20, "devices", r"Second:online") and second.until("the first", 20, "devices", r"First:online"))
         # Who uses another address of the profile: this device only, then all devices.
@@ -412,7 +417,7 @@ def check_group_merge(cli, server_binary, work):
             return check("two independent groups pair", False)
         nightly.quit()
         pc.ask("remove Old")
-        shown = re.search(SHOWN, pc.ask("code")) or pc.until("a code", 20, "pairing", SHOWN)
+        shown = shown_code(pc)
         if not shown:
             return check("the grouped PC shows a code", False)
         mac.ask(f"take {shown[1]}")
@@ -452,9 +457,9 @@ def check_short(cli, server_binary, work, devices):
         for d in (shows, types):
             d.ask(f"server {address}")
         types.ask("add Home http://music.example admin secret")
-        shown = re.search(SHOWN, shows.ask("code")) or shows.until("a code", 20, "pairing", SHOWN)
-        check("the code screen shows a short code", shown and shown.group(2))
-        if not (shown and shown.group(2)):
+        shown = shown_code(shows, short=True)
+        check("the code screen shows a short code", shown)
+        if not shown:
             return
         first = shown.group(2)
         # The same room, another secret: the last letter changed.
@@ -629,6 +634,17 @@ def check_web(cli, server_binary, work, url, shots):
         port = free_port()
         page = subprocess.Popen([sys.executable, str(HERE.parent / "web/serve.py"), "--port", str(port), "--server", url, "--sync", f"http://127.0.0.1:{server.port}"], stdout=subprocess.DEVNULL)
         try:
+            def serving():
+                if page.poll() is not None:
+                    sys.exit(f"web/serve.py exited with {page.returncode}")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/nori-config.json", timeout=1) as response:
+                        return json.load(response).get("syncServer") is True
+                except OSError:
+                    return False
+
+            if not wait_until("the web app with sync enabled", 20, serving):
+                return check("web/serve.py serves the jam checks", False)
             for scene, what in (("mix", "through a mix, a seek and a skip"), ("move", "while it moves between the host's devices")):
                 ran = subprocess.run(["node", str(HERE.parent / "web/check/jam-sync.mjs"), scene, f"http://localhost:{port}/"], timeout=300)
                 check(f"a jam's guest hears it in step {what} (web/check/jam-sync.mjs)", ran.returncode == 0)
@@ -786,13 +802,21 @@ def check_jam(cli, address, work, devices, remote):
 def saved_song(data):
     """The id of the song in the queue saved under `data` that plays next time, or None."""
     with closing(sqlite3.connect(f"file:{data / 'nori.db'}?mode=ro", uri=True)) as db:
-        # The songs stand by row, in the order they came; the place is kept apart from them.
-        place = db.execute("SELECT server, value FROM kv WHERE key='queue_place'").fetchall()
-        for server, value in place:
-            songs = db.execute("SELECT song FROM queue_songs WHERE server=? ORDER BY id", (server,)).fetchall()
-            at = json.loads(value)["index"]
-            if songs and at < len(songs):
-                return json.loads(songs[at][0])["id"]
+        # Take one snapshot while the host is saving. A moved song keeps its row ID.
+        db.execute("BEGIN")
+        for server, queue, place in db.execute("""
+            SELECT q.server, q.value, p.value FROM kv q JOIN kv p ON q.server=p.server
+            WHERE q.key='queue' AND p.key='queue_place'
+        """):
+            saved, cursor = json.loads(queue), json.loads(place)
+            if cursor["stamp"] != saved["stamp"]:
+                continue
+            at = cursor["index"]
+            for first, count in saved["rows"]:
+                if at < count:
+                    row = db.execute("SELECT song FROM queue_songs WHERE server=? AND id=?", (server, first + at)).fetchone()
+                    return json.loads(row[0])["id"] if row else None
+                at -= count
     return None
 
 

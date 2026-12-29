@@ -75,7 +75,9 @@ private val FocusShown = ripple(FOCUS_WASH)
 /** For controls that draw a remote's focus themselves (the player's transport on a TV): no focus wash of Material's. */
 val FocusDrawnApart = ripple(0f)
 
+// Keep the exact focus opacity for TV remotes, including zero on controls that draw their own.
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION")
 private fun ripple(focused: Float) = androidx.compose.material3.RippleConfiguration(
     rippleAlpha = androidx.compose.material.ripple.RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = focused, hoveredAlpha = 0.08f, pressedAlpha = 0.10f),
 )

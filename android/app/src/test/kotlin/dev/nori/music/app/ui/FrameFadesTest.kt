@@ -1,5 +1,9 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.runtime.BroadcastFrameClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,16 +20,27 @@ class FrameFadesTest {
         assertFalse(f.moving)
     }
 
-    @Test fun `a slow frame slows the fade rather than ending it`() {
+    @Test fun `a slow frame slows the fade rather than ending it`() = runBlocking {
+        val clock = BroadcastFrameClock()
         val f = FrameFades("old", { it }, times)
         f.show("new")
-        // The frame the song changes on took a quarter of a second: it counts as two frames' worth.
-        f.step(250f.coerceAtMost(FADE_MAX_STEP_MS))
-        val old = f.pieces.first { it.value == "old" }
-        assertTrue("the old words are still mostly there: ${old.level}", old.level > 0.8f)
-        repeat(12) { f.step(16.7f) }
-        assertTrue(f.pieces.none { it.value == "old" })
-        assertEquals("new", f.current?.value)
+        val animation = launch(Dispatchers.Unconfined + clock) { f.animate { false } }
+        try {
+            clock.sendFrame(0)
+            assertEquals(0.917f, f.pieces.first().level, 0.001f)
+            // Composing a new song took a quarter second. Only two more frames should count.
+            clock.sendFrame(250_000_000)
+            assertEquals(0.75f, f.pieces.single { it.value == "old" }.level, 0.005f)
+            assertEquals(0f, f.current!!.level)
+            for (i in 1..12) clock.sendFrame(250_000_000L + i * 16_700_000L)
+            assertTrue(f.pieces.none { it.value == "old" })
+            for (i in 13..32) clock.sendFrame(250_000_000L + i * 16_700_000L)
+            assertEquals(listOf("new" to 1f), f.levels())
+            assertTrue(animation.isCompleted)
+            assertFalse(clock.hasAwaiters)
+        } finally {
+            animation.cancel()
+        }
     }
 
     @Test fun `the new piece waits, then fades in and rises`() {

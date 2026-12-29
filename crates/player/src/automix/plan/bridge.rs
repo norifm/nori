@@ -5889,13 +5889,7 @@ mod tests {
     #[test]
     fn let_a_loud_riff_ring_under_the_pickup_instead_of_covering_the_singer() {
         use super::super::ear;
-        use crate::types::Beat;
-
-        let (mut m, mut a, mut b) = under(28, 28);
-        let beats = |at: i64| (0..=40).map(|i| Beat { at_ms: at + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
-        a.outro_beats = beats(40_000);
-        b.intro_beats = beats(0);
-        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120., 120., 120., -14., -14.);
+        let (mut m, mut a, mut b) = steady_pair();
         (b.vocal_start_ms, b.vocal_end_ms) = (4_000, 30_000);
         a.silence_end_ms = 60_000;
         a.tail.as_mut().unwrap().parts = sung_parts(200..231);
@@ -5920,12 +5914,7 @@ mod tests {
     #[test]
     fn let_the_old_singer_finish_instead_of_muting_the_opening_line() {
         use super::super::ear;
-        use crate::types::Beat;
-        let (mut m, mut a, mut b) = under(28, 28);
-        let beats = |at: i64| (0..=40).map(|i| Beat { at_ms: at + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
-        a.outro_beats = beats(40_000);
-        b.intro_beats = beats(0);
-        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120.0, 120.0, 120.0, -14.0, -14.0);
+        let (mut m, mut a, mut b) = steady_pair();
         (b.vocal_start_ms, b.vocal_end_ms) = (4_000, 30_000);
         a.vocal_end_ms = 52_000;
         a.tail.as_mut().unwrap().parts = sung_parts(200..260);

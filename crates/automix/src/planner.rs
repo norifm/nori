@@ -806,7 +806,10 @@ mod tests {
     #[test]
     fn replacing_the_next_song_retires_its_handed_mix() {
         let (planner, _, _db) = crossfading();
-        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
+        // The sending device fades for three seconds. Here a new pair gets six.
+        let remote = AutoMixSettings { max_transition_s: 3.0, ..Default::default() };
+        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &remote);
+        assert_eq!(mix.duration_ms, 3_000);
         planner.handed(&k("a"), &k("b"), &mix);
         planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 8], false);
         assert_eq!(planner.plan_for(&k("a"), 7).unwrap().mixer, mix);
@@ -822,7 +825,10 @@ mod tests {
         planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 10], false);
         assert_eq!(planner.plan_for(&k("a"), 7).unwrap().mixer, mix);
         planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 11], false);
-        assert!(planner.plan_for(&k("a"), 7).is_some());
+        let local = planner.plan_for(&k("a"), 7).expect("a new plan for the requeued song");
+        assert_eq!((local.mixer.out_start_ms, local.mixer.duration_ms), (194_000, 6_000));
+        assert_eq!(planner.mix_between(7, 10), None);
+        assert_eq!(planner.mix_between(7, 11), Some(local));
         assert_eq!(planner.notes_for(10, true).1, None);
         assert_eq!(planner.notes_for(11, true).1.unwrap().outgoing_id, k("a"));
     }

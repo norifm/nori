@@ -131,6 +131,7 @@ fn peak(x: &[f32]) -> f32 {
 /// The largest difference.
 fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
+    assert!(a.iter().chain(b).all(|s| s.is_finite()), "non-finite sample");
     a.iter().zip(b).fold(0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
@@ -321,14 +322,27 @@ fn latencies_are_the_originals() {
 #[test]
 fn reset_forgets_what_came_before() {
     let x = music(2);
-    let (mut used, _) = engines(2, RATE);
-    run(&mut used, &noise_bursts(2), 2, 0.8);
-    used.reset();
-    let (mut fresh, _) = engines(2, RATE);
-    let (a, b) = (run(&mut used, &x, 2, 1.25), run(&mut fresh, &x, 2, 1.25));
-    // Only each bin's previous energy survives a reset, as in the original; it scales a phase that is normalized.
-    let d = max_diff(&a, &b) / peak(&b);
-    assert!(d < 1e-5, "{d:.2e} of the peak apart");
+    let noise = noise_bursts(2);
+    let mut fresh = Stretch::preset_cheaper(2, RATE as f32);
+    let expected = run(&mut fresh, &x, 2, 1.25);
+    for flushed in [true, false] {
+        let mut used = Stretch::preset_cheaper(2, RATE as f32);
+        if flushed {
+            run(&mut used, &noise, 2, 0.8);
+        } else {
+            // Stop during the first burst. Silence and flush both clear history on their own.
+            let mut out = [0.0; 320 * 2];
+            for block in &noise.as_chunks::<{ BLOCK * 2 }>().0[..22] {
+                used.process(block, &mut out);
+            }
+            assert!(peak(&out) > 0.01, "music still in flight at reset");
+        }
+        used.reset();
+        let actual = run(&mut used, &x, 2, 1.25);
+        // Only each bin's previous energy survives a reset, as in the original; it scales a phase that is normalized.
+        let d = max_diff(&actual, &expected) / peak(&expected);
+        assert!(d < 1e-5, "flushed {flushed}: {d:.2e} of the peak apart");
+    }
 }
 
 #[test]
@@ -340,7 +354,7 @@ fn identical_channels_come_out_as_the_mono_signal() {
         let (mut two, _) = engines(2, RATE);
         let (a, b) = (run(&mut one, &mono, 1, ratio), run(&mut two, &stereo, 2, ratio));
         let (left, right): (Vec<f32>, Vec<f32>) = b.chunks(2).map(|f| (f[0], f[1])).unzip();
-        assert_eq!(left, a, "{ratio}: the left channel is not the mono signal");
+        assert!(left == a, "{ratio}: the left channel differs from the mono signal");
         let d = max_diff(&right, &left) / peak(&left);
         // Locked to the left through a renormalization that rounds: the original is 3e-4 of the peak apart here.
         assert!(d < 1e-3, "{ratio}: right {d:.2e} of the peak from left");

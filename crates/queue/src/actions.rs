@@ -149,17 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn taps_and_plans() {
+    fn taps_and_test_refs() {
         let all = [TapAction::PlayList, TapAction::PlayOne, TapAction::Queue, TapAction::PlayNext];
         assert_eq!(all.map(|a| tap(false, a)), [TapPlan::PlayList, TapPlan::PlayOne, TapPlan::Queue, TapPlan::PlayNext]);
         assert_eq!(tap(true, TapAction::Queue), TapPlan::Select);
-
-        // Shuffle plan by size.
-        let l: Vec<Song> = (0..6).map(|i| song(&i.to_string(), "t", &format!("A{}", i % 2), "b", "", 0)).collect();
-        assert_eq!(plan_shuffle(vec![], 1), ShufflePlan::Empty);
-        assert_eq!(plan_shuffle(l[..2].to_vec(), 1), ShufflePlan::PlayerShuffle);
-        let ShufflePlan::Order { order } = plan_shuffle(l.clone(), 9) else { panic!("spread") };
-        assert_eq!(order.iter().map(|&i| l[i as usize].clone()).collect::<Vec<_>>(), mixes::weighted_shuffle(l, 9));
 
         // Test ref parses.
         assert_eq!(test_ref("album:a:1".into()), TestRef::Album { id: "a:1".into() });
@@ -168,6 +161,22 @@ mod tests {
         assert_eq!(test_ref("downloaded:".into()), TestRef::Downloaded { index: 0 });
         assert_eq!(test_ref("downloaded:2".into()), TestRef::Downloaded { index: 2 });
         assert_eq!(test_ref("song".into()), TestRef::Nothing);
+    }
+
+    #[test]
+    fn shuffle_spreads_artists_and_keeps_each_entry() {
+        let songs = [("a", "A"), ("a", "A"), ("b", "B"), ("c", "B")].map(|(id, artist)| song(id, "t", artist, "b", "", 0));
+        assert_eq!(plan_shuffle(vec![], 1), ShufflePlan::Empty);
+        assert_eq!(plan_shuffle(songs[..1].to_vec(), 1), ShufflePlan::PlayerShuffle);
+        assert_eq!(plan_shuffle(songs[..2].to_vec(), 1), ShufflePlan::PlayerShuffle);
+        let ShufflePlan::Order { mut order } = plan_shuffle(songs.to_vec(), 9) else { panic!("expected a play order") };
+        let artists: Vec<_> = order.iter().map(|&i| songs[i as usize].artist.as_str()).collect();
+        assert!(artists.windows(2).all(|pair| pair[0] != pair[1]), "{artists:?}");
+        order.sort_unstable();
+        assert_eq!(order, [0, 1, 2, 3], "both entries of song a play once");
+
+        let distinct: Vec<_> = (0..6).map(|i| song(&i.to_string(), "t", &format!("A{}", i % 2), "b", "", 0)).collect();
+        assert_ne!(plan_shuffle(distinct.clone(), 0), plan_shuffle(distinct, 9), "the seed changes the order");
     }
 
     #[test]

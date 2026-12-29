@@ -378,7 +378,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     val glideMs by glide
 
     // A size bigger on a TV, read from across the room.
-    val style = when (prefs.lyricsSize.toInt() + if (LocalTv.current) 1 else 0) {
+    val style = when (prefs.lyricsSize + if (LocalTv.current) 1 else 0) {
         0 -> MaterialTheme.typography.titleMedium; 2 -> MaterialTheme.typography.headlineMedium; 3 -> MaterialTheme.typography.headlineLarge
         else -> MaterialTheme.typography.headlineSmall
     }

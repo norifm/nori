@@ -23,14 +23,39 @@ if sys.argv[1] == 'shell':
         if value == '--es':
             extras[args[i + 1]] = args[i + 2]
     request = extras.get('request', 'legacy')
-    (root / (request + '.reply')).write_text('I/noritest: ' + request + ' ' + json.dumps(extras) + '\n')
+    pending = root / (request + '.pending')
+    pending.write_text('I/noritest: ' + request + ' ' + json.dumps(extras) + '\n')
+    pending.rename(root / (request + '.reply'))
 else:
+    print('I/noritest: unrelated reply')
     for path in root.glob('*.reply'):
         print(path.read_text(), end='')
-    print('I/noritest: unrelated reply')
 '''
 
 class AppCommands(unittest.TestCase):
+    def test_wake_requires_an_awake_screen_even_with_a_long_power_dump(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            adb = root / 'adb'
+            adb.write_text("""#!/bin/sh
+if [ "$*" = "shell dumpsys power" ]; then
+    cat "$APP_TEST_DIR/power"
+fi
+""")
+            adb.chmod(0o755)
+            sleep = root / 'sleep'
+            sleep.write_text('#!/bin/sh\ntouch "$APP_TEST_DIR/retried"\n')
+            sleep.chmod(0o755)
+            env = dict(os.environ, APP_TEST_DIR=directory,
+                       PATH=directory + os.pathsep + os.environ['PATH'])
+            for state, expected in [('Awake', 0), ('Dozing', 1)]:
+                dump = 'other fields\n' * 100000 if state == 'Awake' else ''
+                (root / 'power').write_text(f'mWakefulness={state}\n' + dump)
+                result = subprocess.run([str(APP), 'wake'], env=env, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual((root / 'retried').exists(), state == 'Dozing')
+
     def test_concurrent_replies_preserve_arguments(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,7 +66,7 @@ class AppCommands(unittest.TestCase):
                        PATH=directory + os.pathsep + os.environ['PATH'])
             arguments = [('state',), ('remote', 'view'),
                          ('play', "search:owner's song | $(false) `false`"),
-                         ('set', 'name', "a'b \" $HOME")]
+                         ('set', 'name', "'a'b \" $HOME & \\''")]
             def run(args):
                 result = subprocess.run([str(APP), *args], env=env, text=True,
                                         capture_output=True, timeout=10)

@@ -365,7 +365,7 @@ pub(crate) mod tests {
         let (_, songs, cut) = titles(&read(&c, "spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"));
 
         assert_eq!((songs.len(), cut), (101, false));
-        assert!(fake.asked().contains(&"https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe".to_string()));
+        assert!(fake.asked().iter().any(|url| url == "https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe"));
         let sent = fake.sent.lock().clone();
         assert_eq!(sent.iter().filter(|x| x.url == spotify::PAGES_URL).map(asked_hash).collect::<Vec<_>>(), [ListKind::Playlist.known_hash().to_string(), today]);
     }

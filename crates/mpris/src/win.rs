@@ -683,15 +683,14 @@ mod native {
     #[cfg(test)]
     mod tests {
         use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
-        use windows::Storage::Streams::IRandomAccessStream;
+        use windows::Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference};
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         use windows_core::Interface;
 
         use super::thumbnail_from_bytes;
 
-        /// The thumbnail of `file`, opened and decoded as the shell does: its size and straight RGBA.
-        fn drawn(file: &[u8]) -> windows_core::Result<(u32, u32, Vec<u8>)> {
-            let thumb = thumbnail_from_bytes(file)?;
+        /// Open and decode the thumbnail as the shell does, returning its size and straight RGBA.
+        fn drawn(thumb: &RandomAccessStreamReference) -> windows_core::Result<(u32, u32, Vec<u8>)> {
             let stream: IRandomAccessStream = thumb.OpenReadAsync()?.join()?.cast()?;
             let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
             let transform = BitmapTransform::new()?;
@@ -707,15 +706,16 @@ mod native {
         #[test]
         fn a_cover_of_each_kind_reads_back_as_its_picture() {
             // SAFETY: the test's own thread, as the app's window thread.
-            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
             // The file, Pillow's RGBA of it, and how far another decoder may land from it (mean, max).
             let covers = [
                 ("jpeg", &include_bytes!("../../covers/testdata/photo.jpg")[..], &include_bytes!("../../covers/testdata/photo.jpg.rgba")[..], 2.0, 24),
                 ("png", &include_bytes!("../../covers/testdata/alpha.png")[..], &include_bytes!("../../covers/testdata/alpha.png.rgba")[..], 0.0, 0),
             ];
             for (name, file, want, mean, max) in covers {
+                let thumb = thumbnail_from_bytes(file).unwrap();
                 for read in 0..2 {
-                    let (width, height, got) = drawn(file).unwrap_or_else(|e| panic!("{name}, read {read}: {e}"));
+                    let (width, height, got) = drawn(&thumb).unwrap_or_else(|e| panic!("{name}, read {read}: {e}"));
                     assert_eq!((width, height, got.len()), (40, 30, want.len()), "{name}");
                     let diffs = got.iter().zip(want).map(|(a, b)| a.abs_diff(*b));
                     let (sum, top) = diffs.fold((0u64, 0u8), |(s, t), d| (s + d as u64, t.max(d)));
@@ -723,8 +723,11 @@ mod native {
                     assert!(average <= mean && top <= max, "{name}: mean {average:.2}, max {top}");
                 }
             }
-            let (width, height, _) = drawn(include_bytes!("../../covers/testdata/photo.gif")).unwrap();
-            assert_eq!((width, height), (40, 30), "gif");
+            let gif = thumbnail_from_bytes(include_bytes!("../../covers/testdata/photo.gif")).unwrap();
+            for _ in 0..2 {
+                let (width, height, _) = drawn(&gif).unwrap();
+                assert_eq!((width, height), (40, 30), "gif");
+            }
         }
     }
 }

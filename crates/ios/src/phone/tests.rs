@@ -9,6 +9,8 @@ fn ask(dir: &Path, ask: Value) -> Value {
 /// Every setting on a page is one the app can show and set, on a page the root lists or links to.
 #[test]
 fn the_settings_pages_come_as_the_core_lays_them_out() {
+    // An open jam guest restricts the pages even when the settings directory is different.
+    let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = nori_testdir::TempDir::new("ios-phone-settings");
     let pages = ask(dir.path(), json!({ "ask": "settingsPages" }))["value"].clone();
     assert_eq!(pages, json!(["Servers", "Playing", "Sound", "Look", "Lyrics", "LyricsSources", "Library", "Devices", "Data", "About"]));
@@ -23,12 +25,14 @@ fn the_settings_pages_come_as_the_core_lays_them_out() {
 /// Home's rows go by the name `nori_ios_home_row_set` takes, or the page can neither name nor switch them.
 #[test]
 fn home_rows_carry_the_name_their_switch_takes() {
+    let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = nori_testdir::TempDir::new("ios-phone-home-rows");
     let sections = ask(dir.path(), json!({ "ask": "settingsPage", "page": "HomeRows" }))["value"].clone();
-    let names: Vec<String> = sections.as_array().unwrap().iter().flat_map(|s| s["rows"].as_array().unwrap()).filter(|r| r["item"]["kind"] == "homeRow").map(|r| r["item"]["name"].as_str().unwrap().to_string()).collect();
-    let all: Vec<String> = nori_core::settings::HomeRow::every().iter().map(|r| format!("{r:?}")).collect();
-    assert_eq!(names.len(), all.len());
-    assert!(names.iter().all(|n| all.contains(n)), "{names:?}");
+    let mut names: Vec<_> = sections.as_array().unwrap().iter().flat_map(|s| s["rows"].as_array().unwrap()).filter(|r| r["item"]["kind"] == "homeRow").map(|r| r["item"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), nori_core::settings::HomeRow::every().len());
+    names.sort_unstable();
+    // The names Say.homeRow can translate, each offered once.
+    assert_eq!(names, ["Frequent", "NewReleases", "Newest", "Playlists", "Random", "Recent", "Starred", "TopSongs"]);
 }
 
 /// An ask misspelled or from a newer app is refused, never a crash.
@@ -44,6 +48,7 @@ fn an_unknown_ask_is_refused() {
     for text in ["{\"ask\":\"fly\"}", "", "[]"] {
         assert_eq!(door(text)["refused"], "unknown", "{text}");
     }
+    let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(door("{\"ask\":\"jamEnd\"}")["refused"], "closed", "no session is open");
 }
 
@@ -68,7 +73,7 @@ fn the_smart_editor_opens_blank_and_says_what_is_wrong() {
     assert_eq!(refused["refused"], "SmartNotNumber", "{refused}");
     let wrong = json!({ "id": "", "name": "x", "all": true, "rules": [{ "field": "year", "op": "is", "value": "soon" }], "sort": "random", "descending": false, "limit": 0 });
     let refused = ask(dir.path(), json!({ "ask": "smartSave", "draft": wrong }));
-    assert!(refused["refused"].is_string() && refused["refused"] != "closed", "{refused}");
+    assert_eq!(refused["refused"], "SmartNotNumber", "{refused}");
 }
 
 /// A plugin is shown before it is installed, installed as shown, set and removed, all interpreted.

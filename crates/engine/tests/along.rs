@@ -1576,6 +1576,9 @@ fn a_device_taking_a_jams_music_starts_where_the_guests_are() {
                 host.run(5);
                 if card_ms > 0 && step == card_ms / 5 {
                     host.engine.set_card(Box::new(host.card.clone()), None, false);
+                    // Observe the completed switch at the same instant, before the card keeps time.
+                    host.run(0);
+                    assert!(host.engine.status().buffering, "{case}: changing the card must not end loading");
                 }
                 let (ns, s) = (host.now_ns(), host.engine.status());
                 assert_eq!(s.state, nori_engine::State::Playing, "{case}: on its way, it plays");

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The emulator must receive a live peer door rather than a cached announcement."""
+from contextlib import closing
 import importlib.util
 from pathlib import Path
 import unittest
@@ -16,20 +17,29 @@ spec.loader.exec_module(door)
 class DoorTests(unittest.TestCase):
     def test_lines_in_one_write_are_all_read(self):
         command = [sys.executable, "-c", "import signal; print('first\\nsecond', flush=True); signal.pause()"]
-        self.assertEqual(list(door.lines(command, time.monotonic() + 1)), ["first", "second"])
+        # Both lines must arrive while the producer is still running.
+        with closing(door.lines(command, time.monotonic() + 10)) as lines:
+            self.assertEqual([next(lines), next(lines)], ["first", "second"])
+
+    def assert_probes(self, connect):
+        self.assertEqual([probe.args[0] for probe in connect.call_args_list],
+                         [("127.0.0.1", 1234), ("127.0.0.1", 4567)])
 
     def test_closed_cached_port_is_skipped(self):
         database = MagicMock()
         database.__enter__.return_value.execute.return_value.fetchone.return_value = ("peer",)
         records = [
+            "other.local.:1000", "id=other kind=terminal name=Other",
+            "peer.local.:2000", "id=peer kind=phone name=Phone",
             "peer.local.:1234", "id=peer kind=terminal name=Peer",
             "peer.local.:4567", "id=peer kind=terminal name=Peer",
         ]
         with patch.object(door.sqlite3, "connect", return_value=database), \
                 patch.object(door.sys, "platform", "darwin"), \
                 patch.object(door, "lines", return_value=iter(records)), \
-                patch.object(door.socket, "create_connection", side_effect=[ConnectionRefusedError(), MagicMock()]):
+                patch.object(door.socket, "create_connection", side_effect=[ConnectionRefusedError(), MagicMock()]) as connect:
             self.assertEqual(door.resolve("peer.db")["door"], "10.0.2.2|4567|id=peer;kind=terminal;name=Peer")
+        self.assert_probes(connect)
 
     def test_linux_discovery_skips_closed_ports(self):
         database = MagicMock()
@@ -49,8 +59,9 @@ class DoorTests(unittest.TestCase):
                 patch.object(door, "lines", return_value=iter([])), \
                 patch.object(door.sys, "platform", "linux"), \
                 patch.dict(sys.modules, {"zeroconf": module}), \
-                patch.object(door.socket, "create_connection", side_effect=[ConnectionRefusedError(), MagicMock()]):
+                patch.object(door.socket, "create_connection", side_effect=[ConnectionRefusedError(), MagicMock()]) as connect:
             self.assertEqual(door.resolve("peer.db")["door"], "10.0.2.2|4567|id=peer;kind=terminal;name=Linux Peer")
+        self.assert_probes(connect)
         browser.cancel.assert_called_once()
         zc.close.assert_called_once()
 

@@ -164,14 +164,16 @@ mod tests {
     fn urls_are_signed_and_encoded() {
         let s = Server::new("example.com/rest/", "jo e", "sesame");
         let a = s.url("search3", &[("query".into(), "a b&c".into())]);
-        assert_eq!(a, s.url("search3", &[("query".into(), "a b&c".into())]));
-        assert!(a.starts_with("https://example.com/rest/search3?u=jo%20e&t="));
-        assert!(a.ends_with("&f=json&query=a%20b%26c"));
+        // OpenSSL MD5 of "nori:https://example.com:jo e" gives the salt's first 12 hex digits,
+        // then MD5 of "sesame43577ef24caa" gives the token. Cache keys survive a new session.
+        let credentials = "u=jo%20e&t=c5d31347f56e6135e3abcafe63379ba8&s=43577ef24caa&";
+        assert_eq!(Server::new("https://example.com", "jo e", "sesame").login(), credentials);
+        assert_eq!(a, format!("https://example.com/rest/search3?{credentials}v=1.15.0&c=nori&f=json&query=a%20b%26c"));
 
         let legacy = Server::with("http://h", Auth::Legacy { user: "u", password: "ab" }).url("ping", &[]);
         assert!(legacy.contains("u=u&p=enc:6162&v="));
         let key = Server::with("http://h", Auth::ApiKey("k y")).url("ping", &[]);
         assert!(key.contains("/rest/ping?apiKey=k%20y&v=") && !key.contains("u="));
-        assert_eq!(Server::new("h", "u", "p").rebased("http://lan:4533/").url("ping", &[]).split('?').next(), Some("http://lan:4533/rest/ping"));
+        assert_eq!(s.rebased("http://lan:4533/").url("ping", &[]), format!("http://lan:4533/rest/ping?{credentials}v=1.15.0&c=nori&f=json"));
     }
 }

@@ -863,13 +863,20 @@ mod tests {
     #[test]
     fn the_calmest_way_through_loose_beats_is_straight_and_keeps_a_real_tempo_change() {
         let trembling: Vec<Pair> = (0..32).map(|i| Pair { at: 500.0 * i as f64, song: 500.0 * i as f64 + if i % 2 == 0 { 5.0 } else { -5.0 }, sure: true }).collect();
-        let speeds = |way: &[Pair]| way.windows(2).map(|w| (w[1].song - w[0].song) / (w[1].at - w[0].at)).collect::<Vec<_>>();
-        let way = calm(&trembling, 6.0);
-        assert!(way.iter().zip(&trembling).all(|(x, y)| (x.song - y.song).abs() <= 6.0 + 1e-6), "none further than the tube");
-        assert!(speeds(&way).iter().all(|v| (v - 1.0).abs() < 1e-3), "{:?}", speeds(&way));
+        let speeds = |beats: &[Pair]| {
+            let way = calm(beats, 6.0);
+            assert_eq!(way.len(), beats.len());
+            for (x, y) in way.iter().zip(beats) {
+                assert_eq!(x.at, y.at);
+                assert!((x.song - y.song).abs() <= 6.0 + 1e-6, "beat at {} ms moved more than 6 ms", y.at);
+            }
+            way.windows(2).map(|w| (w[1].song - w[0].song) / (w[1].at - w[0].at)).collect::<Vec<_>>()
+        };
+        let way = speeds(&trembling);
+        assert!(way.iter().all(|v| (v - 1.0).abs() < 1e-3), "{way:?}");
         // Half of it 4 % faster.
         let bent: Vec<Pair> = (0..32).map(|i| Pair { at: 500.0 * i as f64, song: 500.0 * i as f64 + 20.0 * (i as f64 - 16.0).max(0.0), sure: true }).collect();
-        let way = speeds(&calm(&bent, 6.0));
+        let way = speeds(&bent);
         assert!((way[2] - 1.0).abs() < 2e-3 && (way[29] - 1.04).abs() < 2e-3, "{way:?}");
     }
 

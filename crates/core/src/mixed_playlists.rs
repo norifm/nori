@@ -329,8 +329,8 @@ mod tests {
             let other = core.mixed_playlist_create("Other".into(), (0..5).map(|i| song(&format!("o{i}"), None)).collect()).unwrap().id;
             let mut list: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
             let id = core.mixed_playlist_create("Both".into(), list.iter().map(|s| song(s, Some("yt"))).collect()).unwrap().id;
-            let unreadable = ["", "{", r#"{"duration":"long"}"#];
-            for (at, json) in [0, 5, 11].into_iter().zip(unreadable) {
+            let unreadable = [(0, ""), (5, "{"), (11, r#"{"duration":"long"}"#)];
+            for (at, json) in unreadable {
                 core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at+100 WHERE playlist=?1 AND at>=?2", params![id, at]).unwrap();
                 core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at-99 WHERE playlist=?1 AND at>=100", [&id]).unwrap();
                 core.db.lock().execute("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)", params![id, at, json]).unwrap();
@@ -352,22 +352,35 @@ mod tests {
                     }
                     2 => {
                         core.mixed_playlist_edit(id.clone(), a as u32, PlaylistEdit::MoveUp).unwrap();
-                        a.checked_sub(1).map(|to| crate::menus::move_row(&mut list, a, to));
+                        if a > 0 && a < list.len() {
+                            list.swap(a, a - 1);
+                        }
                     }
                     3 => {
                         core.mixed_playlist_edit(id.clone(), a as u32, PlaylistEdit::MoveDown).unwrap();
-                        crate::menus::move_row(&mut list, a, a + 1);
+                        if a + 1 < list.len() {
+                            list.swap(a, a + 1);
+                        }
                     }
                     _ => {
                         core.mixed_playlist_move(id.clone(), a as u32, b as u32).unwrap();
-                        crate::menus::move_row(&mut list, a, b);
+                        if a < b && b < list.len() {
+                            list[a..=b].rotate_left(1);
+                        } else if b < a && a < list.len() {
+                            list[b..=a].rotate_right(1);
+                        }
                     }
                 }
                 assert_eq!(held(&core, &id).into_iter().map(|(s, _)| s).collect::<Vec<_>>(), list, "seed {seed}, step {step}");
             }
-            assert_eq!(held(&core, &other).len(), 5);
-            let kept: i64 = core.db.lock().query_row("SELECT count(*) FROM mixed_playlist_songs WHERE playlist=?1", [&id], |r| r.get(0)).unwrap();
+            assert_eq!(held(&core, &other).into_iter().map(|(s, _)| s).collect::<Vec<_>>(), ["o0", "o1", "o2", "o3", "o4"]);
+            let c = core.db.lock();
+            let kept: i64 = c.query_row("SELECT count(*) FROM mixed_playlist_songs WHERE playlist=?1", [&id], |r| r.get(0)).unwrap();
             assert_eq!(kept as usize, list.len() + unreadable.len());
+            for (at, json) in unreadable {
+                let raw: String = c.query_row("SELECT song FROM mixed_playlist_songs WHERE playlist=?1 AND at=?2", params![id, at], |r| r.get(0)).unwrap();
+                assert_eq!(raw, json, "seed {seed}, row {at}");
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check which crates are built and when their cached tests expire."""
+from contextlib import chdir
 from functools import partial
 import json
 import os
@@ -20,6 +21,11 @@ changed = runpy.run_path(str(Path(__file__).with_name("check-changed.py")))
 
 
 class BuildSelection(unittest.TestCase):
+    def setUp(self):
+        # Exercise the stable resolver even from a shell set up for nightly. The unified case opts in.
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("CARGO_RESOLVER_FEATURE_UNIFICATION", None)
+
     def test_selected_clients_and_shared_features(self):
         graph = workspace()
         for path, expected in {
@@ -120,8 +126,18 @@ class TestKeys(unittest.TestCase):
             with patch("tested.git_paths", return_value=paths):
                 inputs = tested.Inputs(self.PACKAGES, [])
             return {name: inputs.key(name, self.DEPENDENCIES, getattr(inputs, files)) for name in self.DEPENDENCIES}
-        before, after = keys([]), keys([path])
-        return {name for name in before if before[name] != after[name]}
+        with TemporaryDirectory() as root, chdir(root):
+            absent = keys([])
+            file = Path(path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"first")
+            before = keys([path])
+            file.write_bytes(b"other")
+            after = keys([path])
+        added = {name for name in absent if absent[name] != before[name]}
+        edited = {name for name in before if before[name] != after[name]}
+        self.assertEqual(added, edited, "changing a file must invalidate the same keys as adding it")
+        return edited
 
     def test_an_edit_expires_the_crates_that_build_with_it(self):
         everything = set(self.DEPENDENCIES)

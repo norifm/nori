@@ -2,7 +2,6 @@
 //! listener sees of a save, and what a plugin that oversteps can't do to the device.
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use nori_devices::onboard_eq::controller::{OnboardEq, OnboardListener, OnboardRead, OnboardSave, OnboardView};
 use nori_devices::onboard_eq::EqPlace;
@@ -232,8 +231,11 @@ fn turned_off_uninstalled_or_unplugged_noris_equalizer_is_back() {
     r.plugins.uninstall(ID.into());
     assert!(!on() && r.eq.view().name.is_none());
     let came = r.dac.state.lock().unwrap().came.len();
+    let views = r.seen.views.lock().unwrap().len();
     r.eq.refresh();
-    std::thread::sleep(Duration::from_millis(30));
+    // A read announces Reading synchronously, before any work goes to the device.
+    assert_eq!(r.seen.views.lock().unwrap().len(), views, "no read started");
+    assert_eq!(r.eq.view().read, OnboardRead::Hidden);
     assert_eq!(r.dac.state.lock().unwrap().came.len(), came, "no plugin, nothing asked");
 }
 

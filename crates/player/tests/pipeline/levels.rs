@@ -302,6 +302,7 @@ fn levels(x: &[f64], from: usize, to: usize) -> Vec<f64> {
 
 /// The largest move of the level from one 100 ms to the next, and where (the window's index).
 fn largest_move(l: &[f64]) -> (f64, usize) {
+    assert!(l.len() >= 2 && l.iter().all(|v| v.is_finite()), "expected consecutive audible windows");
     l.windows(2).enumerate().map(|(i, w)| ((w[1] - w[0]).abs(), i)).fold((0.0, 0), |m, v| if v.0 > m.0 { v } else { m })
 }
 
@@ -456,7 +457,8 @@ fn loudness_match_lets_go_gently(la: f32, lb: f32, quiet: &[i16], b: &[i16]) {
         for kind in kinds(la, lb).into_iter().skip(1) {
             let (curve, r) = trim_curve(&kind, quiet, b);
             let known: Vec<(usize, f64)> = curve.iter().cloned().enumerate().filter(|(_, v)| v.is_finite()).collect();
-            let last = known.last().map_or(0.0, |v| v.1);
+            assert!(known.first().is_some_and(|(k, _)| *k * frames(WIN_S) < r.mix.1), "{}: no incoming music during the mix", kind.name);
+            let last = *curve.last().expect("a measurement after the mix");
             let step = known.windows(2).filter(|w| w[1].0 == w[0].0 + 1).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0, f64::max);
             println!("{} ({la} -> {lb} LUFS): {last:+.2} dB after, largest 100 ms move {step:.2} dB; {}", kind.name, r.line);
             // From the whole gap where the incoming song is first heard to none at the mix's end, evenly.

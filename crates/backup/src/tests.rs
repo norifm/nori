@@ -269,6 +269,7 @@ fn a_profile_here_stays_in_use() {
     let r = b.restore(&file, "pw").unwrap();
     assert_eq!((r.settings.prefs.servers, r.settings.prefs.active_server_id.as_str(), r.settings.server), (vec![mine], "h1", false));
     assert_eq!(r.settings.prefs.crossfade_sec, 4);
+    assert_eq!(r.plugins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [SECOND, FIXTURE]);
     assert!(r.plugins.iter().all(|p| matches!(p.outcome, PluginReturn::Unavailable { .. })), "its repo lists nothing now");
 }
 
@@ -380,16 +381,27 @@ fn a_backup_that_cant_be_opened_changes_nothing() {
     let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
     let b = Device::new("backup-refused");
     b.serve(&[(FIXTURE, "", &["0.1.0"]), (SECOND, "second", &["0.1.0"])]);
-    let before = b.settings.current();
-    assert_eq!(b.restore(&file, "Pw"), Err(BackupError::WrongPassword));
+    b.settings.put(StoredPrefs { crossfade_sec: 9, ..StoredPrefs::default() });
+    let profiles = [SoundProfile { name: "Car".into(), json: "{}".into(), outputs: vec!["bt:car".into()] }];
+    b.settings.restore_sound_profiles(&profiles).unwrap();
+    let before = b.settings.current().unwrap();
     let mut tampered = file.clone();
     let at = tampered.len() / 2;
     tampered[at] ^= 4;
-    assert_eq!(b.restore(&tampered, "pw"), Err(BackupError::Damaged));
-    assert_eq!(b.restore(b"{\"settings\": {}}", "pw"), Err(BackupError::NotABackup));
+    let invalid = seal::seal(br#"{"settings":null}"#, "pw", CHEAP).unwrap();
+    for (bytes, password, error) in [
+        (file.as_slice(), "Pw", BackupError::WrongPassword),
+        (&tampered, "pw", BackupError::Damaged),
+        (&invalid, "pw", BackupError::Damaged),
+        (br#"{"settings": {}}"#, "pw", BackupError::NotABackup),
+    ] {
+        assert_eq!(b.restore(bytes, password), Err(error));
+        assert_eq!(b.settings.current().unwrap(), before);
+        assert_eq!(b.settings.sound_profiles().unwrap(), profiles);
+        assert!(b.plugins.installed().is_empty());
+        assert!(b.web.gets.lock().unwrap().is_empty());
+    }
     assert_eq!(make_at(&a.settings, &a.plugins, "", CHEAP), Err(BackupError::NoPassword));
-    assert_eq!(b.settings.current(), before);
-    assert!(b.plugins.installed().is_empty() && b.settings.sound_profiles().unwrap().is_empty());
 }
 
 /// The favorites kept on a device come back under their profile, beside those here; a backup's profile
@@ -418,14 +430,22 @@ fn favorites_kept_here_come_back() {
 /// A backup made before favorites were kept here still restores.
 #[test]
 fn a_backup_without_favorites_restores() {
-    let a = set_up();
-    let mut contents = serde_json::to_value(Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new(), paired: false }).unwrap();
-    contents.as_object_mut().unwrap().remove("favorites");
-    let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
+    // Keep the older payload independent of the current backup and settings writers.
+    let contents = br#"{
+        "settings": {
+            "servers": {"s":"[{\"id\":\"s1\",\"url\":\"https://music.example\"}]"},
+            "activeServerId": {"s":"s1"},
+            "crossfadeSec": {"i":4}
+        },
+        "sound_profiles": [],
+        "plugins": {"plugins":[], "repos":[]}
+    }"#;
+    let file = seal::seal(contents, "pw", CHEAP).unwrap();
     let b = Device::new("backup-before-favorites");
     b.serve(&[]);
     let r = b.restore(&file, "pw").unwrap();
     assert_eq!(r.settings.prefs.crossfade_sec, 4);
+    assert_eq!(r.settings.prefs.active_server_id, "s1");
     assert!(b.favorites("s1").is_empty());
 }
 

@@ -25,7 +25,8 @@ class SelfTestLogicTest {
         assertEquals(listOf("start"), p.filter { it.section == PLAYER }.take(1).map { it.id })
         // Offload after the controls; every step may take a while, never for ever.
         assertEquals(listOf(PLAYER, PLAYER), p.filter { it.id.startsWith("offload") }.map { it.section })
-        assertTrue(p.indexOfFirst { it.id == "offload" } > p.indexOfLast { it.id == "rapid" })
+        val controls = p.indexOfLast { it.id == "rapid" }
+        assertTrue("rapid controls must run before offload", controls >= 0 && controls < p.indexOfFirst { it.id == "offload" })
         assertTrue(p.all { it.timeoutMs in 1_000..120_000 })
         assertFalse("downloads are asked for", p.any { it.id == "downloads" })
         assertTrue(plan(Options(downloads = true)).let { q -> q[q.size - 2].id == "downloads" })
@@ -204,11 +205,18 @@ class SelfTestLogicTest {
         autoFill = dev.nori.music.ffi.settings.AutoFillKind.SONGS, skipExplicit = false,
     )
 
-    @Test fun the_test_starts_from_a_plain_path_and_puts_every_setting_back() {
-        val t = testKnobs(user)
+    @Test fun the_test_starts_from_a_plain_path_without_reporting_plays() {
+        val before = user.copy(balance = -0.5f, mono = true, skipExplicit = true, scrobblers = listOf(true, false, true))
+        val t = testKnobs(before)
+        assertEquals(0f, t.balance, 0f)
+        assertEquals(dev.nori.music.ffi.settings.HeadphoneSound.OFF, t.headphone)
+        assertEquals(dev.nori.music.ffi.settings.AutoMixMode.OFF, t.autoMix)
+        assertEquals(0, t.crossfadeSec)
+        assertEquals(null, t.autoFill)
+        assertEquals(listOf(false, false, false), t.scrobblers)
         assertEquals(
-            listOf("eqEnabled", "headphoneSound", "limiter", "offload", "crossfadeSec", "autoMix", "scrobble", "autoFill"),
-            knobsDiffer(user, t),
+            listOf("eqEnabled", "headphoneSound", "balance", "mono", "limiter", "offload", "crossfadeSec", "autoMix", "scrobble", "autoFill", "skipExplicit", "scrobblers"),
+            knobsDiffer(before, t),
         )
         assertEquals(GainMode.AUTO, t.replayGain)
         assertEquals(emptyList<String>(), knobsDiffer(user, user.copy()))

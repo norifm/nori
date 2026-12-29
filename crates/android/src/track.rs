@@ -2392,6 +2392,8 @@ mod tests {
         s.control.playing = true;
         s.wake();
         assert_ne!(s.track.lock().last_played, Some(0.5), "the music before the flush was not played again");
+        s.run(100);
+        assert_eq!(s.track.lock().last_played, Some(-0.25), "the mixer heard the new music after resuming");
     }
 
     #[test]
@@ -2910,6 +2912,8 @@ mod tests {
                 let mut l = self.0.lock();
                 l.size = frames;
                 l.filling_up = l.threshold > 0;
+                // A fresh AudioTrack starts at full volume, even when replacing a faded one.
+                l.volumes.push(1.0);
             }
             Ok(Opened { sink: Box::new(LiveSink(self.0.clone(), vec![0.0; CHUNK_BYTES / 4])), frames, starts_full: false })
         }
@@ -3135,8 +3139,6 @@ mod tests {
                     assert!(wait(5, &mut || live.lock().played() > 3 * RATE as u64), "it plays");
                     engine.pause();
                     time.run(Duration::from_millis(wait_ms));
-                    // A track opened again after a long pause starts at the platform's full volume, setting none.
-                    let set = live.lock().volumes.len();
                     engine.play();
                     time.run(Duration::from_secs(1));
                     let played = live.lock().played();
@@ -3144,7 +3146,7 @@ mod tests {
                     let l = live.lock();
                     let what = format!("shallow {shallow}, fade {fade_ms} ms, played again after {wait_ms} ms");
                     assert!(l.played() - played >= 4 * RATE as u64, "{what}: {} ms heard in five seconds", (l.played() - played) * 1000 / RATE as u64);
-                    assert!(l.volumes[set..].last().is_none_or(|&v| v == 1.0), "{what}: at volume {:?}", l.volumes[set..].last());
+                    assert_eq!(l.volumes.last(), Some(&1.0), "{what}: resumed at full volume");
                     drop(l);
                     engine.stop();
                 }
@@ -3229,7 +3231,9 @@ mod tests {
                 shown.push((t, nori_player::heard::screen_place(reading, t - read_at, pace, true).0));
             }
         }
-        assert!(shown.len() > 100, "{bpm:?}: a mix was heard, then the next song said: {} places", shown.len());
+        assert_eq!(engine.status().index, Some(1), "{bpm:?}: the mix reached the next queue entry");
+        assert!(shown.len() > 100, "{bpm:?}: a mix was heard: {} places", shown.len());
+        assert!(shown.last().unwrap().0 - shown[0].0 >= 2_000, "{bpm:?}: a full two-second interval to check");
         for (k, &(t0, p0)) in shown.iter().enumerate() {
             let Some(&(t1, p1)) = shown[k..].iter().find(|&&(t, _)| t >= t0 + 2_000) else { break };
             assert!(p1 - p0 >= 1_500, "{bpm:?}: the bar moved {} ms from {t0} to {t1} ms of the clock (at {p0} ms in a)", p1 - p0);

@@ -183,6 +183,10 @@ struct State {
     ask: String,
     /// The settings rows shown, as title · detail.
     settings: Vec<String>,
+    /// Number of albums shown on Albums (after Find) or Search.
+    albums: usize,
+    search_query: String,
+    search_busy: bool,
     /// How far the page shown is scrolled down, in logical pixels.
     scroll: f32,
     /// The item of the page's list chosen with the keys (-1 for none), and its section on a page of them.
@@ -308,6 +312,13 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         pair_leaves: ui.global::<crate::PairSheet>().get_leaves().into(),
         ask: if ui.get_ask_open() { format!("{} · {}", ui.get_ask_title(), ui.get_ask_note()) } else { String::new() },
         settings: ui.get_settings().iter().map(|r| format!("{} · {}", r.title, r.detail)).collect(),
+        albums: match ui.get_view() {
+            crate::View::Albums => ui.get_albums().row_count(),
+            crate::View::Search => ui.get_search_albums().row_count(),
+            _ => 0,
+        },
+        search_query: ui.get_search_query().into(),
+        search_busy: ui.get_search_busy(),
         scroll: ui.global::<crate::Scroll>().get_at(),
         chosen: ui.global::<crate::KeyPick>().get_at(),
         section: ui.global::<crate::KeyPick>().get_section(),

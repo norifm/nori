@@ -41,8 +41,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif method == "/rest/getSong":
             response["song"] = song
         elif method == "/rest/search3":
-            # Whatever is asked finds the album and its song.
-            response["searchResult3"] = {"album": [album], "song": [song]}
+            # The top result leaves its section. Keep a second song for Down to visit before Albums.
+            top = dict(song, id="window-song", title="Window")
+            response["searchResult3"] = {"album": [album], "song": [top, song]}
         elif method == "/rest/getAlbumList2":
             offset, size = int(query.get("offset", ["0"])[0]), int(query.get("size", ["10"])[0])
             response["albumList2"] = {"album": albums[offset:offset + size]}

@@ -98,15 +98,13 @@ fn bodies_read_as_the_jvm_reads_them() {
 }
 
 #[test]
-fn heard_at_pack_round_trips() {
-    for at in [
-        heard::HeardAt { index: None, changed: false, ms: 0 },
-        heard::HeardAt { index: Some(0), changed: true, ms: 61_500 },
-        heard::HeardAt { index: Some(4_000), changed: false, ms: (1 << 43) - 1 },
-    ] {
-        assert_eq!(heard::HeardAt::unpack(at.pack()), at);
-        // The sign bit the door adds for a drifted word.
-        assert_eq!(heard::HeardAt::unpack(at.pack() | 1 << 63), at);
+fn heard_at_matches_player_connection() {
+    for r in rows("heard_at") {
+        let word: i64 = r[0].parse().unwrap();
+        let at = heard::HeardAt { index: maybe(r[1]), changed: r[2].parse().unwrap(), ms: r[3].parse().unwrap() };
+        assert_eq!(heard::HeardAt::unpack(word), at, "{r:?}");
+        // The JNI bridge adds the drift flag after packing.
+        assert_eq!(at.pack(), word & i64::MAX, "{r:?}");
     }
 }
 

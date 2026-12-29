@@ -16,9 +16,10 @@ binaries = {host: host / "Contents/MacOS/NoriWidgetHost", extension: extension /
 for bundle, binary in binaries.items():
     assert app.macho_arch(binary) == arch, f"{binary.name} is not {arch}"
     app.verify_signature(binary, bundle if bundle.is_dir() else None)
-for path in ("Fonts/literata.ttf", "Fonts/inter.ttf", "Metadata.appintents/extract.actionsdata"):
-    assert (extension / "Contents/Resources" / path).is_file(), f"no {path}"
-assert (host / "Contents/Resources/nori.icns").is_file(), "no icon"
+resources = extension / "Contents/Resources"
+for path in (resources / "Fonts/literata.ttf", resources / "Fonts/inter.ttf",
+             resources / "Metadata.appintents/extract.actionsdata", host / "Contents/Resources/nori.icns"):
+    assert path.is_file() and path.stat().st_size, f"missing or empty widget resource {path}"
 if platform.system() == "Darwin":
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(host)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(bridge)], check=True)

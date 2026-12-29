@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,6 +50,7 @@ class UniffiFutureTest {
         }.exceptionOrNull()
 
         assertTrue("the error from poll must reach the caller", thrown is IllegalStateException)
+        assertEquals("not a backup", thrown?.message)
         assertFalse("cancel must never run after free", cancelAfterFree.get())
         assertEquals("free must run once", 1, freedCount.get())
     }
@@ -57,7 +59,7 @@ class UniffiFutureTest {
      * Cancelling an awaiting coroutine from another thread while a waker may also resume it must serialize
      * `cancel` before `free` and run `free` once.
      */
-    @Test
+    @Test(timeout = 60_000)
     fun concurrentCancelAndWakeNeverTouchFreedHandle() = runBlocking {
         repeat(400) { iter ->
             val freed = AtomicBoolean(false)
@@ -68,14 +70,13 @@ class UniffiFutureTest {
             val freeDuringCancel = AtomicBoolean(false)
             val stored = AtomicReference<Continuation<Boolean>?>(null)
 
-            val polled = AtomicBoolean(false)
-            val job = launch(Dispatchers.Default) {
+            // Return to the test only when the first poll has actually stored its waker.
+            val job = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 uniffiAwaitFuture(
                     rustFuture = iter.toLong() + 1L,
                     poll = { _, cont ->
-                        polled.set(true)
-                        if (stored.compareAndSet(null, cont)) UNIFFI_RUST_FUTURE_PENDING
-                        else UNIFFI_RUST_FUTURE_COMPLETE
+                        check(stored.compareAndSet(null, cont)) { "polled again without a wake" }
+                        UNIFFI_RUST_FUTURE_PENDING
                     },
                     cancel = {
                         inCancel.set(true)
@@ -93,12 +94,11 @@ class UniffiFutureTest {
                 )
             }
 
-            while (!polled.get()) Thread.yield()
-            // Race a wake against cancellation across iterations.
+            // In half the cases the waker has already taken the continuation when cancel starts.
+            // In the others cancel itself wakes the suspended call.
             val waker = if (iter % 2 == 0) {
-                launch(Dispatchers.Default) {
-                    stored.getAndSet(null)?.let { uniffiContinuationResume(it) }
-                }
+                val cont = checkNotNull(stored.getAndSet(null))
+                launch(Dispatchers.Default) { uniffiContinuationResume(cont) }
             } else {
                 null
             }
@@ -108,40 +108,38 @@ class UniffiFutureTest {
 
             assertFalse("iter $iter: cancel ran after free", cancelAfterFree.get())
             assertFalse("iter $iter: free ran while cancel was in flight", freeDuringCancel.get())
-            assertTrue("iter $iter: cancel ran ${cancelCount.get()} times", cancelCount.get() <= 1)
+            assertEquals("iter $iter: cancel the pending call exactly once", 1, cancelCount.get())
             assertEquals("iter $iter: free must run once", 1, freedCount.get())
         }
     }
 
     /** A future that suspends, wakes and completes runs `free` once and never `cancel`. */
-    @Test
+    @Test(timeout = 60_000)
     fun pendingThenReadyFreesOnceWithoutCancel() = runBlocking {
-        val polls = AtomicInteger(0)
-        val cancels = AtomicInteger(0)
-        val frees = AtomicInteger(0)
-        val cont = AtomicReference<Continuation<Boolean>?>(null)
+        val events = mutableListOf<String>()
+        var stored: Continuation<Boolean>? = null
 
-        val job = launch(Dispatchers.Default) {
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
             uniffiAwaitFuture(
                 rustFuture = 42L,
-                poll = { _, c ->
-                    if (polls.getAndIncrement() == 0) {
-                        cont.set(c)
+                poll = { handle, c ->
+                    events += "poll $handle"
+                    if (stored == null) {
+                        stored = c
                         UNIFFI_RUST_FUTURE_PENDING
                     } else {
                         UNIFFI_RUST_FUTURE_COMPLETE
                     }
                 },
-                cancel = { cancels.incrementAndGet() },
-                free = { frees.incrementAndGet() },
+                cancel = { events += "cancel $it" },
+                free = { events += "free $it" },
             )
+            events += "returned"
         }
-        while (cont.get() == null) Thread.yield()
-        uniffiContinuationResume(cont.get()!!)
+        assertEquals(listOf("poll 42"), events)
+        uniffiContinuationResume(checkNotNull(stored))
         job.join()
 
-        assertEquals(2, polls.get())
-        assertEquals(0, cancels.get())
-        assertEquals(1, frees.get())
+        assertEquals(listOf("poll 42", "poll 42", "free 42", "returned"), events)
     }
 }

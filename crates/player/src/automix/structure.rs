@@ -708,10 +708,17 @@ mod tests {
     }
 
     #[test]
-    fn key_profiles_know_own_shape() {
-        let rot = |p: &[f64; 12], t: usize| -> [f64; 12] { std::array::from_fn(|i| p[(i + 12 - t) % 12]) };
-        assert_eq!(key_of(rot(&MAJOR, 2)).0, camelot(2, false));
-        assert_eq!(key_of(rot(&MINOR, 4)).0, camelot(4, true));
+    fn key_from_chord_progressions() {
+        // Count each note of four triads, in pitch-class order from C to B.
+        // D, G, A, D is D major (10B). Em, Am, B, Em is E minor (9A).
+        for (notes, expected) in [
+            ([0, 1, 3, 0, 1, 0, 2, 1, 0, 3, 0, 1], 22),
+            ([1, 0, 0, 1, 3, 0, 1, 2, 0, 1, 0, 3], 9),
+        ] {
+            let (key, confidence) = key_of(notes.map(f64::from));
+            assert_eq!(key, expected);
+            assert!(confidence > 0.9, "{notes:?}: confidence {confidence}");
+        }
         assert_eq!(key_of([1.0; 12]).1, 0.0, "a flat profile is not trusted");
         assert_eq!(key_of([0.0; 12]), (0, 0.0));
     }

@@ -6,11 +6,26 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-/// Stand in for a compressor with a plain copy. Decoding still works when compression fails.
+/// A format line separates encoded bytes from the original. Like a checksum failure, a bad
+/// header makes the decoder fail even after it has sent the whole payload to cmp.
 fn fake(bin: &Path, tool: &str, ext: &str, works: bool) {
-    let body = if works { format!("for f; do :; done; cp \"$f\" \"$f.{ext}\"") } else { "exit 1".into() };
+    let body = if works {
+        format!(r#"for f; do :; done; {{ echo {ext}; cat "$f"; }} > "$f.{ext}""#)
+    } else {
+        "exit 1".into()
+    };
     let path = bin.join(tool);
-    fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = -dc ]; then exec cat \"$2\"; fi\n{body}\n")).unwrap();
+    let script = format!(r#"#!/bin/sh
+if [ "$1" = -dc ]; then
+    exec < "$2"
+    read -r header
+    cat
+    [ "$header" = "{ext}" ]
+else
+    {body}
+fi
+"#);
+    fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -31,7 +46,8 @@ fn compression_fails_when_either_compressor_does() {
         let success = compress(&dist, &bin, None);
         assert_eq!(success, brotli && gzip, "brotli works: {brotli}, gzip works: {gzip}");
         if success {
-            assert!(dist.join("app.js.br").is_file() && dist.join("app.js.gz").is_file());
+            assert_eq!(fs::read(dist.join("app.js.br")).unwrap(), b"br\nlet a = 1;");
+            assert_eq!(fs::read(dist.join("app.js.gz")).unwrap(), b"gz\nlet a = 1;");
         }
     }
 }
@@ -40,19 +56,21 @@ fn compression_fails_when_either_compressor_does() {
 fn reuse_depends_on_the_decoded_bytes() {
     let dist = nori_testdir::TempDir::new("web-assets");
     let bin = nori_testdir::TempDir::new("web-tools");
-    for name in ["core.wasm", "core.wasm.br", "core.wasm.gz"] {
+    for (name, bytes) in [("core.wasm", "old"), ("core.wasm.br", "br\nold"), ("core.wasm.gz", "gz\nold")] {
         let file = dist.join(name);
-        fs::write(&file, "old").unwrap();
+        fs::write(&file, bytes).unwrap();
         fs::File::open(file).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
     }
     fake(&bin, "brotli", "br", false);
     fake(&bin, "gzip", "gz", false);
     assert!(compress(&dist, &bin, None), "the compressors preserved the source timestamp");
 
-    fs::write(dist.join("core.wasm.br"), "bad").unwrap();
     fake(&bin, "brotli", "br", true);
-    assert!(compress(&dist, &bin, None), "only the damaged copy needs replacing");
-    assert_eq!(fs::read(dist.join("core.wasm.br")).unwrap(), b"old");
+    for damaged in ["br\nbad", "bad\nold"] {
+        fs::write(dist.join("core.wasm.br"), damaged).unwrap();
+        assert!(compress(&dist, &bin, None), "only the damaged copy needs replacing");
+        assert_eq!(fs::read(dist.join("core.wasm.br")).unwrap(), b"br\nold");
+    }
 }
 
 #[test]
@@ -63,12 +81,11 @@ fn reuse_only_matching_encodings_from_a_previous_build() {
     fs::create_dir(dist.join("pkg")).unwrap();
     fs::create_dir(previous.join("pkg")).unwrap();
     fs::write(dist.join("pkg/player.wasm"), "new").unwrap();
-    fs::write(previous.join("pkg/player.wasm.br"), "new").unwrap();
-    fs::write(previous.join("pkg/player.wasm.gz"), "old").unwrap();
+    fs::write(previous.join("pkg/player.wasm.br"), "br\nnew").unwrap();
+    fs::write(previous.join("pkg/player.wasm.gz"), "gz\nold").unwrap();
     fake(&bin, "brotli", "br", false);
     fake(&bin, "gzip", "gz", true);
     assert!(compress(&dist, &bin, Some(&previous)));
-    for ext in ["br", "gz"] {
-        assert_eq!(fs::read(dist.join(format!("pkg/player.wasm.{ext}"))).unwrap(), b"new");
-    }
+    assert_eq!(fs::read(dist.join("pkg/player.wasm.br")).unwrap(), b"br\nnew");
+    assert_eq!(fs::read(dist.join("pkg/player.wasm.gz")).unwrap(), b"gz\nnew");
 }

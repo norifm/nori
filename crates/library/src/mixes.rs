@@ -661,16 +661,15 @@ mod tests {
                 l.push(song(&format!("{artist}{i}"), "t", artist, &format!("{artist}-album-{}", i % 2), "", 0));
             }
         }
+        let mut expected = ids(&l);
+        expected.sort();
         for seed in 0..50 {
             let out = weighted_shuffle(l.clone(), seed);
-            assert_eq!(out.len(), l.len());
             let mut sorted = ids(&out);
             sorted.sort();
-            sorted.dedup();
-            assert_eq!(sorted.len(), l.len(), "a permutation");
+            assert_eq!(sorted, expected, "every song exactly once, seed {seed}");
             assert_eq!(adjacent_artists(&out), 0, "seed {seed}: {:?}", ids(&out));
         }
-        assert_eq!(ids(&weighted_shuffle(l.clone(), 3)), ids(&weighted_shuffle(l.clone(), 3)));
         assert_ne!(ids(&weighted_shuffle(l.clone(), 3)), ids(&weighted_shuffle(l, 4)));
 
         // Shuffle at the limit of what is possible.
@@ -685,27 +684,25 @@ mod tests {
         l.push(song("b", "t", "B", "", "", 0));
         for seed in 0..20 {
             let out = weighted_shuffle(l.clone(), seed);
-            assert_eq!(out.len(), 6);
-            assert!(out[0].artist == "A" && out[5].artist == "A", "{:?}", ids(&out));
+            let mut sorted = ids(&out);
+            sorted.sort();
+            assert_eq!(sorted, ["a0", "a1", "a2", "a3", "a4", "b"], "seed {seed}");
+            assert_eq!(adjacent_artists(&out), 3, "the odd one out splits the run: {:?}", ids(&out));
         }
 
-        // Shuffle avoids the same album too.
-        // two artists cannot avoid alternating; albums within can
-        let mut l = Vec::new();
-        for artist in ["A", "B", "C"] {
-            for i in 0..6 {
-                l.push(song(&format!("{artist}{i}"), "t", artist, &format!("{artist}{}", i % 3), "", 0));
-            }
+        // Two different artists on a compilation still share an album.
+        let playing = song("a", "t", "A", "Compilation", "", 0);
+        let next = vec![song("b", "t", "B", "Compilation", "", 0), song("c", "t", "C", "Other", "", 0)];
+        for seed in 0..10 {
+            assert_eq!(ids(&spread(next.clone(), &mut Rng::new(seed), Some(&playing))), ["c", "b"], "seed {seed}");
         }
-        let out = weighted_shuffle(l, 11);
-        assert_eq!(adjacent_artists(&out), 0);
-        assert_eq!(out.windows(2).filter(|w| w[0].album == w[1].album).count(), 0);
 
         // Shuffle edge cases.
         assert!(weighted_shuffle(vec![], 1).is_empty());
-        let l = vec![song("x", "t", "A", "b", "", 0), song("y", "t", "B", "b", "", 0), song("z", "t", "A", "c", "", 0)];
-        let by_order: Vec<Song> = weighted_shuffle_order(&l, 5).into_iter().map(|i| l[i].clone()).collect();
-        assert_eq!(by_order, weighted_shuffle(l, 5), "the positions are the same shuffle");
+        let repeated = vec![song("x", "t", "A", "b", "", 0), song("x", "t", "A", "b", "", 0), song("y", "t", "B", "b", "", 0)];
+        let order = weighted_shuffle_order(&repeated, 5);
+        assert!(order == [0, 2, 1] || order == [1, 2, 0], "both copies with the other artist between them: {order:?}");
+        assert_eq!(ids(&weighted_shuffle(repeated, 5)), ["x", "y", "x"]);
         let one = vec![song("x", "t", "A", "", "", 0)];
         assert_eq!(weighted_shuffle(one.clone(), 1), one);
         // no artist at all: nothing is "the same artist"
@@ -756,6 +753,8 @@ mod tests {
         for (case, l) in pinned_cases().iter().enumerate() {
             for (i, seed) in [1, 2, 3].into_iter().enumerate() {
                 assert_eq!(weighted_shuffle_order(l, seed), expected[case][i], "case {case} seed {seed}");
+                let songs: Vec<_> = expected[case][i].iter().map(|&at| l[at].id.as_str()).collect();
+                assert_eq!(ids(&weighted_shuffle(l.clone(), seed)), songs, "case {case} seed {seed}");
             }
         }
     }

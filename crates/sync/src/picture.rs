@@ -98,13 +98,20 @@ mod tests {
         // As uneven as a photo: 256 px of it are over the limit.
         let mut seed = 7u32;
         let photo = png(256, |x, y| {
+            // The first block has one opaque blue pixel and three transparent red ones.
+            if x < 2 && y < 2 {
+                return if x == 0 && y == 0 { [0, 0, 255, 255] } else { [255, 0, 0, 0] };
+            }
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             [(x + (seed >> 16) % 24) as u8, (y + (seed >> 20) % 24) as u8, 90, 255]
         });
         assert!(photo.len() > MOST_BYTES);
         let sent = Picture::new("a.png", &photo).unwrap().png().unwrap();
-        let info = png::Decoder::new(std::io::Cursor::new(&sent[..])).read_info().unwrap().info().clone();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(sent)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
         assert_eq!((info.width, info.height), (128, 128));
+        assert_eq!(pixels[..4], [0, 0, 255, 63], "transparent red does not tint the blue");
     }
 
     #[test]

@@ -25,9 +25,11 @@ class Features(unittest.TestCase):
         packages = {"app": {"features": {"default": ["library?/fast"], "enable": ["dep:library"]},
                             "dependencies": [dependency("library", optional=True)]},
                     "library": {"features": {"fast": []}, "dependencies": []}}
-        for requested, expected in ((["default"], []), (["default", "enable"], ["fast"])):
+        for requested, deps, expected in ((["default"], set(), []), (["enable"], {"library"}, []),
+                                          (["default", "enable"], {"library"}, ["fast"])):
             with self.subTest(requested=requested):
-                features, _ = GENERATOR["resolve"](packages, {"app": requested})
+                features, dependencies = GENERATOR["resolve"](packages, {"app": requested})
+                self.assertEqual(dependencies["app"], deps)
                 self.assertEqual(features["library"], expected)
 
 

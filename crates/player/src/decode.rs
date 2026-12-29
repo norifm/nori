@@ -598,6 +598,18 @@ mod tests {
         std::fs::read(format!("{}/testdata/tone440.mp3", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap()
     }
 
+    /// Compare both channels with FFmpeg's level and the 440 Hz tone's zero crossings.
+    fn assert_tone(pcm: &[i16], rate: usize, level: f64, tolerance: f64) {
+        let frames = pcm.as_chunks::<2>().0;
+        let expected = (880.0 * frames.len() as f64 / rate as f64).round() as usize;
+        for ch in [0, 1] {
+            let rms = (frames.iter().map(|f| f64::from(f[ch]).powi(2)).sum::<f64>() / frames.len() as f64).sqrt();
+            assert!((rms - level).abs() < tolerance, "channel {ch}: rms {rms}, expected {level}");
+            let crossings = frames.windows(2).filter(|w| (w[0][ch] < 0) != (w[1][ch] < 0)).count();
+            assert!(crossings.abs_diff(expected) <= 2, "channel {ch}: {crossings} crossings, expected {expected}");
+        }
+    }
+
     #[test]
     fn mp3_decodes_tone() {
         let file = tone_mp3();
@@ -611,26 +623,28 @@ mod tests {
             pcm.extend_from_slice(&out[..n * 2]);
         }
         assert_eq!((d.channels(), d.rate()), (2, 44_100));
-        let left: Vec<f64> = pcm.chunks(2).skip(4410).take(22_050).map(|c| c[0] as f64).collect();
-        let rms = (left.iter().map(|v| v * v).sum::<f64>() / left.len() as f64).sqrt();
-        // ffmpeg's decoder gives 8060.1 over the same stretch.
-        assert!((rms - 8060.1).abs() < 5.0, "rms {rms}");
-        let crossings = left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
-        assert!((438..=442).contains(&crossings), "{crossings} crossings");
+        assert_tone(&pcm[2 * 4410..2 * 26_460], 44_100, 8060.1, 5.0);
     }
 
     #[test]
     fn reset_then_continue() {
         let file = tone_mp3();
         let frames = mp3_frames(&file);
+        assert_eq!(frames.len(), 40);
         let mut d = Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap();
         let mut out = vec![0i16; 1152 * 2];
         for f in &frames[..10] {
             decode_i16(&mut d, f, &mut out).unwrap();
         }
         d.reset(false);
-        let n: usize = frames[20..].iter().map(|f| decode_i16(&mut d, f, &mut out).unwrap_or(0)).sum();
-        assert!(n > 1152 * (frames.len() - 22));
+        assert_eq!(decode_i16(&mut d, frames[20], &mut out), Ok(1152 - 529), "a seek drops the decoder delay even when known");
+        let mut resumed = Vec::new();
+        for (i, frame) in frames.iter().enumerate().skip(21) {
+            assert_eq!(decode_i16(&mut d, frame, &mut out), Ok(1152), "frame {i} after seek");
+            resumed.extend_from_slice(&out);
+        }
+        // Packets 25 through 34, clear of the missing reservoir and the encoder padding.
+        assert_tone(&resumed[4 * 1152 * 2..14 * 1152 * 2], 44_100, 8058.6, 5.0);
     }
 
     #[test]
@@ -641,13 +655,8 @@ mod tests {
         let mut known = Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap();
         assert_eq!(decode_i16(&mut known, frames[0], &mut out), Ok(1152));
         let mut unknown = Decoder::new(Codec::Mp3, 44_100, 2, None, false).unwrap();
-        assert_eq!(decode_i16(&mut unknown, frames[0], &mut out), Ok(1152 - MP3_DECODER_DELAY));
+        assert_eq!(decode_i16(&mut unknown, frames[0], &mut out), Ok(1152 - 529));
         assert_eq!(decode_i16(&mut unknown, frames[1], &mut out), Ok(1152));
-        // After a seek, always.
-        decode_i16(&mut known, frames[1], &mut out).unwrap();
-        known.reset(false);
-        assert_eq!(decode_i16(&mut known, frames[20], &mut out), Ok(1152 - MP3_DECODER_DELAY));
-        assert_eq!(decode_i16(&mut known, frames[21], &mut out), Ok(1152));
     }
 
     /// Decodes `packet` into `out` as rounded 16-bit, returning frames written.
@@ -661,11 +670,14 @@ mod tests {
     fn reservoir_frame_after_seek() {
         let file = tone_mp3();
         let frames = mp3_frames(&file);
-        let reservoir = frames.iter().position(|f| mp3_main_data_begin(f) != 0).expect("a frame using the bit reservoir");
+        // The second packet's MPEG-1 side information starts with 0x3b08, a 118-byte lookback.
+        let reservoir = frames[1];
+        assert_eq!(mp3_main_data_begin(reservoir), 118);
         let mut d = Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap();
         let mut out = vec![1i16; 1152 * 2];
         d.reset(false);
-        let n = decode_i16(&mut d, frames[reservoir], &mut out).unwrap();
+        let n = decode_i16(&mut d, reservoir, &mut out).unwrap();
+        assert_eq!(n, 1152 - 529, "only the filterbank delay is discarded");
         assert!(out[..n * 2].iter().all(|&s| s == 0));
     }
 
@@ -777,14 +789,14 @@ mod tests {
         assert_eq!((d.channels(), d.rate()), (2, 48_000));
         // One second of tone plus at most the last packet's padding.
         assert!(pcm.len() / 2 >= 48_000 && pcm.len() / 2 < 48_000 + 960, "{} frames", pcm.len() / 2);
-        let left: Vec<f64> = pcm.chunks(2).skip(4800).take(24_000).map(|c| c[0] as f64).collect();
-        let rms = (left.iter().map(|v| v * v).sum::<f64>() / left.len() as f64).sqrt();
-        // ffmpeg's libopus decode gives 8463.3 over the same stretch.
-        assert!((rms - 8463.3).abs() < 30.0, "rms {rms}");
-        let crossings = left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
-        assert!((438..=442).contains(&crossings), "{crossings} crossings");
+        assert_tone(&pcm[2 * 4800..2 * 28_800], 48_000, 8463.3, 30.0);
         d.reset(false);
-        assert_eq!(decode_i16(&mut d, &packets[20], &mut out), Ok(0), "the first 20 ms go to the 80 ms pre-roll");
+        for p in &packets[20..24] {
+            assert_eq!(decode_i16(&mut d, p, &mut out), Ok(0), "four 20 ms packets of pre-roll");
+        }
+        assert_eq!(decode_i16(&mut d, &packets[24], &mut out), Ok(960), "audio resumes after 80 ms");
+        d.reset(true);
+        assert_eq!(decode_i16(&mut d, &packets[0], &mut out), Ok(960 - 312), "at the start only the OpusHead pre-skip is dropped");
 
         // Surround opus rejected.
         let mut head = b"OpusHead\x01\x06\x38\x01\x80\xbb\x00\x00\x00\x00\x01".to_vec();

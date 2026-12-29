@@ -459,13 +459,13 @@ fn next_station_at_other_rate() {
     if !ffmpeg() {
         return;
     }
-    let rig = Rig::new(vec![("radio:1", mp3(1000, 6.0, 44_100, 2)), ("radio:2", mp3(1000, 6.0, 48_000, 1))]);
+    let rig = Rig::new(vec![("radio:1", mp3(1000, 6.0, 44_100, 2)), ("radio:2", mp3(500, 6.0, 48_000, 1))]);
     let (f, heard) = rig.hear(2.0);
     assert_pitch("the first station", &heard, f, 1000.0);
     rig.engine.play_at(1, 0);
     rig.card.heard.lock().clear();
     let (f, heard) = rig.hear(3.0);
-    assert_pitch("the second station", &heard, f, 1000.0);
+    assert_pitch("the second station", &heard, f, 500.0);
 }
 
 /// The HE-AAC capture's access units and ffmpeg's full decode (44.1 kHz, 2048 frames each).

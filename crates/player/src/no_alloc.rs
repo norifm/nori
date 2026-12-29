@@ -16,6 +16,7 @@ nori_testdir::count_allocations!();
 
 /// Allocations of `f` over `chunk`-sized pieces of `data`, after the first 16.
 fn steady<T>(data: &[T], chunk: usize, mut f: impl FnMut(&[T])) -> u64 {
+    assert!(data.len() > chunk * 16, "no buffers after warm-up");
     data.chunks(chunk).enumerate().map(|(i, c)| allocations(|| f(c)) * (i >= 16) as u64).sum()
 }
 
@@ -24,9 +25,13 @@ const FMT: Format = Format { rate: RATE, channels: 2, encoding: Encoding::Pcm16 
 const CHUNK: usize = 4608;
 
 fn tone(secs: f64, hz: f64) -> Vec<u8> {
-    (0..(RATE as f64 * secs) as usize)
+    tone_at(RATE, secs, hz)
+}
+
+fn tone_at(rate: u32, secs: f64, hz: f64) -> Vec<u8> {
+    (0..(rate as f64 * secs) as usize)
         .flat_map(|i| {
-            let v = ((i as f64 / RATE as f64 * hz * std::f64::consts::TAU).sin() * 9000.0) as i16;
+            let v = ((i as f64 / rate as f64 * hz * std::f64::consts::TAU).sin() * 9000.0) as i16;
             [v, v]
         })
         .flat_map(|v| v.to_le_bytes())
@@ -74,16 +79,17 @@ fn stream(id: &str, f: Format) -> StreamFormat {
 
 /// Feeds `data` from `from_us`; total allocations after the first `warm` buffers.
 fn feed(e: &mut TransitionEngine, d: &mut Sink, h: &mut App, data: &[u8], from_us: i64, warm: usize) -> u64 {
-    allocating(e, d, h, data, from_us, warm).iter().map(|&(_, a)| a).sum()
+    allocating(e, d, h, data, FMT, from_us, warm).iter().map(|&(_, a)| a).sum()
 }
 
 /// (buffer index, allocations) of the buffers after the first `warm` that allocated.
-fn allocating(e: &mut TransitionEngine, d: &mut Sink, h: &mut App, data: &[u8], from_us: i64, warm: usize) -> Vec<(usize, u64)> {
+fn allocating(e: &mut TransitionEngine, d: &mut Sink, h: &mut App, data: &[u8], input: Format, from_us: i64, warm: usize) -> Vec<(usize, u64)> {
+    assert!(data.len() > CHUNK * warm, "no buffers after warm-up");
     let mut found = Vec::new();
     for (i, c) in data.chunks(CHUNK).enumerate() {
-        let pts = from_us + FMT.us(i * CHUNK);
+        let pts = from_us + input.us(i * CHUNK);
         let a = allocations(|| {
-            e.handle_buffer(d, h, c, pts);
+            assert_eq!(e.handle_buffer(d, h, c, pts), (true, c.len()), "buffer {i}");
             e.position_us(d, h, false);
         });
         if i >= warm && a > 0 {
@@ -100,7 +106,9 @@ fn pass_through() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: None, analyse });
         e.configure(&mut d, &mut h, stream("a", FMT));
         e.set_gain(gain);
-        assert_eq!(feed(&mut e, &mut d, &mut h, &tone(20.0, 440.0), 0, 8), 0, "analysing: {analyse}, at {gain}");
+        let song = tone(20.0, 440.0);
+        assert_eq!(feed(&mut e, &mut d, &mut h, &song, 0, 8), 0, "analysing: {analyse}, at {gain}");
+        assert_eq!(d.bytes, song.len(), "the whole song reached the output");
     }
 }
 
@@ -109,9 +117,15 @@ fn rate_conversion() {
     let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: None, analyse: false });
     e.configure(&mut d, &mut h, stream("a", FMT));
     feed(&mut e, &mut d, &mut h, &tone(0.5, 440.0), 0, 0);
-    e.configure(&mut d, &mut h, stream("b", Format { rate: 48_000, ..FMT }));
+    let input = Format { rate: 48_000, ..FMT };
+    e.configure(&mut d, &mut h, stream("b", input));
     e.handle_discontinuity(&mut d, &mut h);
-    assert_eq!(feed(&mut e, &mut d, &mut h, &tone(10.0, 300.0), 1_000_000, 8), 0);
+    let before = d.bytes;
+    let song = tone_at(input.rate, 10.0, 300.0);
+    let found = allocating(&mut e, &mut d, &mut h, &song, input, 1_000_000, 8);
+    assert!(found.is_empty(), "allocating buffers {found:?}");
+    let frames = (d.bytes - before) / FMT.frame_bytes();
+    assert!(frames.abs_diff(441_000) < 160, "10 s at 44.1 kHz, less converter lookahead: {frames} frames");
 }
 
 /// A 6 s transition out of a minute's song at 4 s.
@@ -137,14 +151,17 @@ fn hold_and_mix(t: &TransitionPlan, a: f32, b: f32, warm: usize) -> (u64, u64, V
     e.set_ending(Spans::ending(t).map(|s| crate::apart::Passage::silent(Some(s), RATE, 2)));
     feed(&mut e, &mut d, &mut h, &tone(4.0, 440.0), 0, 0);
     let held = feed(&mut e, &mut d, &mut h, &tone(6.0, 440.0), 4_000_000, 16);
+    assert!(e.holding(), "the ending must be held during the allocation check");
+    assert_eq!(d.bytes, FMT.bytes(4_000_000), "only the intro played before the mix");
     let passage = unsung(t, FMT);
     let switch = allocations(|| {
         e.set_unsung(passage);
         e.configure(&mut d, &mut h, stream("b", FMT));
         e.handle_discontinuity(&mut d, &mut h);
     });
+    assert!(!e.holding() && matches!(e.made(u64::from(b'a')), Some(Some(_))), "the held ending must be mixed");
     e.set_gain(b);
-    (held, switch, allocating(&mut e, &mut d, &mut h, &tone(12.0, 330.0), 10_000_000, warm))
+    (held, switch, allocating(&mut e, &mut d, &mut h, &tone(12.0, 330.0), FMT, 10_000_000, warm))
 }
 
 /// The engine sizes the effects when the plan arrives. Count through the first output block,

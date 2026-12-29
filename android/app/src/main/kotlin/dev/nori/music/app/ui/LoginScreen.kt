@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
@@ -187,7 +186,7 @@ private fun PasteSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.m
         val uri = LocalUriHandler.current
         TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = Space.gutter - 12.dp).testTag("paste-guide"))
         info.signIn.firstNotNullOfOrNull { (it as? SignIn.WebPage)?.startUrl }?.let { BrowserSignInLinks(it, "paste-sign-in") }
-        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = inLine.fillMaxWidth().testTag("pasted"))
+        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, masked = true, modifier = inLine.fillMaxWidth().testTag("pasted"))
         // The sign-in page shows its own failures.
         ui.failed?.takeIf { ui.flow.shown !is dev.nori.music.ffi.SignInShown.Page && ui.flow.shown !is dev.nori.music.ffi.SignInShown.Code }?.let { Text(say.signIn(words, it), inLine.testTag("sign-in-failed"), color = MaterialTheme.colorScheme.error) }
         PillButton(
@@ -352,7 +351,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
             Field.USER -> GroupField(p.user, { p = p.copy(user = it) }, Modifier.testTag("user"), label = say.user, stacked = true, divider = divider)
             Field.PASSWORD -> GroupField(
                 p.password, { p = p.copy(password = it) }, Modifier.testTag("password"), label = say.password, stacked = true, divider = divider,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                masked = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
             Field.SECOND_ADDRESS -> GroupField(
                 p.altUrl, { p = p.copy(altUrl = it) }, label = say.secondAddress, stacked = true, placeholder = say.serverUrlExample, supporting = say.secondAddressHint, divider = divider,
@@ -514,7 +513,7 @@ private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.
         GroupCard {
             GroupField(
                 password, { password = it; failed = null }, Modifier.testTag("cert-password"), label = say.clientCertPassword, stacked = true, divider = false,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), autofocus = true,
+                masked = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), autofocus = true,
             )
         }
         failed?.let { Text(say.certError(it), Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp).testTag("cert-failed"), color = MaterialTheme.colorScheme.error) }
@@ -559,7 +558,7 @@ private fun ProxySheet(proxy: dev.nori.music.ffi.settings.SavedProxy?, close: ()
             GroupField(user, { user = it; failed = null }, Modifier.testTag("proxy-user"), label = say.user, stacked = true)
             GroupField(
                 password, { password = it; failed = null }, Modifier.testTag("proxy-password"), label = say.password, stacked = true, divider = false,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), onDone = save,
+                masked = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), onDone = save,
             )
         }
         failed?.let { Text(say.proxyError(it), Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp).testTag("proxy-failed"), color = MaterialTheme.colorScheme.error) }

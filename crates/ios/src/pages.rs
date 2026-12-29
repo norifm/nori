@@ -3828,18 +3828,21 @@ mod tests {
     /// Android's lists each turn around when the order they are in is picked again, and keep it.
     #[test]
     fn an_order_picked_again_turns_its_list_around() {
-        for (kind, name, other) in [(PAGE_ARTISTS, "name", "albums"), (PAGE_PLAYLISTS, "name", "songs"), (PAGE_GENRES, "songs", "name")] {
+        for (kind, first, other, way) in [(PAGE_ARTISTS, "name", "recent", 1), (PAGE_PLAYLISTS, "name", "recent", 1), (PAGE_GENRES, "songs", "name", -1)] {
             let mut prefs = HashMap::new();
-            let (first, all) = list_orders(&prefs, kind).unwrap();
-            let other = all.iter().map(|(n, _)| n.clone()).find(|n| *n == other || *n != first).unwrap();
-            assert!(all.iter().any(|(n, _)| n == name), "{kind}: {all:?}");
-            let ways = |prefs: &HashMap<String, String>| orders_json(&first, turned(prefs, kind), &all)["ways"].clone();
-            let own = ways(&prefs);
-            keep_order(&mut prefs, kind, first.clone(), true).unwrap();
+            let shown = |prefs: &HashMap<String, String>| {
+                let (now, all) = list_orders(prefs, kind).unwrap();
+                let index = all.iter().position(|(name, _)| *name == now).unwrap();
+                let orders = orders_json(&now, turned(prefs, kind), &all);
+                (now, orders["ways"][index].as_i64().unwrap())
+            };
+            assert_eq!(shown(&prefs), (first.into(), way), "{kind}");
+            keep_order(&mut prefs, kind, first.into(), true).unwrap();
             assert!(turned(&prefs, kind), "{kind}");
-            assert_ne!(ways(&prefs), own, "{kind}: the way shown turns too");
-            keep_order(&mut prefs, kind, other, true).unwrap();
+            assert_eq!(shown(&prefs), (first.into(), -way), "{kind}: the way shown turns too");
+            keep_order(&mut prefs, kind, other.into(), true).unwrap();
             assert!(!turned(&prefs, kind), "{kind}: another order starts its own way");
+            assert_eq!(shown(&prefs), (other.into(), -way), "{kind}");
         }
         assert!(keep_order(&mut HashMap::new(), PAGE_GENRES, "bogus".into(), true).is_none());
     }
@@ -4361,8 +4364,12 @@ mod tests {
 
     #[test]
     fn every_home_row_has_a_shelf_key_that_opens_it_again() {
-        for (row, key) in SHELVES {
-            assert_eq!((shelf_key(row), shelf_row(key)), (key, Some(row)));
+        // Say.swift names each shelf by its lower camel case key.
+        for &row in HomeRow::every() {
+            let mut key = format!("{row:?}");
+            key[..1].make_ascii_lowercase();
+            assert_eq!(shelf_key(row), key);
+            assert_eq!(shelf_row(&key), Some(row));
         }
         assert_eq!(shelf_row("mixes"), None);
     }

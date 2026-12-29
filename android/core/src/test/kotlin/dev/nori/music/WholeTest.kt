@@ -2,14 +2,17 @@ package dev.nori.music
 
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WholeTest {
-    private val dir: File = Files.createTempDirectory("whole").toFile()
+    @get:Rule val folder: TemporaryFolder = TemporaryFolder.builder().assureDeletion().build()
+    private val dir get() = folder.root
 
     @Test
     fun aWriteReplacesTheFile() {
@@ -24,12 +27,14 @@ class WholeTest {
     fun aFailedWriteLeavesTheFileThatWasThere() {
         val file = File(dir, "2.jpg")
         file.writeBytes(byteArrayOf(9, 9))
-        assertThrows(IOException::class.java) {
+        val full = IOException("No space left on device")
+        val thrown = assertThrows(IOException::class.java) {
             file.writeWhole {
                 it.write(byteArrayOf(1))
-                throw IOException("No space left on device")
+                throw full
             }
         }
+        assertSame(full, thrown)
         assertArrayEquals(byteArrayOf(9, 9), file.readBytes())
         assertEquals(listOf("2.jpg"), dir.list()!!.toList())
     }

@@ -204,12 +204,13 @@ fn downloads_open_saved_album_tracks() {
     a.downloads_sel.at = a.downloads.ready().unwrap().rows().iter().position(|r| matches!(r, crate::app::DownloadRow::Album(_))).unwrap();
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::DownloadedAlbum("saved-album".into(), None))));
-    let detail = nori_core::library::downloaded_album(tracks).unwrap();
+    let detail = nori_core::library::downloaded_album(tracks.clone()).unwrap();
     a.handle(Msg::Data(Req::DownloadedAlbum("saved-album".into(), None), Ok(Data::Album(Box::new(detail)))));
     let screen = draw(&mut a, 120, 30);
     assert!(screen.contains("Saved one") && screen.contains("Saved two"), "{screen}");
     key(&mut a, KeyCode::Enter);
-    assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, from: Some(origin), .. }) if songs.len() == 2 && origin.kind == nori_core::OriginKind::Downloads));
+    let from = Some(nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, "saved-album"));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Play { songs: tracks, start: 0, shuffle: false, from }));
     key(&mut a, KeyCode::Esc);
     assert!(a.page().is_none());
 }
@@ -922,7 +923,7 @@ fn a_feed_shelf_shows_songs_and_playlists_too() {
     key(&mut a, KeyCode::Down);
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
-    assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Play { songs: v, start: 1, .. } if v.len() == 2) || matches!(c, Cmd::Play { songs: v, .. } if v[0].id == "s2")), "the shelf's songs from the second: {:?}", a.cmds);
+    assert_eq!(a.cmds, [Cmd::Play { songs, start: 1, shuffle: false, from: None }], "the shelf's songs from the second");
     key(&mut a, KeyCode::Down);
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
@@ -969,7 +970,7 @@ fn a_late_shelf_leaves_homes_selection_on_its_entry() {
     artists.as_mut().unwrap().items.push(Item::Artist(nori_core::Artist { id: "ar".into(), name: "Moody".into(), ..Default::default() }));
     a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest.clone(), artists, frequent.clone()]))));
     let s = draw(&mut a, 100, 40);
-    assert!(s.find("New 2") < s.find("Mood 0") && s.find("Moody") < s.find("Top 0"), "{s}");
+    in_order(&s, &["New 2", "Mood 0", "Moody", "Top 0"]);
     assert_eq!(on(&a), "Top-1");
     // And as the plugin is turned off.
     a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest, frequent]))));
@@ -1236,6 +1237,17 @@ fn the_download_folder_can_be_chosen_and_reset() {
     }
 }
 
+/// Walk every row up to the target, skipping only headings.
+fn down_to_setting(a: &mut App, lines: &[Line<'_>], target: usize) {
+    for (i, line) in lines.iter().enumerate().take(target + 1).skip(a.settings.row.at + 1) {
+        if matches!(line, Line::Row(_)) {
+            key(a, KeyCode::Down);
+            assert_eq!(a.settings.row.at, i, "next settings row");
+        }
+    }
+    assert_eq!(a.settings.row.at, target);
+}
+
 #[test]
 fn settings_page() {
     let mut a = app();
@@ -1244,6 +1256,9 @@ fn settings_page() {
     let s = draw(&mut a, 170, 260);
     dump("settings", &s);
     let pages = a.settings.pages(&a.prefs.clone()).to_vec();
+    // Only builds configured with a support service have the final group.
+    let support = nori_core::support::support_service().is_some();
+    assert_eq!(pages.len(), GROUPS.len() - usize::from(!support));
     for (g, page) in GROUPS.iter().zip(&pages) {
         assert!(s.contains(g.title), "{}: group missing", g.title);
         for section in &page.sections {
@@ -1269,10 +1284,7 @@ fn settings_page() {
     assert!(matches!(lines[a.settings.row.at], Line::Row(_)));
     // ← and → change a choice (AutoMix's mode); here they do not seek.
     let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Choice { target: Target::Setting(name), .. }) if name == "autoMix")).unwrap();
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-        assert!(matches!(lines[a.settings.row.at], Line::Row(_)), "no stop on a heading");
-    }
+    down_to_setting(&mut a, &lines, at);
     a.cmds.clear();
     key(&mut a, KeyCode::Right);
     assert_eq!(a.cmds.last(), Some(&Cmd::Setting("autoMix".into(), "SMOOTH".into())));
@@ -1286,26 +1298,20 @@ fn settings_page() {
             _ => None,
         })
         .unwrap();
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-    }
+    down_to_setting(&mut a, &lines, at);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Setting(name, "true".into())));
     // The output device is the terminal's own: kept for the next start.
     let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Choice { target: Target::Device, .. }))).unwrap();
     key(&mut a, KeyCode::Char('g'));
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-    }
+    down_to_setting(&mut a, &lines, at);
     a.cmds.clear();
     key(&mut a, KeyCode::Right);
     assert_eq!(a.cmds.last(), Some(&Cmd::Device("hw:0".into())));
     // Transparent on stops painting the page.
     let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Toggle { switch: Switch::Transparent, .. }))).unwrap();
     key(&mut a, KeyCode::Char('g'));
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-    }
+    down_to_setting(&mut a, &lines, at);
     a.cmds.clear();
     key(&mut a, KeyCode::Right);
     assert_eq!(a.cmds.last(), Some(&Cmd::Paint(false)));
@@ -1652,12 +1658,10 @@ fn equalizer_screen() {
     // ↑ on a fader raises its band half a decibel.
     let rows = crate::settings_view::eq_rows(&a.prefs);
     let first = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Slider(0))).unwrap();
-    while a.eq_sel.at > first {
+    for _ in first..a.eq_sel.at {
         key(&mut a, KeyCode::Left);
     }
-    while a.eq_sel.at < first {
-        key(&mut a, KeyCode::Right);
-    }
+    assert_eq!(a.eq_sel.at, first);
     key(&mut a, KeyCode::Up);
     assert_eq!(a.cmds.last(), Some(&Cmd::Graphic(0, 0.5)));
     // A band's point dragged to the top of the curve is at the top of the range; it stays at its frequency.
@@ -1748,8 +1752,9 @@ fn equalizer_keeps_the_selected_control_in_sight() {
             key(&mut a, KeyCode::Right);
         }
         // Back at the top, the bar and the switch are where they were.
-        while a.eq_sel.at > 0 {
+        for i in (0..rows.len() - 1).rev() {
             key(&mut a, KeyCode::Left);
+            assert_eq!(a.eq_sel.at, i);
         }
         let s = draw(&mut a, 100, 16);
         assert!(s.contains("Graphic  Parametric") && a.hits.iter().any(|(_, h)| *h == Hit::Row(ListRef::Eq, rows.iter().position(|r| *r == EqRow::Reset).unwrap())), "{s}");
@@ -1875,7 +1880,7 @@ fn seeking() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Seek(30_000)));
     a.go(View::Home);
     key(&mut a, KeyCode::Char('.'));
-    assert!(matches!(a.cmds.last(), Some(Cmd::Seek(_))), ". seeks over the cards too");
+    assert_eq!(a.cmds.last(), Some(&Cmd::Seek(35_000)), ". seeks over the cards too");
 }
 
 /// Signed out of a provider, whose seals are kept on this device, an album page and its songs carry
@@ -2152,7 +2157,8 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     let detail = nori_core::PlaylistDetail::new(pl.clone(), songs.clone());
     a.handle(Msg::Data(Req::Playlist("own-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true))));
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("Sort by  Custom order ↑") && s.find("Cherry") < s.find("Apple"), "untouched, its own order: {s}");
+    assert!(s.contains("Sort by  Custom order ↑"), "{s}");
+    in_order(&s, &["Cherry", "Apple", "Banana"]);
     a.page_act(nori_core::menus::PageAction::AddToQueue);
     assert_eq!(a.cmds.last(), Some(&Cmd::Enqueue(songs.clone(), false)), "a complete playlist needs no fetch");
     // Cherry stays selected while the order changes under it.
@@ -2161,7 +2167,8 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Keep(nori_core::browse::playlist_song_order_kept(pl.clone(), title))));
     let s = draw(&mut a, 120, 30);
     dump("terminal-after", &s);
-    assert!(s.contains("Sort by  Title ↑") && s.find("Apple") < s.find("Banana") && s.find("Banana") < s.find("Cherry"), "{s}");
+    assert!(s.contains("Sort by  Title ↑"), "{s}");
+    in_order(&s, &["Apple", "Banana", "Cherry"]);
     assert!(matches!(a.selected(), Some(Item::Song(v, 2)) if *v == [songs[1].clone(), songs[2].clone(), songs[0].clone()]), "Cherry, third as shown");
     // Banana: shown second, third in the playlist.
     key(&mut a, KeyCode::Up);
@@ -2571,8 +2578,7 @@ fn search_results_list() {
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::SearchUsed), "a query sent is kept");
     let s = draw(&mut a, 160, 40);
-    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w} in {s}"));
-    assert!(at(" All ") < at("Top result") && at("Top result") < at("One Album") && at("One Album") < at("The Ones") && at("The Ones") < at("One Mix"), "the chips, the top result, then the core's sections in order: {s}");
+    in_order(&s, &[" All ", "Top result", "One Album", "The Ones", "One Mix"]);
     assert!(s.contains("Ann • 17 views"), "an uncounted playlist shows its own line: {s}");
     assert!(s.contains("Songs 1") && s.contains("Playlists 1"), "counts include the top result: {s}");
     dump("search", &s);
@@ -2657,7 +2663,7 @@ fn plugin_groups_show_below_the_answer_and_keep_the_selection() {
     // The same song among nori's own results is another row.
     s.answer = Answer::Server(SearchResult { songs: vec![song("b", "Drizzle", 60), song("c", "One", 60)], ..Default::default() });
     let shown = show(&mut a, &s);
-    assert!(shown.find("Top result") < shown.find("Moods"), "{shown}");
+    in_order(&shown, &["Top result", "Moods"]);
     let own = a.search.rows().iter().position(|r| matches!(r, crate::app::SearchRow::Group(..))).unwrap();
     assert_eq!((on(&a), a.search.sel.at), ("b".into(), own + 2), "still the group's");
     key(&mut a, KeyCode::Enter);
@@ -3154,7 +3160,7 @@ fn devices_panel() {
     a.devices.active = Some(("desk".into(), "Desk".into()));
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().any(|l| l.contains("✓ Desk")) && !s.contains("✓ This computer"), "the tick follows the music:\n{s}");
-    assert!(s.find("This computer").unwrap() < s.find("✓ Desk").unwrap(), "{s}");
+    in_order(&s, &["This computer", "✓ Desk"]);
     key(&mut a, KeyCode::Up);
     assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Here);
     key(&mut a, KeyCode::Enter);
@@ -3584,10 +3590,9 @@ fn joining_a_jam_with_its_invite_link() {
     // And from the settings, under Other devices.
     a.go(View::Settings);
     let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::jam_join())).expect("the button");
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-    }
+    let lines = SettingsView::lines(&pages);
+    let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::jam_join())).expect("the button");
+    down_to_setting(&mut a, &lines, at);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.overlay, Some(Overlay::Join { .. })));
 }
@@ -3731,8 +3736,7 @@ fn a_guests_devices_show_the_jam() {
     let s = draw(&mut a, 160, 30);
     dump("guest-devices", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Desk’s Jam", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
+    in_order(&s, &["Desk’s Jam", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk"]);
     assert!(!s.contains("One") && row("Desk’s Jam").contains("Leave") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
     let at = |a: &mut App, row| a.devices.sel.at = a.devices.rows().iter().position(|r| *r == row).unwrap();
     at(&mut a, DeviceRow::Ask(0));
@@ -3891,9 +3895,8 @@ fn home_offers_the_queue_left_and_the_mixes() {
     assert_eq!(a.cmds, [Cmd::Load(Req::Mix("quick".into()))]);
     key(&mut a, KeyCode::Esc);
     // The library row's heading: its full view, read from the start and a page on near its end.
-    while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::Row(0))) {
-        key(&mut a, KeyCode::Down);
-    }
+    key(&mut a, KeyCode::Down);
+    assert_eq!(a.home.line(), Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::Row(0))));
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     let row = nori_core::settings::HomeRow::Newest;
@@ -4026,9 +4029,7 @@ fn a_mixs_menu_plays_it_next() {
     a.rules = nori_core::browse::profile_rules(false);
     a.go(View::Home);
     a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(vec![MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }]))));
-    while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::ForYou)) {
-        key(&mut a, KeyCode::Down);
-    }
+    assert_eq!(a.home.line(), Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::ForYou)));
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Char('m'));
     let Some(Overlay::Menu { title, lines, .. }) = &a.overlay else { panic!("no menu: {}", draw(&mut a, 120, 30)) };
@@ -4364,14 +4365,14 @@ fn a_plugins_page_draws_a_row_of_each_kind() {
     let s = draw(&mut a, 140, 300);
     dump("plugins-page", &s);
     let line = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
-    assert!(line("Gain").contains("1.2.0") && line("Gain does things").contains("Gain does things"), "{s}");
-    assert!(line("Connects to api.example.com").contains("Connects") && s.contains("WHAT IT MAY DO"), "{s}");
+    assert!(line("Gain").contains("1.2.0") && s.contains("Gain does things"), "{s}");
+    assert!(s.contains("Connects to api.example.com") && s.contains("WHAT IT MAY DO"), "{s}");
     assert!(line("Switch row").contains("On"));
     assert!(line("Choice row").contains("Soft") && line("Choice row").contains("Loud"));
     assert!(line("Level row: 1.5").contains('●'));
     assert!(line("Secret row").contains("Set ›") && !s.contains("hunter2"), "a secret stays hidden");
     assert!(line("Text row").contains("Not set ›"));
-    assert!(line("[ Action row ]").contains("Action row"));
+    assert!(s.contains("[ Action row ]"), "{s}");
     assert!(line("Status row").contains("All good"));
     assert!(s.contains("SECTION ROW") && s.contains("Note row"), "{s}");
 
@@ -4474,7 +4475,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     assert!(line("Gain about").contains("Update ›"), "{s}");
     assert!(line("Radio about").contains("Installed ›") && line("Radio about").contains("friend.example"), "{s}");
     assert!(s.contains("gone.example · Repository index missing. Check the address."), "one quiet line:\n{s}");
-    assert!(s.find("Gain about") < s.find("Lyrics plus"), "by name:\n{s}");
+    in_order(&s, &["Gain about", "Lyrics plus", "Radio about"]);
 
     // The chips narrow to a repo.
     select_row(&mut a, |r| matches!(r, Row::Choice { title, .. } if title == "Repos"));
@@ -4573,14 +4574,15 @@ fn an_offered_plugins_page_shows_its_readme() {
     let id = "dev.example.lyrics-plus";
     // Leaving Settings' own groups for the plugins' pages tells the session (`Cmd::SoundPage`).
     a.cmds.retain(|c| !matches!(c, Cmd::SoundPage(..)));
-    assert!(matches!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Readme(..)))));
-    a.settings.readme_came("dev.example.elsewhere", vec![ReadmeBlock::Text { text: "Not this".into() }]);
+    assert!(matches!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Readme(asked, Some(_)))) if asked == id));
     a.settings.readme_came(id, vec![
         ReadmeBlock::Text { text: "word ".repeat(40) },
         ReadmeBlock::Heading { level: 2, text: "Use it".into() },
         ReadmeBlock::Item { text: "One thing".into() },
         ReadmeBlock::Code { text: "let a;\nlet b;".into() },
     ]);
+    // A reply for the previous page arriving last must not overwrite this one.
+    a.settings.readme_came("dev.example.elsewhere", vec![ReadmeBlock::Text { text: "Not this".into() }]);
     let s = draw(&mut a, 60, 40);
     dump("plugins-readme", &s);
     assert!(s.contains("[ Install ]") && s.contains("ABOUT") && s.contains("USE IT") && s.contains("• One thing") && s.contains("let b;"), "{s}");
@@ -5047,8 +5049,8 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     open_plugin(&mut a, "dev.example.gain");
     let s = draw(&mut a, 140, 300);
     dump("plugins-row-words", &s);
-    let next = |name: &str| s.lines().skip_while(|l| !l.contains(name)).nth(1).unwrap_or_default().to_string();
-    assert!(s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer"), "{s}");
+    let has_hint = |screen: &str| screen.lines().skip_while(|l| !l.contains("Level row: 1.50 dB")).nth(1).is_some_and(|l| l.contains("Louder is closer"));
+    assert!(has_hint(&s), "{s}");
     assert!(s.lines().any(|l| l.contains("Link row") && l.contains("https://help.example/gain")), "{s}");
 
     let mut a = app();
@@ -5058,7 +5060,7 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     assert_eq!((a.full, a.panel), (true, Panel::Devices), "the panel shows for a plugin's rows alone");
     let s = draw(&mut a, 160, 30);
     dump("devices-plugin", &s);
-    assert!(!s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("Output device"), "{s}");
+    assert!(!s.contains("GAIN") && has_hint(&s) && !s.contains("Output device"), "{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
     assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 0));
@@ -5383,7 +5385,10 @@ fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
     a.cmds.clear();
     a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "New"), false))));
     let titles = |a: &App| a.library.lists.songs.ready().map(|v| v.iter().map(|s| s.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
-    assert_eq!((titles(&a).len(), a.library.lists.songs_sel.at), (200, 150), "the rows after the first page stay");
+    let updating = titles(&a);
+    assert_eq!((updating.len(), a.library.lists.songs_sel.at), (200, 150));
+    assert_eq!(updating[99], "New 99");
+    assert_eq!(updating[150], "Old 150", "the row under the cursor stays until its page arrives");
     assert!(a.cmds.contains(&Cmd::Load(at(100))), "the page the cursor is on, read again now: {:?}", a.cmds);
     a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "New"), false))));
     assert_eq!(titles(&a)[a.library.lists.songs_sel.at], "New 150");
@@ -6280,8 +6285,7 @@ fn every_view_draws_in_a_tiny_terminal() {
 #[test]
 fn the_first_question_previews_how_songs_follow() {
     use nori_core::settings::ThemeMode;
-    use nori_core::setup::{setup_settings, SetupAnswer, SetupStep};
-    let picks = |a: SetupAnswer| setup_settings(a).into_iter().map(|p| Cmd::Setting(p.name, p.value)).collect::<Vec<_>>();
+    use nori_core::setup::SetupStep;
     for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
         let mut a = app();
         let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
@@ -6294,23 +6298,22 @@ fn the_first_question_previews_how_songs_follow() {
         }
         assert!(!s.contains("‹ Back") && !s.contains('✓'), "nothing before it, nothing answered:\n{s}");
         assert!(s.contains("The Miseducation … │ 1992 Deluxe │ channel ORANGE │ CASIOPEA"), "apart before an answer:\n{s}");
-        for (down, answer, shown, file) in [
-            (0, SetupAnswer::NoMixing, "The Miseducation … │ 1992 Deluxe", "no-mixing"),
-            (1, SetupAnswer::AutoMix, "The Miseducation …░▒▓1992 Deluxe░▒▓", "automix"),
-            (1, SetupAnswer::AutoMixDj, "The Miseducation …▒▓1992 Deluxe▒▓", "automix-dj"),
+        for (down, answer, value, shown, file) in [
+            (0, "No mixing", "OFF", "The Miseducation … │ 1992 Deluxe", "no-mixing"),
+            (1, "AutoMix", "SMOOTH", "The Miseducation …░▒▓1992 Deluxe░▒▓", "automix"),
+            (1, "DJ", "DJ", "The Miseducation …▒▓1992 Deluxe▒▓", "automix-dj"),
         ] {
             for _ in 0..down {
                 key(&mut a, KeyCode::Down);
             }
             key(&mut a, KeyCode::Enter);
-            assert_eq!(a.cmds.split_off(0), picks(answer), "set at once, by name");
+            assert_eq!(a.cmds.split_off(0), [Cmd::Setting("autoMix".into(), value.into())], "set at once, by name");
             assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Listening), "a pick stays");
             let s = draw(&mut a, 90, 30);
             dump(&format!("setup-listening-{file}-{name}"), &s);
             assert!(s.contains(shown), "{answer:?}:\n{s}");
-            assert_eq!(s.contains("╵ ╵ ╵"), answer == SetupAnswer::AutoMixDj, "the beat under the DJ alone:\n{s}");
-            let (answer_name, _) = crate::text::setup_answer(answer);
-            assert!(s.lines().find(|l| l.contains('✓')).is_some_and(|l| l.contains(&format!("│ {answer_name} "))), "checked:\n{s}");
+            assert_eq!(s.contains("╵ ╵ ╵"), answer == "DJ", "the beat under the DJ alone:\n{s}");
+            assert!(s.lines().find(|l| l.contains('✓')).is_some_and(|l| l.contains(&format!("│ {answer} "))), "checked:\n{s}");
         }
     }
     let mut a = app();
@@ -6324,7 +6327,7 @@ fn the_first_question_previews_how_songs_follow() {
     draw(&mut a, 90, 30);
     let r = hit_rect(&a, Hit::Row(crate::app::ListRef::Setup, 1));
     click(&mut a, r.x + 4, r.y);
-    assert!(a.cmds.ends_with(&picks(SetupAnswer::AutoMix)), "a click picks: {:?}", a.cmds);
+    assert_eq!(a.cmds, [Cmd::Setting("autoMix".into(), "SMOOTH".into())], "a click picks");
     a.cmds.clear();
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Online), "Continue goes on");
@@ -6685,8 +6688,7 @@ fn an_empty_search_browses_genres_and_decades() {
     key(&mut a, KeyCode::Esc);
     let s = draw(&mut a, 120, 36);
     dump("search-browse", &s);
-    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w} in {s}"));
-    assert!(at("Recent searches") < at("blue") && at("blue") < at("Jazz") && at("Jazz") < at("All genres") && at("All genres") < at("1990s"), "{s}");
+    in_order(&s, &["Recent searches", "blue", "Jazz", "All genres", "1990s"]);
     assert!(s.lines().any(|l| l.contains("1990s") && l.contains("12 songs")), "{s}");
     let line = |a: &mut App, n: usize| {
         (a.focus, a.search.editing) = (crate::app::Focus::Main, false);
@@ -6731,12 +6733,13 @@ fn a_long_playlist_filters_as_typed() {
     dump("playlist-filter-typing", &s);
     assert!(s.contains("/ moon▏") && s.contains("Paper Moon") && s.contains("Moonrise") && s.contains("Half Moon Bay"), "{s}");
     assert!(!s.contains("Glass Harbour") && !s.contains("Marrow"), "narrowed:\n{s}");
-    assert!(s.contains("13  Half Moon Bay") || s.lines().any(|l| l.contains("13") && l.contains("Half Moon Bay")), "each row keeps its place in the playlist:\n{s}");
+    assert!(s.lines().any(|l| l.split_whitespace().any(|word| word == "13") && l.contains("Half Moon Bay")), "each row keeps its place in the playlist:\n{s}");
     key(&mut a, KeyCode::Enter);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     let Some(Cmd::Play { songs, start, .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
-    assert_eq!((songs.len(), *start), (titles.len(), 2), "the playlist, from Moonrise");
+    assert_eq!(songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), titles, "the playlist, including hidden rows");
+    assert_eq!(*start, 2, "from Moonrise");
     let s = draw(&mut a, 120, 36);
     dump("playlist-filter-kept", &s);
     assert!(s.contains("/ moon") && !s.contains("moon▏"), "kept, with the keys back on the list:\n{s}");
@@ -7054,12 +7057,7 @@ fn playlists_separate_mine_and_shared_when_other_users_exist() {
     a.handle(answer(vec![pl("1", "Morning"), pl("2", "Smart Mix")], vec![pl("3", "Bob's Jazz")]));
     let split = draw(&mut a, 100, 24);
     dump("playlists-split", &split);
-    assert!(split.contains("My playlists") && split.contains("Shared playlists") && split.contains("Bob's Jazz"), "{split}");
-    let my_pos = split.find("My playlists").unwrap();
-    let smart_pos = split.find("Smart Mix").unwrap();
-    let shared_pos = split.find("Shared playlists").unwrap();
-    let bob_pos = split.find("Bob's Jazz").unwrap();
-    assert!(my_pos < smart_pos && smart_pos < shared_pos && shared_pos < bob_pos, "{split}");
+    in_order(&split, &["My playlists", "Morning", "Smart Mix", "Shared playlists", "Bob's Jazz"]);
 }
 
 #[test]

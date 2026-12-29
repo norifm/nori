@@ -349,6 +349,12 @@ impl Fnv {
 mod tests {
     use super::*;
 
+    fn paths(dir: &Path, files: Vec<FoundFile>) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = files.into_iter().map(|f| Path::new(&f.path).strip_prefix(dir).unwrap().to_owned()).collect();
+        paths.sort();
+        paths
+    }
+
     #[test]
     fn the_music_folder_is_the_one_user_dirs_names() {
         let dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_MUSIC_DIR=\"$HOME/Musik\"\n";
@@ -369,10 +375,10 @@ mod tests {
         for rel in ["a/01.FLAC", "a/cover.jpg", "a/notes.txt", "a/b/02.mp3", "mix.m3u8", ".hidden/03.mp3", "a/.04.mp3"] {
             write(rel);
         }
-        let mut listed: Vec<String> = Disk::folders().list(&[dir.to_string_lossy().into()]).unwrap().into_iter().map(|f| f.path.strip_prefix(dir.to_str().unwrap()).unwrap().to_string()).collect();
-        listed.sort();
-        assert_eq!(listed, ["/a/01.FLAC", "/a/b/02.mp3", "/a/cover.jpg", "/mix.m3u8"]);
-        assert_eq!(Disk::device(dir.join("a").to_string_lossy().into()).list(&["/elsewhere".into()]).unwrap().len(), 3, "the device's folder, whatever the profile names");
+        let listed = Disk::folders().list(&[dir.to_string_lossy().into()]).unwrap();
+        assert_eq!(paths(dir.path(), listed), ["a/01.FLAC", "a/b/02.mp3", "a/cover.jpg", "mix.m3u8"].map(PathBuf::from));
+        let device = Disk::device(dir.join("a").to_string_lossy().into()).list(&["/elsewhere".into()]).unwrap();
+        assert_eq!(paths(dir.path(), device), ["a/01.FLAC", "a/b/02.mp3", "a/cover.jpg"].map(PathBuf::from), "the device's folder, whatever the profile names");
         let gone = dir.join("gone").to_string_lossy().into_owned();
         assert_eq!(Disk::folders().list(&[dir.to_string_lossy().into(), gone.clone()]), None, "a folder that can't be read tells nothing");
         assert_eq!(Disk::device(gone).list(&[]), None);
@@ -389,10 +395,11 @@ mod tests {
         }
         let at = |rel: &str| dir.join(rel).to_string_lossy().into_owned();
         let all = dir.to_string_lossy().into_owned();
-        let read = |folders: &[String]| Disk::folders().list(folders).unwrap().len();
-        assert_eq!(read(&[all.clone(), at("Rock"), all.clone()]), 2);
-        assert_eq!(read(&[at("Rock"), all.clone()]), 2);
-        assert_eq!(read(&[all, at(".hidden")]), 3, "one a walk passes over is read when named");
+        let read = |folders: &[String]| paths(dir.path(), Disk::folders().list(folders).unwrap());
+        let visible = ["02.mp3", "Rock/01.mp3"].map(PathBuf::from);
+        assert_eq!(read(&[all.clone(), at("Rock"), all.clone()]), visible);
+        assert_eq!(read(&[at("Rock"), all.clone()]), visible);
+        assert_eq!(read(&[all, at(".hidden")]), [".hidden/03.mp3", "02.mp3", "Rock/01.mp3"].map(PathBuf::from), "one a walk passes over is read when named");
     }
 
     /// A folder this user may not read (a disk's `lost+found`) leaves the rest to be read.
@@ -411,7 +418,9 @@ mod tests {
         let open = std::fs::read_dir(&closed).is_ok();
         let listed = Disk::folders().list(&[dir.to_string_lossy().into()]);
         mode(0o700);
-        assert_eq!(listed.unwrap().len(), if open { 2 } else { 1 });
+        let expected = ["01.mp3", "lost+found/02.mp3"].map(PathBuf::from);
+        let visible = if open { &expected[..] } else { &expected[..1] };
+        assert_eq!(paths(dir.path(), listed.unwrap()), visible);
     }
 
     /// An update moves an iOS app's folder: what was kept by its old path is read in the new one.

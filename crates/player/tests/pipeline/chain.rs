@@ -48,7 +48,7 @@ fn limiter_holds_ceiling() {
     assert!(p.run_to_end(30_000));
     let heard = p.sink.heard_samples();
     assert!(heard[..LOOKAHEAD * 2].iter().all(|&v| v == 0), "the look-ahead delays the song");
-    assert!(heard[LOOKAHEAD * 2..] == song[..heard.len() - LOOKAHEAD * 2], "and changes nothing else, bit for bit");
+    assert!(heard[LOOKAHEAD * 2..] == song[..], "and plays the whole song bit for bit");
     assert_eq!(p.sink.gain_reduction_db, 0.0);
 
     // Limiter ceiling holds at any setting.

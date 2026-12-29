@@ -72,7 +72,9 @@ mod tests {
 
     #[test]
     fn stream_keys_include_the_owner_at_every_quality() {
-        assert_ne!(stream_cache_key("s1", "nd1", "0"), stream_cache_key("s1", "nd2", "0"));
+        assert_eq!(stream_cache_key("s1", "nd1", "0"), "s1\u{1f}nd1:0");
         assert_eq!(stream_cache_key("s1", "nd2", "0"), "s1\u{1f}nd2:0");
+        assert_eq!(stream_cache_key("s1", "nd2", "192opus"), "s1\u{1f}nd2:192opus");
+        assert_eq!(stream_cache_key("s1", "nd1", "192opus"), "s1\u{1f}nd1:192opus");
     }
 }

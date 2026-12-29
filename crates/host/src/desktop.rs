@@ -978,18 +978,18 @@ mod tests {
         let dir = nori_testdir::TempDir::new("host-quit-checkpoint");
         let root = Root::new(dir.path());
         root.open_settings().unwrap();
-        let alone = |copy: &str| -> i64 {
+        let alone = |copy: &str| -> Option<String> {
             let copy = dir.join(copy);
             std::fs::copy(crate::db_path(dir.path()), &copy).unwrap();
             let c = nori_core::db::open_app(&copy.to_string_lossy()).unwrap();
-            c.query_row("SELECT count(*) FROM app_kv WHERE key='last'", [], |r| r.get(0)).unwrap()
+            c.query_row("SELECT (SELECT value FROM app_kv WHERE key='last')", [], |r| r.get(0)).unwrap()
         };
         root.app.settings.keep_app_value("last", "last".into());
         root.app.settings.writer.flush();
-        assert_eq!(alone("before.db"), 0, "only the log has it");
+        assert_eq!(alone("before.db"), None, "only the log has it");
         root.app.settings.keep_app_value("last", "written as it quits".into());
         root.closed();
-        assert_eq!(alone("closed.db"), 1);
+        assert_eq!(alone("closed.db").as_deref(), Some("written as it quits"));
     }
 
     #[cfg(unix)]

@@ -452,8 +452,7 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains(&format!("Content-Length: {n}")), "{head}");
         assert!(body == song);
         let pieces = asked.lock().unwrap().drain(..).collect::<Vec<_>>();
-        assert_eq!(pieces[0], format!("bytes=0-{}", FIRST_PIECE - 1));
-        assert_eq!(pieces.len(), 4, "256 KiB, then 1 MiB pieces: {pieces:?}");
+        assert_eq!(pieces, ["bytes=0-262143", "bytes=262144-1310719", "bytes=1310720-2359295", "bytes=2359296-3158072"], "256 KiB, then 1 MiB pieces up to the end");
 
         // A range from the middle, and one to the end (the renderer reads a song's tags there).
         let (head, body) = ask(&fetch, "GET", Some("bytes=1000-1999"));
@@ -471,16 +470,22 @@ mod tests {
     /// A server that fails for a moment mid-song: the device gets the whole song all the same.
     #[test]
     fn a_piece_that_fails_is_asked_for_again() {
-        let n = FIRST_PIECE as usize + 5000;
+        let n = 256 * 1024 + 5000;
         let (serve, _) = song_server(n, true);
-        let failed = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = attempts.clone();
         let fetch: Fetch = Arc::new(move |range: &str, most: Option<u64>| {
-            if range.starts_with("bytes=0-") || failed.swap(true, Ordering::AcqRel) {
-                return serve(range, most);
+            let mut attempts = log.lock().unwrap();
+            attempts.push(range.to_string());
+            if attempts.len() == 2 {
+                return Err("the network changed".into());
             }
-            Err("the network changed".into())
+            serve(range, most)
         });
-        assert_eq!(ask(&fetch, "GET", None).1.len(), n);
+        let (head, body) = ask(&fetch, "GET", None);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(*attempts.lock().unwrap(), ["bytes=0-262143", "bytes=262144-267143", "bytes=262144-267143"]);
+        assert!(body.into_iter().eq((0..n).map(|i| (i % 251) as u8)), "the whole song without a gap or repeat");
     }
 
     #[test]

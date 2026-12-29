@@ -10,7 +10,9 @@ set -uo pipefail
 export ANDROID_SERIAL=${ANDROID_SERIAL:-emulator-5554}
 pkg=${NORI_PKG:-dev.nori.music}
 sh_quote() {
-  printf "'%s'" "${1//\'/\'\\\'\'}"
+  # Bash 3 on macOS keeps extra backslashes when the replacement is written inline.
+  local apostrophe="'\\''"
+  printf "'%s'" "${1//\'/$apostrophe}"
 }
 send() {
   local request cmdline keys=(cmd arg value) i=0
@@ -59,6 +61,12 @@ case "${1:-}" in
   state|login|forget|remote|plugin|sync|queuesaved|measured|webcookies) send "$@" ;;
   # Back once the screen is on, 5 s at most.
   wake) adb shell input keyevent 224 >/dev/null; adb shell wm dismiss-keyguard >/dev/null 2>&1
-    for _ in $(seq 25); do adb shell dumpsys power | grep -q 'mWakefulness=Awake' && break; sleep 0.2; done ;;
+    # Read the full dump. An early grep exit can give adb a broken pipe under pipefail.
+    for _ in $(seq 25); do
+      adb shell dumpsys power | grep 'mWakefulness=Awake' >/dev/null && exit 0
+      sleep 0.2
+    done
+    echo "app.sh wake: screen did not wake" >&2
+    exit 1 ;;
   *) echo "usage: app.sh start|launch|open <route>|play <ref>|do <action>|forget <name, user or kind>|login <url|user|pass>|login kind:subsonic|login kind:plugin:<id>|plugin install <path>|plugin turn '<id> on'|plugin level '<id> <row> <number>'|plugin cards|plugin reset|sync state|sync code|sync take <link>|sync confirm [keep]|set <name> <value>|state|queuesaved|measured <song-id>|webcookies|wake" >&2; exit 2 ;;
 esac

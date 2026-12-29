@@ -3,9 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
-import time
 import unittest
 
 import warm_target
@@ -42,6 +40,8 @@ class WarmTarget(unittest.TestCase):
         self.write(self.first, "Cargo.toml", '[workspace]\nmembers = ["one", "two", "app"]\nresolver = "2"\n')
         self.write(self.first, ".gitignore", "target\n")
         run("cargo", "build", "--offline", cwd=self.first)
+        # Cargo 1.100 moved fingerprints into each unit. These builds cannot be relocated.
+        self.split = any((self.first / "target/debug/build").glob("app/*/fingerprint"))
         run("git", "init", "-q", cwd=self.first)
         run("git", "add", ".", cwd=self.first)
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one", cwd=self.first)
@@ -59,23 +59,35 @@ class WarmTarget(unittest.TestCase):
     def app(self):
         return subprocess.check_output([self.second / "target/debug/app"], text=True).strip()
 
-    def test_the_same_sources_compile_nothing(self):
-        self.assertEqual(warm_target.warm(self.second), self.first)
-        self.assertEqual(self.build(), set())
+    def warm(self):
+        source = warm_target.warm(self.second)
+        if self.split:
+            self.assertIsNone(source)
+            self.assertFalse(list(self.second.glob("target/*")))
+        else:
+            self.assertEqual(source, self.first)
+
+    def first_build(self, rebuilt):
+        self.warm()
+        self.assertEqual(self.build(), {"one", "two", "app"} if self.split else rebuilt)
+
+    def test_unchanged_sources_are_reused_only_for_relocatable_builds(self):
+        if self.split:
+            # An old fingerprint left by a toolchain upgrade must not make a split build eligible.
+            (self.first / "target/debug/.fingerprint/one-0123456789abcdef").mkdir(parents=True)
+        self.first_build(set())
         self.assertEqual(self.app(), "one two")
 
     def test_an_edit_older_than_the_other_build_is_compiled(self):
         self.write(self.second, "two/src/lib.rs", 'pub const VALUE: &str = "edited";\n')
         os.utime(self.second / "two/src/lib.rs", (1, 1))
-        warm_target.warm(self.second)
-        self.assertEqual(self.build(), {"two", "app"})
+        self.first_build({"two", "app"})
         self.assertEqual(self.app(), "one edited")
 
     def test_an_edit_the_other_worktree_built_is_not_taken_over(self):
         self.write(self.first, "one/src/lib.rs", 'pub const VALUE: &str = "theirs";\n')
         run("cargo", "build", "--offline", cwd=self.first)
-        warm_target.warm(self.second)
-        self.assertEqual(self.build(), {"one", "app"})
+        self.first_build({"one", "app"})
         self.assertEqual(self.app(), "one two")
 
     def test_a_build_in_use_or_already_here_is_left_alone(self):
@@ -105,14 +117,14 @@ class WarmTarget(unittest.TestCase):
 
     def test_a_program_names_its_own_worktree(self):
         self.with_absolute_paths()
-        warm_target.warm(self.second)
+        self.warm()
         self.build()
         self.assertEqual(self.app(), f"shared {self.second}/app")
 
     def test_a_build_script_watches_its_own_worktree(self):
         self.with_absolute_paths()
         self.write(self.second, "app/data.txt", "mine")
-        warm_target.warm(self.second)
+        self.warm()
         self.build()
         self.assertEqual(self.app(), f"mine {self.second}/app")
         self.write(self.second, "app/data.txt", "later")
@@ -129,7 +141,7 @@ class WarmTarget(unittest.TestCase):
         run("cargo", "build", "--offline", cwd=self.first)
         run("git", "reset", "-q", "--hard", run("git", "rev-parse", "HEAD", cwd=self.first).strip(), cwd=self.second)
         self.write(self.second, "shared.txt", "mine")
-        warm_target.warm(self.second)
+        self.warm()
         self.build()
         self.assertEqual(self.app(), f"mine {self.second}/app")
 
@@ -144,7 +156,7 @@ class WarmTarget(unittest.TestCase):
         self.write(self.first, "shared/data.txt", "shared")
         self.write(self.first, "app/src/main.rs", 'fn main() { print!("{}", include_str!("../../shared/data.txt")); }')
         self.commit_and_build()
-        warm_target.warm(self.second)
+        self.first_build(set())
         run("cargo", "test", "--offline", "--no-run", cwd=self.second)
         self.assertEqual(self.build(), set())
         self.write(self.first, "shared/data.txt", "theirs")
@@ -156,8 +168,7 @@ class WarmTarget(unittest.TestCase):
     def test_a_program_without_a_build_script_names_its_own_worktree(self):
         self.write(self.first, "app/src/main.rs", 'fn main() { println!("{}", env!("CARGO_MANIFEST_DIR")); }')
         self.commit_and_build()
-        warm_target.warm(self.second)
-        self.assertEqual(self.build(), {"app"})
+        self.first_build({"app"})
         self.assertEqual(self.app(), f"{self.second}/app")
 
     def test_a_library_for_c_names_its_own_worktree(self):
@@ -167,8 +178,7 @@ class WarmTarget(unittest.TestCase):
                    '#[no_mangle] pub static FOLDER: &str = env!("CARGO_MANIFEST_DIR");')
         self.write(self.first, "app/src/main.rs", "fn main() {}")
         self.commit_and_build()
-        warm_target.warm(self.second)
-        self.assertEqual(self.build(), {"app"})
+        self.first_build({"app"})
         library, = (self.second / "target/debug").glob("*for_c.*[!d]")
         self.assertIn(os.fsencode(f"{self.second}/app"), library.read_bytes())
 
@@ -177,15 +187,14 @@ class WarmTarget(unittest.TestCase):
         warm_target.clone(self.first / "target", self.first.parent / "partial")
         left.parent.mkdir()
         (self.first.parent / "partial").rename(left)
-        self.assertEqual(warm_target.warm(self.second), self.first)
+        self.first_build(set())
         self.assertFalse(left.exists())
-        self.assertEqual(self.build(), set())
 
     def test_an_integration_test_starts_this_worktrees_program(self):
         self.write(self.first, "app/tests/start.rs",
                    '#[test] fn path() { println!("starts {}", env!("CARGO_BIN_EXE_app")); }')
         self.commit_and_build()
-        warm_target.warm(self.second)
+        self.warm()
         out = run("cargo", "test", "--offline", "--test", "start", "--", "--nocapture", cwd=self.second)
         self.assertIn(f"starts {self.second}/target/debug/app", out)
 
@@ -193,10 +202,10 @@ class WarmTarget(unittest.TestCase):
         third = self.first.parent / "third"
         run("git", "worktree", "add", "-q", "--detach", str(third), cwd=self.first)
         run("cargo", "build", "--offline", "-p", "one", cwd=third)
-        self.assertEqual(warm_target.warm(self.second), self.first)
+        self.warm()
 
     def test_both_builds_go_their_own_ways(self):
-        warm_target.warm(self.second)
+        self.warm()
         self.write(self.second, "one/src/lib.rs", 'pub const VALUE: &str = "mine";\n')
         self.build()
         self.assertEqual(self.app(), "mine two")

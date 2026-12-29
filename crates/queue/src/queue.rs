@@ -260,20 +260,22 @@ mod tests {
         assert!(!analysable("radio:3"));
 
         // Songs lookup keeps queued songs.
-        let s = crate::playlist::tests::session(&["keep1", "keep2", "keep3"], 0);
+        let s = Session::timed(Arc::default(), || 0);
+        s.set(crate::playlist::tests::ids(&["keep1", "keep2", "keep3"]), Some(0), false, None);
         let song = |id: &str| Song { duration: 200, ..Song::only_id(id.to_string()) };
-        s.register(vec![song("keep1"), song("keep2"), song("keep3"), song("taken"), song("gone")]);
+        s.register(vec![song("keep1"), song("keep2"), song("keep3"), song("taken"), song("asked"), song("gone")]);
         s.take(3, vec![ItemKey::own("taken")], vec![crate::playlist::Hand::No]);
         // Long after they were registered, the song just taken out is kept while its undo is offered.
-        let later = nori_db::now_ms() + 2 * KEEP_MS;
+        let later = 2 * KEEP_MS;
         s.remove_at(3, 4, later - 1_000);
-        // Asking for one song keeps the rest of the queue.
-        assert_eq!(s.shared_at(&[ItemKey::own("keep1")], later)[0].duration, 200);
-        for id in ["keep2", "keep3", "taken"] {
+        // Asking for a song outside the queue keeps it alongside the whole queue.
+        assert_eq!(s.shared_at(&[ItemKey::own("asked")], later)[0].duration, 200);
+        for id in ["keep1", "keep2", "keep3", "taken"] {
             assert_eq!(s.song(&ItemKey::own(id)).map(|s| s.duration), Some(200), "{id}");
         }
         assert!(s.song(&ItemKey::own("gone")).is_none());
         s.shared_at(&[ItemKey::own("keep1")], later + crate::undo::UNDO_MS);
+        assert!(s.song(&ItemKey::own("asked")).is_none());
         assert!(s.song(&ItemKey::own("taken")).is_none(), "once its undo is over");
     }
 

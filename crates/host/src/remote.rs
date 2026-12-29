@@ -682,9 +682,8 @@ pub(crate) mod tests {
         let (file, path) = read_cover(&covers, url).unwrap();
         let path = path.unwrap();
         assert_eq!((file.as_slice(), std::fs::read(&path).unwrap().as_slice()), (PNG, PNG));
-        let name = path.to_string_lossy();
+        let name = path.strip_prefix(dir.path()).unwrap().to_string_lossy();
         assert!(!name.contains("token123") && !name.contains("salt456") && !name.contains("ann"), "{name}");
-        assert!(path.starts_with(dir.path()));
 
         let provider = "http://music.example/rest/getCoverArt?u=ann&t=token123&s=salt456&id=ext-deezer-song-1&size=600";
         assert!(read_cover(&covers, provider).unwrap().1.is_none());
@@ -961,8 +960,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_replace_keeps_the_devices_repeat() {
-        let songs = vec![Song { id: "x".into(), ..Default::default() }];
-        assert!(matches!(desk().replace(songs, 0, false, None, false), Op::Replace { play: true, position_ms: 0, shuffle: false, repeat: 0, .. }));
+        let mut device = desk();
+        for mode in [nori_core::rules::REPEAT_OFF, nori_core::rules::REPEAT_ALL, nori_core::rules::REPEAT_ONE] {
+            device.mirror.repeat = mode;
+            let songs = vec![Song { id: "x".into(), ..Default::default() }];
+            let op = device.replace(songs, 0, false, None, false);
+            assert!(matches!(op, Op::Replace { play: true, position_ms: 0, shuffle: false, repeat, .. } if repeat == mode), "{op:?}");
+        }
     }
 
     #[test]
