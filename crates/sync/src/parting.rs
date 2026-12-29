@@ -300,17 +300,25 @@ mod tests {
         assert_eq!(parting.heard(&link, refused(Asked::Join, Refusal::Unavailable)), Then::Wait, "the connection tries that again");
         assert_eq!(parting.heard(&link, refused(Asked::GetCopy, Refusal::Limit)), Then::Later);
         assert_eq!(parting.heard(&link, refused(Asked::PutCopy, Refusal::WrongSecret)), Then::Done);
-        // Another device saves between this one's read and its write.
+        // The first read only starts the departure note. Race the read after the note is stored.
+        let mut replies = std::iter::from_fn(|| Some(link.heard()).filter(|h| !h.is_empty())).flatten();
+        while !parting.noted {
+            assert_eq!(parting.heard(&link, replies.next().unwrap()), Then::Wait);
+        }
         let read = hub.copy(&room).unwrap();
-        let plain = key.open(Sealed::Copy, &read).unwrap();
-        link.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&read)), key.seal(Sealed::Copy, &plain));
-        link.heard();
-        parting.heard(&link, Heard::Copy { room: room.clone(), blob: Some(read) });
-        let last = std::iter::from_fn(|| Some(link.heard()).filter(|h| !h.is_empty())).flatten().map(|h| parting.heard(&link, h)).last();
+        let mut newer: Value = serde_json::from_slice(&key.open(Sealed::Copy, &read).unwrap()).unwrap();
+        newer["future"] = "another device's edit".into();
+        mac.link.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&read)), key.seal(Sealed::Copy, &serde_json::to_vec(&newer).unwrap()));
+        let mut raced = false;
+        let last = replies.map(|h| {
+            raced |= matches!(h, Heard::CopyChanged { .. });
+            parting.heard(&link, h)
+        }).last();
+        assert!(raced, "the stale write was refused");
         assert_eq!(last, Some(Then::Done));
         let copy: Value = serde_json::from_slice(&key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
-        assert_eq!(copy["contacts"][&parting.device], Value::Null);
-        assert!(copy["contacts"].as_object().unwrap().len() == 2, "the rest of the copy stays");
+        newer["contacts"][&parting.device] = Value::Null;
+        assert_eq!(copy, newer, "the departure preserves the rest of the newer copy");
     }
 
     #[test]

@@ -109,11 +109,16 @@ mod tests {
     #[test]
     fn each_output_is_listed_once_by_a_name_of_its_own() {
         assert_eq!(labels(&desk()), ["HECATE G30 S", "VG240Y"]);
-        let twins = [sink("a", "DAC Analog Stereo"), sink("b", "DAC Digital Stereo (IEC958)"), sink("c", "DAC Analog Stereo")];
-        assert_eq!(labels(&twins), ["DAC", "DAC Digital Stereo (IEC958)", "DAC Analog Stereo"]);
-        assert_eq!(labels(&[twins[0].clone(), twins[0].clone(), sink("c", "DAC Analog Stereo")])[2], "c");
-        for (label, s) in labeled(&twins) {
-            assert_eq!(named(&label, &twins), Some(Named::Sink(s)), "{label} opens what it is listed for");
+        let sinks = [
+            sink("a", "DAC Analog Stereo"),
+            sink("b", "DAC Digital Stereo (IEC958)"),
+            sink("c", "DAC Analog Stereo"),
+            sink("d", "DAC Analog Stereo"),
+        ];
+        let expected = ["DAC", "DAC Digital Stereo (IEC958)", "DAC Analog Stereo", "d"];
+        assert_eq!(labels(&sinks), expected);
+        for (label, sink) in expected.into_iter().zip(&sinks) {
+            assert_eq!(named(label, &sinks), Some(Named::Sink(sink)), "{label} opens what it is listed for");
         }
     }
 

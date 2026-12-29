@@ -344,7 +344,9 @@ pub(crate) mod tests {
         let got: Vec<String> = block(c.artist_radio("ar".into())).unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(got[0], "hit");
         let rest = sorted(got[1..].to_vec());
-        assert!(rest.contains(&"deep".to_string()) && rest.contains(&"b1".to_string()) && rest.contains(&"b2".to_string()), "{rest:?}");
+        for expected in ["deep", "b1", "b2"] {
+            assert!(rest.iter().any(|id| id == expected), "missing {expected} in {rest:?}");
+        }
         assert!(!rest.iter().any(|id| id == "left-out" || id.starts_with("ext-")), "{rest:?}");
         let asked = fake.asked();
         assert!(asked.iter().any(|u| u.contains("getSimilarSongs2") && u.contains("id=ar&")), "{asked:?}");
@@ -393,14 +395,16 @@ pub(crate) mod tests {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let albums: Vec<Album> = (0..10).map(|i| Album { id: format!("a{i}"), ..Default::default() }).collect();
         for i in 0..10 {
-            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","album":{{"id":"a{i}","name":"a{i}","song":[{{"id":"{i}","title":"{i}","isDir":false}}]}}}}}}"#));
+            fake.route(&format!("&id=a{i}"), &format!(r#"{{"subsonic-response":{{"status":"ok","album":{{"id":"a{i}","name":"a{i}","song":[{{"id":"{i}","title":"{i}","isDir":false}}]}}}}}}"#));
         }
-        *fake.pends.lock() = true;
+        // The other albums in the first batch answer before the one that must play first.
+        *fake.held_route.lock() = Some("&id=a0".into());
         let mut play = std::pin::pin!(c.artist_songs(albums));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(play.as_mut(), &mut cx).is_pending());
-        assert!(fake.asked().len() <= 4, "{} asked at once", fake.asked().len());
+        assert!(futures_util::FutureExt::now_or_never(play.as_mut()).is_none());
+        assert_eq!(fake.asked().len(), 4, "the first four albums are read together");
+        fake.release();
         let got = block(play);
+        assert_eq!(fake.asked().len(), 10);
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
     }
 

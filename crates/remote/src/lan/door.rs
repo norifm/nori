@@ -797,6 +797,7 @@ mod tests {
 
     fn request(port: u16, secret: &str, method: &str, path_query: &str, body: &str) -> (u16, String) {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         let target = signed(secret, method, path_query, body.as_bytes(), WALL_MS);
         write!(c, "{method} {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut r = BufReader::new(c);
@@ -838,18 +839,19 @@ mod tests {
         door.carry(Some(Box::new(|said| said.into_iter().map(|mut m| { m.reverse(); m }).collect())));
         assert_eq!(request(door.port(), "pw", "POST", "/rest/noriRemote.sync?dev=phone", &said), (200, "[[2,1]]".into()));
         assert_eq!(request(door.port(), "other", "POST", "/rest/noriRemote.sync?dev=phone", &said).0, 401, "another group's key");
-        assert_eq!(request(door.port(), "pw", "GET", "/rest/noriRemote.poll?dev=phone", "").0, 200);
+        let port = door.port();
+        let (status, first) = request(port, "pw", "GET", "/rest/noriRemote.poll?dev=phone", "");
+        assert_eq!(status, 200);
+        let seq = serde_json::from_str::<Answer>(&first).unwrap().seq;
         assert!(door.polling().is_empty(), "a poll answered at once holds nothing");
-        let (port, seq) = (door.port(), door.shared.inside.lock().seq);
-        let held = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={seq}&hold=1"), "").0);
-        let until = Instant::now() + Duration::from_secs(5);
-        while door.polling().is_empty() {
-            assert!(Instant::now() < until, "the poll is held");
-            std::thread::yield_now();
-        }
+        let poll = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={seq}&hold=1"), ""));
+        held(&door, 1);
         assert_eq!(door.polling(), ["phone"]);
         door.publish(DeviceState { playing: true, ..Default::default() });
-        assert_eq!(held.join().unwrap(), 200);
+        let (status, body) = poll.join().unwrap();
+        assert_eq!(status, 200);
+        let answer: Answer = serde_json::from_str(&body).unwrap();
+        assert!(answer.seq > seq && answer.rooms[0].members[0].state.as_ref().unwrap().playing);
         assert!(door.polling().is_empty(), "answered, it holds no poll");
     }
 
@@ -899,6 +901,7 @@ mod tests {
     #[test]
     fn a_door_closes_though_its_wake_never_connects() {
         let mut door = Door::open(Member::default(), "pw".into(), Box::new(|_, _, _| {}), clock()).unwrap();
+        let listener = door.wake;
         // TEST-NET-1: nothing answers there.
         door.wake = SocketAddr::from(([192, 0, 2, 1], door.port));
         let (closed, gone) = std::sync::mpsc::channel();
@@ -906,7 +909,10 @@ mod tests {
             drop(door);
             let _ = closed.send(());
         });
-        assert_eq!(gone.recv_timeout(WAKE_WAIT * 5), Ok(()));
+        let result = gone.recv_timeout(WAKE_WAIT * 5);
+        // Release the listener we deliberately left blocked in accept.
+        wake(&listener);
+        assert_eq!(result, Ok(()));
     }
 
     #[test]
@@ -1218,7 +1224,7 @@ mod tests {
         };
         let (head, got) = bytes(&member, "s 1", Some("10-19"));
         assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[10..20]));
-        assert!(head.contains(&"Content-Range: bytes 10-19/256".to_string()), "{head:?}");
+        assert!(head.iter().any(|line| line == "Content-Range: bytes 10-19/256"), "{head:?}");
         let (head, got) = bytes(&member, "s 1", None);
         assert_eq!((head[0].as_str(), got), ("HTTP/1.1 200 OK", song));
         assert_eq!(bytes(&member, "other", None).0[0], "HTTP/1.1 403 Forbidden", "the host's refusal");
@@ -1234,7 +1240,6 @@ mod tests {
         let me = Member { id: "desk".into(), name: "Desk".into(), ..Default::default() };
         let door = opened(me, "pw", Box::new(move |from, body, _| g.lock().push((from.to_string(), body))));
         door.publish(DeviceState { playing: true, rev: 3, ..Default::default() });
-        door.reply("tablet", Body::Ack { id: 9, refusal: None });
 
         let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         assert_eq!(request(door.port(), "wrong", "POST", "/rest/noriRemote.send?dev=phone", &send).0, 401);
@@ -1254,7 +1259,7 @@ mod tests {
         door.reply("phone", Body::Ack { id: 1, refusal: None });
         let a: Answer = serde_json::from_str(&polled.join().unwrap()).unwrap();
         let bodies: Vec<&Body> = a.events.iter().map(|e| &e.body).collect();
-        assert_eq!(bodies, [&Body::Ack { id: 1, refusal: None }], "only its own replies");
+        assert_eq!(bodies, [&Body::Ack { id: 1, refusal: None }]);
 
         // A controller hanging up ends its held poll at once: the door closes its end without answering.
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -1265,6 +1270,15 @@ mod tests {
         c.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         let mut rest = Vec::new();
         assert_eq!(c.read_to_end(&mut rest).map_err(|e| e.kind()), Ok(0), "closed unanswered, before the hold's end");
+
+        // Both replies are newer than the same cursor. Each controller gets only its own.
+        door.reply("tablet", Body::Ack { id: 9, refusal: None });
+        for (dev, id) in [("phone", 1), ("tablet", 9)] {
+            let (_, body) = request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev={dev}&since={since}"), "");
+            let answer: Answer = serde_json::from_str(&body).unwrap();
+            let bodies: Vec<_> = answer.events.into_iter().map(|e| e.body).collect();
+            assert_eq!(bodies, [Body::Ack { id, refusal: None }], "{dev}");
+        }
 
         // A time exchange is stamped on the door's clock.
         let (status, times) = request(door.port(), "pw", "GET", "/rest/noriRemote.time?dev=phone&t1=17", "");

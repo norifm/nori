@@ -287,6 +287,8 @@ private fun OtherAmount(choice: SupportChoice, asked: Int, type: (String) -> Uni
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = GROUP_INSET), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (choice.other.isEmpty()) Text("0", style = big.copy(color = scheme.onSurfaceVariant.copy(alpha = 0.5f)), maxLines = 1)
+            // The amount comes back from the form after each edit.
+            @Suppress("DEPRECATION")
             BasicTextField(
                 choice.other, type, Modifier.fillMaxWidth().keyboardOnSelect().takesFocus(asked),
                 textStyle = big, singleLine = true, cursorBrush = SolidColor(scheme.primary),

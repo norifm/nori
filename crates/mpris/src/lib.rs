@@ -649,7 +649,7 @@ mod bus {
             let (server, client) = UnixStream::pair().unwrap();
             let guid = Guid::generate();
             let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls, window));
-            let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
+            let client = block_on(Builder::async_io_unix_stream(client).p2p().method_timeout(nori_testdir::STUCK).build()).unwrap();
             (served.join().unwrap().unwrap(), client)
         }
 
@@ -677,7 +677,7 @@ mod bus {
             let into = ran.clone();
             let run: Run = Box::new(move |plugin, command| into.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{plugin} {command}")));
             let served = std::thread::spawn(move || Commands::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), run, false));
-            let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
+            let client = block_on(Builder::async_io_unix_stream(client).p2p().method_timeout(nori_testdir::STUCK).build()).unwrap();
             let _commands = served.join().unwrap().unwrap();
             block_on(client.call_method(None::<BusName>, COMMANDS, Some("fm.nori.Commands"), "Run", &("fm.nori.test", "ping"))).unwrap();
             assert_eq!(*ran.lock().unwrap_or_else(|e| e.into_inner()), ["fm.nori.test ping"]);
@@ -729,10 +729,9 @@ mod bus {
             let (served, client) = served(asked.clone());
             assert!(bool::try_from(get(&client, PLAYER, "CanSeek")).unwrap());
 
-            let mut stream = MessageStream::from(&client);
             *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now::default();
-            served.changed();
-            let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = next_signal(&mut stream).body().deserialize().unwrap();
+            let [signal] = signals(&client, || served.changed());
+            let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = signal.body().deserialize().unwrap();
             assert!(!bool::try_from(changed["CanSeek"].clone()).unwrap());
             assert!(!bool::try_from(get(&client, PLAYER, "CanSeek")).unwrap());
 
@@ -800,9 +799,7 @@ mod bus {
         fn changed_signals_status_and_metadata() {
             let asked = Arc::new(Asked { now: Mutex::new(Now { playing: false, ..song() }), ..Asked::default() });
             let (served, client) = served(asked);
-            let mut stream = MessageStream::from(&client);
-            served.changed();
-            let signal = block_on(stream.find(|m| m.as_ref().is_ok_and(|m| m.message_type() == Type::Signal))).unwrap().unwrap();
+            let [signal] = signals(&client, || served.changed());
             let header = signal.header();
             assert_eq!((header.path().unwrap().as_str(), header.member().unwrap().as_str()), (OBJECT, "PropertiesChanged"));
             let (interface, changed, invalidated): (String, HashMap<String, OwnedValue>, Vec<String>) = signal.body().deserialize().unwrap();
@@ -814,8 +811,23 @@ mod bus {
             assert_eq!(changed.len(), 3);
         }
 
-        fn next_signal(stream: &mut MessageStream) -> Message {
-            block_on(stream.find(|m| m.as_ref().is_ok_and(|m| m.message_type() == Type::Signal))).unwrap().unwrap()
+        // The reply follows all signals sent on this socket. A missing signal fails at the
+        // reply instead of hanging the test, and an extra one fails the same count check.
+        fn signals<const N: usize>(client: &Connection, emit: impl FnOnce()) -> [Message; N] {
+            let mut stream = MessageStream::from(client);
+            emit();
+            let reply = call(client, "org.freedesktop.DBus.Peer", "Ping", &()).unwrap();
+            let mut seen = Vec::new();
+            loop {
+                let message = block_on(stream.next()).unwrap().unwrap();
+                if message.recv_position() == reply.recv_position() {
+                    break;
+                }
+                if message.message_type() == Type::Signal {
+                    seen.push(message);
+                }
+            }
+            seen.try_into().unwrap_or_else(|seen: Vec<Message>| panic!("expected {N} signals, got {seen:?}"))
         }
 
         /// `url`'s path with its percent escapes decoded.
@@ -846,10 +858,9 @@ mod bus {
             assert!(!url.contains(' '), "{url}");
             assert_eq!(std::fs::read(path_of(&url)).unwrap(), b"jpeg");
 
-            let mut stream = MessageStream::from(&client);
             *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now { index: Some(3), art_file: Some(second), ..song() };
-            served.changed();
-            let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = next_signal(&mut stream).body().deserialize().unwrap();
+            let [signal] = signals(&client, || served.changed());
+            let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = signal.body().deserialize().unwrap();
             let url = String::try_from(metadata_of(changed["Metadata"].clone())["mpris:artUrl"].clone()).unwrap();
             assert_eq!(std::fs::read(path_of(&url)).unwrap(), b"png");
 
@@ -861,14 +872,14 @@ mod bus {
         fn seeked_signals_each_jump_in_microseconds() {
             let asked = Arc::new(Asked { now: Mutex::new(song()), ..Asked::default() });
             let (served, client) = served(asked.clone());
-            let mut stream = MessageStream::from(&client);
-            served.seeked();
-            asked.now.lock().unwrap_or_else(|e| e.into_inner()).position_ms = 0;
-            served.changed();
-            served.seeked();
+            let jumps = signals::<3>(&client, || {
+                served.seeked();
+                asked.now.lock().unwrap_or_else(|e| e.into_inner()).position_ms = 0;
+                served.changed();
+                served.seeked();
+            });
             let mut seen = Vec::new();
-            for _ in 0..3 {
-                let signal = next_signal(&mut stream);
+            for signal in jumps {
                 let header = signal.header();
                 let member = header.member().unwrap().to_string();
                 let us = (member == "Seeked").then(|| signal.body().deserialize::<i64>().unwrap());

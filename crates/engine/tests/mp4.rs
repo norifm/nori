@@ -18,7 +18,7 @@ use nori_player::pipeline::{Patience, Reading};
 const RATE: usize = 44_100;
 const FRAMES: usize = RATE * 3 + 317;
 
-use crate::common::{ffmpeg, ffmpeg_cached, Virtual};
+use crate::common::{ffmpeg, ffmpeg_cached, Virtual, PLATFORM_DRAINED};
 
 /// The song ffmpeg makes with `args`, written to `path`, and its bytes.
 fn song(path: &Path, args: &[&str]) -> Vec<u8> {
@@ -148,6 +148,7 @@ impl PlatformDecoder for Lagging {
     }
 
     fn drain(&mut self, out: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        PLATFORM_DRAINED.set(!self.held.is_empty());
         out.append(&mut self.held);
         Ok(self.shape)
     }
@@ -169,6 +170,7 @@ fn lagging_he_aac_ends_whole() {
     let aac = dir.join("tone.aac");
     let reference = reference(&song(&aac, &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=3", "-ac", "2", "-c:a", "aac", "-b:a", "64k", "-f", "adts"]));
     let ours = decode(&aac, 0, Some(lagging));
+    assert!(PLATFORM_DRAINED.take(), "the platform supplied the last packet on drain");
     assert_eq!(ours.len(), reference.len(), "every packet heard, the last ones too");
     let worst = ours.iter().zip(&reference).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
     assert!(worst <= 4, "the same samples: {worst}");

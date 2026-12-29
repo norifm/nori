@@ -876,12 +876,18 @@ mod tests {
 
     #[test]
     fn cache_keeps_words_reads_old_lrc() {
-        let l = from_lyricsfile(LYRICSFILE);
-        let back = from_cache(&to_cache(&l));
-        assert!(back.word_timed);
-        assert_eq!(back.lines.len(), l.lines.len());
-        assert_eq!(back.lines[1].words, l.lines[1].words);
+        for l in [from_lyricsfile(LYRICSFILE), from_ttml(TTML)] {
+            assert!(l.word_timed);
+            assert_eq!(from_cache(&to_cache(&l)), l);
+        }
+        // A v1 entry from before backing vocals and duet voices.
+        let saved = from_cache(r#"nori-lyrics-1
+{"synced":true,"word_timed":true,"lines":[{"text":"hi","start_ms":300,"end_ms":600,"words":[{"start_ms":300,"end_ms":600,"start":0,"end":2}]}]}"#);
+        assert!(saved.synced && saved.word_timed);
+        assert_eq!(saved.lines[0].words, [LyricWord { start_ms: 300, end_ms: 600, start: 0, end: 2 }]);
+        assert_eq!((saved.lines[0].voice, saved.lines[0].backing.as_str()), (0, ""));
         let old = from_cache("[00:01.00]from an older version");
-        assert!(old.synced && !old.word_timed && old.lines[0].start_ms == 1000);
+        assert!(old.synced && !old.word_timed);
+        assert_eq!((old.lines[0].start_ms, old.lines[0].text.as_str()), (1000, "from an older version"));
     }
 }

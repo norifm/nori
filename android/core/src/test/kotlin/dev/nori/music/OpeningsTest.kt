@@ -1,25 +1,18 @@
 package dev.nori.music
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpeningsTest {
     private class Core(val name: String) {
         override fun toString() = name
     }
-
-    /** Long enough for anything that must happen on a machine under load: hitting it is a failure, never a pass. */
-    private val stuck = 60_000L
 
     @Test fun anAccountEditKeepsItsOwnClientAndFollowsTheReopenedMember() {
         val active = Core("group")
@@ -34,51 +27,69 @@ class OpeningsTest {
     }
 
     @Test fun aPairedProfileOpensWhenBothTheFailureAndTheProviderAreKnown() = runBlocking {
+        val active = MutableStateFlow("yt" to "youtube-music")
+        val installed = setOf("youtube-music")
         for (installedFirst in listOf(true, false)) {
-            val active = MutableStateFlow("yt" to "youtube-music")
-            // Rendezvous so the first state really reaches the collector before the second.
-            val missing = Channel<String?>()
-            val running = Channel<Set<String>>()
-            val ready = readyProfiles(active, missing.receiveAsFlow(), running.receiveAsFlow())
-            val seen = Channel<String>(Channel.UNLIMITED)
-            val watching = launch { ready.collect { seen.send(it) } }
-            val installed = setOf("youtube-music")
-            withTimeout(stuck) {
-                if (installedFirst) {
-                    running.send(installed)
-                    missing.send("other")
-                    missing.send("yt")
-                } else {
-                    missing.send("yt")
-                    running.send(emptySet())
-                    running.send(installed)
-                }
-                assertEquals("yt", seen.receive())
+            val missing = MutableStateFlow<String?>(null)
+            val running = MutableStateFlow(emptySet<String>())
+            val seen = mutableListOf<String>()
+            // Keep the collector on this thread so each update is observed before the next.
+            val watching = launch(Dispatchers.Unconfined) {
+                readyProfiles(active, missing, running).collect { seen += it }
             }
+            if (installedFirst) {
+                running.value = installed
+                missing.value = "other"
+                assertEquals("another profile failed", emptyList<String>(), seen)
+                missing.value = "yt"
+            } else {
+                missing.value = "yt"
+                running.value = setOf("other-provider")
+                assertEquals("only another provider is ready", emptyList<String>(), seen)
+                running.value = installed
+            }
+            assertEquals(listOf("yt"), seen)
+            running.value = installed + "other-provider"
+            assertEquals("no second retry for the same failure", listOf("yt"), seen)
+            missing.value = null
+            missing.value = "yt"
+            assertEquals("a new failure gets its own retry", listOf("yt", "yt"), seen)
             watching.cancel()
-            // Already installed by the time the screen opens.
-            assertEquals("yt", withTimeout(stuck) { readyProfiles(active, MutableStateFlow("yt"), MutableStateFlow(installed)).first() })
         }
+
+        // Already installed by the time the screen opens.
+        val seen = mutableListOf<String>()
+        val watching = launch(Dispatchers.Unconfined) {
+            readyProfiles(active, MutableStateFlow("yt"), MutableStateFlow(installed)).collect { seen += it }
+        }
+        assertEquals(listOf("yt"), seen)
+        watching.cancel()
     }
 
     @Test fun eachOpeningOfTheProfileInUseComesOnce() = runBlocking {
         val active = MutableStateFlow("group")
-        val opened = MutableStateFlow<Pair<String, Core>?>(null)
-        val asked = MutableStateFlow(0)
-        val seen = Channel<Pair<String, Core>>(Channel.UNLIMITED)
-        val watching = launch(Dispatchers.Default) { openings(active, opened) { asked.value++ }.collect { seen.send(it) } }
-        withTimeout(stuck) { asked.first { it > 0 } }
-        assertTrue("nothing while it is not open", seen.tryReceive().isFailure)
+        // A shared flow delivers duplicate notifications to openings itself.
+        val opened = MutableSharedFlow<Pair<String, Core>?>(replay = 1)
+        opened.emit(null)
+        var asked = 0
+        val seen = mutableListOf<Pair<String, Core>>()
+        val watching = launch(Dispatchers.Unconfined) {
+            openings(active, opened) { asked++ }.collect { seen += it }
+        }
+        assertEquals(1, asked)
+        assertEquals("nothing while it is not open", emptyList<Pair<String, Core>>(), seen)
+        opened.emit("other" to Core("other"))
+        assertEquals(2, asked)
+        assertEquals("another profile opened", emptyList<Pair<String, Core>>(), seen)
 
-        val other = Core("other")
-        opened.value = "other" to other
-        val first = Core("first")
-        opened.value = "group" to first
-        assertEquals("group" to first, withTimeout(stuck) { seen.receive() })
+        val first = "group" to Core("first")
+        opened.emit(first)
+        opened.emit(first)
+        assertEquals(listOf(first), seen)
         // A member added: the group opens again under its key, with a new core.
-        val again = Core("again")
-        opened.value = "group" to again
-        assertEquals("group" to again, withTimeout(stuck) { seen.receive() })
+        val again = "group" to Core("again")
+        opened.emit(again)
+        assertEquals(listOf(first, again), seen)
         watching.cancel()
     }
 }

@@ -862,6 +862,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               JamCalls(chromeLook)
               // Swipe or the X dismisses.
               SnackbarHost(snackbar) { data ->
+                  // Dismiss on release. onDismiss waits for the swipe animation to settle.
+                  @Suppress("DEPRECATION")
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
                           if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) {

@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/nori-widgets.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 if [ "$(uname)" = Darwin ]; then
   xcrun swiftc macos/Widgets/{Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$work/links"
   "$work/links"
@@ -25,5 +26,8 @@ for arch in arm64 x86_64; do
   python3 macos/Widgets/build.py --output "$work/$arch" --version 1.3.5 --arch "$arch" &
   builds+=($!)
 done
-for build in "${builds[@]}"; do wait "$build"; done
+# Let both compilers finish before cleaning up their shared directory, even if one fails.
+result=0
+for build in "${builds[@]}"; do wait "$build" || result=$?; done
+if [ "$result" -ne 0 ]; then exit "$result"; fi
 for arch in arm64 x86_64; do python3 macos/Widgets/Tests/check.py "$work/$arch" "$arch"; done

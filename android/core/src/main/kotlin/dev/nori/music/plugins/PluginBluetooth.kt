@@ -203,7 +203,11 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         private val turn = Any()
 
         fun open(d: BluetoothDevice) {
-            gatt = try { d.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE) } catch (e: SecurityException) { throw BtFailure.Refused() }
+            gatt = try {
+                // The connection settings overload requires API 37.
+                @Suppress("DEPRECATION")
+                d.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE)
+            } catch (e: SecurityException) { throw BtFailure.Refused() }
             if (!ready.await(SLOWEST_S, TimeUnit.SECONDS)) throw BtFailure.Timeout()
             if (phase == Phase.FAILED) throw BtFailure.Failed("no connection")
         }

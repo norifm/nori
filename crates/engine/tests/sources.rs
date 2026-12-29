@@ -493,9 +493,13 @@ impl ByteSource for Roaming {
 
     fn open_cancellable(&self, url: &str, _: Option<&str>, from: u64, cancel: &nori_engine::Cancel) -> Result<Body, nori_engine::OpenError> {
         let id = url.split(['?', '&']).find_map(|p| p.strip_prefix("id=")).unwrap().to_string();
-        let late = std::mem::replace(&mut *self.late.lock(), 0);
-        *self.late.lock() = late.saturating_sub(1);
-        if late > 0 || self.unreached.lock().iter().any(|h| url.contains(h)) {
+        let late = {
+            let mut left = self.late.lock();
+            let late = *left > 0;
+            *left = left.saturating_sub(1);
+            late
+        };
+        if late || self.unreached.lock().iter().any(|h| url.contains(h)) {
             self.lost.lock().push(id);
             return Err("no route to host".into());
         }
@@ -607,6 +611,7 @@ fn downloads_wait_for_the_network_and_go_on_where_they_broke() {
     r.net.served.lock().clear();
     assert!(r.d.network_back());
     r.d.wait();
+    assert_eq!(r.net.lost() - tries, 2, "both attempts before the name servers came back failed");
     assert_eq!(r.counts(), (0, 0), "all came, with nobody asking");
     assert!(away.iter().all(|id| r.whole("away", id)));
     let served = r.net.served.lock().clone();
@@ -740,6 +745,7 @@ fn stopping_the_first_download_after_reconnect_leaves_the_next_one_its_retries()
     let id = ItemKey { source: Some("away".into()), id: "ext-stop".into() };
     let writing = r.store.download_writing(&r.core.download_name(&id)).unwrap();
     r.net.regain();
+    r.net.lost.lock().clear();
     *r.net.late.lock() = 1;
     assert!(r.d.network_back());
     let deadline = std::time::Instant::now() + nori_testdir::STUCK;
@@ -755,6 +761,7 @@ fn stopping_the_first_download_after_reconnect_leaves_the_next_one_its_retries()
 
     assert_eq!(r.counts(), (0, 0));
     assert!(r.whole("away", "ext-keep"));
+    assert_eq!(*r.net.lost.lock(), ["ext-keep"], "the first request after Stop came from the remaining song");
     assert_eq!(*r.net.served.lock(), [("ext-keep".into(), 0)]);
 }
 

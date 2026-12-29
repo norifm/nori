@@ -3064,6 +3064,13 @@ mod tests {
         e.flush(&mut h);
         e.configure(&mut d, &mut h, stream("b", F48));
         assert!(h.log.iter().any(|l| l.starts_with("converting 48000 Hz")), "{:?}", h.log);
+        let before = taken(&d);
+        feed_in(&mut e, &mut d, &mut h, &sine(HZ, 48_000, 1.25, 0), F48, 0);
+        assert_eq!(d.configured, [FMT], "the output stays at 44.1 kHz");
+        let secs = secs_after(&d, before, FMT);
+        assert!((secs - 1.25).abs() < 0.01, "1.25 s of audio after the flush took {secs} s");
+        let hz = last_second_hz(&d, FMT);
+        assert!((hz - HZ).abs() < 1.0, "converted audio played at {hz} Hz");
     }
 
     #[test]
@@ -3543,7 +3550,9 @@ mod tests {
         let mut p = fade("b", 1_000_000);
         (p.mixer.tempo_ratio, p.mixer.in_loop) = (0.97, Some(crate::types::InLoop { ms: 250, repeats: 2 }));
         p.mixer.in_rates = [(0.0, 0.97), (750.0, 0.97), (1000.0, 1.06), (1800.0, 1.06), (2000.0, 1.0)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
-        let heard = p.mixer.in_song_ms(2_000.0) / 1000.0;
+        // Only the first 250 ms of the three passes advances the song. Each ramp plays at its mean speed.
+        let heard = 0.250 * 0.97 + 0.250 * (0.97 + 1.06) / 2.0 + 0.800 * 1.06 + 0.200 * (1.06 + 1.0) / 2.0;
+        assert!((p.mixer.in_song_ms(2_000.0) - heard * 1000.0).abs() < 1e-6);
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
@@ -4529,15 +4538,15 @@ mod tests {
         let mut p = fade("b", 1_000_000);
         p.mixer.tempo_ratio = 0.92;
         p.mixer.bend = Some(crate::types::Bend { start_ms: 0, end_ms: 1_000 });
-        let crossing = crate::automix::mixer::crossover_ms(&p.mixer) as f64;
-        let played = (p.mixer.in_song_ms(crossing) * 1000.0).round() as i64;
-        h.plans.insert("a".into(), p.clone());
+        h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(4000, 3.2), 0);
+        let mixed_from = d.taken.len();
         e.configure(&mut d, &mut h, stream("b", FMT));
         e.handle_discontinuity(&mut d, &mut h);
         feed(&mut e, &mut d, &mut h, &tone(-4000, 4.0), 3_200_000);
-        let handoff = e.flight.mix_from_us.unwrap() + played;
+        // The faders cross one second in. A linear ramp from 0.92 to 1 has played 960 ms of b.
+        let handoff = d.taken[mixed_from].1 + 960_000;
         d.position = Some(handoff - 1_000);
         e.position_us(&mut d, &mut h, false);
         assert_eq!(e.until_heard_changes_us(true), Some(1_000));

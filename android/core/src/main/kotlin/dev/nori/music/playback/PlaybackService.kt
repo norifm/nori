@@ -336,10 +336,10 @@ class PlaybackService : MediaLibraryService() {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         controls = Controls(player)
         sessionPlayer = controls
-        near = { session?.player ?: controls }
+        near = { shown }
         skips = { intent, key ->
             val s = session
-            if (s != null && !callback.pressed(s, packageName, android.os.Process.myUid(), intent) && key.action == android.view.KeyEvent.ACTION_DOWN) {
+            if (!callback.pressed(s, packageName, android.os.Process.myUid(), intent) && key.action == android.view.KeyEvent.ACTION_DOWN) {
                 if (key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT) s.player.seekToNext() else s.player.seekToPrevious()
             }
         }
@@ -545,6 +545,8 @@ class PlaybackService : MediaLibraryService() {
         return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && (player.following || inForeground())))
     }
 
+    // NONE still reports an inactive service. We never request it as a foreground type.
+    @Suppress("DEPRECATION")
     private fun inForeground() = Build.VERSION.SDK_INT < 29 || foregroundServiceType != android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
 
     override fun onDestroy() {
@@ -1522,7 +1524,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(SessionCommand(CMD_PLUGIN_BUTTON, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_NEXT, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_QUEUE, Bundle.EMPTY))
                 .add(SessionCommand(CarTree.CMD_ITEM_FAVOURITE, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_DOWNLOAD, Bundle.EMPTY)).build()
             if (controller.packageName != packageName) dev.nori.music.NoriLog.i("session: ${controller.packageName} connects")
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(commands).build()
+            return MediaSession.ConnectionResult.accept(commands, MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
         }
 
         override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
@@ -1689,7 +1691,7 @@ class PlaybackService : MediaLibraryService() {
         check(q != null && q.songs.isNotEmpty()) { "nothing to play" }
         // As the app's Play and Shuffle do (PlayerConnection.play): the shuffle light said to the core first.
         // Another device plays: the queue is its, and this phone's own stays as it is.
-        if (session?.player === elsewhere) elsewhere.startsShuffled = q.shuffle
+        if (shown === elsewhere) elsewhere.startsShuffled = q.shuffle
         else {
             nori.session.playlistShowShuffle(q.shuffle)
             controls.shuffleModeEnabled = q.shuffle
@@ -1713,7 +1715,8 @@ class PlaybackService : MediaLibraryService() {
         val focus = when (extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_FOCUS)) {
             android.provider.MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.ARTIST
             android.provider.MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.ALBUM
-            android.provider.MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.PLAYLIST
+            // Voice search still uses the playlist MIME type and extra even though the table is deprecated.
+            @Suppress("DEPRECATION") android.provider.MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.PLAYLIST
             android.provider.MediaStore.Audio.Genres.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.GENRE
             android.provider.MediaStore.Audio.Media.ENTRY_CONTENT_TYPE -> dev.nori.music.ffi.library.VoiceFocus.SONG
             else -> dev.nori.music.ffi.library.VoiceFocus.ANY
@@ -1721,7 +1724,7 @@ class PlaybackService : MediaLibraryService() {
         val ask = dev.nori.music.ffi.library.VoiceAsk(
             query, focus, extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_ARTIST), extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_ALBUM),
             extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_TITLE), extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_GENRE),
-            extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_PLAYLIST),
+            @Suppress("DEPRECATION") extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_PLAYLIST),
         )
         return queued(withContext(Dispatchers.IO) { runCatching { nori.client.carVoice(ask) }.getOrNull() })
     }
@@ -1745,7 +1748,7 @@ class PlaybackService : MediaLibraryService() {
             when (action) {
                 CarTree.CMD_ITEM_NEXT, CarTree.CMD_ITEM_QUEUE -> {
                     val how = if (action == CarTree.CMD_ITEM_NEXT) Hand.NEXT else Hand.LAST
-                    if (session?.player === elsewhere) {
+                    if (shown === elsewhere) {
                         nori.remotes.command(dev.nori.music.ffi.remote.Op.Add(songs, how == Hand.NEXT))
                         return@launch
                     }
@@ -1767,7 +1770,7 @@ class PlaybackService : MediaLibraryService() {
         if (songs.isNullOrEmpty() || holder !== asked) return@launch
         dev.nori.music.logged("radio") {
             // Another device plays the song: the radio goes on from it there.
-            if (session?.player === elsewhere) {
+            if (shown === elsewhere) {
                 val m = nori.remotes.mirror.value ?: return@launch
                 val at = m.at?.toInt() ?: return@launch
                 val heard = m.rows.take(at + 1).map { it.song }

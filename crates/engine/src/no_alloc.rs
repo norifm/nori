@@ -100,11 +100,7 @@ fn tone(frames: usize, enc: Encoding) -> Vec<u8> {
 }
 
 /// Allocations while buffers go through the sink and ring and out of the device, after warm-up.
-fn steady(device_rate: u32, sound: Sound, speed: f32, skip_silence: bool) -> u64 {
-    steady_in(Encoding::Pcm16, device_rate, sound, speed, skip_silence)
-}
-
-fn steady_in(encoding: Encoding, device_rate: u32, sound: Sound, speed: f32, skip_silence: bool) -> u64 {
+fn steady(encoding: Encoding, device_rate: u32, sound: Sound, speed: f32, skip_silence: bool) -> u64 {
     let settings = ChainSettings { sound, speed, skip_silence, ..ChainSettings::default() };
     played(encoding, Hand { feed: Arc::default(), rate: device_rate, holds_us: 20_000 }, settings, 400).1
 }
@@ -122,7 +118,7 @@ fn played(encoding: Encoding, device: Hand, settings: ChainSettings, turns: usiz
     let mut feed = feed.lock().take().expect("the device was started");
     let mut pts = 0i64;
     let mut turn = |sink: &mut Sink<RingTrack>, feed: &mut Feed| {
-        sink.handle_buffer(&data, 0, pts);
+        assert_eq!(sink.handle_buffer(&data, 0, pts), (true, data.len()), "accepted the whole buffer at {pts} µs");
         pts += fmt.us(data.len());
         feed.pull(&mut out);
         sink.position_us(false);
@@ -132,26 +128,24 @@ fn played(encoding: Encoding, device: Hand, settings: ChainSettings, turns: usiz
             turn(&mut sink, &mut feed);
         }
     });
+    let before = feed.taken();
     let after = allocations(|| {
         for _ in 0..turns {
             turn(&mut sink, &mut feed);
         }
     });
+    assert!(feed.taken() > before, "the device pulled music during the measured turns");
     (most, after)
 }
 
 #[test]
 fn buffer_paths_allocate_nothing() {
-    assert_eq!(steady(44_100, Sound::default(), 1.0, false), 0, "straight through");
-    let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 4.0, q: 1.0, channel: 0 }], limiter: true, ..Sound::default() };
-    assert_eq!(steady(44_100, eq, 1.25, true), 0, "equalizer, limiter, silence skipping and speed");
-    assert_eq!(steady(48_000, Sound::default(), 1.0, false), 0, "resampled for a device at another rate");
-
-    // Float buffer path allocates nothing.
-    assert_eq!(steady_in(Encoding::Float, 44_100, Sound::default(), 1.0, false), 0, "straight through");
-    let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 4.0, q: 1.0, channel: 0 }], limiter: true, ..Sound::default() };
-    assert_eq!(steady_in(Encoding::Float, 44_100, eq, 1.25, true), 0, "equalizer, limiter and speed in float");
-    assert_eq!(steady_in(Encoding::Float, 48_000, Sound::default(), 1.0, false), 0, "resampled from float");
+    for encoding in [Encoding::Pcm16, Encoding::Float] {
+        assert_eq!(steady(encoding, 44_100, Sound::default(), 1.0, false), 0, "{encoding:?} straight through");
+        let eq = Sound { bands: vec![Band { kind: EqKind::Peaking, freq: 1000.0, gain_db: 4.0, q: 1.0, channel: 0 }], limiter: true, ..Sound::default() };
+        assert_eq!(steady(encoding, 44_100, eq, 1.25, true), 0, "{encoding:?} with equalizer, limiter, silence skipping and speed");
+        assert_eq!(steady(encoding, 48_000, Sound::default(), 1.0, false), 0, "{encoding:?} resampled for a device at another rate");
+    }
 }
 
 #[test]

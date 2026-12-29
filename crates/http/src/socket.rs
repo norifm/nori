@@ -688,17 +688,22 @@ mod tests {
             conn.write(Op::Binary, f);
         }
         conn.hang_up();
-        let mut all = came.recv_timeout(nori_testdir::STUCK).unwrap();
-        // As the server unmasks them.
-        for f in &frames {
-            let head = frame(Op::Binary, f, [0; 4]).len() - f.len();
-            let mask = [all[head - 4], all[head - 3], all[head - 2], all[head - 1]];
-            let rest = all.split_off(head + f.len());
-            let got: Vec<u8> = all[head..].iter().enumerate().map(|(i, b)| b ^ mask[i % 4]).collect();
-            assert!(got == *f, "a frame of {} bytes came as {}", f.len(), got.len());
-            all = rest;
+        let all = came.recv_timeout(nori_testdir::STUCK).unwrap();
+        // RFC 6455 binary frames, with their lengths on the wire before the four mask bytes.
+        let headers: [&[u8]; 3] = [
+            &[0x82, 0xff, 0, 0, 0, 0, 0, 1, 0, 14],
+            &[0x82, 0xff, 0, 0, 0, 0, 0, 16, 0, 0],
+            &[0x82, 0x83],
+        ];
+        let mut wire = all.as_slice();
+        for (f, header) in frames.iter().zip(headers) {
+            let masked = wire.strip_prefix(header).expect("masked binary frame with the expected length");
+            let (mask, body) = masked.split_at(4);
+            let (payload, rest) = body.split_at(f.len());
+            assert!(payload.iter().zip(mask.iter().cycle()).map(|(b, m)| b ^ m).eq(f.iter().copied()), "corrupt {}-byte frame", f.len());
+            wire = rest;
         }
-        assert!(all.is_empty());
+        assert!(wire.is_empty());
     }
 
     /// A route that stalls holds up no send: sync sends under the lock the interface takes. One that takes

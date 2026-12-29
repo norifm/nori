@@ -42,6 +42,9 @@ impl LaterDecoder for Lagging {
             return None;
         }
         Some(self.done.pop_front()?.map(|(samples, channels, rate)| {
+            if self.finished && !samples.is_empty() {
+                common::PLATFORM_DRAINED.set(true);
+            }
             out.extend_from_slice(&samples);
             (channels, rate)
         }))
@@ -98,6 +101,7 @@ fn a_song_decoded_later_is_the_song_decoded_here() {
         for from_ms in [0, 2_500] {
             let here = decoded(song, hint, from_ms, Platform::default());
             let there = decoded(song, hint, from_ms, later);
+            assert!(common::PLATFORM_DRAINED.take(), "{hint} from {from_ms} ms: the platform returned held samples after finish");
             assert!(!here.is_empty() && there == here, "{hint} from {from_ms} ms: {} bytes later, {} here", there.len(), here.len());
         }
     }

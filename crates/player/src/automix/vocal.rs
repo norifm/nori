@@ -658,11 +658,12 @@ mod tests {
     #[test]
     fn curve_rises_where_voice_sings() {
         let song = Song { sections: vec![(4, FULL), (8, SUNG), (4, FULL), (8, SUNG)], ..Song::new("sung", Style::Backbeat, 110.0, 2, false) };
-        let a = separation(&song);
-        assert!(a > 0.95, "sung told from unsung frames with an AUC of {a:.3}");
         let (c, truth, _) = curve_of(&song);
+        let sung = |t: f64| (t >= truth.music.0 + 1.0 && t <= truth.music.1 - 1.0).then(|| truth.sung_at(t));
+        let a = separation_of(&c, &sung);
+        assert!(a > 0.95, "sung told from unsung frames with an AUC of {a:.3}");
         let loud = VocalCurve { level: c.loudness.clone(), ..c };
-        let a = separation_of(&loud, &|t| (t >= truth.music.0 + 1.0 && t <= truth.music.1 - 1.0).then(|| truth.sung_at(t)));
+        let a = separation_of(&loud, &sung);
         assert!(a > 0.9, "by its loudness, with an AUC of {a:.3}");
     }
 
@@ -890,6 +891,7 @@ mod tests {
         };
         let at = |from: f64, to: f64| starts.iter().map(|s| mean(s + from, s + to)).sum::<f64>() / starts.len() as f64;
         let (quiet, swell, sung) = (at(-2.0, -1.4), at(-0.8, -0.1), at(0.3, 3.2));
+        assert!(sung > quiet, "voice {sung:.1} must stand out above quiet {quiet:.1}");
         let share = (swell - quiet) / (sung - quiet);
         println!("quiet {quiet:.1}, swell {swell:.1}, sung {sung:.1}: the swell reads as {share:.2} of the voice");
         assert!(share < 0.5, "the swell reads as {share:.2} of the voice");

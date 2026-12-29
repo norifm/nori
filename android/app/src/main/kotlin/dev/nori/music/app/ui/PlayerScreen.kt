@@ -3031,7 +3031,7 @@ private fun SeekTimes(
     // they recompose once a minute rather than redrawing each second.
     val still = eink != null && !dragging.value && held.value == null
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        if (still) LookText(say.minutesPlayed(((eink!!.longValue ushr 32) and 0xFFFF).toInt()), quiet, style = style, maxLines = 1)
+        if (still) LookText(say.minutesPlayed(((eink.longValue ushr 32) and 0xFFFF).toInt()), quiet, style = style, maxLines = 1)
         else Box {
             LookTime({ gone().let { if (it < 0) "" else duration(it ushr 32) } }, duration(longest), quiet, style, end = false, modifier = outAlpha, glyphs = glyphs)
             LookTime({ duration(now() ushr 32) }, duration(longest), quiet, style, end = false, modifier = inAlpha.onGloballyPositioned(onLeft), glyphs = glyphs)

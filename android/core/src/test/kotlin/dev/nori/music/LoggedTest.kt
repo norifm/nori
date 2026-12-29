@@ -37,8 +37,11 @@ class LoggedTest {
 
     @Test
     fun aHandlersTaskSurvivesACancellationToo() {
-        surviving("a posted task") { throw CancellationException("a future given up") }
-        surviving("a posted task") { throw IllegalStateException("a panic in the core") }
+        val ran = mutableListOf<String>()
+        surviving("a posted task") { ran += "cancel"; throw CancellationException("a future given up") }
+        surviving("a posted task") { ran += "fail"; throw IllegalStateException("a panic in the core") }
+        surviving("a posted task") { ran += "next" }
+        assertEquals(listOf("cancel", "fail", "next"), ran)
     }
 
     @Test

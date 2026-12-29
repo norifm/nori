@@ -1754,7 +1754,7 @@ mod tests {
         let at = mark();
         super::nori_ios_seek(4_000);
         let pos = expect(at, REPORT_POSITION, |r| (3_500..4_500).contains(&r.ms));
-        assert!(pos.ms >= 3_500, "{pos:?}");
+        assert_eq!((pos.index, pos.ms), (0, 4_000), "no render callbacks advance the seek");
 
         let at = mark();
         super::nori_ios_next();
@@ -1783,33 +1783,31 @@ mod tests {
         super::nori_ios_toggle();
         expect(at, REPORT_STATE, |r| r.state == STATE_PAUSED);
 
-        let first = {
-            let s = super::held().unwrap();
-            s.core
-                .session
-                .playlist(|p| p.ids().first().cloned().unwrap())
-        };
+        let queue = || super::held().unwrap().core.session.snapshot();
+        let b = nori_core::ItemKey::own("b");
+        let ids = ["a", "b"].map(nori_core::ItemKey::own);
+        assert_eq!(queue(), (Some(b.clone()), ids.to_vec()));
         super::nori_ios_remove(0);
-        {
-            let s = super::held().unwrap();
-            assert_eq!(s.core.session.playlist(|p| p.len()), 1);
-        }
-        let back = CString::new(first.text().into_owned()).unwrap();
-        unsafe { super::nori_ios_put_back(back.as_ptr()) };
-        super::nori_ios_move(0, 1);
-        let ids = {
-            let s = super::held().unwrap();
-            s.core.session.playlist(|p| p.ids().to_vec())
-        };
-        assert_eq!(ids.len(), 2);
+        assert_eq!(queue(), (Some(b.clone()), vec![b.clone()]));
+        unsafe { super::nori_ios_put_back(c"a".as_ptr()) };
+        assert_eq!(queue(), (Some(b.clone()), ids.to_vec()));
 
-        super::nori_ios_background();
-        {
-            let s = super::held().unwrap();
-            let saved = s.core.load_queue().unwrap();
+        // With shuffle on, a move changes only the play order. The song stays at list index 1.
+        let order = || super::held().unwrap().core.session.playlist(|p| p.play_order().collect::<Vec<_>>());
+        assert_eq!(order(), [0, 1]);
+        super::nori_ios_move(0, 1);
+        assert_eq!(order(), [1, 0]);
+        assert_eq!(queue(), (Some(b), ids.to_vec()));
+
+        let check_saved = || {
+            let saved = super::held().unwrap().core.load_queue().unwrap();
             let saved_ids: Vec<_> = saved.songs.iter().map(nori_core::Keyed::key).collect();
             assert_eq!(saved_ids, ids);
-        }
+            assert_eq!((saved.index, saved.order, saved.repeat), (1, Some(vec![1, 0]), 2));
+        };
+        super::nori_ios_background();
+        super::nori_ios_foreground();
+        check_saved();
 
         let newest = CString::new("newest").unwrap();
         let unknown = CString::new("byMood").unwrap();
@@ -1857,8 +1855,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(album_order(), "newest");
-        let s = super::held().unwrap();
-        assert_eq!(s.core.load_queue().unwrap().songs.len(), ids.len());
+        check_saved();
     }
 
     /// A jam guest's session: the host's library, nothing of the account's, a tap on the queue playing

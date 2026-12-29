@@ -456,22 +456,25 @@ mod tests {
     fn a_line_with_nobody_reading_stderr_panics_nothing() {
         const CHILD: &str = "NORI_ALOG_NO_READER";
         if std::env::var_os(CHILD).is_some() {
-            for _ in 0..2000 {
-                super::info("a line");
-            }
+            super::info("a line");
+            println!("logged with stderr closed");
             return;
         }
+        // Close the reader before the child can write even its first line.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
         let spawning = SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "alog::tests::a_line_with_nobody_reading_stderr_panics_nothing", "--nocapture"])
             .env(CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(writer)
             .spawn()
             .unwrap();
         drop(spawning);
-        drop(child.stderr.take());
-        assert!(child.wait().unwrap().success());
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("logged with stderr closed"), "{stdout}");
     }
 
     #[test]
@@ -497,7 +500,8 @@ mod tests {
         assert!(all.lines().filter(|l| l.contains("journal-test")).all(|l| l.as_bytes().get(4) == Some(&b'-') && l.as_bytes().get(10) == Some(&b' ')), "each with its time");
 
         let reported = alog_journal();
-        assert!(reported.len() <= REPORTED_BYTES && reported.ends_with(&format!("{last}\n")), "the newest lines");
+        assert!(reported.len() <= REPORTED_BYTES && reported.contains(&format!("{last}\n")), "our newest lines");
+        assert_eq!(newest("older\nnewer\nlast\n".into(), 13), "newer\nlast\n");
         assert!(reported.lines().next().is_some_and(|l| l.as_bytes().get(4) == Some(&b'-')), "whole lines only");
 
         // A rotation that cannot rename does not let the file grow.

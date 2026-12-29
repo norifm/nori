@@ -509,14 +509,19 @@ mod tests {
         let e = eink_seek(135_000, 240_000);
         assert_eq!((e >> 56, (e >> 48) & 0xFF, (e >> 32) & 0xFFFF, e & 0xFFFF_FFFF), (8, 4, 2, 15_100));
 
-        let step = seek_step(0.2, 0.8, 0.016, 400.0, 1.0);
-        let (bar, wait) = nori_look::motion::seek_step(0.2, 0.8, 0.016, 400.0, 1.0);
-        assert_eq!((f32::from_bits((step >> 32) as u32), (step & 0xFFFF_FFFF) as i32), (bar, wait));
+        let step = |bar, target, speed| {
+            let packed = seek_step(bar, target, 0.016, 400.0, speed);
+            (f32::from_bits((packed >> 32) as u32), packed as i32)
+        };
+        let (bar, wait) = step(0.2, 0.8, 1.0);
+        assert!((bar - 0.264_798_16).abs() < 1e-6, "one frame toward the target: {bar}");
+        assert_eq!(wait, 0, "another frame while moving");
+        assert_eq!(step(0.5, 0.5, 0.01), (0.5, 250), "four pixels per second");
+        assert_eq!(step(0.25, 0.25, 0.0), (0.25, -1), "the signed wait must not change the bar");
 
-        use nori_core::stage::TransportGlyph;
-        let entries = [TransportGlyph::Play, TransportGlyph::Pause, TransportGlyph::Spinner];
-        for (playing, buffering, waited) in [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1)] {
-            let glyph = nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0);
+        use nori_core::stage::TransportGlyph::{Pause, Play, Spinner};
+        let entries = [Play, Pause, Spinner];
+        for (playing, buffering, waited, glyph) in [(0, 0, 0, Play), (1, 0, 0, Pause), (0, 1, 0, Pause), (1, 1, 0, Pause), (1, 1, 1, Spinner), (0, 1, 1, Spinner)] {
             assert_eq!(entries[transport_glyph(playing, buffering, waited) as usize], glyph, "{playing} {buffering} {waited}");
         }
     }

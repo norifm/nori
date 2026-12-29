@@ -853,9 +853,20 @@ mod tests {
             StoredPrefs { cast_devices: !d.cast_devices, auto_mix: crate::settings::AutoMixMode::Smooth, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
             d.clone(),
         ];
-        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
-            let [a, b] = switched.each_ref().map(|p| every_row(client, p, &facts()).into_iter().map(|r| (std::mem::discriminant(&r.item), r.shown, r.depth)).collect::<Vec<_>>());
-            assert_eq!(a, b, "{client:?}: the same rows in the same places");
+        // Only a row's value and whether it acts may change.
+        let position = |mut row: SettingsRow| {
+            if let RowItem::Setting { value, .. } = &mut row.item {
+                value.clear();
+            }
+            (row.item, row.shown, row.depth)
+        };
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+            let [after, before] = switched.each_ref().map(|p| every_row(client, p, &facts()));
+            assert_eq!(after.len(), before.len(), "{client:?}");
+            assert!(after.iter().zip(&before).any(|(a, b)| !a.enabled && b.enabled), "{client:?} grays out a row");
+            for (i, (a, b)) in after.into_iter().zip(before).enumerate() {
+                assert_eq!(position(a), position(b), "{client:?} row {i}");
+            }
         }
     }
 

@@ -2181,6 +2181,7 @@ fn end_beats_sit_on_the_beat() {
             let off = sure.iter().filter(|d| **d > tol).count();
             assert!(off * 20 <= sure.len(), "{name} {end}: {off} of {} sure beats over {:.0} ms from the beat", sure.len(), tol * 1000.0);
             let downs: Vec<f64> = beats.iter().filter(|b| b.downbeat).map(|b| near(b.at_ms as f64 / 1000.0, &truth.downbeats)).collect();
+            assert!(downs.len() >= beats.len() / truth.meter, "{name} {end}: {} downbeats for {} beats", downs.len(), beats.len());
             assert!(downs.iter().filter(|d| **d <= 0.05).count() * 10 >= downs.len() * 9, "{name} {end}: downbeats {downs:?}");
         }
     }

@@ -886,6 +886,7 @@ mod tests {
 
     #[test]
     fn flac_frames_are_whole_blocks_a_decoder_checks() {
+        use nori_player::decode::{Codec, Decoder};
         let (sink, other) = socket(Encoding::Flac);
         sink.open(44_100, 2);
         let samples: Vec<i16> = (0..FLAC_BLOCK as i32 * 2 * 2 + 10).map(|i| (i * 37 % 65_536 - 32_768) as i16).collect();
@@ -897,12 +898,16 @@ mod tests {
         let frame = 4 + 4 + 34;
         let size = 4 + 1 + 1 + 2 * (1 + FLAC_BLOCK * 2) + 2;
         assert_eq!(got.len(), frame + 2 * size, "two whole frames; the rest waits for its block");
+        let mut decoder = Decoder::new(Codec::Flac, 44_100, 2, Some(&got[..frame]), false).unwrap();
         for (n, f) in got[frame..].chunks(size).enumerate() {
             assert_eq!((f[0], f[1], f[4] as usize), (0xff, 0xf8, n));
             assert_eq!(crc8(&f[..5]), f[5]);
             assert_eq!(crc16(&f[..size - 2]), u16::from_be_bytes([f[size - 2], f[size - 1]]));
-            let left = i16::from_be_bytes([f[7], f[8]]);
-            assert_eq!(left, samples[n * FLAC_BLOCK * 2], "channel after channel");
+            let block = decoder.decode_lent(f).unwrap();
+            assert_eq!((block.rate, block.channels, block.samples.len()), (44_100, 2, FLAC_BLOCK * 2));
+            for (i, &sample) in block.samples.iter().enumerate() {
+                assert_eq!(sample, f32::from(samples[n * FLAC_BLOCK * 2 + i]) / 32768.0, "block {n}, sample {i}");
+            }
         }
         let mut utf8 = Vec::new();
         for (n, coded) in [(0x7f, vec![0x7f]), (0x80, vec![0xc2, 0x80]), (0x10ffff, vec![0xf4, 0x8f, 0xbf, 0xbf])] {

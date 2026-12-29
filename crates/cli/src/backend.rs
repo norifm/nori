@@ -33,6 +33,7 @@ pub use nori_core::transport::block_on;
 /// Everything that wakes the event loop.
 pub enum Msg {
     /// The terminal is gone: nori closes.
+    #[cfg(unix)]
     HungUp,
     /// Sync changed the saved profiles, which the settings now keep.
     ProfilesSynced(nori_core::sync::ProfilesSynced),
@@ -185,6 +186,7 @@ impl Msg {
     /// A short description for the debug log, without lyrics, pixels or passwords.
     pub fn brief(&self) -> String {
         match self {
+            #[cfg(unix)]
             Msg::HungUp => "the terminal is gone".into(),
             Msg::ProfilesSynced(s) => format!("profiles synced: {:?}, {} removed", s.active, s.removed.len()),
             Msg::SyncChanged => "sync changed".into(),

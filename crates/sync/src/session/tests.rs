@@ -17,6 +17,17 @@ fn two(hub: &Hub) -> (Device, Device) {
     (pixel, mac)
 }
 
+/// Only live profiles count. Old names can also occur in the copy's other fields.
+fn assert_copy(hub: &Hub, device: &Device, expected: &[(&str, &str)]) {
+    let session = device.session();
+    let copy = read_copy(session.key(), &hub.copy(&session.room()).expect("kept copy"), NOW).unwrap();
+    let mut profiles: Vec<_> = copy.profiles.profiles.iter().map(|p| {
+        (p.profile["name"].as_str().unwrap(), p.profile["url"].as_str().unwrap())
+    }).collect();
+    profiles.sort_unstable();
+    assert_eq!(profiles, expected);
+}
+
 #[test]
 fn a_change_on_one_device_reaches_the_others_while_they_run() {
     let hub = Hub::new(NOW);
@@ -76,21 +87,30 @@ fn a_device_that_cannot_play_a_profile_gets_its_sign_in_too() {
     let (mut web, mut mac) = (Device::new(&hub, "Browser", browser(), vec![]), Device::new(&hub, "MacBook", copies, vec![]));
     let confirmation = pair(&mut pixel, &mut web, NOW);
     assert_eq!(confirmation.profiles, 2, "the permission prompt includes the plugin sign-in");
+    // Let the first join finish reading the copy before the next meeting takes over the inbox.
+    settle(&mut [&mut pixel, &mut web], NOW);
     pair(&mut pixel, &mut mac, NOW);
     settle(&mut [&mut pixel, &mut web, &mut mac], NOW);
     let key = |d: &Device, name: &str| d.servers.iter().find(|s| s.name == name).map(|s| (s.password.clone(), s.api_key.clone())).unwrap();
     assert_eq!(key(&web, "YT").1, "cookie", "paired devices are trusted alike");
     assert_eq!(key(&web, "Home").0, "pw");
     assert_eq!(key(&mac, "YT").1, "cookie");
+    // The late browser misses the update and has only the old sign-in from its welcome.
+    let mut late = Device::new(&hub, "Late browser", browser(), vec![]);
+    pair(&mut mac, &mut late, NOW);
+    settle(&mut [&mut pixel, &mut web, &mut mac, &mut late], NOW);
+    assert_eq!(key(&late, "YT").1, "cookie");
+    late.link.drop_connection();
     pixel.edit(NOW + 1, |s| s[1].api_key = "new cookie".into());
     settle(&mut [&mut pixel, &mut web, &mut mac], NOW + 1);
     assert_eq!((key(&web, "YT").1.as_str(), key(&mac, "YT").1.as_str()), ("new cookie", "new cookie"));
-    // The kept copy hands it over as well.
-    let mut late = Device::new(&hub, "Late browser", browser(), vec![]);
-    pair(&mut mac, &mut late, NOW + 2);
     mac.link.drop_connection();
     pixel.link.drop_connection();
     web.link.drop_connection();
+    let saved = read_copy(pixel.session().key(), &hub.copy(&pixel.session().room()).unwrap(), NOW + 2).unwrap();
+    let plugin = saved.profiles.profiles.iter().find(|p| p.profile["name"] == "YT").unwrap();
+    assert_eq!(plugin.profile.get("apiKey").and_then(Value::as_str), Some("new cookie"), "the kept copy has the latest sign-in");
+    late.act(|s, l| s.connect(l));
     settle(&mut [&mut late], NOW + 2);
     assert_eq!(key(&late, "YT").1, "new cookie");
 }
@@ -103,21 +123,27 @@ fn a_conflict_names_both_devices_and_use_the_other_takes_the_set_aside_change() 
     pixel.link.drop_connection();
     pixel.edit(NOW + 1, |s| s[0].name = "Pixel's".into());
     mac.edit(NOW + 1, |s| s[0].name = "Mac's".into());
+    // Resolve the tie from the two offline versions before either has heard the other.
+    let pixel_first = pixel.session().kept.book.state().profiles[0].stamp > mac.session().kept.book.state().profiles[0].stamp;
+    let (kept, other, name, theirs) = if pixel_first {
+        ("Pixel", "MacBook", "Pixel's", "Mac's")
+    } else {
+        ("MacBook", "Pixel", "Mac's", "Pixel's")
+    };
     for d in [&mut pixel, &mut mac] {
         d.act(|s, l| s.connect(l));
     }
     settle(&mut [&mut pixel, &mut mac], NOW + 2);
     let id = pixel.session().sync_id(&pixel.servers[0].id).unwrap().to_string();
-    let (kept, other) = if pixel.names() == ["Pixel's"] { ("Pixel", "MacBook") } else { ("MacBook", "Pixel") };
-    assert_eq!(mac.names(), pixel.names());
-    let conflict = |name: &str| SyncEvent::Conflict { id: id.clone(), profile: name.into(), kept: kept.into(), other: other.into() };
-    let name = pixel.names()[0].to_string();
-    assert_eq!((pixel.take_events(), mac.take_events()), (vec![conflict(&name)], vec![conflict(&name)]));
+    let conflict = SyncEvent::Conflict { id: id.clone(), profile: name.into(), kept: kept.into(), other: other.into() };
+    for d in [&mut pixel, &mut mac] {
+        assert_eq!(d.names(), [name]);
+        assert_eq!(d.take_events(), std::slice::from_ref(&conflict));
+    }
     let servers = mac.servers.clone();
     let out = mac.act(|s, l| s.use_other(l, &id, &servers, &phone()));
     mac.servers = out.servers.unwrap();
     settle(&mut [&mut pixel, &mut mac], NOW + 3);
-    let theirs = if kept == "Pixel" { "Mac's" } else { "Pixel's" };
     assert_eq!((pixel.names(), mac.names()), (vec![theirs], vec![theirs]));
     assert_eq!((pixel.take_events(), mac.take_events()), (vec![], vec![]));
 }
@@ -126,7 +152,6 @@ fn a_conflict_names_both_devices_and_use_the_other_takes_the_set_aside_change() 
 fn a_device_back_online_reads_the_copy_and_merges_before_it_saves() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
-    let room = pixel.session().room();
     mac.link.drop_connection();
     pixel.link.drop_connection();
     // Offline apart, each adds a profile; the Mac saves its copy first.
@@ -137,10 +162,8 @@ fn a_device_back_online_reads_the_copy_and_merges_before_it_saves() {
     mac.link.drop_connection();
     pixel.act(|s, l| s.connect(l));
     settle(&mut [&mut pixel], NOW + 3);
-    assert_eq!(pixel.names().len(), 3, "the Mac's profile came from the copy");
-    let key = pixel.session().key().clone();
-    let copy = String::from_utf8(key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
-    assert!(copy.contains("work.example") && copy.contains("\"YT\""), "the copy holds both devices' profiles: {copy}");
+    assert_eq!(pixel.names(), ["Home", "Home", "YT"], "the Mac's profile came from the copy");
+    assert_copy(&hub, &pixel, &[("Home", "https://music.example"), ("Home", "https://work.example"), ("YT", "")]);
 }
 
 #[test]
@@ -156,8 +179,7 @@ fn a_save_over_a_copy_another_device_replaced_reads_it_and_merges_first() {
     other.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&hub.copy(&room).unwrap())), older);
     pixel.edit(NOW + 2, |s| s[0].name = "Music".into());
     settle(&mut [&mut pixel], NOW + 2);
-    let copy = String::from_utf8(key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
-    assert!(copy.contains("\"Music\"") && copy.contains("\"YT\""), "refused, it read the copy, merged, and saved: {copy}");
+    assert_copy(&hub, &pixel, &[("Music", "https://music.example"), ("YT", "")]);
 }
 
 #[test]
@@ -222,8 +244,7 @@ fn a_reader_finishes_a_profile_save_if_its_writer_disconnects() {
     assert_eq!(hub.copy(&room), Some(before));
     settle(&mut [&mut mac], NOW + 2);
     assert_eq!(mac.names(), ["Studio"]);
-    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
-    assert!(String::from_utf8(copy).unwrap().contains("Studio"));
+    assert_copy(&hub, &mac, &[("Studio", "https://music.example")]);
 }
 
 #[test]
@@ -245,9 +266,7 @@ fn a_reader_recovers_the_first_of_two_overlapping_profile_saves() {
     assert_eq!(hub.copy(&room), Some(before));
     settle(&mut [&mut mac], NOW + 2);
     assert_eq!(mac.names(), ["Studio", "YT"]);
-    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
-    let text = String::from_utf8(copy).unwrap();
-    assert!(text.contains("Studio") && text.contains("\"YT\""), "both edits reached the copy");
+    assert_copy(&hub, &mac, &[("Studio", "https://music.example"), ("YT", "")]);
     settle(&mut [&mut mac, &mut ipad], NOW + 3);
     assert_eq!(ipad.names(), mac.names());
 }
@@ -268,8 +287,7 @@ fn a_refused_read_on_a_change_of_writer_does_not_block_the_next_save() {
     mac.edit(NOW + 3, |s| s[0].name = "Office".into());
     settle(&mut [&mut pixel, &mut mac], NOW + 3);
     assert_eq!(pixel.names(), ["Office"]);
-    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
-    assert!(String::from_utf8(copy).unwrap().contains("Office"));
+    assert_copy(&hub, &mac, &[("Office", "https://music.example")]);
 }
 
 #[test]
@@ -695,7 +713,8 @@ fn a_control_message_is_for_one_connection_and_runs_once() {
     };
     let receive = |d: &mut Device, message| d.act(|s, l| s.heard(l, message, &[], &phone(), NOW)).remote;
     let message = send(&mac, &pixel);
-    assert_eq!(receive(&mut pixel, message.clone()).len(), 1);
+    let command = RemoteHeard::Said { device: mac.session().group().device.clone(), profile: "a".into(), message: serde_json::json!("next") };
+    assert_eq!(receive(&mut pixel, message.clone()), std::slice::from_ref(&command));
     assert!(receive(&mut pixel, message.clone()).is_empty(), "duplicate");
     assert!(receive(&mut ipad, message).is_empty(), "redirected to another device");
     let late = send(&mac, &pixel);
@@ -704,7 +723,7 @@ fn a_control_message_is_for_one_connection_and_runs_once() {
     settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
     assert!(receive(&mut pixel, late).is_empty(), "from a previous connection");
     let fresh = send(&mac, &pixel);
-    assert_eq!(receive(&mut pixel, fresh).len(), 1);
+    assert_eq!(receive(&mut pixel, fresh), [command]);
 }
 
 #[test]

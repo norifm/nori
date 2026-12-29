@@ -2,7 +2,7 @@
 // engine's output tells it (pause, resume, flush, fade), and says how many frames it played and dropped
 // so the engine knows what was heard. Nothing here decides anything.
 
-import { wasi } from "./plugins/wasi";
+import { wasi } from "./plugins/wasi.ts";
 
 declare abstract class AudioWorkletProcessor {
   readonly port: MessagePort;

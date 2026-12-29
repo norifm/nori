@@ -8,9 +8,20 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
-wait_until() { # wait_until <seconds> <command...>
-  local end=$(( $(date +%s) + $1 )); shift
-  until "$@"; do [ "$(date +%s)" -ge "$end" ] && return 1; sleep 0.1; done
+wait_until() { poll_condition until "$@"; }
+holds_for() { poll_condition while "$@"; }
+
+poll_condition() { # poll_condition <until|while> <seconds> <command...>
+  local mode=$1 end=$(( $(date +%s) + $2 )); shift 2
+  while true; do
+    if "$@"; then
+      [[ $mode == until ]] && return 0
+    elif [[ $mode == while ]]; then
+      return 1
+    fi
+    if [ "$(date +%s)" -ge "$end" ]; then [[ $mode == while ]]; return; fi
+    sleep 0.1
+  done
 }
 
 check() { # check <name> <command...>
@@ -97,10 +108,16 @@ start_player() {
   check "the tray is available" wait_until 10 find_tray
 }
 
+ctl() { python3 "$here/desktop-app.py" --socket "$work/control" "$@"; }
+state() { ctl state | python3 -c 'import json, sys; s = json.load(sys.stdin); print(*(s[k] for k in sys.argv[1:]))' "$@"; }
+view_is() { [[ $(state view) == "$1" ]]; }
+albums_shown() { [[ $(state view albums) == "Albums $1" ]]; }
+search_ready() { [[ $(state view search_query search_busy albums) == "Search window False 1" ]]; }
+picked() { [[ $(state view section chosen) == "$1 $2 0" ]]; }
+
 # The shortcuts from the window's own keys, which reach the app through the compositor rather than Slint: a
 # section and Search with Ctrl, Ctrl+1 from the search field, a key typed alone, and Space.
 shortcuts() {
-  view_is() { [[ $(python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c 'import json, sys; print(json.load(sys.stdin)["view"])') == "$1" ]]; }
   xdotool windowfocus --sync "$(window)" key ctrl+3
   check "Ctrl+3 opens Albums" wait_until 10 view_is Albums
   # On Albums, Ctrl+F finds in it first; from its field, it searches.
@@ -126,29 +143,31 @@ shortcuts() {
   check "Space pauses" wait_until 10 status Paused
   xdotool key space
   check "  and plays again" wait_until 10 status Playing
-  state() { python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
-  chosen() { state chosen; }
-  # Down in a field: on to its list once there is something in it.
-  down_chooses() { xdotool key Down; [[ $(chosen) -ge 0 ]]; }
+  # Wait for the results before pressing Down once. The fixture has Album 0 through Album 299.
   xdotool key ctrl+3
   check "Ctrl+3 opens Albums again" wait_until 10 view_is Albums
   xdotool key slash
   xdotool type 'Album 1'
-  check "/ finds in Albums, and down leads into what it found" wait_until 10 down_chooses
+  check "/ finds Album 1, 10–19 and 100–199" wait_until 10 albums_shown 111
+  xdotool key Down
+  check "Down chooses the first match" wait_until 10 picked Albums 0
   xdotool key Return
   check "  where Enter opens the album" wait_until 10 view_is Page
   xdotool key ctrl+f
   check "Ctrl+F opens Search from a page" wait_until 10 view_is Search
+  xdotool key ctrl+a
   xdotool type window
-  check "down leads from the search field into what it found" wait_until 10 down_chooses
-  # Down past the top result (the song) and the songs: the albums found, the third section.
-  back_on_search() { view_is Search && [[ $(state section) -eq 2 ]]; }
-  albums_found() { [[ $(state section) -eq 2 ]] || { xdotool key Down; false; }; }
-  check "  and on to the albums found" wait_until 10 albums_found
+  check "Search finds the fixture album" wait_until 10 search_ready
+  xdotool key Down
+  check "Down chooses the top result" wait_until 10 picked Search 0
+  xdotool key Down
+  check "  then the song" wait_until 10 picked Search 1
+  xdotool key Down
+  check "  then the album" wait_until 10 picked Search 2
   xdotool key Return
   check "  where Enter opens one" wait_until 10 view_is Page
   xdotool key BackSpace
-  check "Backspace from the album returns to what search found, the album chosen still" wait_until 10 back_on_search
+  check "Backspace from the album returns to what search found, the album chosen still" wait_until 10 picked Search 2
   # The keys stay with the page, not the search field: 1 goes Home rather than being typed.
   xdotool key 1
   check "  where the keys go on from it" wait_until 10 view_is Home
@@ -229,27 +248,38 @@ x11() {
 
 # Swipes on the Albums page with a touchpad on the seat, as a laptop has (touchpad-swipe.py).
 touchpad_flings() {
-  local lift
+  local before last='' stable=0
   python3 "$here/touchpad-swipe.py" stay >>"$work/swipe.log" 2>&1 &
-  ctl() { python3 "$here/desktop-app.py" --socket "$work/control" "$@"; }
-  scroll() { ctl state | python3 -c 'import json, sys; print(json.load(sys.stdin)["scroll"])'; }
-  moved() { python3 -c 'import sys; sys.exit(float(sys.argv[2]) - float(sys.argv[1]) <= float(sys.argv[3]))' "$1" "$(scroll)" "$2"; }
   swipe() { python3 "$here/touchpad-swipe.py" swipe "$@" >>"$work/swipe.log" 2>&1; }
-  # Fingers that rest before they lift stop the list where it is.
-  swiped() { local before; before=$(scroll) && swipe 10 30 --rest 200 && moved "$before" 100; }
-  still() { local before; before=$(scroll) && sleep 0.2 && ! moved "$before" 0; }
-  stays() { ! wait_until 2 moved "$1" 100; }
+  travel() {
+    local now
+    now=$(state scroll) && python3 -c '
+import sys
+start, end, lower, upper = map(float, sys.argv[1:])
+sys.exit(not lower < end - start < upper)' "$before" "$now" "$1" "${2:-inf}"
+  }
+  stopped() {
+    local now
+    now=$(state scroll) || return 1
+    if [[ $now != "$last" ]]; then last=$now; stable=0; fi
+    (( ++stable >= 3 ))
+  }
   ctl open albums >/dev/null
-  check "a touchpad swipe scrolls the page with the fingers" wait_until 20 swiped
-  wait_until 5 still
-  swipe 10 30
-  lift=$(scroll)
-  # Each frame moves the list less than this: what moves it further is the glide.
-  check "it glides on once the fingers lift" wait_until 2 moved "$lift" 300
-  wait_until 10 still
+  check "the Albums page is ready to scroll" wait_until 20 albums_shown 300
+  # At scale 1, ten 30 px finger frames move the page 750 px, less the drag threshold.
+  before=$(state scroll)
   swipe 10 30 --rest 200
-  lift=$(scroll)
-  check "fingers that stop before they lift leave it still" stays "$lift"
+  check "a touchpad swipe scrolls the page with the fingers" wait_until 5 travel 650 850
+  wait_until 5 stopped
+  # Measure from before the gesture. A busy client may handle several frames before the next read.
+  before=$last
+  swipe 10 30
+  check "it glides on once the fingers lift" wait_until 2 travel 1050
+  wait_until 10 stopped
+  before=$last
+  swipe 10 30 --rest 200
+  check "the final swipe moves the list" wait_until 5 travel 650 850
+  check "fingers that stop before they lift leave it still" holds_for 2 travel 650 850
 }
 
 wayland() {

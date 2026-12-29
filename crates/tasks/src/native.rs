@@ -474,31 +474,29 @@ mod tests {
     #[test]
     fn a_wait_past_its_budget_ends_without_what_came_after() {
         let within = Duration::from_millis(20);
-        let start = std::time::Instant::now();
         let real = Native::new("test-within-real").unwrap();
-        let late = std::future::poll_fn(|_| if start.elapsed() >= within { Poll::Ready(()) } else { Poll::Pending });
-        assert!(!real.block_within(within, std::pin::pin!(late)), "real clock");
+        assert!(real.block_within(STUCK, std::pin::pin!(std::future::ready(()))));
+        assert!(!real.block_within(Duration::ZERO, std::pin::pin!(std::future::ready(()))), "an expired budget wins even over a ready answer");
+        let start = std::time::Instant::now();
+        // The first poll must wait even if we were descheduled before entering block_within.
+        // Spurious wakes before the deadline must leave the answer pending too.
+        let mut first = true;
+        let late = std::future::poll_fn(|_| {
+            if std::mem::take(&mut first) || start.elapsed() < within { Poll::Pending } else { Poll::Ready(()) }
+        });
+        assert!(!real.block_within(within, std::pin::pin!(late)));
+        assert!(start.elapsed() >= within, "the wait ended early");
 
-        let simulated = Arc::new(Native::simulated("test-within-simulated", 0).unwrap());
-        let (clock, mut polls) = (simulated.clone(), 0);
-        let late = std::future::poll_fn(move |cx| {
-            if clock.now_us() >= within.as_micros() as i64 {
-                return Poll::Ready(());
-            }
-            polls += 1;
-            match polls {
-                // Polled again once the budget's timer waits.
-                1 => cx.waker().wake_by_ref(),
-                // The clock passes while this thread waits.
-                2 => {
-                    let clock = clock.clone();
-                    std::thread::spawn(move || clock.pass(within));
-                }
-                _ => {}
-            }
+        let simulated = Native::simulated("test-within-simulated", 0).unwrap();
+        let late = std::future::poll_fn(|cx| {
+            assert_eq!(simulated.now_us(), 0, "the answer was polled again after the deadline");
+            // The answer and the timeout are both ready by the next poll.
+            simulated.pass(within);
+            cx.waker().wake_by_ref();
             Poll::Pending
         });
         assert!(!simulated.block_within(within, std::pin::pin!(late)), "simulated clock");
+        assert_eq!(simulated.now_us(), 20_000, "the answer was given a chance");
     }
 
     /// On the real clock a timer wakes its task; in what order timers fire is the simulated clock's test.
@@ -557,15 +555,13 @@ mod tests {
         let tasks = Arc::new(Native::simulated("test-busy", 0).unwrap());
         let (go, went) = channel::<()>();
         let busy = tasks.busy();
+        assert!(!tasks.shared.state().settled(), "outside work alone keeps the executor busy");
         let done = Arc::new(Mutex::new(false));
         let done2 = done.clone();
-        // The task hands work to a thread, which reports back only after the executor went idle.
+        // The task hands work to a thread, which reports back before releasing its guard.
         tasks.spawn(Box::pin(async move { go.send(()).unwrap() }));
         std::thread::spawn(move || {
             went.recv().unwrap();
-            for _ in 0..1_000 {
-                std::thread::yield_now();
-            }
             *done2.lock().unwrap() = true;
             drop(busy);
         });
@@ -583,7 +579,9 @@ mod tests {
             n.notified().await;
             d.store(true, Ordering::Release);
         }));
-        let _later = tasks.sleep(Duration::from_secs(60));
+        // A timer only starts waiting when polled. Advancing to it here would be a bug.
+        let mut later = tasks.sleep(Duration::from_secs(60));
+        assert!(later.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         let mut checked = false;
         // The check wakes the task, which has run by the time the check answers.
         tasks.until("the task's work", || {

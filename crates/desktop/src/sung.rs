@@ -446,7 +446,13 @@ mod tests {
         let line = line();
         let l = lay(&faces(), 0, &line, Part::Lead, 20.0, 1000.0);
         let (a, b) = (frame(&l, &line.words, 1.0, 100, 1.0, 0.3, 4.0), frame(&l, &line.words, 6.0, 900, 1.0, 0.3, 4.0));
-        assert!(a.iter().zip(&b).all(|(x, y)| x.text.as_ptr() == y.text.as_ptr()), "a frame reuses the laid-out text");
+        assert_eq!(l.pieces.len(), 6);
+        for pieces in [a, b] {
+            assert_eq!(pieces.len(), l.pieces.len());
+            for (drawn, laid) in pieces.iter().zip(&l.pieces) {
+                assert_eq!(drawn.text.as_ptr(), laid.text.as_ptr(), "the frame reuses {:?}", laid.text);
+            }
+        }
     }
 
     #[test]

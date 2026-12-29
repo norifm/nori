@@ -643,23 +643,28 @@ mod tests {
         let first = Arc::new(AtomicUsize::new(1));
         let mut reading = Reading::new(first.clone());
         let asked = |n: u32| -> Asked { (http::Method::Get, format!("https://a.example/{n}"), None) };
-        let ok = || -> Answered { Ok(http::Response { status: 200, headers: Vec::new(), body: b"page".to_vec() }) };
+        let replay = |reading: &mut Reading, page: u32| {
+            let answer = reading.answers(&asked(page)).expect("replayed").unwrap();
+            assert_eq!(answer.body, page.to_le_bytes());
+            assert_eq!(answer.headers.iter().map(|h| (h.name.as_str(), h.value.as_str())).collect::<Vec<_>>(), [("etag", "v1")], "a replay must not reset newer cookies");
+        };
         for page in 0..3 {
             for earlier in 0..page {
-                assert!(matches!(reading.answers(&asked(earlier)), Some(Ok(_))));
+                replay(&mut reading, earlier);
             }
             if page > 0 {
                 assert!(matches!(reading.answers(&asked(page)), Some(Err(_))));
                 assert!(reading.stopped());
                 reading.again();
                 first.store(0, Ordering::Release);
-                for earlier in 0..page {
-                    assert!(matches!(reading.answers(&asked(earlier)), Some(Ok(_))));
+                for earlier in (0..page).rev() {
+                    replay(&mut reading, earlier);
                 }
             }
             assert!(reading.answers(&asked(page)).is_none());
             assert!(!reading.stopped());
-            reading.hears(asked(page), &ok());
+            let headers = vec![types::Header { name: "Set-Cookie".into(), value: "sid=old".into() }, types::Header { name: "etag".into(), value: "v1".into() }];
+            reading.hears(asked(page), &Ok(http::Response { status: 200, headers, body: page.to_le_bytes().to_vec() }));
             reading.again();
             first.store(1, Ordering::Release);
         }
@@ -725,11 +730,25 @@ mod tests {
     }
 
     #[test]
-    fn values_keep_through_the_store_and_hosts_read_from_urls() {
-        for v in [Value::Switch(true), Value::Choice(3), Value::Flags(1 << 40), Value::Level(-1.5), Value::Text("é".into())] {
-            assert_eq!(Value::decode(&v.encode()), Some(v));
+    fn values_keep_their_stored_representation() {
+        let cases: [(Value, &[u8]); 5] = [
+            (Value::Switch(true), &[0, 1]),
+            (Value::Choice(3), &[1, 3, 0, 0, 0]),
+            (Value::Flags(1 << 40), &[2, 0, 0, 0, 0, 0, 1, 0, 0]),
+            (Value::Level(-1.5), &[3, 0, 0, 0, 0, 0, 0, 0xf8, 0xbf]),
+            (Value::Text("é".into()), &[4, 0xc3, 0xa9]),
+        ];
+        for (value, bytes) in cases {
+            assert_eq!(value.encode(), bytes);
+            assert_eq!(Value::decode(bytes), Some(value));
         }
         assert_eq!(Value::decode(&[9]), None);
+        assert_eq!(Value::decode(&[1, 3]), None, "truncated choice");
+        assert_eq!(Value::decode(&[4, 0xc3]), None, "invalid UTF-8");
+    }
+
+    #[test]
+    fn hosts_read_from_urls() {
         for (url, host) in [("https://music.youtube.com/youtubei/v1/browse?k=1", Some("music.youtube.com")), ("http://u:p@10.0.0.2:4533/rest", Some("10.0.0.2")), ("http://[::1]:80/", Some("::1")), ("file:///etc", None)] {
             assert_eq!(host_of(url), host, "{url}");
         }

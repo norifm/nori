@@ -847,6 +847,7 @@ mod tests {
         plugins.turn(nori_plugins::testing::FIXTURE.into(), false);
         assert_ne!(plugins.home_rev(), rev, "the client builds Home again");
         let off = read();
+        assert!(matches!(&off.last().expect("the library still shows").rows[..], [Some(ShelfItems::Playlists { v })] if v.len() == 2));
         assert!(off.iter().all(|h| h.feed.is_empty() && h.places == [HomePlace::Row { at: 0 }]));
 
         // Turned off while Home is read, the shelf does not come back with what that read still had.
