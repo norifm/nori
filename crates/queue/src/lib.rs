@@ -35,6 +35,8 @@ pub struct Session {
     pub db: Arc<nori_db::Profile>,
     pub planner: Arc<Planner>,
     queue: Mutex<playlist::Queue>,
+    /// A pause can arrive while a refill holds the queue lock.
+    next_cancelled: Arc<AtomicBool>,
     /// Taken inside the queue's lock, never around it.
     store: Arc<Mutex<queue::Store>>,
     controls: Mutex<rules::Controls>,
@@ -76,7 +78,7 @@ impl Session {
         let records = store.clone();
         let duration = move |id: &nori_model::ItemKey| records.lock().song(id).map_or(0, |song| song.duration as i64 * 1000);
         let planner = Planner::with_durations(db.clone(), Box::new(move || read.transition_prefs()), Box::new(duration));
-        Session { settings, db, planner, queue: Default::default(), store, controls: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
+        Session { settings, db, planner, queue: Default::default(), next_cancelled: Arc::default(), store, controls: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
     }
 
     /// Guests play in step with this device: its player says its place to the ms.
