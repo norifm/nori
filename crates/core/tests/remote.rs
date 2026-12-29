@@ -2186,7 +2186,7 @@ fn taking_the_playback_here_shows_no_pause_on_the_way() {
 
 #[test]
 fn returning_here_does_not_wait_for_a_dead_device() {
-    for action in ["wait", "play", "play, then the queue", "edit", "stop"] {
+    for action in ["wait", "play", "play, then the queue", "play, then another device", "edit", "stop"] {
         let relay = Relay::new();
         // Listed in the group's room as playing, it answers nothing.
         let ghost = Puppet::new(&relay, "ghost");
@@ -2194,6 +2194,12 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         desk.queued(&["local"]);
         desk.remote.clone().serve(true);
         desk.remote.clone().watch(true);
+        let phone = (action == "play, then another device").then(|| {
+            let phone = mine(&relay, DeviceKind::Phone, "Phone");
+            phone.queued(&["paused"]);
+            listed(&[&desk, &phone]);
+            phone
+        });
         ghost.here(DeviceState { playing: true, index: Some(0), len: 1, ..Default::default() });
         desk.until("the ghost playing", |r| r.devices().into_iter().find(|d| d.id == "ghost" && d.state.as_ref().is_some_and(|s| s.playing)));
         desk.remote.clone().watch(false);
@@ -2208,12 +2214,19 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         eventually(&relay, "the queue request", || request().is_some());
         let transfer = request();
         match action {
-            "play" | "play, then the queue" | "stop" => {
+            "play" | "play, then the queue" | "play, then another device" | "stop" => {
                 assert!(desk.remote.clone().pressed_here(Press::Play), "Play waits for the queue awaited");
                 assert!(desk.remote.play_held());
             }
             "edit" => desk.queued(&["edited"]),
             _ => {},
+        }
+        if let Some(phone) = &phone {
+            phone.remote.clone().hand_over(desk.remote.id());
+            assert!(matches!(desk.told(), Op::Replace { songs, play: false, .. } if songs[0].id == "paused"),
+                "Play held for the ghost must not start another device's paused queue");
+            assert!(!desk.remote.play_held());
+            relay.sim.pass(Duration::from_secs(4));
         }
         if action == "play" {
             let pressed_at = relay.sim.now_us();

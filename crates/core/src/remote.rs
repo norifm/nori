@@ -6455,8 +6455,11 @@ impl Remote {
                     return Err(Refusal::Stale);
                 }
             }
-            let stale = i.active.taking().is_some_and(|t| t.from == from && t.rev != rev);
-            let held = i.active.taking().is_some_and(|t| t.held);
+            // Older peers omit the request ID. Only the device we asked can inherit
+            // a held Play, even if another device sends its queue first.
+            let requested = i.active.taking().filter(|t| t.from == from);
+            let stale = requested.is_some_and(|t| t.rev != rev);
+            let held = requested.is_some_and(|t| t.held);
             let cancelled = i.active.cancel_taking();
             // The device it comes from shows until the player has it, with no gap after the wait ends.
             if !stale {
