@@ -354,7 +354,7 @@ impl Page<'_> {
             SettingsPage::HomeRows => self.home_rows(),
             SettingsPage::SetupOnline => self.setup_online(),
             SettingsPage::Lyrics => self.lyrics(),
-            SettingsPage::LyricsSources => self.lyrics_sources(),
+            SettingsPage::LyricsSources => vec![(SectionId::AskedOrder, self.lyrics_sources())],
             SettingsPage::Library => self.library(),
             SettingsPage::Devices => self.devices(),
             SettingsPage::Data => self.data(),
@@ -501,21 +501,22 @@ impl Page<'_> {
         if self.phone() {
             display.push(self.setting("lyricsSize"));
         }
-        display.extend([self.setting("lyricsSweep"), self.setting("lyricsTranslation")]);
+        display.extend([self.setting("lyricsAutoSync"), self.chips("lyricsSweep"), self.setting("lyricsTranslation")]);
         if self.phone() {
             display.push(self.setting("lyricsKeepScreenOn"));
         }
         let online = self.on("lyricsOnline");
-        let mut sources = vec![self.setting("lyricsOnline"), self.setting("lyricsPreferWords").under().enabled(online)];
-        let mut out = vec![(SectionId::Display, display)];
-        if self.phone() {
+        let mut sources = vec![self.setting("lyricsOnline")];
+        let section = if self.phone() {
             sources.push(row(RowItem::Link { to: SettingsLink::LyricsSources }).enabled(online));
-        }
-        out.push((SectionId::Sources, sources));
-        if !self.phone() && !self.web() {
-            out.extend(self.lyrics_sources().into_iter().map(|(id, rows)| (id, rows.into_iter().map(|r| SettingsRow { enabled: r.enabled && online, ..r }).collect())));
-        }
-        out
+            SectionId::Sources
+        } else if self.web() {
+            SectionId::Sources
+        } else {
+            sources.extend(self.lyrics_sources().into_iter().map(|r| r.enabled(online)));
+            SectionId::AskedOrder
+        };
+        vec![(SectionId::Display, display), (section, sources)]
     }
 
     /// Home's rows shown, in their order, then those not shown.
@@ -530,10 +531,10 @@ impl Page<'_> {
     }
 
     /// Every lyrics service in the order they are asked, each switched and keyed where it stands.
-    fn lyrics_sources(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+    fn lyrics_sources(&self) -> Vec<SettingsRow> {
         let mut ranked: Vec<SettingsRow> = (0..self.s.lyrics_sources.len() as u32).map(|index| row(RowItem::LyricsSource { index })).collect();
         ranked.push(row(RowItem::Note { note: SettingsNote::LyricsSources }));
-        vec![(SectionId::AskedOrder, ranked)]
+        ranked
     }
 
     /// AutoEQ is opt-in under Sound. The master lookup switch stays on Library's page.
@@ -775,7 +776,7 @@ mod tests {
         assert!(!live(&StoredPrefs { auto_fill: None, ..d.clone() }, "autoFillBasis") && live(&d, "autoFillBasis"));
         assert!(live(&d, "loudnessLevel") && !live(&StoredPrefs { replay_gain: GainMode::Off, ..d.clone() }, "loudnessLevel"));
         assert!(!live(&d, "dimLevel") && live(&StoredPrefs { burn_in_protection: true, dim_when_idle: crate::settings::DimIdle::Minute, ..d.clone() }, "dimLevel"));
-        assert!(!live(&StoredPrefs { lyrics_online: false, ..d.clone() }, "lyricsPreferWords"));
+        assert!(live(&StoredPrefs { lyrics_online: false, lyrics_auto_sync: false, ..d.clone() }, "lyricsSweep"));
     }
 
     /// Page `pg`'s sections on `client`, each with its settings' names (a link or an action as `>` and its kind).
@@ -814,7 +815,13 @@ mod tests {
         }
 
         let lyrics = layout(SettingsPage::Lyrics, SettingsClient::Phone, &facts());
-        assert_eq!(lyrics[0], (Display, s(&["lyricsSize", "lyricsSweep", "lyricsTranslation", "lyricsKeepScreenOn"])));
+        assert_eq!(lyrics[0], (Display, s(&["lyricsSize", "lyricsAutoSync", "lyricsSweep", "lyricsTranslation", "lyricsKeepScreenOn"])));
+
+        assert_eq!(lyrics[1], (Sources, s(&["lyricsOnline", ">LyricsSources"])));
+        for client in [SettingsClient::Desktop, SettingsClient::Terminal] {
+            let lyrics = layout(SettingsPage::Lyrics, client, &facts());
+            assert_eq!(lyrics[1..], [(AskedOrder, s(&["lyricsOnline"]))]);
+        }
 
         let data = layout(SettingsPage::Data, SettingsClient::Phone, &facts());
         assert_eq!(data[..2], [(Streaming, s(&["wifi", "mobile"])), (Buffering, s(&["songsAheadWifi", "  songsAheadMobile", "cacheMb"]))]);
@@ -1015,7 +1022,7 @@ mod tests {
         assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default()), &facts()).is_empty());
         let rows = every_row(SettingsClient::Web, &d, &facts());
         let has = names(&rows, false);
-        for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsSweep", "remoteControl", "season", "wifi"] {
+        for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsAutoSync", "lyricsSweep", "remoteControl", "season", "wifi"] {
             assert!(has.iter().any(|n| n == kept), "{kept} is on the web's pages");
         }
         for left in ["theme", "offlineMode", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqEnabled", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {

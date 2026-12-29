@@ -35,12 +35,12 @@ enum SettingWords {
         case "dimWhenIdle": return L("Dim when untouched")
         case "dimLevel": return L("Dimming")
         case "motion": return L("Motion")
-        case "lyricsSweep": return L("Fill in words as they're sung")
+        case "lyricsAutoSync": return L("Sync lyrics automatically")
+        case "lyricsSweep": return L("Prefer highlighting")
         case "lyricsSize": return L("Text size")
         case "lyricsTranslation": return L("Show translations")
         case "lyricsKeepScreenOn": return L("Keep the screen on")
         case "lyricsOnline": return L("Find missing lyrics online")
-        case "lyricsPreferWords": return L("Prefer word-by-word lyrics")
         case "tapAction": return L("Choosing a song")
         case "swipeRight": return L("Swipe right")
         case "swipeLeft": return L("Swipe left")
@@ -98,11 +98,10 @@ enum SettingWords {
         case "liveActivity": return L("The song on the Lock Screen and in the Dynamic Island")
         case "dimWhenIdle": return L("Dock, stand. Darken an untouched screen")
         case "motion": return L("Animations, less movement, reduce motion, e-ink screen, still player")
-        case "lyricsSweep": return L("For lyrics timed word by word")
+        case "lyricsAutoSync": return L("Use the vocals to add or correct timing on this device")
         case "lyricsTranslation": return L("When your server has them")
         case "lyricsKeepScreenOn": return L("While lyrics are shown and music plays")
         case "lyricsOnline": return L("Asks the lyrics sources. Sends the artist, song and album name")
-        case "lyricsPreferWords": return L("Keeps looking past lyrics timed line by line")
         case "tapAction": return L("What opening a song in a list does")
         case "playlistNotes": return L("Playlist notes below the title")
         case "tasteModel": return L("Stored on this device. Powers mixes and stats")
@@ -250,6 +249,7 @@ enum SettingWords {
         switch name {
         case "crossfadeSec": return value == "0" ? L("Off") : LF("%@ s", value)
         case "castVolumeStep": return "\(value)%"
+        case "lyricsSweep": return value == "true" ? L("Words") : L("Lines")
         case "lyricsSize": return [L("Small"), L("Medium"), L("Large")][safe: Int(value) ?? 9] ?? value
         case "wifi", "mobile", "download":
             let parts = value.split(separator: ":", maxSplits: 1).map(String.init), rate = Int(parts.first ?? "") ?? 0

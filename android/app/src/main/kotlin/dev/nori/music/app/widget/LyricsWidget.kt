@@ -74,6 +74,8 @@ internal object LyricsLine {
     private class Display(val now: LyricsNow, val timing: WidgetTiming? = null)
 
     private var song: ItemKey? = null
+    private var automatic: Boolean? = null
+    private var heardAutomatic: Boolean? = null
     private var display = Display(LyricsNow.NoSong)
         set(value) {
             field.timing?.close()
@@ -112,7 +114,9 @@ internal object LyricsLine {
             ContextCompat.registerReceiver(context, screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
         val id = Widgets.now(context).song
-        if (id != song) {
+        val sync = Nori.get(context).settings.effective.value.lyricsAutoSync
+        if (id != song || automatic != sync) {
+            automatic = sync
             song = id
             display = Display(if (id == null) LyricsNow.NoSong else LyricsNow.Looking(id))
             looking?.cancel()
@@ -120,7 +124,7 @@ internal object LyricsLine {
         }
         if (id != null && display.now is LyricsNow.Looking && looking == null && on(context)) looking = Widgets.scope.launch {
             // Failed: looked for again at the next draw.
-            dev.nori.music.logged("lyrics widget") { look(context, id) } ?: run { if (song == id) looking = null }
+            dev.nori.music.logged("lyrics widget") { look(context, id, sync) } ?: run { if (song == id) looking = null }
         }
         return true
     }
@@ -138,9 +142,15 @@ internal object LyricsLine {
         line(context)
     }
 
-    private suspend fun look(context: Context, id: ItemKey) {
+    private suspend fun look(context: Context, id: ItemKey, sync: Boolean) {
         val nori = Nori.get(context)
-        val first = withContext(updates) { prepare(heard.hear(id)) }
+        val first = withContext(updates) {
+            if (heardAutomatic != sync) {
+                heard.timingChanged()
+                heardAutomatic = sync
+            }
+            prepare(heard.hear(id))
+        }
         // Kept words come at once; a song whose lookup had ended is not looked up again.
         if (first.now !is LyricsNow.Looking) show(context, id, first)
         val fetch = withContext(updates) { heard.fetch() }

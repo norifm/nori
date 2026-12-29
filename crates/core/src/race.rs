@@ -24,6 +24,7 @@ impl LyricsCache for Core {
     }
 
     fn voice(&self, song: &Song) -> Option<nori_player::automix::vocal::VocalCurve> {
+        if !self.sync_lyrics() { return None; }
         self.analysis_voice(&ItemKey::own(&song.id)).ok().flatten()
     }
 }
@@ -75,7 +76,7 @@ impl Drop for PrefetchRun<'_> {
 /// listener gave those words of song `song_id`, if they did.
 struct Screen {
     to: Arc<dyn LyricsShown>,
-    last: parking_lot::Mutex<Option<LyricsPick>>,
+    last: parking_lot::Mutex<Option<Displayed>>,
     core: Arc<Core>,
     song_id: ItemKey,
     /// The view is of this device's own playback: what it shows is what devices following it show.
@@ -84,18 +85,24 @@ struct Screen {
     sent: AtomicBool,
 }
 
+struct Displayed {
+    pick: LyricsPick,
+    /// The service marks before alignment, for a whole-song check that finishes later.
+    original: Option<nori_model::Lyrics>,
+}
+
 impl Screen {
     fn new(to: Arc<dyn LyricsShown>, core: Arc<Core>, song_id: ItemKey, own: bool) -> Screen {
         Screen { to, last: parking_lot::Mutex::new(None), core, song_id, own, sent: AtomicBool::new(false) }
     }
 
     /// Passes `pick` on as it is, unless it is what is shown or none after some; true when it was.
-    fn put(&self, pick: LyricsPick) -> bool {
+    fn put(&self, pick: LyricsPick, original: Option<nori_model::Lyrics>) -> bool {
         let mut last = self.last.lock();
-        if last.as_ref().is_some_and(|p| !p.lyrics.lines.is_empty() && pick.lyrics.lines.is_empty()) || !lyrics_replaces(last.as_ref(), &pick) {
+        if last.as_ref().is_some_and(|p| !p.pick.lyrics.lines.is_empty() && pick.lyrics.lines.is_empty()) || !lyrics_replaces(last.as_ref().map(|p| &p.pick), &pick) {
             return false;
         }
-        *last = Some(pick.clone());
+        *last = Some(Displayed { pick: pick.clone(), original });
         drop(last);
         self.to.show(pick);
         true
@@ -104,7 +111,7 @@ impl Screen {
     /// Shows the lyrics the device playing the song sent, from now on instead of its own lookup's.
     fn sent(&self, pick: LyricsPick) {
         self.sent.store(true, Ordering::Relaxed);
-        self.put(pick);
+        self.put(pick, None);
     }
 }
 
@@ -116,16 +123,28 @@ impl LyricsShown for Screen {
         // A server refresh can supply words after the cache check but before a service answers.
         if !pick.lyrics.synced
             && pick.origin != LyricsOrigin::Server
-            && self.last.lock().as_ref().is_some_and(|p| p.origin == LyricsOrigin::Server && !p.lyrics.lines.is_empty())
+            && self.last.lock().as_ref().is_some_and(|p| p.pick.origin == LyricsOrigin::Server && !p.pick.lyrics.lines.is_empty())
         {
             return;
         }
-        if let Some(Some(placed)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
-            pick.lyrics = placed;
+        let auto = self.core.sync_lyrics();
+        if !auto {
+            pick.lyrics.timing = nori_model::LyricsTiming::NotChecked;
         }
+        // A manual offset for the source belongs to its original line starts.
+        let mut yours = self.core.lyrics_yours(&self.song_id, &pick);
+        // Use the same source marks for cache reads and for the request made from the display.
         nori_lyrics::stretched::mend(&mut pick.lyrics);
-        pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
-        if self.put(pick.clone()) {
+        let mut original = None;
+        if auto && yours.is_none() {
+            if let Some(Some(lyrics)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
+                original = Some(std::mem::replace(&mut pick.lyrics, lyrics));
+                nori_lyrics::stretched::mend(&mut pick.lyrics);
+                yours = self.core.lyrics_yours(&self.song_id, &pick);
+            }
+        }
+        pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, yours);
+        if self.put(pick.clone(), original) {
             self.core.apply_lyrics(&self.song_id, &pick, LyricsUpdate::Answer { own: self.own });
             if self.own {
                 self.core.lyrics_changed_here();
@@ -262,7 +281,7 @@ impl Core {
 impl Client {
     /// A lyrics view opened (`open`) or closed. While one is open [`Client::lyrics_prefetch`] warms the
     /// songs ahead, so their words are there as each comes (call it as the view opens), and songs are heard for
-    /// words without times (words.rs); with none, nothing is fetched ahead or heard and a running warm-up stops. Cheap: called from the main thread, in order.
+    /// word timing (words.rs); with none, nothing is fetched ahead or heard and a running warm-up stops. Cheap: called from the main thread, in order.
     pub fn lyrics_view(&self, open: bool) {
         self.core.words_view(open);
         let mut work = self.prefetch.lock();
@@ -275,7 +294,7 @@ impl Client {
 
     /// Warms the lyrics of the songs prepared ahead ([`nori_queue::Session::lyrics_ahead`]) one after
     /// another, without publishing them to a screen; only while a lyrics view is open ([`Client::lyrics_view`]).
-    /// Runs until the songs were heard for words without times too, which waits for each to be on this device.
+    /// Runs until the songs were heard for word timing too, which waits for each to be on this device.
     pub async fn lyrics_prefetch(&self) {
         use futures_util::future::{AbortHandle, Abortable};
         if self.prefetch.lock().view.is_none() {
@@ -365,7 +384,7 @@ impl Client {
                     Some(None) => {}
                     None if screen.own => {
                         if let Some(pick) = self.core.lyrics_here(&id) {
-                            screen.put(pick);
+                            screen.put(pick, None);
                         }
                     }
                     None => {}
@@ -392,7 +411,7 @@ impl Client {
     async fn lyrics_warm(&self, id: ItemKey) -> NetResult<Option<LyricsPick>> {
         let screen = Screen::new(Arc::new(Unseen), self.core.clone(), id.clone(), false);
         self.lyrics_in_source(&id, &self.lyrics_asked(), &screen).await?;
-        Ok(screen.last.into_inner())
+        Ok(screen.last.into_inner().filter(|d| d.original.is_none()).map(|d| d.pick))
     }
 
     /// Song `id`'s lyrics looked up with the services `asked` and shown to `shown` up to the check against
@@ -418,7 +437,11 @@ impl Client {
 
     /// Checks what the lookup showed last against the song's voice, once it is measured.
     async fn lyrics_checked(&self, id: &ItemKey, screen: &Screen) {
-        let last = screen.last.lock().clone();
+        if !self.core.sync_lyrics() { return; }
+        let last = screen.last.lock().as_ref().map(|d| {
+            let lyrics = d.original.as_ref().filter(|l| l.word_timed).unwrap_or(&d.pick.lyrics);
+            LyricsPick { lyrics: lyrics.clone(), origin: d.pick.origin.clone() }
+        });
         let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return };
         if !matches!(pick.lyrics.timing, nori_model::LyricsTiming::NotChecked | nori_model::LyricsTiming::Yours { automatic: None, .. }) {
             return;
@@ -431,7 +454,7 @@ impl Client {
 
     /// Shows what the lookup showed last again once its words were heard in the song (words.rs).
     async fn words_heard_for(&self, id: &ItemKey, screen: &Screen) {
-        let shown = || screen.last.lock().clone();
+        let shown = || screen.last.lock().as_ref().filter(|_| !screen.sent.load(Ordering::Relaxed)).filter(|d| d.original.is_none()).map(|d| d.pick.clone());
         let Some(pick) = shown() else { return };
         self.core.words_asked(id, &pick.lyrics).await;
         // As they are now: they may have been checked against the voice meanwhile.
@@ -443,11 +466,11 @@ impl Client {
         use crate::cache_policy::{Page, Read};
         let read = || Read::LyricsBySong { song_id: id.clone() };
         let show_server = |v: &crate::Lyrics| {
-            let timed = screen.last.lock().as_ref().is_some_and(|pick| pick.lyrics.synced);
+            let timed = screen.last.lock().as_ref().is_some_and(|d| d.pick.lyrics.synced);
             if !v.lines.is_empty() && (!timed || v.synced) {
                 let mut lyrics = v.clone();
                 // Prefetch finishes without waiting for analysis. Use a curve already on disk.
-                if lyrics.synced {
+                if lyrics.synced && screen.core.sync_lyrics() {
                     if let Ok(Some(voice)) = screen.core.analysis_voice(&screen.song_id) {
                         lyrics.timing = nori_lyrics::sync::timing_against(&lyrics, &voice);
                     }

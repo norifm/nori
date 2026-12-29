@@ -126,7 +126,9 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     val advancing: StateFlow<Boolean> = state.map { it.advancing }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Kept answers and edits belong to one open profile, even when two profiles share song IDs. */
-    private inner class ProfileLyrics(core: Core) {
+    private data class LyricTiming(val automatic: Boolean, val words: Boolean)
+
+    private inner class ProfileLyrics(core: Core, val timing: LyricTiming) {
         // The last display can outlive a closed profile while nobody collects lyrics.
         val owner = java.lang.ref.WeakReference(core)
         val heard by lazy { LyricsHeard() }
@@ -160,8 +162,11 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      * old song's words.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    internal val lyrics: StateFlow<LyricsDisplay> = nori.opens.flatMapLatest { (_, core) ->
-        val profile = followedLyrics?.takeIf { it.owner.get() === core } ?: ProfileLyrics(core).also { followedLyrics = it }
+    internal val lyrics: StateFlow<LyricsDisplay> = kotlinx.coroutines.flow.combine(
+        nori.opens, nori.settings.effective.map { LyricTiming(it.lyricsAutoSync, it.lyricsSweep) }.distinctUntilChanged(),
+    ) { (_, core), timing -> core to timing }.flatMapLatest { (core, timing) ->
+        val profile = followedLyrics?.takeIf { it.owner.get() === core && it.timing == timing }
+            ?: ProfileLyrics(core, timing).also { followedLyrics = it }
         profile.updates.follow(lyricsFound(profile)).map { LyricsDisplay(it, profile::edit) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsDisplay(LyricsNow.NoSong) { _, _ -> })
 

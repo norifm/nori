@@ -446,16 +446,19 @@ struct Kept {
     /// The chosen lyrics only: whether they were chosen although their words lose their place (stretched.rs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     misplaced: bool,
+    /// The search could stop at good lines. If the listener later prefers words, try the remaining sources once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lines_enough: bool,
 }
 
 /// An answer's cache entry; the chosen one's also with its service, its score and whether the song was measured.
 fn kept(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>) -> Vec<u8> {
-    kept_minding(lyrics, named, chosen, true)
+    kept_minding(lyrics, named, chosen, true, false)
 }
 
 /// [`kept`], and whether everything was done about words that lose their place.
-fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>, minded: bool) -> Vec<u8> {
-    let k = Kept { lyrics: lyrics.clone(), named: named.clone(), source: chosen.map(|c| c.0.name()), score: chosen.map(|c| c.1), measured: chosen.is_some_and(|c| c.2), misplaced: chosen.is_some() && minded && misplaced(lyrics) };
+fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>, minded: bool, lines_enough: bool) -> Vec<u8> {
+    let k = Kept { lyrics: lyrics.clone(), named: named.clone(), source: chosen.map(|c| c.0.name()), score: chosen.map(|c| c.1), measured: chosen.is_some_and(|c| c.2), misplaced: chosen.is_some() && minded && misplaced(lyrics), lines_enough };
     format!("{ANSWER_MARK}{}", serde_json::to_string(&k).unwrap_or_default()).into_bytes()
 }
 
@@ -463,7 +466,7 @@ fn read_kept(body: &[u8]) -> Option<Kept> {
     let text = String::from_utf8_lossy(body);
     match text.strip_prefix(ANSWER_MARK) {
         Some(json) => serde_json::from_str(json).ok(),
-        None => Some(Kept { lyrics: from_cache(&text), named: Named::default(), source: None, score: None, measured: false, misplaced: false }),
+        None => Some(Kept { lyrics: from_cache(&text), named: Named::default(), source: None, score: None, measured: false, misplaced: false, lines_enough: false }),
     }
 }
 
@@ -608,7 +611,8 @@ pub async fn lookup(
         Asked::Plugin(_) => false,
     };
     let mut minded = true;
-    if let Some((rank, Kept { mut lyrics, mut named, score, measured, misplaced: weighed, .. })) = chosen_before(cache, song, &services).filter(|c| timing(&c.1.lyrics) > server_timing) {
+    let mut cached_only = false;
+    if let Some((rank, Kept { mut lyrics, mut named, score, measured, misplaced: weighed, lines_enough, .. })) = chosen_before(cache, song, &services).filter(|c| timing(&c.1.lyrics) > server_timing) {
         let was = score.unwrap_or(0.0);
         let check = voice.as_ref().and_then(|v| sync::check(&lyrics, v));
         let mut on_screen = lyrics.clone();
@@ -620,10 +624,15 @@ pub async fn lookup(
         }
         let misfit = check.is_some_and(|c| matches!(c.kind, SyncKind::Drifts | SyncKind::Poor));
         let lost = !weighed && misplaced(&lyrics);
-        let recheck = (!measured && (misfit || check.is_some_and(|c| c.kind == SyncKind::Shifted))) || lost;
+        let recheck = (lookup.prefer_words && lines_enough) || (!measured && (misfit || check.is_some_and(|c| c.kind == SyncKind::Shifted))) || lost;
         if !recheck && ((was >= LOW && !misfit) || cache.fresh(&best_key(song), LOW_RETRY_MS)) {
-            nori_model::alog::info(&line);
-            return Some(line);
+            // The first choice may have arrived before the audio. Compare the saved answers
+            // once, even if the winner looks plausible. This never widens the network lookup.
+            if measured || voice.is_none() {
+                nori_model::alog::info(&line);
+                return Some(line);
+            }
+            cached_only = true;
         }
         // NetEase's line times, which say where such words are, came with its answer and were not kept.
         if lost && matches!(services[rank], Asked::Service(LyricsService::Netease)) {
@@ -650,7 +659,7 @@ pub async fn lookup(
         match remembered(cache, key, song) {
             Remembered::Hit(l, n) => race.answer(rank, Some((l, n))),
             Remembered::Miss => race.answer(rank, None),
-            Remembered::Unknown if resting(rank, now) => race.answer(rank, None),
+            Remembered::Unknown if cached_only || resting(rank, now) => race.answer(rank, None),
             Remembered::Unknown => {}
         }
     }
@@ -658,14 +667,30 @@ pub async fn lookup(
         let answer = ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song);
         async move { answer.await.unwrap_or(None) }
     };
-    run_race(&mut race, asking, |rank, lyrics| shown.show(LyricsPick { lyrics, origin: services[rank].origin() })).await;
+    if cached_only {
+        // Keep the original unless the same text scores better and fits the recording as supplied.
+        if let Some((rank, _)) = race.leader() {
+            let better = race.shown.is_some_and(|old| {
+                race.agree[old][rank] && race.check(rank).is_some_and(|c| {
+                    c.kind == SyncKind::Fits && race.check(old).is_none_or(|was| c.score > was.score + MARGIN)
+                })
+            });
+            if better {
+                if let Some((rank, lyrics)) = race.choose_shown(true) {
+                    shown.show(LyricsPick { lyrics, origin: services[rank].origin() });
+                }
+            }
+        }
+    } else {
+        run_race(&mut race, asking, |rank, lyrics| shown.show(LyricsPick { lyrics, origin: services[rank].origin() })).await;
+    }
     let Some((rank, trust, lyrics, named)) = race.chosen() else {
         if !server_has_lines {
             shown.show(none());
         }
         return None;
     };
-    cache.put(&best_key(song), kept_minding(lyrics, named, Some((services[rank], trust.score, voice.is_some())), minded));
+    cache.put(&best_key(song), kept_minding(lyrics, named, Some((services[rank], trust.score, voice.is_some())), minded, !lookup.prefer_words && !lyrics.word_timed));
     let mut line = format!("lyrics: chose {} ({:.2}, {})", services[rank].title(), trust.score, timing(lyrics).words());
     if let Some((r, s)) = race.runner_up() {
         line.push_str(&format!(", runner-up {} ({s:.2})", services[r].title()));
@@ -1035,6 +1060,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plausible_pick_is_compared_with_cached_alternatives_once_without_requests() {
+        let (song, curve, phrases) = measured();
+        let named = Named::new("Glass Harbour", "The Lanterns", "", song.duration as f64);
+        // A service anticipating the singer still passes the global shift threshold.
+        let lines = crate::sync::tests::lyrics(&phrases, true, true, &|t| t - 0.12);
+        let words = crate::sync::tests::lyrics(&phrases, true, true, &|t| t + 0.1);
+        assert_eq!(sync::check(&lines, &curve).unwrap().kind, SyncKind::Fits);
+        let lookup = asked(&[LyricsService::LyricsPlus, LyricsService::Lrclib, LyricsService::BetterLyrics]);
+        let cache = Kept(Default::default(), Default::default(), Some(curve));
+        let web = Web::default();
+        cache.put(&best_key(&song), super::kept(&lines, &named, Some((Asked::Service(LyricsService::Lrclib), 0.94, false))));
+        cache.put(&cache_key(Asked::Service(LyricsService::LyricsPlus), &song, &lookup), super::kept(&words, &named, None));
+        let (picks, said) = run_saying(&web, &cache, &song, (false, false), &lookup);
+        assert_eq!(picks.first().unwrap().origin, LyricsOrigin::Lrclib);
+        assert_eq!(picks.last().unwrap().origin, LyricsOrigin::LyricsPlus, "{said:?}");
+        let (again, kept) = run_saying(&web, &cache, &song, (false, false), &lookup);
+        assert_eq!(again, [picks.last().unwrap().clone()]);
+        assert!(kept.is_some_and(|s| s.starts_with("lyrics: kept")));
+        assert!(web.asked().is_empty());
+    }
+
+    #[test]
     fn a_real_offset_also_reopens_an_unmeasured_choice_once() {
         let (song, curve, phrases) = measured();
         let named = Named::new("Glass Harbour", "The Lanterns", "", song.duration as f64);
@@ -1267,6 +1314,26 @@ mod tests {
 
     fn unison(web: &Web, body: &str) {
         web.answer("https://unison.boidu.dev/", 200, &json!({"success": true, "data": {"lyrics": body, "format": "lrc", "duration": 239, "title": "Glass Harbour", "artist": "The Lanterns"}}).to_string());
+    }
+
+    #[test]
+    fn preferring_words_after_lines_tries_the_remaining_sources_once() {
+        let (web, cache) = (Web::default(), Kept::default());
+        let s = song();
+        let mut lookup = asked(&[LyricsService::Lrclib]);
+        lookup.prefer_words = false;
+        lrclib_synced(&web, &lrc(&OURS, false));
+        let lines = run(&web, &cache, &s, (false, false), &lookup);
+        assert!(lines.last().is_some_and(|p| p.lyrics.synced && !p.lyrics.word_timed));
+        lookup.services.insert(0, LyricsService::Unison);
+        unison(&web, &lrc(&OURS, true));
+        lookup.prefer_words = true;
+        let words = run(&web, &cache, &s, (false, false), &lookup);
+        assert!(words.last().unwrap().lyrics.word_timed);
+        let asked = web.asked().len();
+        lookup.prefer_words = false;
+        assert!(run(&web, &cache, &s, (false, false), &lookup).last().unwrap().lyrics.word_timed);
+        assert_eq!(web.asked().len(), asked, "line display can use the best supplied words");
     }
 
     #[test]

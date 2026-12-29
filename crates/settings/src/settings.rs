@@ -1052,7 +1052,11 @@ pub struct StoredPrefs {
     #[setting("liveActivity", FLAG, default = false, show = K::Switch)]
     pub live_activity: bool,
     // Lyrics.
-    #[setting("lyricsSweep", FLAG, default = true, show = K::Switch)]
+    /// Use the recording for both missing timestamps and corrections to the source.
+    #[setting("lyricsAutoSync", FLAG, default = true, show = K::Switch)]
+    pub lyrics_auto_sync: bool,
+    /// Prefer supplied word timing and follow individual words when available.
+    #[setting("lyricsSweep", FLAG, default = true, show = K::Choice(&["false", "true"]))]
     pub lyrics_sweep: bool,
     #[setting("lyricsSize", within(0, 2), default = 1, show = K::Choice(&["0", "1", "2"]))]
     pub lyrics_size: i32,
@@ -1069,9 +1073,6 @@ pub struct StoredPrefs {
     /// The lyrics services switched on (changed by `lyricsService:<name>`).
     #[setting("lyricsOn", LYRICS_ON, default = lyrics_sources::default_on(), hidden)]
     pub lyrics_on: Vec<LyricsService>,
-    /// Keep asking lower-ranked services for word timing after a line-timed answer.
-    #[setting("lyricsPreferWords", FLAG, default = true, show = K::Switch)]
-    pub lyrics_prefer_words: bool,
     /// PaxSenix key, for its Spotify and Musixmatch lyrics; empty for none. Given where those are switched
     /// on (`lyricsKey:<name>`).
     #[setting("paxSenixKey", TEXT, default = String::new(), hidden)]

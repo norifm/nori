@@ -1,4 +1,4 @@
-//! Lyrics whose words have no times get them from the song itself: someone who has all of it on this device hears where each
+//! Lyrics get their times checked or supplied by the song itself: someone who has all of it on this device hears where each
 //! word is sung (nori-engine words.rs) and nori-lyrics' place.rs puts the words there. Only lyrics on a screen ask, and what
 //! came of it is kept with the lookups' answers.
 
@@ -91,6 +91,17 @@ fn key(song: &ItemKey, lyrics: &Lyrics) -> String {
 }
 
 impl Core {
+    pub(crate) fn sync_lyrics(&self) -> bool {
+        self.session.settings.in_effect(|p| p.lyrics_auto_sync)
+    }
+
+    /// Local corrections assume the supplied marks are on the recording's clock.
+    /// Never stack them with a listener's adjustment or a separate whole-song shift.
+    fn align_lyrics(&self, lyrics: &Lyrics) -> bool {
+        self.sync_lyrics() && !matches!(lyrics.timing, LyricsTiming::Yours { .. })
+            && (!lyrics.word_timed || (lyrics.timing.offset_ms() == 0 && lyrics.timing != LyricsTiming::DoesNotFit))
+    }
+
     /// Songs are heard by `ear` from now on.
     pub fn heard_by(&self, ear: Weak<dyn Ear>) {
         *self.words.ear.lock() = Some(ear);
@@ -112,11 +123,12 @@ impl Core {
 
     /// Whether any lyrics on a screen want their words.
     pub fn words_wait(&self) -> bool {
-        !self.words.asked.lock().wanted().is_empty()
+        self.sync_lyrics() && !self.words.asked.lock().wanted().is_empty()
     }
 
     /// Lyrics that want their words, each once.
     pub fn words_wanted(&self) -> Vec<Wanted> {
+        if !self.sync_lyrics() { return Vec::new(); }
         let mut out: Vec<Wanted> = Vec::new();
         for (_, w) in self.words.asked.lock().wanted() {
             if !out.contains(w) {
@@ -128,7 +140,7 @@ impl Core {
 
     /// Whether `wanted` still is.
     pub fn words_awaited(&self, wanted: &Wanted) -> bool {
-        self.words.asked.lock().wanted().iter().any(|(_, w)| w == wanted)
+        self.sync_lyrics() && self.words.asked.lock().wanted().iter().any(|(_, w)| w == wanted)
     }
 
     /// Whether the song of `wanted` is one nobody should hear.
@@ -141,9 +153,9 @@ impl Core {
         self.words_found(wanted, &nori_lyrics::place::placed(&wanted.lyrics, sung).as_ref().map(to_cache).unwrap_or_default());
     }
 
-    /// `placed` is [`Wanted::text`] with its words where they are sung, empty when they are not what is sung.
+    /// `placed` is [`Wanted::text`] with its words where they are sung, empty when nothing should change.
     pub fn words_found(&self, wanted: &Wanted, placed: &str) {
-        crate::alog::info(&format!("lyrics: the words of {} {}", wanted.song, if placed.is_empty() { "are not what is sung" } else { "are where they are sung" }));
+        crate::alog::info(&format!("lyrics: the words of {} {}", wanted.song, if placed.is_empty() { "keep their original timing" } else { "are where they are sung" }));
         let _ = self.cache_put(wanted.key.clone(), placed.as_bytes().to_vec());
         self.words_answered(wanted);
     }
@@ -159,25 +171,27 @@ impl Core {
         self.words.answered.notify();
     }
 
-    /// What hearing `song` gave for these `lyrics`: with their words timed, or none when they are not what is sung. None
+    /// What hearing `song` gave for these `lyrics`: with their words timed, or none when the source should stand. None
     /// when it was not heard for them.
     pub(crate) fn words_kept(&self, song: &ItemKey, lyrics: &Lyrics) -> Option<Option<Lyrics>> {
-        if !nori_lyrics::place::untimed(lyrics) {
+        if !self.align_lyrics(lyrics) {
             return None;
         }
         let kept = String::from_utf8(self.cache_get(key(song, lyrics)).ok()??).ok()?;
         if kept.is_empty() {
             return Some(None);
         }
-        let placed = Lyrics { timing: LyricsTiming::Automatic { ms: 0 }, ..from_cache(&kept) };
+        let timing = if lyrics.word_timed { lyrics.timing } else { LyricsTiming::Automatic { ms: 0 } };
+        let placed = Lyrics { timing, ..from_cache(&kept) };
         // A row that was damaged reads as none.
-        (!placed.lines.is_empty()).then_some(Some(placed))
+        (placed.synced && placed.word_timed && !placed.lines.is_empty()).then_some(Some(placed))
     }
 
     /// Ready once `song` was heard for `lyrics`, at once when it was before or nobody can. Until then it must be on this
     /// device whole, which may take as long as the song.
     pub(crate) async fn words_asked(&self, song: &ItemKey, lyrics: &Lyrics) {
-        if !nori_lyrics::place::untimed(lyrics) || !crate::queue::analysable(&song.id) || self.words_kept(song, lyrics).is_some() {
+        if !self.align_lyrics(lyrics) || !crate::queue::analysable(&song.id)
+            || !nori_lyrics::place::can_place(lyrics) || self.words_kept(song, lyrics).is_some() {
             return;
         }
         let Some(ear) = self.words_ear() else { return };
@@ -311,8 +325,44 @@ mod tests {
         assert_eq!(again.0.lock().iter().map(|p| p.lyrics.word_timed).collect::<Vec<_>>(), [true], "kept: shown so from the first");
         assert_eq!(*ear.0.lock(), 1, "and not heard again");
 
+        c.settings().open("").unwrap();
+        for enabled in [false, true] {
+            c.settings().edit_by_name("lyricsAutoSync", &enabled.to_string()).unwrap();
+            let shown = Arc::new(Seen::default());
+            let _ = poll(pin!(c.lyrics_for(wanted[0].song.clone(), shown.clone())));
+            assert_eq!(shown.last().word_timed, enabled);
+            assert_eq!(*ear.0.lock(), 1, "switching never reruns the model");
+        }
+
         c.core.cache_put(wanted[0].key.clone(), br#"{"lines":"#.to_vec()).unwrap();
         assert!(c.core.words_kept(&wanted[0].song, &wanted[0].lyrics).is_none(), "damaged: as if never kept");
+    }
+
+    #[test]
+    fn supplied_words_are_checked_once_per_version_even_when_nothing_moves() {
+        let (c, fake, ear) = setup();
+        let id = on_server(&c, &fake, "a", 0);
+        let voice = heard(&LINES);
+        let text = nori_lyrics::formats::from_lines(true, LINES.iter().map(|(s, l)| ((*s * 1000.) as i64, l.to_string())).collect());
+        let original = nori_lyrics::place::placed(&text, &voice).unwrap();
+        let mut source = original.clone();
+        for change in [false, true] {
+            if change {
+                source.lines[0].words[0].start_ms -= 400;
+                source.lines[0].start_ms -= 400;
+            }
+            let mut pending = pin!(c.core.words_asked(&id, &source));
+            assert!(poll(pending.as_mut()).is_pending());
+            let wanted = c.core.words_wanted().pop().unwrap();
+            assert_eq!(from_cache(&wanted.text()).lines, source.lines, "native and web check the same source marks");
+            c.core.words_heard(&wanted, &voice);
+            assert!(poll(pending.as_mut()).is_ready());
+            let kept = c.core.words_kept(&id, &source).expect("remember the decision");
+            assert_eq!(kept.is_some(), change);
+            assert_eq!(kept.as_ref().unwrap_or(&source).lines, original.lines);
+            block(c.core.words_asked(&id, &source));
+        }
+        assert_eq!(*ear.0.lock(), 2);
     }
 
     /// Words that are not what is sung leave the lyrics as they were, and the song is not heard for them again.
@@ -359,7 +409,7 @@ mod tests {
         assert_eq!((c.core.words_wanted().len(), *ear.0.lock()), (0, told + 1));
     }
 
-    /// Nobody waits where no one hears songs, and lyrics whose words have times want nothing.
+    /// Nobody waits where no one hears songs or automatic timing is off.
     #[test]
     fn nothing_is_wanted_without_need() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -371,7 +421,9 @@ mod tests {
         let ear: Arc<dyn Ear> = Arc::new(Told::default());
         c.core.heard_by(Arc::downgrade(&ear));
         let placed = nori_lyrics::place::placed(&seen.last(), &heard(&LINES)).expect("its words");
-        block(c.core.words_asked(&id, &placed));
+        c.settings().open("").unwrap();
+        c.settings().edit_by_name("lyricsAutoSync", "false").unwrap();
+        assert!(poll(pin!(c.core.words_asked(&id, &placed))).is_ready());
         assert!(c.core.words_wanted().is_empty());
     }
 

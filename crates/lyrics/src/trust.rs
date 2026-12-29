@@ -104,14 +104,14 @@ fn meta(song: &Song, named: &Named) -> f64 {
     0.45 * part(title) + 0.25 * part(artist) + 0.05 * part(album) + 0.25 * part(length)
 }
 
-/// Words over lines over untimed; without `prefer_words`, lines are nearly as good as words. Words that lose their
+/// Words over lines over untimed; without `prefer_words`, lines and words are equally useful. Words that lose their
 /// place (stretched.rs) are hardly better than lines.
 fn timing_part(l: &Lyrics, prefer_words: bool) -> f64 {
     match timing(l) {
         Timing::Words if misplaced(l) => 0.75,
         Timing::Words => 1.0,
         Timing::Lines if prefer_words => 0.7,
-        Timing::Lines => 0.95,
+        Timing::Lines => 1.0,
         Timing::Untimed => 0.35,
         Timing::Empty => 0.0,
     }

@@ -445,7 +445,6 @@
 "Fetched again when needed." = "Pobierane ponownie w razie potrzeby.";
 "File size" = "Rozmiar pliku";
 "Files as they are on your server" = "Pliki takie, jak na serwerze";
-"Fill in words as they're sung" = "Podświetlaj słowa w rytm śpiewu";
 "Filling the offline index…" = "Tworzenie indeksu offline…";
 "Filter" = "Filtruj";
 "Filter albums" = "Filtruj albumy";
@@ -466,7 +465,6 @@
 "Follow lyrics" = "Śledź tekst";
 "Follow the seasons" = "Zgodnie z porą roku";
 "Fonts and data" = "Czcionki i dane";
-"For lyrics timed word by word" = "Do tekstów synchronizowanych słowo po słowie";
 "For you" = "Dla ciebie";
 "Forget" = "Zapomnij";
 "Forget %@?" = "Zapomnieć %@?";
@@ -598,7 +596,6 @@
 "Keep there" = "Zachowaj tam";
 "Keep this version" = "Zachowaj tę wersję";
 "Keep up to %1$@ of cache" = "Limit pamięci podręcznej: %1$@";
-"Keeps looking past lyrics timed line by line" = "Szuka dalej, gdy tekst jest zsynchronizowany tylko z początkiem każdego wersu";
 "Kind" = "Rodzaj";
 "KuGou" = "KuGou";
 "LRCLIB" = "LRCLIB";
@@ -636,6 +633,7 @@
 "Liked Songs" = "Polubione utwory";
 "Limit" = "Limit";
 "Limiter" = "Limiter";
+"Lines" = "Wersy";
 "Link copied" = "Skopiowano link";
 "Link works for" = "Link działa przez";
 "Listen Here" = "Słuchaj tutaj";
@@ -961,7 +959,7 @@
 "Polish Zloty" = "Złoty polski";
 "Position in the song" = "Miejsce w utworze";
 "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70" = "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70";
-"Prefer word-by-word lyrics" = "Preferuj synchronizację słów";
+"Prefer highlighting" = "Preferowane podświetlanie";
 "Preload, prefetch, buffer and cache upcoming songs and lyrics" = "Pobieranie i buforowanie kolejnych utworów i tekstów";
 "Prepare ahead on mobile" = "Buforuj przez sieć komórkową";
 "Prepare songs ahead on Wi-Fi" = "Buforuj kolejne utwory przez Wi-Fi";
@@ -1223,6 +1221,7 @@
 "Sync" = "Synchronizuj";
 "Sync failed. Restart nori." = "Synchronizacja nie działa. Uruchom nori ponownie.";
 "Sync imported playlists" = "Synchronizuj zaimportowane playlisty";
+"Sync lyrics automatically" = "Synchronizuj tekst automatycznie";
 "Sync server" = "Serwer synchronizacji";
 "Sync server address" = "Adres serwera synchronizacji";
 "Sync this profile" = "Synchronizuj ten profil";
@@ -1431,6 +1430,7 @@
 "Use floating point when supported." = "Używaj liczb zmiennoprzecinkowych, jeśli urządzenie je obsługuje.";
 "Use for playback only" = "Używaj tylko do odtwarzania";
 "Use the other" = "Użyj drugiej";
+"Use the vocals to add or correct timing on this device" = "Dopasuj tekst do wokalu na tym urządzeniu, nawet gdy brakuje znaczników czasu";
 "Use this address on all devices?" = "Używać tego adresu na wszystkich urządzeniach?";
 "Use with a library" = "Połącz z biblioteką";
 "Use your own sync server" = "Użyj własnego serwera synchronizacji";
@@ -1491,6 +1491,7 @@
 "Wider" = "Szersze";
 "Winter" = "Zima";
 "Wired headphones" = "Słuchawki przewodowe";
+"Words" = "Słowa";
 "Working…" = "Pracuję…";
 "Works for 5 minutes" = "Działa przez 5 minut";
 "Works only on your home network (%1$@)" = "Działa tylko w sieci domowej (%1$@)";

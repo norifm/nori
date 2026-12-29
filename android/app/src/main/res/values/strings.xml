@@ -184,7 +184,10 @@
     <!-- Lyrics. -->
     <string name="settings_section_display">Display</string>
     <string name="settings_section_sources">Online lyrics</string>
-    <string name="settings_lyrics_sweep">Fill in words as they\'re sung</string>
+    <string name="settings_lyrics_auto_sync">Sync lyrics automatically</string>
+    <string name="settings_lyrics_sweep">Prefer highlighting</string>
+    <string name="settings_lyrics_lines">Lines</string>
+    <string name="settings_lyrics_word_highlight">Words</string>
     <string name="settings_lyrics_size">Text size</string>
     <string name="settings_lyrics_size_small">Small</string>
     <string name="settings_lyrics_size_medium">Medium</string>
@@ -192,7 +195,6 @@
     <string name="settings_lyrics_translation">Show translations</string>
     <string name="settings_lyrics_screen_on">Keep the screen on</string>
     <string name="settings_lyrics_online">Find missing lyrics online</string>
-    <string name="settings_lyrics_words">Prefer word-by-word lyrics</string>
     <string name="settings_lyrics_sources">Lyrics sources</string>
     <string name="settings_lyrics_sources_none">None on</string>
     <plurals name="settings_lyrics_sources_on">
@@ -450,11 +452,10 @@
     <string name="settings_hint_dim_idle">Dock, stand. Darken an untouched screen</string>
     <string name="settings_hint_controls_side">Car. Left or right hand drive, steering wheel</string>
     <string name="settings_hint_hide_status_bar">Full screen. Hides the clock and battery bar at the top</string>
-    <string name="settings_hint_lyrics_sweep">For lyrics timed word by word</string>
+    <string name="settings_hint_lyrics_auto_sync">Use the vocals to add or correct timing on this device</string>
     <string name="settings_hint_lyrics_translation">When your server has them</string>
     <string name="settings_hint_lyrics_screen_on">While lyrics are shown and music plays</string>
     <string name="settings_hint_lyrics_online">Asks the lyrics sources. Sends the artist, song and album name</string>
-    <string name="settings_hint_lyrics_words">Keeps looking past lyrics timed line by line</string>
     <string name="settings_hint_lyrics_sources">Which lyrics services are asked, and in what order</string>
     <string name="settings_hint_service_apple">Lyrics service. Apple Music\'s lyrics, syllable by syllable</string>
     <string name="settings_hint_service_lyrics_plus">Lyrics service. YouLy+, syllable by syllable</string>

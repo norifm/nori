@@ -134,6 +134,16 @@ impl LyricsHeard {
         Some(song)
     }
 
+    /// Forget the view's timing choices, keeping the song and the persistent alignment cache.
+    pub fn timing_changed(&self) {
+        let mut s = self.0.lock();
+        s.kept.clear();
+        s.running = None;
+        if let Some(song) = s.heard().cloned() {
+            s.now = LyricsNow::Looking { song };
+        }
+    }
+
     /// The song heard is looked up again, even if its lookup ended; None when nothing plays.
     pub fn refresh(&self) -> Option<ItemKey> {
         let mut s = self.0.lock();
@@ -325,6 +335,10 @@ mod tests {
         h.hear(Some(k("b")));
         assert_eq!(shown(&h).as_deref(), Some("b words"));
         assert_eq!(h.fetch().map(|k| k.id).as_deref(), Some("b"), "its lookup was let go before the end");
+        h.timing_changed();
+        assert_eq!(h.now(), LyricsNow::Looking { song: k("b") });
+        assert_eq!(h.fetch(), Some(k("b")));
+        assert_eq!(h.hear(Some(k("a"))), LyricsNow::Looking { song: k("a") });
     }
 
     #[test]
