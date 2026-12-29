@@ -767,11 +767,21 @@ impl<P: Paint> Loader<P> {
     /// Reads the raw cover file into `out` from what this device keeps only, for a thread that must not
     /// wait on the network. On a miss, warm it for next time and try an older download.
     pub fn kept(&self, url: &str, out: &mut Vec<u8>) -> bool {
-        if self.inner.bytes(self.key(url), url, out, None).is_ok() {
+        self.read_for_cache(url, out, true) || self.inner.previous(url, out)
+    }
+
+    /// Reads only this version for results cached under its key, such as a page's colors.
+    /// With `kept_only`, a miss schedules a fetch without waiting for it.
+    pub fn read_for_cache(&self, url: &str, out: &mut Vec<u8>, kept_only: bool) -> bool {
+        let key = self.key(url);
+        if !kept_only {
+            return self.read_exact(key, url, out).is_ok();
+        }
+        if self.inner.bytes(key, url, out, None).is_ok() {
             return true;
         }
         self.warm(url);
-        self.inner.previous(url, out)
+        false
     }
 
     pub fn paint(&self) -> &P {

@@ -790,6 +790,29 @@ fn a_downloads_cover_outlives_the_cache_and_the_server() {
 }
 
 #[test]
+fn a_cached_palette_never_uses_another_versions_download() {
+    let d = dir("palette-version");
+    let kept = crate::kept::KeptCovers::new(d.path());
+    let url = "https://img.example/album.jpg?v=5&w=1";
+    let old = Key::of_address("img.example/album.jpg&w=1");
+    let original = noise(8, 1, false);
+    kept.put("p1", old, &original).unwrap();
+    let loader = Loader::new(Config { kept_dir: Some(d.to_path_buf()), ..config(None, 1) }, CoverNet::over(Server::new(0)));
+    let mut bytes = Vec::new();
+    assert!(loader.kept(url, &mut bytes), "the offline picture can still be displayed");
+    assert_eq!(bytes, original);
+    assert!(!loader.read_for_cache(url, &mut bytes, true), "prewarming must skip a stand-in");
+    assert!(!loader.read_for_cache(url, &mut bytes, false), "a page or widget must skip it too");
+
+    let replacement = noise(8, 3, false);
+    kept.put("p1", loader.key(url), &replacement).unwrap();
+    for kept_only in [true, false] {
+        assert!(loader.read_for_cache(url, &mut bytes, kept_only));
+        assert_eq!(bytes, replacement);
+    }
+}
+
+#[test]
 fn an_old_download_cover_stands_in_until_each_version_is_kept() {
     let d = dir("keep-versions");
     let kept = crate::kept::KeptCovers::new(d.path());
