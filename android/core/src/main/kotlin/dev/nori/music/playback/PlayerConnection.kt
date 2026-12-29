@@ -96,6 +96,13 @@ data class PlayerState(
 ) {
     val current: Song? get() = onAir ?: queue.getOrNull(index)
 
+    /**
+     * Lyrics follow the seek bar's clock. A mirrored device can report [playing] while buffering.
+     * Only the local engine needs a separate reading for the audible tail of a pause.
+     */
+    internal inline fun placeRuns(local: () -> Boolean?): Boolean =
+        if (playingOn != null) advancing else local() ?: playing
+
     /** A live stream plays: it has no length, no lyrics and nothing to favorite. */
     val radio: Boolean get() = current?.isRadio == true
 
@@ -417,8 +424,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         return out
     }
 
-    /** The place shown still moves: this phone's while playing and heard or while a pause's fade is heard, another device's while it plays. */
-    val placeRuns: Boolean get() = engine()?.takeIf { mirror == null }?.placeRuns ?: _state.value.playing
+    val placeRuns: Boolean get() = _state.value.placeRuns { engine()?.placeRuns }
 
     /** The service's engine, on the main thread only (where it lives): null with no service. */
     private fun engine(): EnginePlayer? =

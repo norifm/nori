@@ -10,6 +10,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TransportTest {
+    @Test fun mirroredLyricsStopPollingDuringBufferingAndResumeWithThePlayhead() {
+        val playing = PlayerState(playingOn = "Desk", playing = true)
+        val stalled = playing.copy(buffering = true, advancing = false)
+        val fading = playing.copy(playing = false, advancing = true)
+        val paused = fading.copy(advancing = false)
+        val states = listOf(playing, stalled, playing, fading, paused)
+        assertEquals(listOf(true, false, true, true, false), states.map {
+            it.placeRuns { error("The phone's engine does not time the mirrored song") }
+        })
+
+        // Back on the phone, a pause can still be audible after the play button changes.
+        val local = paused.copy(playingOn = null)
+        assertEquals(true, local.placeRuns { true })
+        assertEquals(false, local.placeRuns { false })
+    }
+
     @UnstableApi
     @Test fun decidedSkipsReachTheSessionControls() {
         val engine = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
