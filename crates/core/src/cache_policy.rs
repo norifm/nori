@@ -375,6 +375,24 @@ impl Client {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
 
+    /// Keep a confirmed change on screen until the service sends its next answer.
+    /// Leave the page stale, and never replace a newer read or write.
+    pub(crate) fn update_playlist_view(&self, read: &Read, update: impl FnOnce(&mut Page) -> bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((key, _)) = self.kept_key(read) else { return };
+        let revision = self.core.cache_revision.load(Relaxed);
+        let Some(mut kept) = self.core.kept.lock().get(&key).filter(|k| k.at <= 0).cloned() else { return };
+        if !update(&mut kept.page) { return }
+        let digest = page_digest(&kept.page);
+        let mut pages = self.core.kept.lock();
+        if let Some(old) = pages.get_mut(&key) {
+            if old.at == kept.at && old.digest == kept.digest && revision == self.core.cache_revision.load(Relaxed) {
+                kept.digest = digest;
+                *old = kept;
+            }
+        }
+    }
+
     /// The playlist list supplies the version. An unchanged playlist can outlive the browse window, and
     /// on a Subsonic server one said not to be filled by rules holds the same songs at any age, a heart's
     /// marks aside. One changed here is over ([`DRAW_OVER`]): read again even if its version stayed.
@@ -1099,11 +1117,7 @@ impl Client {
     /// The page saved on disk under kept key `key` in an earlier session, not fresh: the source is asked
     /// again. Nothing when none was saved, or it is older than [`SAVED_FOR`].
     fn saved(&self, read: &Read, key: &str) -> Stored {
-        let row: Option<(Vec<u8>, i64)> = {
-            let c = self.core.db.lock();
-            c.prepare_cached("SELECT body, ts FROM cache WHERE server=sid() AND key=?1").and_then(|mut st| st.query_row([format!("{SAVED}{key}")], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten()
-        };
-        match row.filter(|(_, ts)| crate::db::now_ms() - ts < SAVED_FOR).and_then(|(body, _)| serde_json::from_slice::<Saved>(&body).ok()) {
+        match self.core.saved_page(key) {
             Some(saved) => Stored { page: Some(self.overlaid(read, saved.page.page())), digest: Some(saved.digest), fresh: false },
             None => Stored { page: None, digest: None, fresh: false },
         }
@@ -1323,6 +1337,17 @@ impl crate::Core {
         self.kv_get(ADDS_PROVIDER_ITEMS).is_some()
     }
 
+    /// Raw saved rows, before any screen-only marks or pending changes.
+    fn saved_page(&self, key: &str) -> Option<Saved> {
+        let (body, ts): (Vec<u8>, i64) = {
+            let c = self.db.lock();
+            c.prepare_cached("SELECT body, ts FROM cache WHERE server=sid() AND key=?1")
+                .and_then(|mut st| st.query_row([format!("{SAVED}{key}")], |r| Ok((r.get(0)?, r.get(1)?)))).ok()?
+        };
+        if crate::db::now_ms() - ts >= SAVED_FOR { return None }
+        serde_json::from_slice(&body).ok()
+    }
+
     /// Saves `saved` on disk for kept key `key`, unless a write since `revision` made it stale; the oldest
     /// saved pages beyond [`SAVED_PAGES`], and those older than [`SAVED_FOR`], go.
     fn save_checked(&self, key: &str, saved: Saved, revision: u64) -> crate::Result<()> {
@@ -1339,7 +1364,16 @@ impl crate::Core {
 
     /// A confirmed move or removal already tells the open page its new order. Only
     /// apply it to the exact rows the user saw, preserving the original freshness window.
-    pub(crate) fn edit_kept_playlist(&self, key: &str, mut kept: Kept, row: nori_remote::wire::PlaylistRow, revision: u64) -> crate::Result<()> {
+    pub(crate) fn edit_kept_playlist(&self, key: &str, kept: Option<Kept>, row: nori_remote::wire::PlaylistRow, revision: u64) -> crate::Result<()> {
+        // The user can edit yesterday's saved rows before today's first refresh.
+        // Keep the confirmed order for the next press, still due for a refresh.
+        let mut kept = match kept {
+            Some(kept) => kept,
+            None => {
+                let Some(saved) = self.saved_page(key) else { return Ok(()) };
+                Kept { page: saved.page.page(), digest: saved.digest, at: DRAW_OVER, version: None }
+            }
+        };
         let Page::PlaylistPage { v } = &mut kept.page else { return Ok(()) };
         let len = v.songs.len();
         if v.filling || row.from as usize >= len || row.to.is_some_and(|n| n as usize >= len)

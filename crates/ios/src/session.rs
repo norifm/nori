@@ -1550,6 +1550,39 @@ mod tests {
     }
 
     #[test]
+    fn prepared_playlist_edits_keep_sorted_duplicate_positions_and_can_be_cancelled() {
+        use crate::menu::{nori_ios_playlist_edit, nori_ios_playlist_preview, nori_ios_playlist_send};
+        use nori_core::browse::{playlist_song_order_kept, PlaylistSongOrder, PlaylistSongSort};
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-edit-playlist");
+        let _close = Close;
+        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None).unwrap();
+        let (client, core) = super::server().unwrap();
+        let playlist = core.mixed_playlist_create("P".into(), vec![song("z"), song("a"), song("z"), song("b")]).unwrap();
+        let detail = || core.mixed_playlist(playlist.id.clone()).unwrap().unwrap();
+        let order = playlist_song_order_kept(playlist.clone(), PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false });
+        let page = crate::pages::playlist_page(&client, 88, &detail(), [(order.key, order.value)].into(), true, true);
+        let list = page["list"].as_u64().unwrap();
+        let rows = || detail().songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let edit = || nori_ios_playlist_edit(list, 3, 4); // The second z in a, b, z, z.
+        let press = edit();
+        assert!(!press.is_null());
+        // SAFETY: preview borrows the live press, send consumes it exactly once.
+        unsafe {
+            assert!(!nori_ios_playlist_preview(press), "device playlists retain their own write semantics");
+            assert!(nori_ios_playlist_send(press, false).is_null());
+        }
+        assert_eq!(rows(), ["z", "a", "z", "b"]);
+        let press = edit();
+        assert_eq!(rows(), ["z", "a", "z", "b"], "preparing is not a write");
+        // SAFETY: this is a fresh reservation.
+        assert_eq!(answer(unsafe { nori_ios_playlist_send(press, true) })["value"], true);
+        assert_eq!(rows(), ["z", "a", "b"]);
+        assert_eq!(crate::pages::list_song(list, 3).unwrap().id, "z", "old list handles still identify the row tapped");
+    }
+
+    #[test]
     fn a_late_playlist_page_cannot_queue_on_a_reopened_profile() {
         use crate::pages::{forget_lists, nori_ios_enqueue_list, playlist_page};
         let _one = one_session();

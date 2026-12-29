@@ -711,7 +711,9 @@ impl PluginProvider {
         let core = client.core.clone();
         // A replacement core can reopen this profile on the shared worker.
         // An identity change on this core retires its own tickets instead.
-        let said = self.calls(client).call_checked(ticket.is_some(), move |s, x| {
+        let playlist = matches!(&c, w::Change::AddToPlaylist(_) | w::Change::RemoveFromPlaylist(_)
+            | w::Change::RenamePlaylist(_) | w::Change::DeletePlaylist(_) | w::Change::CreatePlaylist(_));
+        let said = self.calls(client).call_checked(ticket.is_some() || playlist, move |s, x| {
             if ticket.is_some_and(|t| !matches!(core.star_ticket_current(&t), Ok(true))) { return Ok(None) }
             x.nori_plugin_provider().call_write(s, &c).map(Some)
         }).await.ok_or_else(stopped)?.ok_or_else(|| super::nowhere("pending favorite change"))?;
@@ -1051,6 +1053,31 @@ mod tests {
         block_on(new.read_now(Read::SongById { id: "who".into() })).unwrap();
         assert!(block_on(client.core.provider().edit_playlist_row(&client, &list.id, &songs, 2, None)).is_err(),
             "a retired opening must not fall through to a legacy removal");
+    }
+
+    #[test]
+    fn playlist_preview_sends_the_selected_duplicate_and_retires_on_account_change() {
+        use crate::sources::PlaylistChange;
+        let dir = nori_testdir::TempDir::new("plugin-playlist-preview");
+        let (client, _) = favorite_account(dir.path());
+        let list = crate::Playlist { id: "test-repeat".into(), ..Default::default() };
+        let request = || client.clone().prepare_playlist_change(list.clone(), PlaylistChange::Move {
+            songs: vec!["a".into(), "b".into(), "a".into()], from: 2, to: 0,
+        });
+        let mut detail = crate::PlaylistDetail::new(list.clone(), [("a", "first"), ("b", "middle"), ("a", "last")]
+            .map(|(id, title)| Song { id: id.into(), title: title.into(), ..Default::default() }).into());
+        let edit = request();
+        assert!(edit.preview_detail(&mut detail));
+        assert_eq!(detail.songs[0].title, "last");
+        block_on(edit.send()).unwrap();
+        assert!(!edit.preview());
+        assert!(block_on(edit.send()).is_err());
+        let old = request();
+        let later = request();
+        client.core.configure_profile(favorite_profile("another")).unwrap();
+        assert!(!old.preview() && !later.preview());
+        assert!(block_on(later.send()).is_err());
+        assert!(block_on(old.send()).is_err());
     }
 
     #[test]

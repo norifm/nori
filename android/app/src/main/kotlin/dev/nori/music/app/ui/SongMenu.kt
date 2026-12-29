@@ -526,7 +526,10 @@ fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> U
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
-    LaunchedEffect(songs) { choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone() }
+    val version by actions.playlistsVersion.collectAsStateWithLifecycle()
+    LaunchedEffect(songs, version, naming) {
+        if (!naming) choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone()
+    }
     val create = { if (name.isNotBlank()) { actions.addToNewPlaylist(name.trim(), songs); onDone() } }
     val list = rememberLazyListState()
     Column(Modifier.nestedScroll(KeepUpwardDrags).windowInsetsPadding(gestureBarRoom).imePadding()) {

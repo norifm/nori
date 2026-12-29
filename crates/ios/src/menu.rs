@@ -108,10 +108,47 @@ fn play_radio(song: Song) -> i32 {
     }
 }
 
-/// The action's value is true when the change was taken and false when the playlist refused the songs.
-fn changed(playlist: nori_core::Playlist, change: PlaylistChange) -> *mut c_char {
+/// A reservation belongs to the session that accepted the edit, even if the user switches
+/// profiles before the service answers. Swift sends it once on a worker.
+pub enum PlaylistPress {
+    Write(nori_host::session::Handle, std::sync::Arc<nori_core::sources::PlaylistWrite>),
+    PictureError(i32),
+}
+
+fn prepare(playlist: nori_core::Playlist, change: PlaylistChange) -> *mut PlaylistPress {
     let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return std::ptr::null_mut() };
-    action(h.playlist_change(playlist, change).map(|answer| matches!(answer, PlaylistChanged::Done { .. })))
+    let write = h.client.clone().prepare_playlist_change(playlist, change);
+    Box::into_raw(Box::new(PlaylistPress::Write(h, write)))
+}
+
+/// Whether reading the playlist now will show the pending change.
+///
+/// # Safety
+/// `press` is a live playlist reservation from the doors below, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_preview(press: *const PlaylistPress) -> bool {
+    nori_core::door::door(|| {
+        // SAFETY: the caller keeps the reservation until nori_ios_playlist_send.
+        matches!(unsafe { press.as_ref() }, Some(PlaylistPress::Write(_, write)) if write.preview())
+    })
+}
+
+/// Sends the reserved edit. Blocks. False means the playlist refused the songs.
+///
+/// # Safety
+/// `press` is NULL or a reservation from the doors below, consumed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_send(press: *mut PlaylistPress, commit: bool) -> *mut c_char {
+    nori_core::door::door(|| {
+        if press.is_null() { return std::ptr::null_mut() }
+        // SAFETY: the caller transfers the box created for this edit.
+        let press = unsafe { Box::from_raw(press) };
+        if !commit { return std::ptr::null_mut() }
+        match *press {
+            PlaylistPress::Write(h, write) => action(h.send_playlist_change(write).map(|answer| matches!(answer, PlaylistChanged::Done { .. }))),
+            PlaylistPress::PictureError(code) => action(Ok(json!({ "picture": code }))),
+        }
+    })
 }
 
 fn made(name: &str, songs: Vec<Song>) -> Option<NetResult<()>> {
@@ -340,12 +377,12 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
     })
 }
 
-/// Adds only the songs missing from the selected playlist. Blocks.
+/// Reserves adding only the songs missing from the selected playlist.
 ///
 /// # Safety
 /// `choice` is the picker's NUL-terminated UTF-8 choice.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *const c_char) -> *mut PlaylistPress {
     nori_core::door::door(|| {
         let Ok((playlist, adds)) = serde_json::from_str::<(String, Vec<usize>)>(&c_text(choice)) else { return std::ptr::null_mut() };
         let asked = picker_songs(list, index);
@@ -353,7 +390,7 @@ pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *c
         if songs.is_empty() {
             return std::ptr::null_mut();
         }
-        changed(ItemRef::taken(&playlist).playlist(), PlaylistChange::Add { songs })
+        prepare(ItemRef::taken(&playlist).playlist(), PlaylistChange::Add { songs })
     })
 }
 
@@ -436,22 +473,22 @@ pub extern "C" fn nori_ios_playlist_edits(list: u64, index: i32) -> i32 {
     })
 }
 
-/// Does edit `edit` (one `NORI_EDIT_*` bit) of song `index` of list `list` in its playlist. Blocks. The action value is true when done.
+/// Reserves edit `edit` (one `NORI_EDIT_*` bit) of song `index` of list `list` in its playlist.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_edit(list: u64, index: i32, edit: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_playlist_edit(list: u64, index: i32, edit: i32) -> *mut PlaylistPress {
     nori_core::door::door(|| {
         let Ok(index) = u32::try_from(index) else { return std::ptr::null_mut() };
         let Some(edit) = [PlaylistEdit::MoveUp, PlaylistEdit::MoveDown, PlaylistEdit::Remove].into_iter().find(|e| edit_bit(*e) == edit) else { return std::ptr::null_mut() };
-        list_edit(list, index, edit).map_or(std::ptr::null_mut(), |(playlist, change)| changed(playlist, change))
+        list_edit(list, index, edit).map_or(std::ptr::null_mut(), |(playlist, change)| prepare(playlist, change))
     })
 }
 
-/// Places an entry at its new position in a playlist. Blocks until the write finishes.
+/// Reserves moving an entry to its new position in a playlist.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_move(list: u64, from: i32, to: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_playlist_move(list: u64, from: i32, to: i32) -> *mut PlaylistPress {
     nori_core::door::door(|| {
         let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return std::ptr::null_mut() };
-        crate::pages::list_move(list, from, to).map_or(std::ptr::null_mut(), |(playlist, change)| changed(playlist, change))
+        crate::pages::list_move(list, from, to).map_or(std::ptr::null_mut(), |(playlist, change)| prepare(playlist, change))
     })
 }
 
@@ -463,16 +500,16 @@ fn edit_bit(edit: PlaylistEdit) -> i32 {
     }
 }
 
-/// Why a picked picture was not taken, as [`nori_ios_playlist_save`] answers it, `{picture}`, in place of true (`Say.pictureError`).
+/// Why a picked picture was not taken, as [`nori_ios_playlist_send`] answers it, `{picture}`, in place of true (`Say.pictureError`).
 const PICTURE_TOO_LARGE: i32 = 1;
 const PICTURE_UNREADABLE: i32 = 2;
 
-/// Saves a playlist name and an optional picked image. Blocks.
+/// Checks an optional picked image and reserves the edit to the name and picture.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8. A non-null image holds len bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_save(playlist: *const c_char, old: *const c_char, name: *const c_char, image: *const u8, len: usize) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_save(playlist: *const c_char, old: *const c_char, name: *const c_char, image: *const u8, len: usize) -> *mut PlaylistPress {
     nori_core::door::door(|| {
         let mut p = ItemRef::taken(&c_text(playlist)).playlist();
         p.name = c_text(old);
@@ -480,24 +517,24 @@ pub unsafe extern "C" fn nori_ios_playlist_save(playlist: *const c_char, old: *c
             None
         } else {
             if len > nori_covers::picture::MOST_BYTES {
-                return action(Ok(json!({ "picture": PICTURE_TOO_LARGE })));
+                return Box::into_raw(Box::new(PlaylistPress::PictureError(PICTURE_TOO_LARGE)));
             }
             let bytes = unsafe { std::slice::from_raw_parts(image, len) };
-            let Ok(png) = nori_covers::picture::playlist_picture(bytes.to_vec()) else { return action(Ok(json!({ "picture": PICTURE_UNREADABLE }))) };
+            let Ok(png) = nori_covers::picture::playlist_picture(bytes.to_vec()) else { return Box::into_raw(Box::new(PlaylistPress::PictureError(PICTURE_UNREADABLE))) };
             Some(png)
         };
-        changed(p, PlaylistChange::Details { name: c_text(name), cover })
+        prepare(p, PlaylistChange::Details { name: c_text(name), cover })
     })
 }
 
-/// Deletes playlist `playlist` (its page's `ref`) where it is kept. Blocks. The action value is true when done.
+/// Reserves deleting playlist `playlist` (its page's `ref`) where it is kept.
 ///
 /// # Safety
 /// `playlist` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_delete(playlist: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_delete(playlist: *const c_char) -> *mut PlaylistPress {
     nori_core::door::door(|| {
-        changed(ItemRef::taken(&c_text(playlist)).playlist(), PlaylistChange::Delete)
+        prepare(ItemRef::taken(&c_text(playlist)).playlist(), PlaylistChange::Delete)
     })
 }
 

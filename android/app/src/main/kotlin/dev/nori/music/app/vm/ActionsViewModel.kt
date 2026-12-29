@@ -28,6 +28,8 @@ import dev.nori.music.ffi.model.Album
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.Playlist
+import dev.nori.music.ffi.PlaylistChange
+import dev.nori.music.ffi.PlaylistChanged
 import dev.nori.music.ffi.library.PlaylistChoice
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
@@ -733,6 +735,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun cancelDownloads(songs: List<Song>) = nori.downloads.cancel(songs.map { it.key })
     fun cancelAllDownloads() = nori.downloads.cancelAll()
 
+    val playlistsVersion get() = nori.library.playlistsVersion
+
     /** The server's answer when the stored one is stale: the first is the stored one, which a playlist just made is not in yet. */
     suspend fun playlists(): List<Playlist> = runCatching { nori.library.playlists().last() }.getOrDefault(emptyList())
     /** Where [songs] can be added, each playlist with what it already has of them; null, said why, when they cannot be read. */
@@ -751,14 +755,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         _messages.send(e.said ?: say.saidFailed)
         null
     }
-    /** Adds what [c] lacks of the songs it was offered for; a source's playlist that takes only its own songs says so. */
-    fun addToPlaylist(c: PlaylistChoice) = attempt(null) {
-        val changed = nori.library.playlistChange(c.playlist, dev.nori.music.ffi.PlaylistChange.Add(c.adds))
-        _messages.send(when (changed) {
-            is dev.nori.music.ffi.PlaylistChanged.Done -> say.addedToPlaylist(c.playlist.name)
-            is dev.nori.music.ffi.PlaylistChanged.Refused -> refusal(c.playlist, changed.why)
-        })
+
+    private fun changePlaylist(playlist: Playlist, done: String? = null, change: () -> PlaylistChange) = attempt(null) {
+        when (val result = nori.library.playlistChange(playlist, change)) {
+            is PlaylistChanged.Done -> done?.let { _messages.send(it) }
+            is PlaylistChanged.Refused -> _messages.send(refusal(playlist, result.why))
+        }
     }
+
+    /** Adds what [c] lacks of the songs it was offered for. */
+    fun addToPlaylist(c: PlaylistChoice) = changePlaylist(c.playlist, say.addedToPlaylist(c.playlist.name)) { PlaylistChange.Add(c.adds) }
 
     /** Why [playlist] does not take some songs, in words. */
     private fun refusal(playlist: Playlist, why: dev.nori.music.ffi.library.PlaylistRefusal): String = when (why) {
@@ -779,7 +785,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun editable(p: Playlist): Boolean =
         nori.clientNow?.let { c -> logged("playlist editable") { c.playlistEditableIn(p, sourceProfile(p.source)?.user.orEmpty()) } } ?: false
 
-    fun deletePlaylist(p: Playlist) = attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Delete) }
+    fun deletePlaylist(p: Playlist) = changePlaylist(p) { PlaylistChange.Delete }
 
     suspend fun coverAllowed(p: Playlist): Boolean = withContext(Dispatchers.IO) {
         logged("playlist cover") { nori.clientNow?.playlistCoverAllowed(p) } ?: false
@@ -796,13 +802,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     fun editPlaylist(p: Playlist, name: String, cover: ByteArray?, saved: () -> Unit) = attempt(say.playlistSaved) {
-        nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Details(name, cover))
-        saved()
+        var previewed = false
+        nori.library.playlistChange(p, { PlaylistChange.Details(name, cover) }) {
+            previewed = true
+            saved()
+        }
+        if (!previewed) saved()
     }
 
-    private suspend fun playlistRowIds(playlist: Playlist, songs: List<Song>) = withContext(Dispatchers.Default) {
+    private fun playlistRowIds(playlist: Playlist, songs: List<Song>) =
         if (playlist.mixed) dev.nori.music.ffi.model.itemKeyTexts(songs.map { it.key }) else songs.map { it.id }
-    }
 
     /**
      * What row [at] of [playlist], which holds [songs] in its own order, offers to change (the core's `playlist_edits`);
@@ -813,19 +822,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val remove = dev.nori.music.ffi.library.PlaylistEdit.REMOVE
         if (remove !in edits) return null
         return RowEdits {
-            attempt(null) {
-                val ids = playlistRowIds(playlist, songs)
-                nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(ids, at.toUInt(), remove))
-            }
+            changePlaylist(playlist) { PlaylistChange.Edit(playlistRowIds(playlist, songs), at.toUInt(), remove) }
         }
     }
 
     fun movePlaylistSong(playlist: Playlist, songs: List<Song>, from: Int, to: Int) {
         if (from == to || from !in songs.indices || to !in songs.indices || !editable(playlist)) return
-        attempt(null) {
-            val ids = playlistRowIds(playlist, songs)
-            nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Move(ids, from.toUInt(), to.toUInt()))
-        }
+        changePlaylist(playlist) { PlaylistChange.Move(playlistRowIds(playlist, songs), from.toUInt(), to.toUInt()) }
     }
 
     fun saveAsPlaylist(title: String, songs: List<Song>) = viewModelScope.launch {

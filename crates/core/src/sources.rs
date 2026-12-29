@@ -6,6 +6,10 @@
 //! stream go to the member it came from, which its `source` names. An item that lost its source reaches
 //! the group's own core, which has nothing to read or change: never another member.
 
+mod edits;
+pub use edits::PlaylistWrite;
+pub(crate) use edits::Pending;
+
 use std::sync::Arc;
 
 use nori_library::merged::{album_order, merged, merged_found, ListMerge, OneItem, SourceKind, Sourced};
@@ -596,12 +600,12 @@ impl Client {
             return Ok(());
         }
         let mut latest: Vec<Option<Sourced<Page>>> = Vec::new();
-        let own = self.read_stored(read.clone())?;
+        let own = self.screen_stored(&read)?;
         // Each source's page as kept: its digest, and whether it is fresh.
         let mut kept = vec![(own.digest, own.fresh)];
         latest.push(own.page.map(|p| Sourced { kind: self.core.holds(), items: p }));
         for (id, c) in &others {
-            let stored = c.read_stored(read.clone())?;
+            let stored = c.screen_stored(&read)?;
             kept.push((stored.digest, stored.fresh));
             latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
         }
@@ -624,7 +628,8 @@ impl Client {
             .collect();
         while let Some((at, id, c, answer)) = futures_util::StreamExt::next(&mut asks).await {
             match answer {
-                Ok(Some(p)) => {
+                Ok(Some(mut p)) => {
+                    c.preview_edits(&mut p);
                     latest[at] = Some(Sourced { kind: c.core.holds(), items: match id { Some(id) => stamped(p, id), None => p } });
                     changed = true;
                     // With nothing to look at yet, what came so far shows; a page that stands changes once.
@@ -1299,11 +1304,18 @@ impl Client {
     /// knew it, which has the edits before this one. `shown` is the original order on screen.
     async fn kept_row(&self, id: &str, edit: crate::providers::RowEdit, shown: &[String]) -> NetResult<()> {
         use crate::client::Write;
+        let account = self.core.account_revision.load(std::sync::atomic::Ordering::Relaxed);
         let _one = self.row_edits.lock().await;
+        if account != self.core.account_revision.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::transport::NetError::PlaylistChanged);
+        }
         let kept = match self.read_stored(Read::PlaylistById { id: id.into() })?.page {
             Some(Page::PlaylistPage { v }) if !v.filling => v.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(),
             _ => shown.to_vec(),
         };
+        // A preceding preview may have been refused. Rebasing by occurrence could then
+        // remove the first copy of a song when the user selected the second.
+        if self.plugin_edits() && kept != shown { return Err(crate::transport::NetError::PlaylistChanged); }
         let Some((from, to)) = edit.within(&kept) else { return Ok(()) };
         let row = nori_remote::wire::PlaylistRow { from, to, order: nori_remote::wire::PlaylistRow::order(kept.iter().map(String::as_str)) };
         match self.core.provider().edit_playlist_row(self, id, &kept, from, to).await {
@@ -1446,7 +1458,11 @@ impl Client {
         }
         let c = self.in_source(&playlist.source)?;
         if let PlaylistChange::Add { songs } = &mut change {
+            let account = c.core.account_revision.load(std::sync::atomic::Ordering::Relaxed);
             c.without_held(&id, songs).await;
+            if account != c.core.account_revision.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::transport::NetError::PlaylistChanged);
+            }
             if songs.is_empty() {
                 return Ok(PlaylistChanged::Done { kept: Default::default() });
             }

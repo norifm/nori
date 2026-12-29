@@ -59,7 +59,7 @@ struct SheetView: View {
         case .details(let rows, let pick): DetailsSheet(rows: rows, pick: pick)
         case .sleep: SleepSheet()
         case .lyrics(let song): LyricsSheet(song: song)
-        case .editPlaylist(let head): PlaylistEditor(playlist: Item(head), picture: head["picture"] as? Bool ?? false) { page?.reload() }
+        case .editPlaylist(let head): PlaylistEditor(playlist: Item(head), picture: head["picture"] as? Bool ?? false)
         }
     }
 }
@@ -229,15 +229,43 @@ struct SongMenu: View {
     private func removeFromPlaylist() {
         let (list, i) = (pick.list, Int32(pick.index))
         dismiss()
-        PlaylistEdits.remove(list, i, page: page)
+        PlaylistEdits.remove(list, i)
     }
 }
 
 @MainActor enum PlaylistEdits {
-    static func remove(_ list: UInt64, _ index: Int32, page: PageModel?) {
-        off({ takeAction(nori_ios_playlist_edit(list, index, NORI_EDIT_REMOVE)) }) { (r: Result<Bool, BridgeFailure>) in
+    // Reserve in gesture order, without making later presses wait for a network response.
+    private static let preparing = DispatchQueue(label: "nori.playlist.prepare", qos: .userInitiated)
+
+    static func send<T>(_ prepare: @escaping () -> OpaquePointer?, ready: @escaping (Bool) -> Void = { _ in },
+                        done: @escaping (Result<T, BridgeFailure>, Bool) -> Void) {
+        let profile = Nori.shared.changes.profile
+        preparing.async {
+            let press = prepare()
+            let preview = nori_ios_playlist_preview(press)
+            let finish = { (commit: Bool) -> Result<T, BridgeFailure> in
+                takeAction(nori_ios_playlist_send(press, commit))
+            }
+            DispatchQueue.main.async {
+                let active = Nori.shared.changes.profile == profile
+                if active {
+                    ready(preview)
+                    if preview { Nori.shared.playlistsChanged() }
+                }
+                off({ finish(active) }) { answer in
+                    guard active, Nori.shared.changes.profile == profile else { return }
+                    done(answer, preview)
+                    // Re-read confirmed rows with newer presses still applied. This also undoes
+                    // a failed edit without restoring an older snapshot over a later gesture.
+                    Nori.shared.playlistsChanged()
+                }
+            }
+        }
+    }
+
+    static func remove(_ list: UInt64, _ index: Int32) {
+        send({ nori_ios_playlist_edit(list, index, NORI_EDIT_REMOVE) }) { (r: Result<Bool, BridgeFailure>, _) in
             if case .failure(let e) = r { Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist)) }
-            page?.reload()
         }
     }
 }
@@ -338,9 +366,8 @@ struct CollectionMenu: View {
     private func delete() {
         let ref = item.ref
         Nori.shared.question = .deleting(item.title) {
-            off({ takeAction(nori_ios_playlist_delete(ref)) }) { (r: Result<Bool, BridgeFailure>) in
+            PlaylistEdits.send({ nori_ios_playlist_delete(ref) }) { (r: Result<Bool, BridgeFailure>, _) in
                 if case .failure(let e) = r { Nori.shared.say(Say.failure(e, during: Say.couldNotDeletePlaylist)) }
-                Nori.shared.playlistsChanged()
             }
         }
     }
@@ -404,12 +431,11 @@ struct PlaylistPicker: View {
     private func add(_ choice: String, _ p: Item) {
         let (list, i) = (list, Int32(index))
         dismiss()
-        off({ takeAction(nori_ios_playlist_add(list, i, choice)) }) { (r: Result<Bool, BridgeFailure>) in
+        PlaylistEdits.send({ nori_ios_playlist_add(list, i, choice) }) { (r: Result<Bool, BridgeFailure>, _) in
             switch r {
             case .success(let took): Nori.shared.say(took ? Say.addedToPlaylist(p.title) : Say.takesOnlyItsSongs(p.title, on: p.on))
             case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotAddToPlaylist))
             }
-            Nori.shared.playlistsChanged()
         }
     }
 
@@ -563,7 +589,6 @@ struct SleepSheet: View {
 struct PlaylistEditor: View {
     let playlist: Item
     let picture: Bool
-    let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
     @State private var name = ""
@@ -612,21 +637,21 @@ struct PlaylistEditor: View {
         guard !typed.isEmpty, !saving else { return }
         saving = true
         let (ref, old, bytes) = (playlist.ref, playlist.title, image)
-        off({ () -> Result<Any, BridgeFailure> in
-            guard let bytes else { return takeAction(nori_ios_playlist_save(ref, old, typed, nil, 0)) }
-            return bytes.withUnsafeBytes { takeAction(nori_ios_playlist_save(ref, old, typed, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)) }
-        }) { r in
+        PlaylistEdits.send({
+            guard let bytes else { return nori_ios_playlist_save(ref, old, typed, nil, 0) }
+            return bytes.withUnsafeBytes { nori_ios_playlist_save(ref, old, typed, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+        }, ready: { preview in
+            if preview { dismiss() }
+        }) { (r: Result<Any, BridgeFailure>, preview) in
             saving = false
             switch r {
             // The picture was not taken: the name stays typed.
-            case .success(let said as [String: Any]): return problem = Say.pictureError(Int32(said["picture"] as? Int ?? 2))
+            case .success(let said as [String: Any]): problem = Say.pictureError(Int32(said["picture"] as? Int ?? 2))
             case .success:
                 Nori.shared.say(Say.playlistSaved)
-                dismiss()
+                if !preview { dismiss() }
             case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
             }
-            Nori.shared.playlistsChanged()
-            saved()
         }
     }
 }

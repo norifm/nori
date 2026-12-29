@@ -7386,6 +7386,27 @@ impl App {
         }
     }
 
+    pub(crate) fn preview_playlist(&mut self, press: &nori_core::sources::PlaylistWrite) {
+        for page in &mut self.pages {
+            if let Page::Playlist { detail: Load::Ready(d), places, order, sel, filter, .. } = page {
+                if press.preview_detail(d) {
+                    *places = nori_core::browse::playlist_songs_in_order(&d.songs, *order).places;
+                    sel.at = sel.at.min(filter.songs_in(&d.songs, places).len().saturating_sub(1));
+                }
+            }
+        }
+        if let Load::Ready(lists) = &mut self.library.playlists {
+            let mine = self.library.playlists_shared_at;
+            let old = lists.len();
+            if press.preview_list(lists) {
+                // Only an owned playlist may be deleted.
+                self.library.playlists_shared_at = mine.saturating_sub(old - lists.len());
+                self.onto_entries(View::Playlists);
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Change the order of the playlist page shown, as the Library's lists change theirs: Sort steps to the
     /// next order it offers, Reverse sort turns the one shown around. The row selected stays selected, and
     /// the order is kept for that playlist.
