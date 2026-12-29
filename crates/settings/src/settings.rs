@@ -3432,7 +3432,7 @@ mod tests {
             icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],
             folders: vec!["/music".into()], members: Vec::new(), playback_only: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()),
         };
-        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into()], hides_sources: true, ..SavedServer::default() };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into(), "b".into()], playback_only: vec!["b".into()], hides_sources: true, ..SavedServer::default() };
         let mut written: Vec<String> = Vec::new();
         for profile in [full, group] {
             let json = server_json(&profile);
