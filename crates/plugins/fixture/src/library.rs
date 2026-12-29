@@ -22,6 +22,9 @@ impl Library {
 
 impl LibraryIndex for Test {
     fn scope(&mut self) -> Option<String> {
+        if self.library.revision == "pick" && self.channel == 0 {
+            return None;
+        }
         self.library.user.as_ref().map(|user| format!("{user}/{}", self.channel))
     }
 

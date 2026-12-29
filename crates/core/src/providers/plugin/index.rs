@@ -16,8 +16,8 @@ use crate::{db, IngestStats, SearchResult};
 
 #[derive(Default)]
 pub(super) struct Index {
-    // Only the worker changes the binding. A late rules reply cannot
-    // republish the previous identity's scope.
+    // The worker invalidates a binding before its next call. Only the caller
+    // that applies the rules finishes settling it.
     pub binding: RwLock<Binding>,
     pub progress: RwLock<Option<SyncProgress>>,
     syncing: futures_util::lock::Mutex<()>,
@@ -27,17 +27,18 @@ pub(super) struct Index {
 pub(super) enum Binding {
     #[default]
     Pending,
+    Answered(Option<String>),
     Settled(Option<String>),
 }
 
 impl Index {
     pub fn pending(&self) -> bool {
-        matches!(*self.binding.read(), Binding::Pending)
+        !matches!(*self.binding.read(), Binding::Settled(_))
     }
 
     pub fn scope(&self) -> Option<String> {
         match &*self.binding.read() {
-            Binding::Pending => None,
+            Binding::Pending | Binding::Answered(_) => None,
             Binding::Settled(scope) => scope.clone(),
         }
     }
@@ -64,10 +65,12 @@ pub(super) fn scope(s: &mut Store, x: &nori_plugins::wit::Exports) -> CallResult
     Ok(x.library_index().map(|i| i.call_scope(s)).transpose()?.flatten().filter(|key| !key.trim().is_empty()))
 }
 
-fn bind(core: &Core, scope: Option<&str>) -> crate::Result<()> {
+fn bind(core: &Core, scope: Option<&str>, worker: &Worker, server: &str) -> crate::Result<()> {
     let mut c = core.db.lock();
     let tx = c.transaction()?;
-    if db::kv_get(&tx, SCOPE)?.as_deref() == scope {
+    // A replacement may have opened between the worker's answer and this
+    // transaction. Never retire its rows on behalf of the previous client.
+    if db::kv_get(&tx, "server")?.as_deref() != Some(server) || !worker.is_current() || db::kv_get(&tx, SCOPE)?.as_deref() == scope {
         return Ok(());
     }
     db::replace_index(&tx, std::iter::empty())?;
@@ -89,12 +92,14 @@ impl PluginProvider {
     pub(super) fn account_change(&self, client: &Client) -> impl FnOnce(&mut Store, &nori_plugins::wit::Exports) -> CallResult<()> {
         let core = client.core.clone();
         let index = self.index.clone();
+        let worker = self.serves.read().clone();
+        let server = format!("plugin:{}", self.id);
         move |s, x| {
             core.forget_marks();
             let Some(index) = index else { return Ok(()) };
             *index.binding.write() = Binding::Pending;
             let current = scope(s, x);
-            if let Err(e) = bind(&core, current.as_ref().ok().and_then(|key| key.as_deref())) {
+            if let Err(e) = bind(&core, current.as_ref().ok().and_then(|key| key.as_deref()), &worker, &server) {
                 crate::alog::info(&format!("retiring the plugin library: {e}"));
             }
             current.map(drop)
@@ -102,15 +107,21 @@ impl PluginProvider {
     }
 
     pub(super) fn bind_index(&self, core: &Core) -> crate::Result<()> {
+        let worker = self.serves.read().clone();
+        let server = format!("plugin:{}", self.id);
         match &self.index {
             // A cold worker has not answered yet. Keep the saved snapshot private until it does.
             Some(_) if self.rules.read().is_none() => Ok(()),
-            Some(index) => match &*index.binding.read() {
-                Binding::Pending => Ok(()),
-                Binding::Settled(scope) => bind(core, scope.as_deref()),
-            },
+            Some(index) => {
+                let mut binding = index.binding.write();
+                if let Binding::Answered(scope) = &mut *binding {
+                    bind(core, scope.as_deref(), &worker, &server)?;
+                    *binding = Binding::Settled(scope.take());
+                }
+                Ok(())
+            }
             // A downgrade can remove the extension.
-            None if core.kv_get(SCOPE).is_some() => bind(core, None),
+            None if core.kv_get(SCOPE).is_some() => bind(core, None, &worker, &server),
             None => Ok(()),
         }
     }
@@ -385,23 +396,91 @@ mod tests {
         assert!(ada.indexed_page(&Read::AlbumById { id: "album".into() }).unwrap().is_none());
         assert!(ada.core.indexed_song("a").is_none());
         assert!(group.albums_indexed(crate::browse::AlbumSort::ByName, false, 0, 5).unwrap().is_empty());
+        let shelves = ada.core.library_overview(vec![], crate::browse::LibrarySort::Recent, false, 0).unwrap();
+        let downloads = ada.core.indexed_songs().unwrap();
+        let stale = block_on(ada.choose_identity(0));
+        assert_eq!((hits(&ada.core), hits(&bea.core), shelves.len(), downloads.len()), (0, 1, 0, 0));
+        assert!(stale.is_err());
+    }
+
+    // Let the worker complete one turn without polling the caller for its result.
+    fn finish_call(worker: &Worker, call: std::pin::Pin<&mut impl std::future::Future>) {
+        use futures_util::FutureExt;
+        let (release, held) = std::sync::mpsc::channel();
+        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
+        assert!(call.now_or_never().is_none());
+        release.send(()).unwrap();
+        block_on(worker.call(|_, _| Ok(()))).unwrap();
+    }
+
+    #[test]
+    fn a_retired_handle_cannot_reopen_its_session_over_the_new_owner() {
+        let dir = TempDir::new("plugin-reopen");
+        let (kinds, db) = library(&dir);
+        let ada = open(&kinds, &db, "ada", false);
+        let bea = open(&kinds, &db, "bea", false);
+        block_on(bea.sync_library()).unwrap();
+
+        // After another profile's turn the next call opens its own credentials.
+        let other = Core::new(db, "q".into(), Default::default()).unwrap();
+        other.use_kinds(kinds.clone());
+        other.configure_profile(SavedServer { id: "q".into(), ..profile("other", "original") }).unwrap();
+        let stale = block_on(ada.identities());
+        // Settings can also preview another login without registering a client.
+        let _ = kinds.rules_of(profile("ada", "original"), false);
+        block_on(bea.choose_identity(0)).unwrap();
+        assert_eq!(bea.core.index_size().unwrap().songs, 2);
+        assert!(stale.is_err());
+    }
+
+    #[test]
+    fn late_rules_cannot_retire_a_newer_accounts_snapshot() {
+        let dir = TempDir::new("plugin-late-rules");
+        let (kinds, db) = library(&dir);
+        let ada = open(&kinds, &db, "ada", false);
+        let worker = kinds.plugins.as_ref().unwrap().worker(FIXTURE).unwrap();
+        let mut choose = std::pin::pin!(ada.choose_identity(1));
+        finish_call(&worker, choose.as_mut());
+        finish_call(&worker, choose.as_mut());
+        let bea = open(&kinds, &db, "bea", false);
+        block_on(bea.sync_library()).unwrap();
+        let _ = block_on(choose);
+        assert_eq!(bea.core.index_size().unwrap().songs, 2);
+        block_on(bea.sync_library()).unwrap();
+    }
+
+    #[test]
+    fn dropping_the_rules_reply_still_enables_the_first_indexed_identity() {
+        let dir = TempDir::new("plugin-switch-rules");
+        let (kinds, db) = library(&dir);
+        let c = open(&kinds, &db, "ada", false);
+        c.core.configure_profile(profile("ada", "pick")).unwrap();
+        assert!(!c.core.rules().indexed);
+        let worker = kinds.plugins.as_ref().unwrap().worker(FIXTURE).unwrap();
+        {
+            let mut choose = std::pin::pin!(c.choose_identity(1));
+            finish_call(&worker, choose.as_mut());
+            finish_call(&worker, choose.as_mut());
+        }
+        // An unchanged save that times out must not confirm an abandoned reply.
+        let (release, held) = std::sync::mpsc::channel();
+        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
+        c.core.configure_profile(profile("ada", "pick")).unwrap();
+        release.send(()).unwrap();
+        assert!(block_on(c.sync_due()));
+        assert_eq!(block_on(c.sync_library()).unwrap().songs, 2);
     }
 
     #[test]
     fn a_dropped_identity_switch_can_sync_the_new_channel() {
-        use futures_util::FutureExt;
         let dir = TempDir::new("plugin-switch");
         let (kinds, db) = library(&dir);
         let c = open(&kinds, &db, "ada", false);
         block_on(c.sync_library()).unwrap();
         let worker = kinds.plugins.as_ref().unwrap().worker(FIXTURE).unwrap();
-        let (release, held) = std::sync::mpsc::channel();
-        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
         {
             let mut choose = std::pin::pin!(c.choose_identity(1));
-            assert!(choose.as_mut().now_or_never().is_none());
-            release.send(()).unwrap();
-            block_on(worker.call(|_, _| Ok(()))).unwrap();
+            finish_call(&worker, choose.as_mut());
             // The worker has switched. Drop the caller before it can ask for rules.
         }
         assert!(!c.core.index_synced());
