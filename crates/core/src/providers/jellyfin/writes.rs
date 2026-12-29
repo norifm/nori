@@ -316,6 +316,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_move_reply_does_not_move_the_other_copy_on_retry() {
+        let (c, fake) = logged_in();
+        let songs = ["a", "b", "a", "c"].map(String::from).to_vec();
+        fake.answer(&entries(&[("a", "a"), ("b", "b"), ("a", "a"), ("c", "c")]));
+        fake.answer(r#"{"ItemIds":["a","b","a","c"]}"#);
+        fake.fail(FailureKind::Timeout);
+        block(c.clone().playlist_change(playlist(), PlaylistChange::Move { songs, from: 0, to: 3 })).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        assert_eq!(fake.sent.lock()[2].json, Some(json!({"Ids":["b","a","c","a"]}).to_string()));
+
+        // The replacement landed. The first occurrence is now the copy that stayed put.
+        fake.answer(&entries(&[("b", "b"), ("a", "a"), ("c", "c"), ("a", "a")]));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[3].method, Some(Get));
+        assert!(sent[3].url.contains("/Playlists/p/Items?"));
+    }
+
+    #[test]
     fn playlist_writes_preserve_visibility_and_reject_read_only_changes() {
         let (c, fake) = logged_in();
         fake.answer(r#"{"Id":"p"}"#);

@@ -352,6 +352,10 @@ mod tests {
         assert_eq!(made("abcd", 3, Some(0), "xabcd"), "dxabc");
         assert_eq!(made("abcd", 0, Some(2), "abd"), "bda", "its new neighbor went: its old place");
         assert_eq!(made("abcd", 0, Some(2), "bcad"), "bcad", "moved already");
+        let mut reverse = RowEdit::new(&ids("baca"), 3, Some(0)).unwrap();
+        reverse.remember_move(&ids("baca"), 3, 0);
+        assert_eq!(reverse.within(&ids("abac")), None, "moved past another copy already");
+        assert_eq!(made("baca", 3, Some(0), "baxca"), "abaxc", "another copy stays after the insertion");
         assert_eq!(RowEdit::new(&ids("ab"), 2, None), None);
         assert_eq!(RowEdit::new(&ids("ab"), 0, Some(2)), None);
     }
