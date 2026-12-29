@@ -292,6 +292,8 @@ pub(crate) mod tests {
         db::source_read(&group.db.lock(), "a1", true).unwrap();
         let flag = |field: &str, op: &str| json!({ "match": { "rules": [{ "field": field, "op": op }] } }).to_string();
         assert_eq!(eval(&group, &one("lastPlayed", "withinDays", json!(7)), &[]), ["dogs"]);
+        // An exclusion under another server must not hide the member's song with the same ID.
+        group.mix_excluded_set(ItemKey::own("dogs"), true).unwrap();
         assert_eq!(eval(&group, &flag("excludedFromMixes", "isTrue"), &[]), ["pigs"]);
         assert_eq!(eval(&group, &flag("excludedFromMixes", "isFalse"), &[]), ["dogs"]);
         assert_eq!(eval(&group, &flag("isDownloaded", "isTrue"), &["pigs"]), ["pigs"]);
@@ -299,7 +301,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn played_rules_scan_stats_first() {
+    fn smart_rules_use_indexes() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let c = core.db.lock();
         let plan = |json: &str| -> String {
@@ -318,6 +320,11 @@ pub(crate) mod tests {
             assert!(p.starts_with("SCAN s") || p.starts_with("SEARCH s "), "{id}: {p}");
         }
         assert!(plan(&of("default-forgotten-favourites")).contains("items_starred"));
+
+        for op in ["isTrue", "isFalse"] {
+            let p = plan(&json!({"match": {"rules": [{"field": "excludedFromMixes", "op": op}]}}).to_string());
+            assert!(p.lines().any(|line| line.contains("mix_excluded") && line.contains("song_id=?")), "{op}: {p}");
+        }
     }
 
     #[test]
