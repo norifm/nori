@@ -188,6 +188,18 @@ internal class DownloadCards<T : Any>(private val open: (File) -> T, private val
     }
 }
 
+/** Media3 can finish an empty HTTP response without writing a single file. */
+@UnstableApi
+internal fun Cache.downloadSpans(key: String): Set<CacheSpan> {
+    val spans = getCachedSpans(key)
+    if (spans.isNotEmpty()) return spans
+    // A cached end at byte zero would also let the retry finish without asking the server.
+    if (ContentMetadata.getContentLength(getContentMetadata(key)) == 0L) {
+        applyContentMetadataMutations(key, ContentMetadataMutations().remove(ContentMetadata.KEY_CONTENT_LENGTH))
+    }
+    throw IOException("Empty download")
+}
+
 /**
  * Where audio bytes come from, in order: a finished download, the rolling
  * stream cache, the network. Both caches are keyed by song id and quality, never
@@ -299,8 +311,8 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     /** Writes a downloaded song's files, and the folders listing them, through to the disk. */
     internal fun syncToDisk(cache: Cache, key: String) {
         val dirs = HashSet<File>()
-        for (span in cache.getCachedSpans(key)) {
-            val file = span.file ?: continue
+        for (span in cache.downloadSpans(key)) {
+            val file = span.file ?: throw IOException("Missing download file")
             RandomAccessFile(file, "r").use { it.fd.sync() }
             file.parentFile?.let(dirs::add)
         }

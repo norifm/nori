@@ -1281,6 +1281,13 @@ class Downloads(
             val flow = id?.let(::progressOf)
             return object : Downloader {
                 override fun download(listener: Downloader.ProgressListener?) {
+                    fetch(listener)
+                    // Media3 records completion on return, even for requests restored before their profile
+                    // opens. The files must reach disk first so the song survives a power loss.
+                    sources.syncToDisk(cache, key)
+                }
+
+                private fun fetch(listener: Downloader.ProgressListener?) {
                     if (id == null || flow == null) return downloader.download(listener)
                     // The tracker it started in: after a switch its chunks reach no other profile's rows.
                     // Media3 persists this request across restarts. A retry built while it was
@@ -1294,9 +1301,6 @@ class Downloads(
                         val f = DownloadsJni.note(h, slot, length, bytes, SystemClock.elapsedRealtime())
                         if (!f.isNaN()) flow.value = f
                     }
-                    // Returning is what has media3 and the core write the song down as downloaded, both durably;
-                    // its bytes must be on the disk first, or a phone dying now keeps a song that is empty files.
-                    sources.syncToDisk(cache, key)
                 }
                 override fun cancel() = downloader.cancel()
                 override fun remove() = sources.removeDownloads(listOf(key))
