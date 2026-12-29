@@ -2526,6 +2526,26 @@ fn search_results_list() {
     assert!(a.cmds.contains(&Cmd::SearchUsed), "and one whose result is opened");
 }
 
+#[test]
+fn a_double_clicked_search_result_takes_the_keys() {
+    let mut a = app();
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "blue");
+    let found = nori_core::SearchResult { albums: vec![album("al-blue", "Blue")], ..Default::default() };
+    a.handle(Msg::Search(answered("blue", found, None)));
+    draw(&mut a, 120, 36);
+    let row = hit_rect(&a, Hit::Row(ListRef::Search, 1));
+    click(&mut a, row.x, row.y);
+    click(&mut a, row.x, row.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Album("al-blue".into(), None))));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert!(a.cmds.is_empty(), "the hidden search keeps its query and kind");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.selected(), Some(Item::Album(album)) if album.id == "al-blue"));
+    assert_eq!(a.search.text, "blue");
+}
+
 /// The plugins' groups stand below the server's answer whatever became of it, and a selection moved into one
 /// stays on its item as results come in above.
 #[test]
@@ -6539,6 +6559,7 @@ fn a_genres_page_without_an_index_lists_its_songs_alone() {
 /// them, the decades; each opens what it names.
 #[test]
 fn an_empty_search_browses_genres_and_decades() {
+    use nori_core::browse::SongsView;
     let mut a = app();
     key(&mut a, KeyCode::Char('/'));
     assert!(a.cmds.contains(&Cmd::Load(Req::Browse)), "{:?}", a.cmds);
@@ -6562,7 +6583,13 @@ fn an_empty_search_browses_genres_and_decades() {
     };
     line(&mut a, 3);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Jazz".into()))));
-    a.pages.clear();
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(jazz_page(Some(jazz_summary()))))));
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(view_of(&a), Some(SongsView::Artists));
+    key(&mut a, KeyCode::Char('['));
+    assert_eq!(view_of(&a), Some(SongsView::Albums));
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.selected(), Some(Item::Genre(g)) if g.name == "Jazz"));
     line(&mut a, 6);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Decade(1990))));
     a.pages.clear();
