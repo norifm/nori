@@ -1004,6 +1004,26 @@ mod tests {
     use super::by_table;
 
     #[test]
+    fn album_changes_keep_missing_and_repeated_positions() {
+        use super::{album_changes, Album, AlbumChange::*, Song};
+
+        let mut c = crate::open("", "s").unwrap();
+        let album = Album { id: "音".into(), name: "One".into(), song_count: 1, ..Default::default() };
+        let song = Song { id: "track".into(), album_id: Some(album.id.clone()), ..Default::default() };
+        let short = Album { id: "short".into(), ..album.clone() };
+        crate::index(&mut c, &[], &[album.clone(), short.clone()], &[song]).unwrap();
+        let page = [
+            Album { play_count: 1, ..album.clone() },
+            Album { id: "missing".into(), ..album.clone() },
+            album.clone(),
+            short,
+            Album { name: "Two".into(), ..album },
+        ];
+        assert_eq!(album_changes(&c, &page).unwrap(), [Plays, Refresh, Same, Refresh, Refresh]);
+        assert!(album_changes(&c, &[]).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_table_is_read_through_only_where_that_reads_less() {
         assert!(by_table(10_000, 11_400), "alone, with its albums and artists");
         assert!(!by_table(10_000, 34_000), "its pages fit the cache, twice as many others would not");
