@@ -370,8 +370,7 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
             continue;
         }
         if target.split('?').next() == Some("/rest/noriRemote.audio") {
-            let (head, bytes) = audio(s, &method, &target, range);
-            if out.write_all(head.as_bytes()).and_then(|_| out.write_all(&bytes)).is_err() {
+            if audio(s, &method, &target, range, &mut out).is_err() {
                 break;
             }
             continue;
@@ -435,29 +434,59 @@ fn member(s: &Shared, method: &str, target: &str, body: &[u8]) -> Option<String>
     jam.members.iter().find(|(key, _)| !jam.joining.contains(key) && s.signed_with(key, method, target, body)).map(|(_, m)| m.id.clone())
 }
 
-/// The head and body answering a guest's `GET noriRemote.audio?id=` for the bytes of `range`, served
-/// by the host's device: only to a member let in.
-fn audio(s: &Shared, method: &str, target: &str, range: Option<Range>) -> (String, Vec<u8>) {
-    let plain = |status: &str| (format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"), Vec::new());
-    let Some(member) = member(s, method, target, b"") else { return plain("401 Unauthorized") };
+/// One bounded read from the host, including the guest check for each part.
+fn audio_part(s: &Shared, method: &str, target: &str, from: u64, to: Option<u64>) -> Result<Audio, &'static str> {
+    let member = member(s, method, target, b"").ok_or("401 Unauthorized")?;
     let (asker, outside) = match s.jam.lock().as_ref() {
         Some(jam) => (jam.asker.clone(), jam.outside.contains(&member)),
-        None => return plain("401 Unauthorized"),
+        None => return Err("401 Unauthorized"),
     };
-    let Some(id) = query(target, "id").and_then(crate::decode).filter(|_| !outside) else { return plain("403 Forbidden") };
+    let id = query(target, "id").and_then(crate::decode).filter(|_| !outside).ok_or("403 Forbidden")?;
+    match asker(Ask::Audio { id, from, to }) {
+        Ok(Told::Audio(a)) => Ok(a),
+        Err(Unanswered::NotAllowed) => Err("403 Forbidden"),
+        _ => Err("502 Bad Gateway"),
+    }
+}
+
+/// A guest without a song size opens one stream. The host still reads in parts, but the
+/// first part's Content-Range can tell us how much to send before closing the body.
+fn audio(s: &Shared, method: &str, target: &str, range: Option<Range>, out: &mut impl Write) -> std::io::Result<()> {
     let (from, to) = range.unwrap_or((0, None));
-    let a = match asker(Ask::Audio { id, from, to }) {
-        Ok(Told::Audio(a)) => a,
-        Err(Unanswered::NotAllowed) => return plain("403 Forbidden"),
-        _ => return plain("502 Bad Gateway"),
+    let mut a = match audio_part(s, method, target, from, to) {
+        Ok(a) => a,
+        Err(status) => return write!(out, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"),
     };
-    let end = (a.start + a.bytes.len() as u64).saturating_sub(1);
+    let mut at = a.start;
+    let first_end = at + a.bytes.len() as u64;
+    let limit = match (method, to, a.total) {
+        ("GET", None, Some(total)) if at == from && total > first_end => total,
+        _ => first_end,
+    };
+    let end = limit.saturating_sub(1);
     let total = a.total.map_or_else(|| "*".to_string(), |t| t.to_string());
     let status = match range {
         Some(_) => format!("206 Partial Content\r\nContent-Range: bytes {}-{end}/{total}", a.start),
         None => "200 OK".to_string(),
     };
-    (format!("HTTP/1.1 {status}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n\r\n", a.content_type, a.bytes.len()), a.bytes)
+    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n\r\n", a.content_type, limit - at);
+    out.write_all(head.as_bytes())?;
+    loop {
+        out.write_all(&a.bytes)?;
+        at += a.bytes.len() as u64;
+        if at == limit {
+            return Ok(());
+        }
+        // Once the headers are sent, close on failure so the guest can resume a short body.
+        if a.bytes.is_empty() || s.closed.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("audio stream stopped"));
+        }
+        drop(a);
+        a = audio_part(s, method, target, at, Some(end)).map_err(std::io::Error::other)?;
+        if a.start != at || a.total.is_some_and(|n| n != limit) || a.bytes.len() as u64 > limit - at {
+            return Err(std::io::Error::other("audio range changed"));
+        }
+    }
 }
 
 /// The answer to a request read at `received_us` (the device's clock) from `conn`; None when the
@@ -1190,7 +1219,8 @@ mod tests {
         let kept = song.clone();
         door.open_jam("invite-secret".into(), Box::new(|_, _, _| {}), Box::new(|_| {}), Box::new(move |ask| match ask {
             Ask::Audio { id, from, to } if id == "s 1" => {
-                let end = to.map_or(kept.len() as u64, |t| t + 1).min(kept.len() as u64);
+                // Like answer_audio, the host caps each read even for an open-ended request.
+                let end = to.map_or(kept.len() as u64, |t| t + 1).min(kept.len() as u64).min(from + 100);
                 Ok(Told::Audio(Audio { bytes: kept[from as usize..end as usize].to_vec(), start: from, total: Some(kept.len() as u64), content_type: "audio/flac".into() }))
             }
             _ => Err(Unanswered::NotAllowed),
@@ -1225,6 +1255,9 @@ mod tests {
         let (head, got) = bytes(&member, "s 1", Some("10-19"));
         assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[10..20]));
         assert!(head.iter().any(|line| line == "Content-Range: bytes 10-19/256"), "{head:?}");
+        let (head, got) = bytes(&member, "s 1", Some("37-"));
+        assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[37..]));
+        assert!(head.iter().any(|line| line == "Content-Range: bytes 37-255/256"), "{head:?}");
         let (head, got) = bytes(&member, "s 1", None);
         assert_eq!((head[0].as_str(), got), ("HTTP/1.1 200 OK", song));
         assert_eq!(bytes(&member, "other", None).0[0], "HTTP/1.1 403 Forbidden", "the host's refusal");
