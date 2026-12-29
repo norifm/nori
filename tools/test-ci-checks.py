@@ -1,5 +1,6 @@
 """Which checks a complete PR needs, including changes before the latest push."""
 from contextlib import chdir
+import io
 from pathlib import Path
 import os
 import re
@@ -252,8 +253,13 @@ class RepeatedMacJobs(unittest.TestCase):
 
     def test_a_failed_lookup_runs_the_job(self):
         failed = subprocess.CompletedProcess([], 1, "", "HTTP 502")
-        with mock.patch.object(ci_checks.subprocess, "run", return_value=failed):
-            self.assertFalse(ci_checks.has_passed("passed"))
+        with mock.patch.object(ci_checks.subprocess, "run", return_value=failed), \
+                mock.patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as log:
+            jobs = ci_checks.to_run({"macos-widgets"}, {"macos-widgets": "passed"})
+        self.assertEqual(jobs, {"macos-widgets"})
+        self.assertIn("::warning::", log.getvalue())
+        self.assertIn("HTTP 502", log.getvalue())
 
 
 if __name__ == "__main__":

@@ -694,10 +694,12 @@ class ListeningQueue(unittest.TestCase):
             header = "outgoing\tincoming\tclip\tbeats_s\tout_solo\tin_solo\n"
             trial = f"A\tB\tmix.wav\t{times}\told.wav\tnew.wav\n"
             manifest.write_text(header + "C\tD\tmix.wav\t\t\t\n" + trial)
-            with patch("sys.argv", ["score", str(manifest)]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            with (patch("sys.argv", ["score", str(manifest)]), patch("sys.stdout", new_callable=io.StringIO) as out,
+                  patch("sys.stderr", new_callable=io.StringIO)):
                 score["main"]()
             rows = {r["outgoing"]: r for r in csv.DictReader(io.StringIO(out.getvalue()), delimiter="\t")}
             self.assertEqual(rows["C"]["paired_attacks"], "")
+            self.assertEqual(int(rows["A"]["paired_attacks"]), len(beats))
             self.assertEqual(rows["A"]["score"], rows["C"]["score"])
             self.assertAlmostEqual(float(rows["A"]["deck_offset_ms"]), 60, delta=5)
             manifest.write_text(header + trial.replace("new.wav", ""))
@@ -762,6 +764,7 @@ class ListeningQueue(unittest.TestCase):
             for row in rows:
                 link = key.parent / row["clip"]
                 self.assertTrue(link.is_symlink() and link.is_file())
+                self.assertTrue(link.samefile(base / f"clip {row['outgoing']}.wav"))
                 self.assertEqual(row["rating"], "")
 
     def test_discovery_avoids_reusing_a_song_in_either_role(self):
