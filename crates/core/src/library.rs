@@ -964,7 +964,7 @@ impl Client {
                 crate::providers::local::reads::page(&self.core, read.clone(), &[])?
             }
             // As a server lists them: those with an album of their own, not each guest on a song.
-            Read::ArtistIndex => Some(Page::Artists { v: crate::providers::local::reads::artists(&self.core.db.lock(), "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? }),
+            Read::ArtistIndex => self.core.read_index(|c| Ok(Some(Page::Artists { v: crate::providers::local::reads::artists(c, "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? })))?,
             Read::PlaylistById { id } => self.indexed_playlist(id)?,
             Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
                 Page::PlaylistPage { v } => Page::Songs { v: v.songs },

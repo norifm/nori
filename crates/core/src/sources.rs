@@ -178,7 +178,8 @@ impl Core {
     fn shares_index(&self, members: &[(String, Arc<Client>)]) -> bool {
         let Some(path) = self.db.lock().path().filter(|p| !p.is_empty()).map(str::to_owned) else { return false };
         members.iter().all(|(id, c)| {
-            *id != self.id && *id == c.core.id && !c.core.is_group() && c.core.db.lock().path() == Some(path.as_str())
+            // Snapshot owners must be checked on the same connection that reads their hits.
+            *id != self.id && *id == c.core.id && !c.core.is_group() && !c.core.provider().snapshot_index() && c.core.db.lock().path() == Some(path.as_str())
         })
     }
 
@@ -218,7 +219,7 @@ impl Core {
     }
 
     pub(crate) fn has_indexed_song(&self) -> crate::Result<bool> {
-        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=2)", [], |r| r.get(0))?)
+        self.read_index(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=2)", [], |r| r.get(0))?))
     }
 
     /// Whether the profile or any of its other sources keeps an offline index that has not been filled yet.

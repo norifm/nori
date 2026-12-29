@@ -1,7 +1,9 @@
 //! A plugin's provider: [`Provider`] answered by the plugin's own instance, the core's records turned
 //! into the plugin API's and back. Its calls run on the plugin's thread; async ones wait for it there,
 //! the few the trait asks for at once hop to it. What it doesn't say (the settings it opens, a guest's
-//! rules) is a provider's with no server: its library is the account's, never indexed.
+//! rules) is a provider's with no server: only an explicit library snapshot can enable indexing.
+
+mod index;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -51,6 +53,7 @@ fn address(profile: &str) -> String {
 pub(crate) struct PluginProvider {
     id: String,
     worker: Worker,
+    index: Option<Arc<index::Index>>,
     /// The plugin as it serves the profile open ([`Worker::serving`]): one instance serves every profile
     /// of its kind.
     serves: Arc<RwLock<Worker>>,
@@ -85,9 +88,10 @@ impl PluginProvider {
             Some(nori_plugins::SignInCopy::Copied) => SignInCopy::Copied,
             Some(nori_plugins::SignInCopy::EachDevice) | None => SignInCopy::EachDevice,
         };
+        let index = manifest.as_ref().filter(|m| m.extends("library-index")).map(|_| Arc::default());
         let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
-        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), needs_account: AtomicBool::default(), settling: Default::default(), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
+        Some(PluginProvider { id: id.to_string(), worker, index, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), needs_account: AtomicBool::default(), settling: Default::default(), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
     }
 
     /// The plugin as it serves `profile`.
@@ -113,18 +117,22 @@ impl PluginProvider {
 
     /// Its rules for `profile`, where its account stands and whether it reminds to sign in, asked anew
     /// and kept.
-    async fn asked_rules(&self, serving: Worker, profile: &SavedServer, guest: bool) -> ProfileRules {
+    async fn asked_rules(&self, serving: Worker, profile: &SavedServer, guest: bool) -> Option<ProfileRules> {
         let p = profile_of(profile);
+        let index = self.index.clone();
         let asked = serving.call(move |s, x| {
             let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, guest)?;
             let account = x.nori_plugin_provider().call_account(&mut *s)?;
-            Ok((rules, account, x.nori_plugin_provider().call_reminds(s)?))
+            let reminds = x.nori_plugin_provider().call_reminds(&mut *s)?;
+            let mut indexed = false;
+            if let Some(index) = index {
+                let scope = if guest || matches!(account, Some(w::AccountState::SignedOut)) { None } else { index::scope(s, x)? };
+                indexed = scope.is_some();
+                *index.binding.write() = index::Binding::Answered(scope);
+            }
+            Ok((rules, account, reminds, indexed))
         });
-        let Some((said, account, reminds)) = asked.await else {
-            // A worker that failed to start gave us no answer. Keep the last known
-            // account and let rules_settled ask again on a cold open.
-            return self.rules.read().as_ref().map(|(r, _)| r.clone()).unwrap_or_else(|| self.shown_rules(None, guest));
-        };
+        let (said, account, reminds, indexed) = asked.await?;
         *self.reminds.write() = reminds;
         *self.account.write() = match account {
             Some(w::AccountState::SignedIn) => AccountState::SignedIn,
@@ -136,9 +144,10 @@ impl PluginProvider {
         }
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
-        let rules = self.shown_rules(said, guest);
+        let mut rules = self.shown_rules(said, guest);
+        rules.indexed = indexed;
         *self.rules.write() = Some((rules.clone(), ahead));
-        rules
+        Some(rules)
     }
 
     /// The rules it `said`, as nori offers them; a song's link is the address the plugin names for it.
@@ -161,21 +170,26 @@ impl PluginProvider {
         shown
     }
 
-    /// [`PluginProvider::asked_rules`], waited for here [`ANSWER_WAIT`] at most; those of a plugin that
-    /// says none after that.
-    fn ask_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
-        soon(self.asked_rules(self.serving(profile), profile, guest)).unwrap_or_else(|| self.shown_rules(None, guest))
+    /// Wait at most [`ANSWER_WAIT`] for the plugin to answer.
+    fn ask_rules(&self, serving: Worker, profile: &SavedServer, guest: bool) -> Option<ProfileRules> {
+        soon(self.asked_rules(serving, profile, guest)).flatten()
     }
 
     /// Its rules for the profile open asked anew, and the core's set to them.
     async fn rules_again(&self, client: &Client) {
         let profile = self.open.read().clone();
-        self.settle(client, self.serving(&profile), &profile, false).await;
+        let worker = self.serves.read().clone();
+        self.settle(client, worker, &profile, false).await;
     }
 
     async fn settle(&self, client: &Client, serving: Worker, profile: &SavedServer, guest: bool) {
         let _one = self.settling.lock().await;
-        client.core.set_rules(self.asked_rules(serving, profile, guest).await);
+        let Some(mut rules) = self.asked_rules(serving, profile, guest).await else { return };
+        if let Err(e) = self.bind_index(&client.core) {
+            crate::alog::info(&format!("plugin library unavailable: {e}"));
+            rules.indexed = false;
+        }
+        client.core.set_rules(rules);
     }
 }
 
@@ -415,7 +429,7 @@ impl Provider for PluginProvider {
         if let Some((r, _)) = self.rules.read().clone() {
             return r;
         }
-        self.ask_rules(profile, guest)
+        self.ask_rules(self.serving(profile), profile, guest).unwrap_or_else(|| self.shown_rules(None, guest))
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
@@ -432,30 +446,43 @@ impl Provider for PluginProvider {
                 (changed, changed || old.kind != profile.kind || old.name != profile.name, changed && !old.id.is_empty())
             };
             if replacing { core.stop_library_downloads(); }
+            if let Some(index) = self.index.as_ref().filter(|_| reopen) {
+                *index.binding.write() = index::Binding::Pending;
+                *self.rules.write() = None;
+            }
             let retired = changed.then(|| core.take_stars());
             *self.open.write() = profile.clone();
             // The plugin reads the profile name too. An unchanged save keeps the live session.
             if reopen {
-                *worker = self.serving(profile);
+                let serving = self.serving(profile);
+                *worker = if self.index.is_some() { serving.while_current() } else { serving };
                 worker.reopen();
             }
             retired
         };
         drop(retired);
         let guest = nori_remote::is_guest_key(&profile.api_key);
-        core.set_rules(self.ask_rules(profile, guest));
+        let worker = self.serves.read().clone();
+        let rules = self.ask_rules(worker, profile, guest);
+        // A timeout cannot confirm a previous caller's abandoned rules reply.
+        if rules.is_some() || self.index.is_none() {
+            self.bind_index(core)?;
+        }
+        let rules = rules.or_else(|| self.rules.read().as_ref().map(|(r, _)| r.clone()));
+        core.set_rules(rules.unwrap_or_else(|| self.shown_rules(None, guest)));
         *core.account.write() = None;
         Ok(())
     }
 
     async fn rules_settled(&self, client: &Client) -> bool {
-        if self.rules.read().is_some() {
+        if self.rules.read().is_some() && !self.index.as_ref().is_some_and(|i| i.pending()) {
             return false;
         }
         let before = client.core.rules();
         let profile = self.open.read().clone();
         let guest = nori_remote::is_guest_key(&profile.api_key);
-        self.settle(client, self.serving(&profile), &profile, guest).await;
+        let worker = self.serves.read().clone();
+        self.settle(client, worker, &profile, guest).await;
         client.core.rules() != before
     }
 
@@ -480,6 +507,31 @@ impl Provider for PluginProvider {
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         self.answer(client, read, None).await
+    }
+
+    fn snapshot_index(&self) -> bool {
+        self.index.is_some()
+    }
+
+    fn snapshot_account(&self) -> Option<(String, String)> {
+        Some((format!("plugin:{}", self.id), self.index.as_ref()?.scope()?))
+    }
+
+    async fn library_state(&self, client: &Client) -> NetResult<Option<super::LibraryState>> {
+        let Some(index) = &self.index else { return Ok(None) };
+        let Some(scope) = index.scope() else { return Ok(None) };
+        let state = self.snapshot(client, &self.calls(client), scope).await?;
+        Ok(Some(index::state_of(&state)))
+    }
+
+    async fn sync(&self, client: &Client) -> NetResult<crate::IngestStats> {
+        let index = self.index.as_ref().ok_or_else(|| super::nowhere("library to sync"))?;
+        self.rules_settled(client).await;
+        self.sync_index(client, index).await
+    }
+
+    fn sync_progress(&self) -> Option<super::local::SyncProgress> {
+        self.index.as_ref().and_then(|i| *i.progress.read())
     }
 
     async fn recent_plays(&self, client: &Client) -> NetResult<Option<Vec<Song>>> {
@@ -541,11 +593,10 @@ impl Provider for PluginProvider {
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let said = self.calls(client).call(move |s, x| {
-            let said = x.nori_plugin_provider().call_sign_in(s, &answer)?;
-            // Retire the old account on the worker, before its next queued write.
-            if matches!(said, Some(w::SignInResult::SignedIn(_))) { core.forget_marks(); }
+            let said = x.nori_plugin_provider().call_sign_in(&mut *s, &answer)?;
+            if matches!(said, Some(w::SignInResult::SignedIn(_))) { changed(s, x)?; }
             Ok(said)
         }).await.flatten();
         self.signed_in(client, said).await
@@ -559,10 +610,10 @@ impl Provider for PluginProvider {
 
     async fn check_code(&self, client: &Client, code: &StartedCode) -> CodeCheck {
         let c = w::SignInCode { code: code.shown.code.clone(), url: code.shown.url.clone(), every: code.every.as_secs() as u32, lasts: code.lasts.map(|l| l.as_secs() as u32), state: code.state.clone() };
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let checked = self.calls(client).call(move |s, x| {
-            let checked = x.nori_plugin_provider().call_check_code(s, &c)?;
-            if matches!(checked, Some(w::CodeCheck::Done(w::SignInResult::SignedIn(_)))) { core.forget_marks(); }
+            let checked = x.nori_plugin_provider().call_check_code(&mut *s, &c)?;
+            if matches!(checked, Some(w::CodeCheck::Done(w::SignInResult::SignedIn(_)))) { changed(s, x)?; }
             Ok(checked)
         }).await.flatten();
         match checked {
@@ -574,11 +625,10 @@ impl Provider for PluginProvider {
     }
 
     fn sign_out(&self, client: &Client) {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         block_on(self.calls(client).call(move |s, x| {
-            x.nori_plugin_provider().call_sign_out(s)?;
-            core.forget_marks();
-            Ok(())
+            x.nori_plugin_provider().call_sign_out(&mut *s)?;
+            changed(s, x)
         }));
         block_on(self.rules_again(client));
     }
@@ -592,7 +642,8 @@ impl Provider for PluginProvider {
         crate::alog::info("the provider refused a song for want of an account");
         self.needs_account.store(true, Ordering::Relaxed);
         // The session may have ended unnoticed. The song waits: a long read stops for it.
-        self.settle(client, self.serving(&profile).ahead(), &profile, false).await;
+        let worker = self.serves.read().ahead();
+        self.settle(client, worker, &profile, false).await;
     }
 
     fn account(&self, _client: &Client) -> AccountState {
@@ -627,12 +678,10 @@ impl Provider for PluginProvider {
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let said = self.calls(client).call(move |s, x| {
-            let said = x.nori_plugin_provider().call_choose_identity(s, index)?;
-            // Retire the old identity before the worker takes its next call,
-            // even if the caller is still waiting for the refreshed rules.
-            if said.is_ok() { core.forget_marks(); }
+            let said = x.nori_plugin_provider().call_choose_identity(&mut *s, index)?;
+            if said.is_ok() { changed(s, x)?; }
             Ok(said)
         }).await.ok_or_else(stopped)?;
         self.heard(client, said).await?;
@@ -666,6 +715,11 @@ impl PluginProvider {
 
     /// What the plugin answers to `read`, the parts it shows before the whole sent to `parts`.
     async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>) -> NetResult<Option<Answer>> {
+        let indexed_search = self.index.is_some() && matches!(read, Read::Search { .. } | Read::SearchMore { .. }) && client.core.rules().indexed;
+        let local = |read| Ok(super::local::reads::page(&client.core, read, &[])?.map(|p| Answer::Page(Box::new(p))));
+        if indexed_search && (client.offline() || client.offline_mode()) {
+            return local(read);
+        }
         if matches!(read, Read::StarredItems) && self.rules.read().as_ref().is_some_and(|(r, _)| r.stars_here) {
             return Ok(None);
         }
@@ -689,8 +743,11 @@ impl PluginProvider {
         });
         let long = matches!(read, Read::SongPage { count: i32::MAX, .. } | Read::PlaylistById { .. } | Read::PlaylistSongs { .. } | Read::StarredItems);
         let said = self.calls(client).read(long, parts, call).await;
-        let said = self.heard(client, said.ok_or_else(stopped)?).await?;
-        Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p))))
+        match self.heard(client, said.ok_or_else(stopped)?).await {
+            Ok(said) => Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p)))),
+            Err(e) if indexed_search && e.outcome() == crate::transport::Outcome::Offline && client.core.index_synced() => local(read),
+            Err(e) => Err(e),
+        }
     }
 
     /// `said`'s answer as nori's; an account the source refused may have ended, so its rules are asked

@@ -295,6 +295,7 @@ original input.
 | `account` | `Account` | `id` |
 | `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 | `listening` | `Listening` | `recent-plays` for a provider's **All devices** stats |
+| `library-index` | `LibraryIndex` | [Index the account's library](#index-the-accounts-library) for offline search |
 
 A provider that offers recent history without precise dates can implement `Listening` and
 declare `listening` alongside `provider`. Return one song per entry, newest first, including
@@ -331,6 +332,42 @@ It answers `None` while signed out.
 `lifecycle.start` runs when the plugin is turned on, before any other call. `lifecycle.action` runs for
 an action row, a command, a cast target picked (`cast:<id>`), and a notification button of the
 plugin's own.
+
+### Index the account's library
+
+Implement [`LibraryIndex`](../../wit/plugin.wit) and declare
+`nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, provider, library_index);` when the service
+can enumerate every saved artist, album and song with stable IDs. Leave it out for
+a public catalog, a search API, recommendations or a list that may silently truncate.
+The [working example](../../crates/plugins/fixture/src/library.rs) returns one item per
+page and also demonstrates how the host handles a failed or inconsistent walk.
+
+1. Return a nonempty `scope` locally, including offline. It must distinguish servers,
+   accounts and selected identities, even when two have the same display name.
+   Use stable IDs. Never include a password, token or other secret. Return `None`
+   while signed out or when this profile cannot offer a complete library. Changing
+   or removing this key retires the previous index.
+2. In `state`, report exact counts and a nonempty, single-line revision that changes
+   with membership **and** metadata. nori checks it on refresh and before and after
+   the walk. Return an error if the service cannot confirm this state. Zero counts
+   and an empty final page confirm a genuinely empty library.
+3. In `page`, read the requested revision, starting with no cursor. Return at most
+   `limit` records in total, each ID once per kind, using the same IDs as ordinary
+   reads. A short page may have more. Supply a new nonempty cursor while more remain
+   and `None` only at the end. Profiles share one plugin instance, so keep enough
+   information in the cursor to resume after another profile's `open`.
+4. Return only library metadata. Omit external items, including `ext-` IDs, from
+   pages and counts. Never request media or start downloads. Return an error on a
+   lost page, expired cursor or changed revision. nori keeps the previous snapshot
+   until the complete replacement passes validation.
+
+Ordinary searches can still return catalog hits. They never add rows to this index.
+Playlists continue to use the provider's existing reads. Indexing grants no download
+permission and makes no audio available offline by itself.
+
+Run `tools/check.sh rust -p nori-core --lib providers::plugin::index::tests` to build
+the example for `wasm32-wasip2` and check fresh and reopened profiles, offline search,
+account changes and interrupted refreshes.
 
 ### Sound stages
 

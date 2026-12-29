@@ -231,6 +231,12 @@ impl SearchSession {
     async fn ask_worded(&self, client: Arc<Client>, query: String, reason: impl Fn(&crate::transport::NetError) -> Option<String>, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
         use futures_util::{future::{select, Either}, FutureExt};
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        // Some clients ask again after showing the local result. An offline
+        // provider must not replace its saved library with a catalog response.
+        let snapshot = |c: &Client| c.core.provider().snapshot_index() && c.core.rules().indexed;
+        if (snapshot(&client) || client.core.others().iter().any(|(_, c)| snapshot(c))) && (client.offline() || client.offline_mode()) {
+            return Ok(self.whole(client.core.clone(), query));
+        }
         let groups = client.plugin_groups(&query);
         self.plugins_changed(client.clone());
         let sizes = crate::browse::library_sizes();

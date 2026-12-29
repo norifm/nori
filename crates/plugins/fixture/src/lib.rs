@@ -2,7 +2,7 @@
 
 // The headphones are a plugin of their own, and rows-only exports its lifecycle alone: the test
 // plugin's other points go unused.
-#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only"), allow(dead_code))]
+#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library"), allow(dead_code))]
 
 #[cfg(feature = "headphones")]
 mod headphones;
@@ -20,6 +20,8 @@ mod automix;
 mod deciders;
 mod lan;
 mod lyrics;
+#[cfg(feature = "library")]
+mod library;
 mod notification;
 mod pipes;
 mod preparation;
@@ -53,6 +55,8 @@ struct Test {
     channel: usize,
     /// The id of the profile open: the song `who` is titled after it, and streams from its address.
     opened: String,
+    #[cfg(feature = "library")]
+    library: library::Library,
 }
 
 /// Those its account may act as, the account's own first: name, handle.
@@ -254,10 +258,17 @@ impl Provider for Test {
             "signed in" => Some(false),
             _ => None,
         };
+        #[cfg(feature = "library")]
+        self.library.open(&profile);
         self.opened = profile.id;
     }
 
     fn rules(&mut self, profile: provider::Profile, _: bool) -> Option<provider::ProfileRules> {
+        #[cfg(feature = "library")]
+        if self.library.user.is_some() {
+            use provider::LibrarySection::{Albums, Artists, Songs};
+            return Some(provider::ProfileRules { account: true, downloads: false, radio: false, feed: false, stars: true, scrobbles: false, sections: vec![Songs, Albums, Artists], measures: false, ahead: None });
+        }
         // A profile with a Home of its own.
         if profile.name == "feed" {
             return Some(provider::ProfileRules { account: false, downloads: false, radio: false, feed: true, stars: false, scrobbles: false, sections: Vec::new(), measures: false, ahead: None });
@@ -322,6 +333,8 @@ impl Provider for Test {
                 let top_songs = songs(&["first", "second", "third"]).into_iter().map(|s| Song { duration: 200, ..s }).collect();
                 provider::Page::Artist(ArtistPage { artist, albums: Vec::new(), top_songs })
             }
+            #[cfg(feature = "library")]
+            provider::Request::Search((query, ..)) if query == "brook" => return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Network, detail: "service unavailable".into() }),
             provider::Request::Search((query, ..)) => provider::Page::Found(Found { songs: vec![song(query)], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new() }),
             provider::Request::Artists => provider::Page::Artists(["Followed", "Subscribed"].map(|name| Artist { id: format!("test-{name}"), name: name.into(), cover: None, image_url: None, album_count: None, starred: true, external: false }).into()),
             // One playlist, the channel's.
@@ -332,6 +345,7 @@ impl Provider for Test {
     }
 
     fn source(&mut self, id: String, _: Option<u32>, _: provider::StreamUse) -> Result<provider::StreamSource, Error> {
+        if cfg!(feature = "library") { panic!("library lookup requested a stream"); }
         if id == "who" {
             return Ok(provider::StreamSource { url: format!("https://allowed.example/as/{}", self.opened), length: None, part: None });
         }
@@ -347,6 +361,11 @@ impl Provider for Test {
 
     fn sign_in(&mut self, answer: String) -> Option<provider::SignInResult> {
         (answer == "another account").then_some(provider::SignInResult::SignedIn(answer))
+    }
+
+    #[cfg(feature = "library")]
+    fn sign_out(&mut self) {
+        self.library.user = None;
     }
 
     fn start_code(&mut self) -> Result<provider::SignInCode, Error> {
@@ -462,5 +481,9 @@ const MANIFEST: Manifest = Manifest {
 
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
-#[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only")))]
+#[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only", feature = "library")))]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening);
+#[cfg(feature = "library")]
+const LIBRARY_MANIFEST: Manifest = Manifest { net: &["allowed.example"], ..Manifest::new("fm.nori.test") };
+#[cfg(feature = "library")]
+nori_plugin_sdk::plugin!(Test, LIBRARY_MANIFEST, provider, library_index);

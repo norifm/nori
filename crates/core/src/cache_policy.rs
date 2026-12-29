@@ -587,6 +587,9 @@ fn lists_provider_items(page: &Page) -> bool {
 impl Client {
     /// Keeps `page`'s library items in the index; `folders` when it lists folders, not artists.
     fn index(&self, page: &Page, folders: bool) -> NetResult<()> {
+        if self.core.provider().snapshot_index() {
+            return Ok(());
+        }
         let none: (&[Artist], &[Album], &[Song]) = (&[], &[], &[]);
         let (artists, albums, songs) = match page {
             _ if folders => none,
@@ -866,7 +869,7 @@ impl Client {
     /// holds their songs; a library of files reads its playlists from the index itself.
     fn indexes_playlists(&self) -> bool {
         let rules = self.core.rules();
-        rules.indexed && rules.playlists && !rules.rescans
+        rules.indexed && rules.playlists && !rules.rescans && !self.core.provider().snapshot_index()
     }
 
     /// Keeps each of the source's own playlists' page for the offline index, as any page opened is kept

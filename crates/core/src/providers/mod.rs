@@ -175,6 +175,17 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Only a complete snapshot may write this index. Ordinary reads can include
+    /// a public catalog, and the snapshot commits its own state with the rows.
+    fn snapshot_index(&self) -> bool {
+        false
+    }
+
+    /// The server and account that own this snapshot, once the plugin has identified them.
+    fn snapshot_account(&self) -> Option<(String, String)> {
+        None
+    }
+
     /// Fills the offline index from the source: everything it lists, what it no longer lists dropped.
     /// What the index holds after.
     async fn sync(&self, _client: &Client) -> NetResult<crate::IngestStats> {
@@ -315,6 +326,7 @@ const SYNCED_AT: &str = "index.synced_at";
 /// ([`Provider::sync_changed`]) leaves the scan as the last full sync found it: what that scan may have found
 /// in single songs (a new title, a rating) is still to be read.
 const SYNCED_STATE: &str = "index.synced_state";
+pub(crate) const PLUGIN_SCOPE: &str = "index.plugin_scope";
 /// The music folders the index's last full sync read, as the profile names them; none for all of them.
 const SYNCED_FOLDERS: &str = "index.synced_folders";
 /// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
@@ -1265,9 +1277,25 @@ impl Default for Installed {
 }
 
 impl Core {
+    /// Another client may have reopened the same profile. Check the owner and
+    /// read the rows in one SQLite snapshot, even for a multi-step FTS search.
+    pub(crate) fn read_index<T: Default>(&self, read: impl FnOnce(&rusqlite::Connection) -> crate::Result<T>) -> crate::Result<T> {
+        let provider = self.provider();
+        if !provider.snapshot_index() {
+            return read(&self.db.lock());
+        }
+        let Some((server, scope)) = provider.snapshot_account().filter(|_| self.rules.read().indexed) else { return Ok(T::default()) };
+        let mut c = self.db.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if crate::db::kv_get(&tx, "server")? != Some(server) || crate::db::kv_get(&tx, PLUGIN_SCOPE)? != Some(scope) {
+            return Ok(T::default());
+        }
+        read(&tx)
+    }
+
     /// Whether the offline index was filled whole from a source that says what state its library is in.
     pub(crate) fn index_synced(&self) -> bool {
-        self.kv_get(SYNCED_STATE).is_some()
+        self.read_index(|c| Ok(crate::db::kv_get(c, SYNCED_STATE)?.is_some())).unwrap_or(false)
     }
 
     /// Whether the offline index holds the whole library: every source's, filled once at least.
@@ -1470,7 +1498,17 @@ impl Client {
         let now = self.core.session.index_doubted() || asked;
         let others = self.core.others();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
-        let indexed: Vec<&Client> = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).collect();
+        let mut indexed = Vec::new();
+        for c in own.chain(others.iter().map(|(_, c)| &**c)) {
+            // A cold open or a canceled identity switch may still need fresh rules.
+            let provider = c.core.provider();
+            if provider.snapshot_index() {
+                provider.rules_settled(c).await;
+            }
+            if c.core.rules().indexed {
+                indexed.push(c);
+            }
+        }
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
@@ -1587,10 +1625,10 @@ impl Client {
 
     async fn sync_selection(&self, whole: bool, revision: u32) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
-        let before = provider.library_state(self).await.ok().flatten();
+        let before = if provider.snapshot_index() { None } else { provider.library_state(self).await.ok().flatten() };
         let folders = self.folders_named();
         // Its pages go into the index as they come: one of other folders is of neither until it is whole.
-        if self.core.index_synced() && !self.index_current() {
+        if !provider.snapshot_index() && self.core.index_synced() && !self.index_current() {
             crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
         }
         // First: a few requests, where the songs may take minutes.
