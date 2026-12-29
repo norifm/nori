@@ -353,6 +353,11 @@ fn profiles_kept(settings: &Settings, change: impl FnOnce(ServerList) -> Option<
     }) == Some(true)
 }
 
+/// Set a group member's playback role. True when the active group needs to reopen.
+pub fn group_playback_only(settings: &Settings, group: &str, member: &str, on: bool) -> Result<Option<bool>, nori_core::CoreError> {
+    profiles_changed(settings, |list| nori_core::settings::servers_playback_only(list, group.into(), member.into(), on))
+}
+
 /// Saved profile `id` put at `to`, among a group's members or the profiles listed, and the groups it
 /// empties, `agreed` (`settings::profile_place_empties`), removed with it (`settings::servers_profile_placed`),
 /// over the profiles written (`Settings::profiles_change`). None when it didn't move. Else what that does to
