@@ -4030,6 +4030,9 @@ fn the_player_menu_restarts_the_same_queue_entry_with_its_original_recording() {
     a.client = std::sync::Arc::downgrade(&c);
     let mut track = song("1", "Glass Harbour", 200);
     track.source = Some("library".into());
+    // The original must belong to an open member before the player can offer it.
+    let member = nori_core::settings::SavedServer { id: "library".into(), url: "http://music.example".into(), ..Default::default() };
+    c.core().clone().open_source(String::new(), member, std::sync::Arc::new(Answers(AGREED)), Default::default()).unwrap();
     let id = nori_core::Keyed::key(&track);
     let queue = vec![id.clone(), nori_core::ItemKey::own("1"), id.clone()];
     a.shared.set(queue.clone(), Some(2), false, None);

@@ -79,6 +79,8 @@ struct Relay {
     lrclib: Mutex<Option<String>>,
     /// The sync server devices meet at.
     sync: nori_sync::hub::Hub,
+    /// Hold the next account device's incoming messages until its sockets wake.
+    start_asleep: std::sync::atomic::AtomicBool,
     /// Each account's devices' syncs, the first made first: one group each.
     groups: Mutex<HashMap<String, Vec<Arc<Syncing>>>>,
 }
@@ -103,7 +105,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, start_asleep: Default::default(), groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -609,6 +611,9 @@ impl Relay {
     /// keep-alives ride on the audio: sync arms no timer of its own.
     fn grouped(&self, settings: &Arc<nori_core::settings_store::Settings>, config: &ServerConfig, name: &str) -> (Arc<Syncing>, Arc<HubSockets>) {
         let net = HubSockets::new(&self.sync, Some(self.sim.clone()));
+        if self.start_asleep.swap(false, Ordering::Relaxed) {
+            net.sleep(true);
+        }
         let sim = self.sim.clone();
         let syncing = Syncing::new(settings.clone(), net.clone(), Arc::new(Synced), SyncReach::Phone, Box::new(move || sim.clone() as Arc<dyn Tasks>));
         net.tell(&syncing);
@@ -6826,7 +6831,11 @@ fn a_host_whose_app_died_comes_back_to_its_jam() {
     // Alone in it: back within minutes, over after an hour.
     let invite = opened(&host);
     host.died();
+    relay.start_asleep.store(true, Ordering::Relaxed);
     let host = start();
+    relay.sim.settle();
+    assert!(host.remote.jam_view().is_none(), "no guest controls while the host reconnects");
+    host.group.as_ref().unwrap().1.sleep(false);
     assert_eq!(host.until("its empty jam", |r| r.jam_view()).link, Some(invite));
     host.died();
     relay.sim.pass(Duration::from_secs(3600));

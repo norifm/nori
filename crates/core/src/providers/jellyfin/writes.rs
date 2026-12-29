@@ -7,13 +7,23 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 
 use super::{auth::Session, segment, Jellyfin};
-use crate::client::{Client, NetResult, Write};
+use crate::client::{Client, NetResult, Starrable, Write};
 use crate::providers::{nowhere, subsonic::{rows, server::DELETE_PLAYLIST}, RowEdit};
 use crate::transport::{HttpMethod::{Delete, Post}, NetError, Outcome};
 
 const CHANGE: &str = "jellyfin:change";
 /// 40 UUIDs plus separators fit within even a proxy's 2 KB request line.
 const APPEND: usize = 40;
+
+/// Identify a replayed favorite without decoding a whole playlist's song IDs a second time.
+pub(in crate::providers) fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
+    let (CHANGE, [(key, data)]) = (endpoint, params) else { return None };
+    if key != "write" { return None }
+    #[derive(serde::Deserialize)]
+    enum Change { Star { kind: Starrable } }
+    let Change::Star { kind } = serde_json::from_str(data).ok()?;
+    Some(kind)
+}
 
 fn playlist_error(e: NetError) -> NetError {
     match e {
@@ -271,7 +281,7 @@ fn repeatable(write: &Write) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{tests::block, Starrable};
+    use crate::client::tests::block;
     use crate::menus::PlaylistEdit;
     use crate::providers::jellyfin::tests::logged_in;
     use crate::sources::PlaylistChange;

@@ -97,10 +97,16 @@ fn slack(letters: usize) -> usize {
 /// How many letters `word` is from what was typed, where close enough to be a slip of the finger. Both
 /// folded. The `last` word of a search may be half typed: only the start of `word` is compared then too.
 pub fn misspelled(typed: &str, word: &str, last: bool) -> Option<usize> {
-    // Most words of a library are ruled out by their length.
     let (typed_len, len) = (typed.chars().count(), word.chars().count());
     let most = slack(typed_len);
     if most == 0 || len + most < typed_len || (!last && len > typed_len + most) {
+        return None;
+    }
+    // A missed prefix is compared with the whole index vocabulary. Before allocating, rule out
+    // disjoint starts: each edit consumes at most one letter per side, except a swap, which
+    // already shares letters. With k edits, the first k + 1 letters must share a character.
+    let prefix = most + 1;
+    if !typed.chars().take(prefix).any(|c| word.chars().take(prefix).any(|w| w == c)) {
         return None;
     }
     let (a, b): (Vec<char>, Vec<char>) = (typed.chars().collect(), word.chars().collect());
@@ -111,6 +117,8 @@ pub fn misspelled(typed: &str, word: &str, last: bool) -> Option<usize> {
 
 /// The fewest letters added, left out, changed or swapped with their neighbor that make `a` into `b`.
 fn edits(a: &[char], b: &[char]) -> usize {
+    #[cfg(test)]
+    tests::MATRICES.with(|n| n.set(n.get() + 1));
     let width = b.len() + 1;
     let mut d = vec![0usize; (a.len() + 1) * width];
     for (j, cell) in d[..width].iter_mut().enumerate() {
@@ -143,6 +151,21 @@ mod tests {
         assert_eq!(telling_words("Białas"), ["bialas"]);
         assert_eq!(song_words("Bohemian Rhapsody - Remastered 2011"), ["bohemian", "rhapsody"]);
         assert_eq!(song_words("1999"), ["1999"]);
+    }
+
+    thread_local!(pub(super) static MATRICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+    #[test]
+    fn a_mistyped_prefix_skips_unrelated_vocabulary() {
+        let terms = ["ocean", "midnight", "sunset", "blue", "winter", "echoes", "love", "rhapsody"];
+        MATRICES.with(|n| n.set(0));
+        let found: Vec<_> = terms.into_iter().filter_map(|word| misspelled("rahps", word, true).map(|d| (word, d))).collect();
+        assert_eq!(found, [("rhapsody", 1)]);
+        assert_eq!(MATRICES.with(|n| n.get()), 1);
+
+        // Only the last letter of the checked prefix survives, or the last edit swaps two.
+        assert_eq!(misspelled("東京abcdef", "大阪abcdef", false), Some(2));
+        assert_eq!(misspelled("東京abcdef", "大a京bcdef", false), Some(2));
     }
 
     #[test]

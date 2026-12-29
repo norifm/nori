@@ -329,6 +329,42 @@ fn downloads_and_measuring_over_core() {
 
 #[cfg(feature = "neural-beats")]
 #[test]
+fn moving_a_song_to_play_next_reads_it_once() {
+    let dir = nori_testdir::TempDir::new("move-next");
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
+    let disk = Arc::new(Disk::default());
+    let file = dir.join("song.wav");
+    std::fs::write(&file, beat_wav()).unwrap();
+    let ids = ["a", "b", "c"].map(ItemKey::own).to_vec();
+    for id in &ids {
+        disk.whole.lock().insert(id.id.clone(), vec![file.clone()]);
+    }
+    core.session.register(ids.iter().map(|id| Song { id: id.id.clone(), duration: 40, ..Default::default() }).collect());
+    core.session.set(ids.clone(), Some(0), false, None);
+    let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(OnDisk(disk.clone())), None);
+
+    // Deliver the queue edit as soon as the worker finishes A, before it opens B.
+    let edit = std::sync::Once::new();
+    let session = core.session.clone();
+    let worker = Arc::downgrade(&measurer);
+    measurer.update(session.measure(), Arc::new(move || edit.call_once(|| {
+        session.move_range(2, 3, 1);
+        worker.upgrade().unwrap().ask(session.measure());
+    })));
+    measurer.wait();
+    assert_eq!(disk.asked.lock().as_slice(), ["a", "c", "b"], "read the new pair first, then B for lyrics");
+    assert_eq!(measurer.decoded(), 3);
+    assert_eq!(core.analysis_neural_missing(ids.clone()).unwrap(), [ItemKey::own("b")]);
+
+    core.session.move_range(2, 3, 1);
+    measurer.ask(core.session.measure());
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 4, "only B still needed its beats");
+    assert!(core.analysis_neural_missing(ids).unwrap().is_empty());
+}
+
+#[cfg(feature = "neural-beats")]
+#[test]
 fn interrupted_beat_read_retries_on_the_same_queue() {
     use nori_core::automix::mixing::{Mixing, Proposal, Refined};
     use nori_player::types::{TrackAnalysis, TransitionPlan};
@@ -596,6 +632,11 @@ enum Answer {
     BreaksAt(u64),
     /// Sends the song from its start, whatever was asked, and breaks there.
     FromStartBreaksAt(u64),
+    /// Ignores the range and answers successfully with no bytes.
+    Empty(Option<u64>),
+    /// Claims to resume at the requested offset but sends no bytes.
+    EmptyRange(Option<u64>),
+    Shorter,
     Refused,
     Status(u16),
 }
@@ -626,6 +667,9 @@ impl ByteSource for Flaky {
         match self.plan.lock().pop_front() {
             Some(Answer::Refused) => Err("the network is gone".into()),
             Some(Answer::Status(status)) => Err(nori_engine::OpenError::Status(status)),
+            Some(Answer::Shorter) => Err(nori_engine::OpenError::PastEnd { len: Some(from / 2) }),
+            Some(Answer::EmptyRange(len)) => Ok(Body { start: from, len, reader: Box::new(std::io::empty()) }),
+            Some(Answer::Empty(len)) => Ok(Body { start: 0, len, reader: Box::new(std::io::empty()) }),
             Some(Answer::BreaksAt(at)) => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Breaks(c, at)) }),
             Some(Answer::FromStartBreaksAt(at)) => Ok(Body { start: 0, len: Some(LEN as u64), reader: Box::new(Breaks(Cursor::new(bytes_of(url)), at)) }),
             None => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(c) }),
@@ -650,6 +694,72 @@ fn download_quality(core: &Core, bit_rate: i32, format: &str) {
     let mut prefs = settings.current().unwrap();
     prefs.download = nori_core::settings::SavedQuality { bit_rate, format: format.into() };
     settings.put(prefs);
+}
+
+#[test]
+fn an_empty_restart_keeps_the_partial_download_and_cached_stream() {
+    use nori_core::transfers::DownloadQueued;
+    use nori_engine::core::MobileData;
+
+    let dir = nori_testdir::TempDir::new("empty-restart");
+    let net = Arc::new(Flaky::default());
+    let open = || {
+        let (core, client) = common::own_core(&dir, |_| {});
+        let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+        let d = Downloader::new(client.clone(), net.clone(), store.clone(), Analyses::of(client));
+        (core, store, d)
+    };
+    let id = ItemKey::own("one");
+    let cache = "one\u{1f}test:0";
+    let half = LEN as u64 / 2;
+    {
+        let (core, store, d) = open();
+        let mut writer = store.writer(cache).unwrap();
+        assert!(writer.write(0, b"cached") && writer.finish(6));
+        let queued = core.download_queue(vec![Song { id: id.id.clone(), title: "One".into(), ..Default::default() }]).unwrap();
+        net.answer(&[Answer::BreaksAt(half), Answer::Refused]);
+        d.start_queued(1, &queued, MobileData::Unapproved);
+        d.wait();
+    }
+
+    let (core, store, d) = open();
+    let name = core.download_name(&id);
+    net.answer(&[Answer::Empty(None), Answer::Empty(Some(0)), Answer::Empty(None)]);
+    d.start_queued(1, &DownloadQueued::default(), MobileData::Unapproved);
+    d.wait();
+    assert!(core.download_failed_song(&id).unwrap().is_some(), "the song can still be retried");
+    assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half; 3]);
+    assert!(store.downloaded(&name).is_none());
+    assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+
+    let retry = DownloadQueued { again: vec![id.clone()], fresh: Vec::new() };
+    net.answer(&[Answer::Empty(Some(LEN as u64 + 1)), Answer::EmptyRange(None), Answer::EmptyRange(None)]);
+    d.start_queued(1, &retry, MobileData::Unapproved);
+    d.wait();
+    assert!(core.download_failed_song(&id).unwrap().is_some());
+    assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half; 3]);
+    assert!(store.downloaded(&name).is_none());
+    assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+
+    // A changed total or a rejected range needs a full restart. An empty
+    // restart still cannot replace the partial file.
+    for changed in [Answer::EmptyRange(Some(LEN as u64 + 1)), Answer::Shorter] {
+        net.answer(&[changed, Answer::Empty(None), Answer::Empty(None)]);
+        d.start_queued(1, &retry, MobileData::Unapproved);
+        d.wait();
+        assert!(core.download_failed_song(&id).unwrap().is_some());
+        assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half, 0, 0]);
+        assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+    }
+
+    net.answer(&[]);
+    d.start_queued(1, &retry, MobileData::Unapproved);
+    d.wait();
+    let requests = net.requests.lock();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].1, half);
+    assert!(std::fs::read(store.downloaded(&name).unwrap()).unwrap() == bytes_of(&requests[0].0));
+    assert!(store.peek(cache).is_none());
 }
 
 /// A download taken up keeps to its quality, a connection that keeps bringing bytes is taken up however
