@@ -473,6 +473,21 @@ impl Book {
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, unchecked: false, pending: None, from_sync: false, off: false });
                 }
             }
+            // Password edits can save a session without reopening the player. Verify it
+            // before applying a peer's next edit, even for an inactive profile.
+            if s.kind == ServerKind::Jellyfin && !s.sync_off && !s.api_key.is_empty()
+                && self.record(&s.id).is_some_and(|r| r.verified.is_none()) {
+                if let Some(session) = nori_jellyfin::session::Session::read(&s.api_key, &s.url, &s.alt_url, &s.user) {
+                    let (_, named) = self.signed_in(&s.id, Some(session.account()), Some(session.user), by);
+                    for profile in named.profiles {
+                        // Only the final version of a newly added or edited profile travels.
+                        if out.profiles.last().is_some_and(|p| p.id == profile.id) {
+                            out.profiles.pop();
+                        }
+                        out.profiles.push(profile);
+                    }
+                }
+            }
         }
         let (kept, gone): (Vec<Record>, Vec<Record>) = std::mem::take(&mut self.records).into_iter().partition(|r| servers.iter().any(|s| s.id == r.local));
         self.records = kept;

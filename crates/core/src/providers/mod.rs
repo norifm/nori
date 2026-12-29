@@ -1069,10 +1069,10 @@ impl Kinds {
     }
 
     /// Also validate the returned identity before a client saves a login to a synced profile.
-    pub async fn check_login(&self, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, draft: SavedServer) -> NetResult<SavedServer> {
+    pub async fn check_login(&self, transport: Arc<dyn Transport>, settings: Arc<crate::settings_store::Settings>, draft: SavedServer) -> NetResult<SavedServer> {
         let profile = self.check_profile(transport, draft).await?;
         if profile.kind == ServerKind::Jellyfin {
-            jellyfin::check_account(settings, &profile)?;
+            jellyfin::check_account(&settings, &profile)?;
         }
         Ok(profile)
     }
@@ -1163,9 +1163,9 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 /// Logs `form` in and keeps it in `settings`, in use as `how` says ([`crate::settings::servers_signed_in`]):
 /// the profile saved already for it takes it in ([`server_for_login`]), and its provider checks it
 /// ([`Kinds::check_login`]). The profile kept.
-pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
+pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &Arc<crate::settings_store::Settings>, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
-    let profile = kinds.check_login(transport, settings, draft).await?;
+    let profile = kinds.check_login(transport, settings.clone(), draft).await?;
     let kept = settings.update(|prefs| {
         let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
         save_login(prefs, checked.clone(), how);
@@ -1550,14 +1550,7 @@ impl Client {
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
-            // Jellyfin has no library revision. A retag can leave the count and newest song unchanged.
-            let changed = if asked && c.core.kind() == ServerKind::Jellyfin {
-                c.sync_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
-                c.sync_whole.store(true, std::sync::atomic::Ordering::Relaxed);
-                true
-            } else {
-                c.library_changed(now).await
-            };
+            let changed = c.library_changed(now).await;
             (changed, !changed || !metered || c.first_sync_is_small().await)
         });
         let answers = futures_util::future::join_all(asks).await;
@@ -1803,7 +1796,9 @@ impl Client {
         self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
         let (Some(text), LibraryState::At { holds, .. }) = (state.text(), &state) else { return false };
         let changed = match &synced {
-            Some(synced) if *synced == text => false,
+            // Jellyfin has no scan revision. Even an identical count and newest song can
+            // hide edits to older tracks. Use the daily or explicitly requested walk below.
+            Some(synced) if *synced == text && self.core.kind() != ServerKind::Jellyfin => false,
             // Only its scan moved: read again once a day, or when a song would not play.
             Some(synced) if !now && synced.split('\n').next() == Some(holds.as_str()) => at(SYNCED_AT).is_none_or(|t| crate::db::now_ms() - t >= RESCANNED_KEPT_MS),
             _ => true,

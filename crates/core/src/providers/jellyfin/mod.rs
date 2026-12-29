@@ -24,17 +24,17 @@ pub(super) use auth::{base, first_answers};
 use auth::{segment, Login};
 
 pub(super) fn media_key(profile: &SavedServer) -> String {
-    auth::Session::of(profile).map(|s| s.token).unwrap_or_default()
+    auth::saved(profile).map(|s| s.token).unwrap_or_default()
 }
 
 pub(super) fn profile_account(profile: &SavedServer) -> Option<String> {
-    auth::Session::of(profile).map(|s| s.account())
+    auth::saved(profile).map(|s| s.account())
 }
 
 pub(super) fn check_account(settings: &crate::settings_store::Settings, profile: &SavedServer) -> NetResult<()> {
     // A Quick Connect draft has no session. Its approval is checked when the code is redeemed.
-    if let Some(session) = auth::Session::of(profile) {
-        session.check_account(settings, &profile.id)?;
+    if let Some(session) = auth::saved(profile) {
+        auth::check_account(&session, settings, &profile.id)?;
     }
     Ok(())
 }
@@ -77,7 +77,7 @@ impl Provider for Jellyfin {
         rules.shares = false;
         rules.share_pages = false;
         rules.sections.retain(|s| *s != LibrarySection::Radio);
-        let session = auth::Session::of(profile);
+        let session = auth::saved(profile);
         if !guest && session.is_none() {
             rules.account = false;
             rules.playlists = false;

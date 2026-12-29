@@ -56,10 +56,10 @@ fn editing_reuses_the_private_session_and_refreshes_the_account() {
     let kinds = Kinds::builtin();
     c.settings().open("").unwrap();
     fake.answer(AUTH);
-    let p = block(crate::providers::log_in(&kinds, fake.clone(), c.settings(), profile(), crate::settings::SignIn::Added)).unwrap();
+    let p = block(crate::providers::log_in(&kinds, fake.clone(), &c.core.session.settings, profile(), crate::settings::SignIn::Added)).unwrap();
     let form = SavedServer { password: String::new(), api_key: String::new(), wifi_only: true, ..p.clone() };
     fake.answer(r#"{"Id":"uid","Name":"Demo","PrimaryImageTag":"abc","Policy":{"EnableContentDownloading":false,"EnableAudioPlaybackTranscoding":true,"EnableMediaPlayback":true}}"#);
-    let saved = block(crate::providers::log_in(&kinds, fake.clone(), c.settings(), form, crate::settings::SignIn::Edited)).unwrap();
+    let saved = block(crate::providers::log_in(&kinds, fake.clone(), &c.core.session.settings, form, crate::settings::SignIn::Edited)).unwrap();
     assert_eq!(fake.asked().last().unwrap(), &format!("{BASE}/Users/Me"));
     assert_eq!(crate::providers::profile_media_key(&saved), "test-token");
     assert!(saved.wifi_only);
@@ -97,7 +97,7 @@ fn quick_connect_waits_for_approval_then_reopens_without_a_password() {
     let draft = SavedServer { user: String::new(), password: String::new(), ..profile() };
     c.settings().open("").unwrap();
     fake.answer("true");
-    let p = block(crate::providers::log_in(&Kinds::builtin(), fake.clone(), c.settings(), draft, crate::settings::SignIn::Added)).unwrap();
+    let p = block(crate::providers::log_in(&Kinds::builtin(), fake.clone(), &c.core.session.settings, draft, crate::settings::SignIn::Added)).unwrap();
     c.core.configure_profile(p).unwrap();
     assert_eq!(c.sign_in_due(Some(AfterAdding::Remind)), Some(SignInEvent::Code));
     let provider = c.core.provider();
@@ -197,4 +197,34 @@ fn another_account_cannot_replace_the_synced_session_or_erase_pending_writes() {
 
     fake.answer(AUTH);
     assert!(block(crate::providers::log_in(&kinds, fake, settings, profile(), SignIn::Edited)).is_ok());
+}
+
+#[test]
+fn a_password_edit_stays_synced_when_a_peer_renames_the_profile() {
+    use crate::settings::SignIn;
+    use nori_sync::hub::{grouped, Hub};
+
+    let (c, fake) = client(Default::default());
+    let origin = &c.core.session.settings;
+    origin.open("").unwrap();
+    origin.update(|p| p.sync = true);
+    let kinds = Kinds::builtin();
+    fake.answer(AUTH);
+    let saved = block(crate::providers::log_in(&kinds, fake.clone(), origin, profile(), SignIn::Added)).unwrap();
+    let peer = crate::settings_store::Settings::new();
+    peer.open("").unwrap();
+    peer.update(|p| p.sync = true);
+    let sim = Arc::new(nori_tasks::Native::new("jellyfin-edit").unwrap());
+    let syncs = grouped(&Hub::real_time(), &sim, &[origin, &peer]);
+    block(c.name_accounts(&syncs[0], syncs[0].unnamed_accounts()));
+    let id = peer.prefs(|p| p.servers[0].id.clone());
+    sim.until("peer knows the account", || (!nori_sync::accepts_account(&peer, &id, "other")).then_some(()));
+    fake.answer(AUTH);
+    let edit = SavedServer { id: id.clone(), ..profile() };
+    let checked = block(crate::providers::log_in(&kinds, fake, &peer, edit, SignIn::Edited)).unwrap();
+    origin.update(|p| p.servers[0].name = "Renamed".into());
+    sim.until("peer receives the rename", || peer.prefs(|p| p.servers.iter().any(|s| s.name == "Renamed").then_some(())));
+    assert!(syncs[0].synced(saved.id));
+    assert_eq!(peer.prefs(|p| p.servers.clone()), vec![SavedServer { name: "Renamed".into(), ..checked }]);
+    assert!(syncs[1].synced(id));
 }

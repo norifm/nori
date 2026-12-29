@@ -2,6 +2,7 @@
 //! have its list and count: an incomplete reply must never look like an empty library.
 
 pub mod auth;
+pub mod session;
 
 use serde::Deserialize;
 

@@ -175,7 +175,7 @@ when the user pulls to refresh (`Client::sync_asked`). If the server is scanning
 retry later. A sync during a scan doesn't save a state snapshot.
 
 Jellyfin checks the song count and the newest song's ID and ETag in each selected music
-library. Pulling to refresh forces a full sync to catch edits to older tracks. It pages through
+library. A full sync once a day or on a manual refresh catches edits to older tracks. It pages through
 artists, albums and songs in all selected libraries before pruning missing entries. Indexing
 reads metadata only. An interrupted or inconsistent page leaves the previous entries in place.
 

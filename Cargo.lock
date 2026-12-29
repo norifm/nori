@@ -5277,6 +5277,8 @@ name = "nori-jellyfin"
 version = "1.4.0-beta.3"
 dependencies = [
  "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -5604,6 +5606,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke",
  "miniz_oxide 0.9.1",
+ "nori-jellyfin",
  "nori-model",
  "nori-remote",
  "nori-settings",

@@ -46,6 +46,11 @@ fn a_complete_walk_of_selected_music_prunes_only_after_the_last_page() {
     wire.answer(r#"{"Items":[{"Id":"b","Name":"Retagged","Type":"Audio","AlbumId":"al"}],"StartIndex":1,"TotalRecordCount":2}"#);
     block(c.sync_automatic(false)).unwrap();
     assert_eq!(c.core.indexed_song("b").unwrap().title, "Retagged");
+    // Browsers without pull-to-refresh catch older edits on the next daily walk.
+    assert!(!block(c.sync_due()));
+    c.core.kv_put(crate::providers::SYNCED_AT, "1");
+    c.core.kv_put(crate::providers::STATE_CHECKED, "1");
+    assert!(block(c.sync_due()));
     wire.answer(r#"{"Items":[{"Id":"other-song","Type":"Audio","Name":"Different folder"},
         {"Id":"a","Type":"Audio","Name":"One"},{"Id":"b","Type":"Audio","Name":"Two"}],"TotalRecordCount":3}"#);
     let mix = block(c.read_now(Read::SimilarSongs { id: "a".into(), count: 10 })).unwrap().songs();

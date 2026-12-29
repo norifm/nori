@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use nori_jellyfin::auth::{Approval, Authentication, Code, Server, User};
 use nori_time::Duration;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{Client, Jellyfin, NetError, NetResult, Provider, SavedServer, Transport};
@@ -12,53 +12,27 @@ use crate::providers::code::{CodeCheck, SignInCode, StartedCode};
 use crate::providers::SignInResult;
 use crate::transport::{Exchange, HttpMethod};
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Session {
-    server: String,
-    uid: String,
-    picture_tag: Option<String>,
-    user: String,
-    pub token: String,
-    device: String,
-    base: String,
-    alt: String,
-    pub admin: bool,
-    pub downloads: bool,
-    pub transcode: bool,
-    pub playback: bool,
+pub(in crate::providers) use nori_jellyfin::session::base;
+pub(super) use nori_jellyfin::session::Session;
+use nori_jellyfin::session::{header_value, valid};
+
+pub(super) fn saved(p: &SavedServer) -> Option<Session> {
+    Session::read(&p.api_key, &p.url, &p.alt_url, &p.user)
 }
 
-impl Session {
-    pub fn of(p: &SavedServer) -> Option<Self> {
-        // A synced address change must never forward an old login to another host.
-        let s: Self = serde_json::from_str(&p.api_key).ok()?;
-        (s.base == base(&p.url) && s.alt == base(&p.alt_url) && s.user == p.user.trim()
-            && valid(&s.base) && (s.alt.is_empty() || valid(&s.alt))
-            && !s.user.is_empty() && !s.uid.is_empty() && !s.server.is_empty()
-            && header_value(&s.token) && header_value(&s.device)).then_some(s)
-    }
+pub(super) fn check_account(session: &Session, settings: &crate::settings_store::Settings, id: &str) -> NetResult<()> {
+    nori_sync::accepts_account(settings, id, &session.account()).then_some(()).ok_or(UNAUTHORIZED)
+}
 
-    pub fn account(&self) -> String {
-        format!("jellyfin:{}:{}", self.server, self.uid)
-    }
-
-    pub(super) fn check_account(&self, settings: &crate::settings_store::Settings, id: &str) -> NetResult<()> {
-        nori_sync::accepts_account(settings, id, &self.account()).then_some(()).ok_or(UNAUTHORIZED)
-    }
-
-    pub fn picture(&self) -> Option<String> {
-        let tag = self.picture_tag.as_ref()?;
-        Some(format!("{}/UserImage?userId={}&tag={}", self.base, segment(&self.uid), segment(tag)))
-    }
-
-    fn save(&self, p: &mut SavedServer) -> NetResult<()> {
-        p.api_key = serde_json::to_string(self).map_err(invalid)?;
-        p.user = self.user.clone();
-        // An account picture can travel with the profile. Keep device-only addresses private.
-        p.picture = if p.own_address { None } else { self.picture() };
-        p.password.clear();
-        Ok(())
-    }
+fn save(session: &Session, p: &mut SavedServer) -> NetResult<()> {
+    p.api_key = serde_json::to_string(session).map_err(invalid)?;
+    p.user = session.user.clone();
+    // An account picture can travel with the profile. Keep device-only addresses private.
+    p.picture = session.picture_tag.as_ref().filter(|_| !p.own_address).map(|tag| {
+        format!("{}/UserImage?userId={}&tag={}", session.base, segment(&session.uid), segment(tag))
+    });
+    p.password.clear();
+    Ok(())
 }
 
 #[derive(Default, Clone)]
@@ -70,27 +44,11 @@ pub(super) struct Login {
     device: String,
 }
 
-pub(in crate::providers) fn base(address: &str) -> String {
-    let address = address.trim().trim_end_matches('/');
-    if address.is_empty() || address.contains("://") { address.into() } else { format!("https://{address}") }
-}
-
-fn valid(address: &str) -> bool {
-    url::Url::parse(address).is_ok_and(|u| {
-        matches!(u.scheme(), "http" | "https") && u.host().is_some() && u.username().is_empty()
-            && u.password().is_none() && u.query().is_none() && u.fragment().is_none()
-    })
-}
-
-fn header_value(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'\\' | b','))
-}
-
 impl Login {
     pub fn of(p: &SavedServer) -> Self {
         let (base, alt) = (base(&p.url), base(&p.alt_url));
         let user = p.user.trim().to_owned();
-        let session = Session::of(p).map(Arc::new);
+        let session = saved(p).map(Arc::new);
         let device = session.as_ref().map_or_else(nori_remote::new_id, |s| s.device.clone());
         Self { session, user, base, alt, device }
     }
@@ -152,10 +110,10 @@ impl Login {
             if user.id != s.uid {
                 return Err(UNAUTHORIZED);
             }
-            return self.session(user, s.server.clone(), s.token.clone())?.save(p);
+            return save(&self.session(user, s.server.clone(), s.token.clone())?, p);
         }
         let body = json!({"Username": self.user, "Pw": p.password});
-        self.authenticate(transport, base, "Users/AuthenticateByName", body).await?.save(p)
+        save(&self.authenticate(transport, base, "Users/AuthenticateByName", body).await?, p)
     }
 }
 
@@ -295,7 +253,7 @@ impl Jellyfin {
             return Ok(None);
         }
         let session = login.authenticate(&*client.transport, base, "Users/AuthenticateWithQuickConnect", json!({"Secret": secret})).await?;
-        session.check_account(client.settings(), &client.core.id)?;
+        check_account(&session, client.settings(), &client.core.id)?;
         let name = session.user.clone();
         let profile = client.settings().update(|p| {
             let profile = p.servers.iter_mut().find(|p| p.id == client.core.id).ok_or(UNAUTHORIZED)?;
@@ -303,7 +261,7 @@ impl Jellyfin {
                 || session.base != self::base(&profile.url) || session.alt != self::base(&profile.alt_url) {
                 return Err(UNAUTHORIZED);
             }
-            session.save(profile)?;
+            save(&session, profile)?;
             Ok(profile.clone())
         }).ok_or(UNAUTHORIZED)??;
         self.configure(&client.core, &profile)?;
