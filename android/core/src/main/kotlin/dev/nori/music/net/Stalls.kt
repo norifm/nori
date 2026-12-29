@@ -53,6 +53,13 @@ internal class Stalls(private val limitMs: Long) : Interceptor {
             throw if (e is IOException && w.stalled) SocketTimeoutException("no answer in $limitMs ms") else e
         }
         w.waitingSince = 0L
+        if (!response.isSuccessful) {
+            // Media3 copies the entire error body into its exception. Streams and downloads only need
+            // the status and headers (including Content-Range on a 416), even if the body never ends.
+            remove(w)
+            response.close()
+            return response.newBuilder().body(ResponseBody.EMPTY).build()
+        }
         return response.newBuilder().body(Body(response.body, w)).build()
     }
 
