@@ -158,7 +158,9 @@ impl AudioOutput for Output {
     }
 
     fn keeps_time(&self) -> bool {
-        self.0.lock().steady
+        // The worklet cannot take the new frames until it confirms the flush.
+        let card = self.0.lock();
+        card.steady && card.flushing == 0
     }
 
     fn start_at(&mut self, in_us: i64) {

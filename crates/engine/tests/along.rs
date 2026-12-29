@@ -271,6 +271,8 @@ struct Pull {
     delay_ns: i64,
     /// Delay the device predicts before the first resume, when available.
     start_latency_us: u64,
+    /// A browser schedules the first sample this far ahead.
+    start_lead_us: i64,
     /// For this long after each resume the card says it holds only what it pulled, not its delay (an
     /// Android track before its first timestamp), ns.
     unsure_ns: i64,
@@ -419,6 +421,9 @@ impl AudioOutput for Card {
     }
     fn start_latency_us(&self) -> u64 {
         self.0.lock().start_latency_us
+    }
+    fn start_lead_us(&self) -> i64 {
+        self.0.lock().start_lead_us
     }
     fn keeps_time(&self) -> bool {
         self.1.now_ns() >= self.0.lock().guesses_until_ns
@@ -856,7 +861,7 @@ impl Jam {
                                 && now >= self.plan_from_ns + g.word_ms * 1_000_000
                         }).map(|p| (ItemKey::own("a"), p));
                     let mix_place = mix.as_ref().and(w.mix_place);
-                    g.rig.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: w.index, ms: w.ms, ago_us: here_us - (w.at_us - off), there_us: w.at_us, rate: w.rate, playing: w.playing, speed: w.speed, pitch: 1.0, mix,
+                    g.rig.engine.follow(Some(Lead { clock_rate: 1.0, preparing: false, fade_us: 0, index: w.index, ms: w.ms, ago_us: here_us - (w.at_us - off), there_us: w.at_us, rate: w.rate, playing: w.playing, speed: w.speed, pitch: 1.0, mix,
                         mix_place}));
                 }
             }
@@ -969,6 +974,38 @@ fn guests_keep_their_own_equalizers() {
         (here - there).abs() < 5.0,
         "local EQ preserves playback timing"
     );
+}
+
+#[test]
+fn a_delayed_tempo_update_does_not_restart_the_mix() {
+    let (a, b) = (song(32.0, 1, None), song(40.0, 2, None));
+    let mut plan = mix(20_000, 12.0, 1.08, 0.0);
+    plan.mixer.takeover_ms = Some(4_000);
+    plan.mixer.bend = Some(nori_player::types::Bend { start_ms: 4_000, end_ms: 12_000 });
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b)], Some(plan), Settings::default(), &two_ways()[..1], 10_000);
+    jam.run(14_000);
+    // The title has changed. Both cards follow the bend while the relay misses several updates.
+    let g = jam.guests[0].rig.engine.status();
+    assert!(g.mixing && g.index == Some(1));
+    jam.guests[0].listening = false;
+    jam.run(3_000);
+    jam.guests[0].listening = true;
+    in_step(&mut jam, 5_000, 3_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 1);
+}
+
+#[test]
+fn a_late_guest_catches_up_after_a_mix_without_stopping() {
+    let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 4.0, 1.0, 0.0)), Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 18_000);
+    jam.run(3_000);
+    jam.guests[0].rig.card.0.lock().delay_ns = 80_000_000;
+    jam.join(0);
+    jam.run(1_000);
+    assert!(jam.guests[0].rig.engine.status().mixing);
+    in_step(&mut jam, 4_000, 3_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 1);
 }
 
 #[test]
@@ -1379,6 +1416,75 @@ fn a_guest_that_stops_following_plays_on_its_own_again() {
     assert!((41_000.0..=42_000.0).contains(&place), "plays its own pick, at {place:.0} ms");
 }
 
+/// A press reaches the guest before the host's card starts. The guest can
+/// decode during that interval, but the second word alone starts its clock.
+#[test]
+fn a_guest_prepares_only_the_last_target_and_trims_the_time_in_transit() {
+    let a = song(35.0, 1, None);
+    let mut jam = Jam::joined(&[("a", &a), ("b", &a), ("c", &a)], None, Settings::default(), &two_ways()[..1], 0);
+    jam.run(2_000);
+    let g = &jam.guests[0].rig;
+    let tell = |index, ms, preparing, playing| g.engine.follow(Some(Lead {
+        index, ms, preparing, playing, clock_rate: 1.0, ago_us: 80_000, there_us: g.now_ns() / 1000 - 80_000,
+        rate: 1.0, fade_us: 0, speed: 1.0, pitch: 1.0, mix: None, mix_place: None,
+    }));
+    tell(1, 0.0, true, false);
+    g.run(200);
+    tell(1, 0.0, false, false);
+    g.run(300);
+    assert_eq!(g.card.0.lock().resumes, 1, "a real pause cancelled the start");
+    // The superseded reader's answer arrives after the new song starts.
+    g.net.stalled_until.store(g.now_ns() + 550_000_000, Ordering::Relaxed);
+    for (obsolete, ms) in [(2, 0.0), (0, 15_000.0)] {
+        tell(obsolete, 5_000.0, true, false);
+        g.run(180);
+        g.net.stalled_until.store(0, Ordering::Relaxed);
+        tell(1, ms, true, false);
+        g.run(250);
+        let before = g.card.0.lock().resumes;
+        let confirmed = g.now_ns();
+        tell(1, ms + 20.0, false, true);
+        g.run(200);
+        let card = g.card.0.lock();
+        assert_eq!(card.resumes, before + 1);
+        assert!(card.resumed_ns - confirmed < 30_000_000, "ready audio waited {} ms", (card.resumed_ns - confirmed) / 1_000_000);
+        drop(card);
+        assert_eq!(g.engine.status().index, Some(1));
+        let heard = g.card.place_at(g.now_ns(), ms + 300.0).expect("music");
+        assert!((heard - ms - 300.0).abs() < 3.0, "heard {heard} after starting from {ms}");
+    }
+    assert_eq!(g.card.0.lock().resumes, 3);
+}
+
+#[test]
+fn a_scheduled_output_starts_as_soon_as_a_warm_seek_is_ready() {
+    let a = song(35.0, 1, None);
+    let mut jam = Jam::joined(&[("a", &a)], None, Settings::default(), &two_ways()[..1], 0);
+    let g = &jam.guests[0].rig;
+    {
+        let mut card = g.card.0.lock();
+        card.start_lead_us = 50_000;
+        card.delay_ns = 50_000_000;
+    }
+    jam.run(2_000);
+    let g = &jam.guests[0].rig;
+    let tell = |playing| g.engine.follow(Some(Lead {
+        index: 0, ms: 12_000.0, playing, preparing: false, clock_rate: 1.0, ago_us: 80_000,
+        there_us: g.now_ns() / 1000 - 80_000, rate: 1.0, fade_us: 0, speed: 1.0, pitch: 1.0, mix: None, mix_place: None,
+    }));
+    tell(false);
+    g.run(200);
+    let confirmed = g.now_ns();
+    tell(true);
+    g.run(250);
+    let card = g.card.0.lock();
+    assert_eq!(card.resumes, 2);
+    assert!(card.resumed_ns - confirmed < 30_000_000, "waited {} ms", (card.resumed_ns - confirmed) / 1_000_000);
+    drop(card);
+    let heard = g.card.place_at(g.now_ns(), 12_330.0).expect("music");
+    assert!((heard - 12_330.0).abs() < 3.0, "heard {heard}");
+}
+
 /// A slow answer that just missed the start still has enough music ready from where the host is now.
 #[test]
 fn a_guest_uses_the_music_ready_after_a_late_answer() {
@@ -1535,6 +1641,41 @@ fn guests_follow_a_host_that_puts_its_start_right() {
     jam.host.engine.next();
     jam.host.engine.play();
     in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+}
+
+#[test]
+fn a_held_ending_does_not_start_the_host_clock_before_the_output() {
+    let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
+    let rig = Rig::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 4.0, 1.0, 0.0)), Settings::default());
+    rig.card.0.lock().delay_ns = 100_000_000;
+    rig.engine.play_at(0, 18_000);
+    rig.run(70);
+    let waiting = rig.engine.status();
+    assert!(waiting.buffering, "{waiting:?}");
+    rig.run(200);
+    assert!(rig.engine.status().runs_now());
+}
+
+#[test]
+fn the_previous_songs_buffer_does_not_start_the_next_song() {
+    let a = song(35.0, 1, None);
+    let rig = Rig::new(&[("a", &a), ("b", &a), ("c", &a)], None, Settings::default());
+    rig.card.0.lock().holds_ns = 1_000_000_000;
+    rig.engine.play_at(0, 0);
+    rig.run(2_000);
+    assert!(!rig.engine.status().buffering);
+    rig.net.stalled_until.store(rig.now_ns() + 500_000_000, Ordering::Relaxed);
+    rig.engine.play_at(2, 0);
+    rig.run(60);
+    let fading = rig.engine.status();
+    assert!(fading.switching && !fading.runs_now());
+    assert_eq!((fading.index, fading.position_ms), (Some(2), 0));
+    rig.run(190);
+    let waiting = rig.engine.status();
+    assert_eq!(waiting.index, Some(2));
+    assert!(waiting.buffering, "{waiting:?}");
+    rig.run(1_500);
+    assert!(rig.engine.status().runs_now());
 }
 
 /// A host skips to a song and seeks in it while the bytes are slow to come and its card is slow to sound:
@@ -1733,7 +1874,7 @@ fn guests_with_drifting_cards_stay_in_step_for_minutes() {
 fn a_guest_follows_its_host_past_the_end_of_a_song() {
     let (a, b) = (song(10.0, 1, None), song(30.0, 2, None));
     let guest = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
-    guest.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: 0, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
+    guest.engine.follow(Some(Lead { clock_rate: 1.0, preparing: false, fade_us: 0, index: 0, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
         mix_place: None,
     }));
     guest.run(10_000);
@@ -1752,7 +1893,7 @@ fn a_guest_follows_its_host_past_the_end_of_a_song() {
 fn a_guest_ends_with_its_hosts_queue() {
     let (a, b) = (song(10.0, 1, None), song(10.0, 2, None));
     let guest = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
-    guest.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: 1, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
+    guest.engine.follow(Some(Lead { clock_rate: 1.0, preparing: false, fade_us: 0, index: 1, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
         mix_place: None }));
     guest.run(20_000);
     let starts = guest.logs.lock().iter().filter(|l| l.starts_with("following: Start")).count();
@@ -1825,7 +1966,7 @@ fn a_guest_finishes_only_the_unheard_part_of_the_host_pause() {
     let heard = guest.card.0.lock().heard.len();
     guest.engine.follow(Some(Lead {
         index: 0, ms: 1_940.0, clock_rate: 1.0, ago_us: 60_000, there_us: 1_940_000, rate: 1.0,
-        playing: false, fade_us: 240_000, speed: 1.0, pitch: 1.0, mix: None, mix_place: None,
+        playing: false, preparing: false, fade_us: 240_000, speed: 1.0, pitch: 1.0, mix: None, mix_place: None,
     }));
     guest.run(500);
     let extra = guest.card.0.lock().heard.len() - heard;

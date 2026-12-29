@@ -43,8 +43,6 @@ const STRAY_MS: f64 = 500.0;
 const SETTLE_US: i64 = 250_000;
 /// Readings agreeing within this have settled, ms.
 const SETTLED_MS: f64 = 3.0;
-/// A start into a mix heard this far off its place once the mix is over is made again, ms.
-const MIXED_OFF_MS: f64 = 15.0;
 /// Elsewhere in a mix than the leader for this long, µs, this one starts again where the leader is. Not at once: the two
 /// change songs in a mix a moment apart.
 const MIX_ASTRAY_US: i64 = 1_500_000;
@@ -77,6 +75,7 @@ pub struct Led {
     pub clock_rate: f64,
     pub rate: f64,
     pub playing: bool,
+    pub preparing: bool,
     pub fade_us: u32,
 }
 
@@ -157,10 +156,9 @@ enum Reading {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Settling {
     Settled,
-    /// Not judged since the start: the last reading if any, compared with the next. `mixed`: a mix was
-    /// heard meanwhile. `paced`: the pace there changed since, so the place settled says nothing of how
-    /// late starts are heard.
-    Settling { read: Option<Read>, mixed: bool, paced: bool },
+    /// Compare the last reading with the next. After a mix or a pace change the
+    /// gap can still be corrected, but no longer measures the output's start delay.
+    Settling { read: Option<Read>, learn_delay: bool },
 }
 
 /// A reading at `at_us`, `gap` ms from the leader with `slipped` ms slipped in.
@@ -185,6 +183,8 @@ pub(super) struct Following {
     /// slipped in until then, ms (which moves only by the drift).
     readings: VecDeque<(i64, f64)>,
     pub starting: Option<Starting>,
+    /// Local queue sequence and song position decoded while the leader loads.
+    pub prepared: Option<(u64, f64)>,
     /// When to look again, µs.
     pub look_at: Option<i64>,
     /// When this one last started, µs.
@@ -233,6 +233,7 @@ impl Following {
             drift: 0.0,
             readings: VecDeque::new(),
             starting: None,
+            prepared: None,
             look_at: None,
             started_at: i64::MIN / 2,
             start_delay_us: None,
@@ -323,13 +324,19 @@ impl Following {
         let quiet = now_us - self.started_at <= LEAP_QUIET_US;
         let repaced = old.rate != new.rate;
         let moved_ms = if old.playing && new.playing && old.index == new.index { (new.ms - ran_on).abs() } else { 0.0 };
-        let jumped = moved_ms > if quiet { STRAY_MS } else { LEAP_MS }
+        // Extrapolating one tempo across a bend can look like a seek when updates
+        // arrive late. Compare the actual mix positions in step() instead.
+        let same_mix = matches!((&old_place, &self.mix_place), (Some(a), Some(b)) if a.index == b.index);
+        let jumped = moved_ms > if quiet || same_mix { STRAY_MS } else { LEAP_MS }
             // A song already playing can be mixing into the next. A pending start is still replaceable.
             || old.playing && new.playing && old.index != new.index && self.starting.is_some();
         if !new.playing || jumped {
             // Also when it goes on before this one's next step: it may go on from elsewhere.
             self.leapt = true;
             self.starting = None;
+            // A pending target waits for the host, never for another drift
+            // reading on the song it left.
+            self.look_at = None;
         } else if let Some(start) = &mut self.starting {
             // The first report can precede the host's first audible frame. Keep the decoded
             // samples and move their deadline to when the host will actually play them. In a mix the
@@ -390,8 +397,7 @@ impl Following {
         self.readings.clear();
         self.odd = None;
         self.relined = false;
-        let mixed = matches!(self.settling, Settling::Settling { mixed: true, .. });
-        self.settling = Settling::Settling { read: None, mixed, paced: true };
+        self.settling = Settling::Settling { read: None, learn_delay: false };
     }
 
     /// Where to start now: the leader's song and its place when the music made now is heard.
@@ -401,24 +407,51 @@ impl Following {
         if self.leapt || self.start_lead_us == START_LEAD_US {
             self.realigned = false;
         }
-        // A seek or resume on an open route already has a measured output delay.
-        // Allow one startup reserve. Late answers can still use their decoded
-        // prefix, and a missed refill or a mix retains the full planning window.
+        // A scheduled output can start as soon as the reserve is decoded.
+        // Any time spent decoding is trimmed before the output is released.
         let warm = self.leapt && self.start_delay_us.is_some()
             && self.mix_place.is_none() && self.start_lead_us == START_LEAD_US;
-        self.start_at(now_us + if warm { super::READY_US + self.output_lead_us } else { self.start_lead_us })
+        let lead = if !warm { self.start_lead_us }
+            else if self.output_lead_us > 0 { self.output_lead_us }
+            else { super::READY_US };
+        self.start_at(now_us + lead)
     }
 
     fn start_at(&mut self, at_us: i64) -> Step {
+        self.reset_start(at_us);
+        Step::Start { index: self.led.index, ms: self.led.place_at(self.heard_at(at_us)), at_us }
+    }
+
+    fn reset_start(&mut self, at_us: i64) {
         self.leapt = false;
         self.look_at = None;
         (self.elsewhere, self.mix_astray) = (None, None);
         self.started_at = at_us;
-        self.settling = Settling::Settling { read: None, mixed: false, paced: false };
+        self.settling = Settling::Settling { read: None, learn_delay: true };
         self.readings.clear();
         self.odd = None;
         self.relined = false;
-        Step::Start { index: self.led.index, ms: self.led.place_at(self.heard_at(at_us)), at_us }
+    }
+
+    /// Date the first decoded frame on the confirmed timeline. The normal
+    /// late-start trim then accounts for both the relay and the output delay.
+    pub fn use_prepared(&mut self, now_us: i64, from_ms: f64, filled_us: i64) {
+        let rate = self.led.local_rate();
+        if rate <= 0.0 || self.mix_place.is_some() {
+            return;
+        }
+        let heard_us = now_us + self.output_lead_us;
+        let trim = (self.led.place_at(self.heard_at(heard_us)) - from_ms) / rate;
+        if !(0.0..=STRAY_MS).contains(&trim) {
+            return;
+        }
+        let trim_us = (trim * 1000.0).round() as i64;
+        if filled_us >= trim_us + super::READY_US {
+            let at_us = heard_us - trim_us;
+            self.reset_start(at_us);
+            self.realigned = false;
+            self.starting = Some(Starting { at_us, jump: None });
+        }
     }
 
     /// Both sides of a mix must start at the place heard after the output delay.
@@ -471,8 +504,8 @@ impl Following {
         // start into a mix is judged then, its gap the mix's, not the output's).
         let gap = ms - self.led.place_at(now_us);
         if here.mix.is_some() {
-            if let Settling::Settling { mixed, .. } = &mut self.settling {
-                *mixed = true;
+            if let Settling::Settling { learn_delay, .. } = &mut self.settling {
+                *learn_delay = false;
             }
             // Far off, it is another mix than the leader's.
             if index == self.led.index && gap.abs() <= STRAY_MS || self.mix_starts >= MIX_STARTS {
@@ -491,7 +524,7 @@ impl Following {
         let slipped = here.slipped.heard_ms;
         let mut settled_now = false;
         let mut delay_error = None;
-        if let Settling::Settling { read, mixed, paced } = self.settling {
+        if let Settling::Settling { read, learn_delay } = self.settling {
             // A wake to fill the output can precede its first timestamp.
             // Keep the scheduled first look even when we wake in between.
             if read.is_none() && self.look_at.is_some_and(|at| at > now_us) {
@@ -499,7 +532,7 @@ impl Following {
             }
             // Before its first timestamp a newly flushed track can still report
             // zero delay. Don't undo the latency learned at the previous start.
-            if !mixed && !paced && gap > SETTLED_MS && now_us - self.started_at < START_SETTLES_US
+            if learn_delay && gap > SETTLED_MS && now_us - self.started_at < START_SETTLES_US
                 && (gap - self.start_delay_us.unwrap_or_default() as f64 / 1000.0 * self.led.local_rate()).abs() <= SETTLED_MS {
                 self.look_at = Some((now_us + LOOK_EVERY_US).min(self.started_at + START_SETTLES_US));
                 return Step::Stay;
@@ -510,13 +543,7 @@ impl Following {
                 Some(r) if now_us - r.at_us >= SETTLE_US && agrees(r) => {
                     self.settling = Settling::Settled;
                     settled_now = true;
-                    if mixed {
-                        // A start into a mix lands as the mix's reckoning had it: off that, it starts
-                        // again out of it.
-                        if gap.abs() > MIXED_OFF_MS {
-                            return self.start(now_us);
-                        }
-                    } else if !paced {
+                    if learn_delay {
                         delay_error = Some(gap);
                     }
                 }
@@ -525,7 +552,7 @@ impl Following {
                     return Step::Stay;
                 }
                 _ => {
-                    self.settling = Settling::Settling { read: Some(Read { at_us: now_us, gap, slipped }), mixed, paced };
+                    self.settling = Settling::Settling { read: Some(Read { at_us: now_us, gap, slipped }), learn_delay };
                     self.look_at = Some(now_us + SETTLE_US);
                     return Step::Stay;
                 }
@@ -656,7 +683,7 @@ mod tests {
 
     fn led(ms: f64, at_us: i64) -> Led {
         // The leader's clock reads seven seconds ahead of this one's.
-        Led { index: 2, ms, at_us, there_us: at_us + 7_000_000, clock_rate: 1.0, rate: 1.25, playing: true, fade_us: 0 }
+        Led { index: 2, ms, at_us, there_us: at_us + 7_000_000, clock_rate: 1.0, rate: 1.25, playing: true, preparing: false, fade_us: 0 }
     }
 
     fn here(at: Option<(usize, f64)>) -> Here {

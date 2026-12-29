@@ -149,6 +149,7 @@ fn a_press_shows_in_the_status_before_the_engine_takes_it() {
     let shown = |e: &Engine| e.status_with(|s| (s.state, s.index, s.position_ms));
     engine.play_at(1, 2_000);
     assert_eq!(shown(&engine), (State::Playing, Some(1), 2_000), "played");
+    assert!(!engine.status().runs_now(), "the Jam must not start the new song on the press");
     driven.turn();
     engine.pause();
     assert_eq!(shown(&engine).0, State::Paused, "paused");

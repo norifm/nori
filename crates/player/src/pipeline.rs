@@ -1778,6 +1778,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// Playing from a start, jump, seek or pause whose first sample the output's clock has not passed yet.
     pub fn unheard(&self) -> bool {
+        // A deep device may still report the old song's latency as the new reader opens.
+        matches!(self.head, Head::Opening(_)) || self.waiting_for_output()
+    }
+
+    /// The reader has opened and the output clock still needs to pass the start.
+    pub fn waiting_for_output(&self) -> bool {
         self.heard_from.is_some() || self.resumed_at.is_some()
     }
 
@@ -1934,7 +1940,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 }
                 self.set_current(p.index);
             }
-            if self.heard_from.is_some_and(|from| from.passed(at, heard_in)) {
+            // The renderer counts a held ending as played so it can open the
+            // next song. Only the output can confirm that a start was heard.
+            if self.heard_from.is_some_and(|from| from.passed(at, heard_in)) && self.sink.track.played() > 0 {
                 self.heard_from = None;
                 self.errors.played();
                 self.app.playing();
