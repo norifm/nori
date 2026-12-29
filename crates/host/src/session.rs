@@ -1436,7 +1436,7 @@ impl Handle {
     }
 
     #[cfg(feature = "plugins")]
-    fn local_receiver(&self) -> Option<&crate::receiver::Receiver> {
+    pub(crate) fn local_receiver(&self) -> Option<&crate::receiver::Receiver> {
         self.receiver.as_ref().filter(|r| r.local())
     }
 
@@ -2641,6 +2641,7 @@ impl Handle {
         // The server owns arrival, refill and play history on this timeline.
         #[cfg(feature = "plugins")]
         if self.receiver.is_some() && !matches!(e, Event::Output { .. }) {
+            self.report_playback(e);
             return;
         }
         use nori_core::scrobble::TrackChange;
@@ -2672,6 +2673,10 @@ impl Handle {
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
+        self.report_playback(e);
+    }
+
+    fn report_playback(&self, e: &Event) {
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::Mixes { .. }
                 | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);

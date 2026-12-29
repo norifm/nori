@@ -305,7 +305,9 @@ An older host ignores this extension, so keep a useful fallback in `source`.
 
 Implement [`receiver.receive`](../../wit/plugin.wit) as an event handler. Open either of two
 WebSockets with a path starting with `/` relative to the profile's server address, including
-any reverse proxy prefix. The host rejects other origins and redirects. Return a one-shot wake
+any reverse proxy prefix. The host rejects other origins and redirects. Use a publicly trusted
+certificate for HTTPS. Profile proxies, custom headers and client certificates are unsupported.
+Return a one-shot wake
 for the next deadline. Stop scheduling wakes while idle. A disconnect discards both channels.
 On an intentional close, return a single `send` first if the server needs a goodbye.
 The host gives it up to 250 ms to flush. Delivery is best effort. Revoking the plugin or

@@ -113,6 +113,10 @@ impl RemotePlayer for HostPlayer {
 
     fn apply(&self, op: Op) {
         let h = &self.0;
+        #[cfg(feature = "plugins")]
+        if h.local_receiver().is_some_and(|receiver| receiver.remote_edit(&op)) {
+            return;
+        }
         match op {
             Op::Play => h.play_here(),
             Op::Pause => {

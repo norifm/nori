@@ -14,6 +14,7 @@ use nori_core::{Core, Keyed};
 use nori_engine::receiver::{Control as Button, Input};
 use nori_engine::{music_us, Engine, State};
 use nori_plugins::wit::receiver::{Action, Connection, Control, Event, Framing, Position, Queue};
+use nori_remote::wire::Op;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, Instant};
 use transport::{Frame, Transport};
@@ -101,6 +102,10 @@ impl Receiver {
                 && current.saved.api_key == saved.api_key
                 && current.saved.user == saved.user
                 && current.saved.proxy == saved.proxy
+                && current.saved.headers == saved.headers
+                && current.saved.allow_self_signed == saved.allow_self_signed
+                && current.saved.client_cert == saved.client_cert
+                && current.saved.client_cert_password == saved.client_cert_password
                 && current.saved.wifi_only == saved.wifi_only
             {
                 return false;
@@ -139,6 +144,26 @@ impl Receiver {
 
     pub fn enqueue(&self, ids: Vec<String>, next: bool) {
         let _ = self.commands.try_send(Control::Enqueue((ids, next)));
+    }
+
+    /// Remote edits must go to the server too. A receiver has no local
+    /// undo stack, and a paused handoff must never start playback.
+    pub(crate) fn remote_edit(&self, op: &Op) -> bool {
+        match op {
+            Op::Remove { index, .. } => self.press(Press::Remove { index: *index }),
+            Op::Clear => self.press(Press::Clear),
+            Op::Move { from, to, .. } => self.press(Press::Move { from: *from, to: *to }),
+            Op::Shuffle { on } => self.press(Press::Shuffle { on: *on }),
+            Op::Repeat { mode } => self.press(Press::Repeat { mode: *mode }),
+            Op::Replace { songs, index, play, shuffle, .. } => {
+                if *play && songs.iter().all(|song| song.source.is_none()) {
+                    self.play(songs.iter().map(|song| song.id.clone()).collect(), *index as usize, *shuffle);
+                }
+                true
+            }
+            Op::RestoreCleared | Op::Restore { .. } => true,
+            _ => false,
+        }
     }
 
     /// The engine routes transport buttons (including focus and media keys).
@@ -208,6 +233,16 @@ struct Session {
     name: String,
 }
 
+fn transport_for(profile: &SavedServer) -> Result<Transport, String> {
+    if profile.proxy.is_some() {
+        return Err("The receiver cannot connect through a profile proxy.".into());
+    }
+    if !profile.client_cert.is_empty() || !profile.headers.is_empty() {
+        return Err("The receiver cannot use a client certificate or custom profile headers.".into());
+    }
+    Transport::new(&profile.url)
+}
+
 impl Session {
     async fn run(&mut self) -> Result<(), String> {
         loop {
@@ -217,34 +252,46 @@ impl Session {
                 (!p.casting && !p.blocked()).then(|| p.saved.clone())
             };
             if let Some(profile) = saved {
-                if profile.proxy.is_some() {
-                    return Err("The receiver cannot connect through a profile proxy.".into());
-                }
-                self.connected(profile).await?;
+                let transport = match transport_for(&profile) {
+                    Ok(transport) => transport,
+                    Err(message) => {
+                        // A corrected profile can reuse this session. Discard commands
+                        // while blocked so an old Play cannot start on the new server.
+                        self.input.error(message);
+                        if !self.wait_for_profile().await {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                };
+                self.connected(profile, transport).await?;
                 self.input.end();
                 self.input.state(State::Idle, None, 0, true);
                 if !self.plugin.active() || self.profiles.borrow().is_none() {
                     return Ok(());
                 }
-            } else {
-                // A Wi-Fi-only profile cannot queue work to run unexpectedly
-                // later. Likewise, target controls belong to the cast.
-                tokio::select! {
-                    // The first Play after returning here belongs to the new connection.
-                    biased;
-                    _ = self.profiles.changed() => {}
-                    command = self.requests.recv() => {
-                        if command.is_none() {
-                            return Ok(());
-                        }
+            } else if !self.wait_for_profile().await {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn wait_for_profile(&mut self) -> bool {
+        loop {
+            tokio::select! {
+                // The first Play after returning here belongs to the new connection.
+                biased;
+                result = self.profiles.changed() => return result.is_ok(),
+                command = self.requests.recv() => {
+                    if command.is_none() {
+                        return false;
                     }
                 }
             }
         }
     }
 
-    async fn connected(&mut self, profile: SavedServer) -> Result<(), String> {
-        let mut transport = Transport::new(&profile.url)?;
+    async fn connected(&mut self, profile: SavedServer, mut transport: Transport) -> Result<(), String> {
         let config = connection(&self.core, &profile, &self.name);
         self.drive(&mut transport, config).await?;
         // Closing can release a server-side player. A revoked plugin cannot
@@ -389,6 +436,34 @@ fn timestamp(framing: Option<&Framing>, channel: u8, data: &[u8]) -> Option<i64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_edits_leave_the_local_queue_alone() {
+        let (commands, mut rx) = mpsc::channel(8);
+        let (profile, _watch) = watch::channel(None);
+        let receiver = Receiver { profile, input: Weak::new(), commands };
+        assert!(receiver.remote_edit(&Op::Move { from: 4, to: 1, rev: 9 }));
+        assert!(matches!(rx.try_recv(), Ok(Control::Move((4, 1)))));
+        assert!(receiver.remote_edit(&Op::Clear));
+        assert!(matches!(rx.try_recv(), Ok(Control::Clear)));
+        assert!(receiver.remote_edit(&Op::RestoreCleared));
+        assert!(!receiver.remote_edit(&Op::Next));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn fixing_socket_options_wakes_the_same_receiver() {
+        let mut saved = SavedServer { url: "https://music.example".into(), ..Default::default() };
+        saved.headers.insert("X-Profile".into(), "test".into());
+        assert!(transport_for(&saved).is_err());
+        let (profile, mut updates) = watch::channel(Some(Profile { saved: saved.clone(), casting: false, metered: false }));
+        let (commands, _requests) = mpsc::channel(1);
+        let receiver = Receiver { profile, input: Weak::new(), commands };
+        saved.headers.clear();
+        receiver.reconfigure(&saved);
+        assert!(updates.has_changed().unwrap());
+        assert!(transport_for(&updates.borrow_and_update().as_ref().unwrap().saved).is_ok());
+    }
 
     #[test]
     fn only_the_selected_channel_and_tag_supply_checked_timestamps() {
