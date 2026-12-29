@@ -1041,8 +1041,12 @@ fn offload_never_requests_a_skipped_provider_song() {
     let ids = ["a", "ext-skip", "b"];
     core.session.register(vec![nori_core::Song { id: ids[1].into(), explicit_status: nori_core::ExplicitStatus::Explicit, ..Default::default() }]);
     let b = mp3(&d, "b", 10, 660);
-    for on_cpu in [false, true] {
-        core.session.set(ids.map(ItemKey::own).to_vec(), Some(0), false, None);
+    for (on_cpu, edit) in [(false, false), (true, false), (true, true)] {
+        let mut queue = ids.map(ItemKey::own).to_vec();
+        if edit {
+            queue.insert(0, ItemKey::own("x"));
+        }
+        core.session.set(queue, Some(u32::from(edit)), false, None);
         let server = Arc::new(Server::default());
         let a = if on_cpu { flac(&d, "a", 10, 440) } else { mp3(&d, "a", 10, 440) };
         serve(&server, &[("a", &a), ("ext-skip", &b), ("b", &b)]);
@@ -1053,10 +1057,17 @@ fn offload_never_requests_a_skipped_provider_song() {
         card.pull.lock().chip = Some(chip.clone());
         *server.clock.lock() = Some(clock.clone());
         let config = Config { settings: offload(), ..Config::default() };
-        let engine = Engine::start_on(Songs(server.clone(), songs, vec![]), app(), nori_engine::core::CoreQueue(core.session.clone()), Box::new(card.clone()), Some(Box::new(chip.clone())), config, clock.clone(), |_| {});
+        let app = Logged::new();
+        let engine = Engine::start_on(Songs(server.clone(), songs, vec![]), app.clone(), nori_engine::core::CoreQueue(core.session.clone()), Box::new(card.clone()), Some(Box::new(chip.clone())), config, clock.clone(), |_| {});
         let time = Stepper::new(clock, card.pull.clone());
         engine.queue_changed();
-        engine.play_at(0, 0);
+        engine.play_at(usize::from(edit), 0);
+        if edit {
+            // Moving a while the CPU is waiting to hand b to the chip must not turn that stop into a sleep timer.
+            assert!(time.until(Duration::from_secs(5), || app.log().iter().any(|s| s.contains("offload takes over at the next song"))), "{:?}", app.log());
+            core.session.remove(0, 1);
+            engine.queue_changed();
+        }
         assert!(time.until(Duration::from_secs(25), || engine.status().index == Some(2) && engine.status().position_ms > 1_000), "{:?}", engine.status());
         assert!(engine.status().offloaded());
         assert!(chip.0.lock().played > 0);

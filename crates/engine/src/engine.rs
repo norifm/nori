@@ -2752,6 +2752,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
         }
+        // The player has already followed the stop to its new index by entry sequence.
+        if self.h.at_end.is_some() {
+            self.h.at_end = self.p.stopping_after();
+        }
         self.h.probe = None;
         let Worker { p, off, seqs, .. } = self;
         let Some(off) = off.as_mut().filter(|o| o.active()) else { return };
