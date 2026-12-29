@@ -501,6 +501,21 @@ fn repeat_changed_after_the_next_stream_was_buffered() {
 }
 
 #[test]
+fn repeat_during_a_queue_replacement_does_not_open_the_old_slot() {
+    let s = songs(4, 12.0);
+    let mut p = Player::new(queue(&s));
+    p.play_from(0);
+    assert!(p.run_until(10_000, |p| p.until_next_song_us().is_some()));
+    assert_eq!(p.reading_index(), Some(1));
+    p.queue.live.set(["s2", "s3"].map(ItemKey::own).to_vec(), Some(1), false, 0);
+    p.queue_changed();
+    p.queue.live.set_repeat(REPEAT_ONE);
+    p.set_repeat(REPEAT_ONE);
+    assert_eq!(p.reading_index(), Some(1), "the previous reader waits for the controller's jump");
+    assert!(!p.app.logged("the ending of s2 is made again"));
+}
+
+#[test]
 fn repeat_all_turned_off_after_the_reader_wrapped() {
     let s = songs(2, 4.0);
     let mut p = Player::new(queue(&s));

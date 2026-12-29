@@ -775,11 +775,13 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         }
         let Some((cur, at_ms)) = self.ear() else { return };
         let Some(period) = self.period_at(cur).copied() else { return };
+        // Between a queue replacement and its jump, this index can name an unrequested song.
+        let seq = self.seq_at(cur);
+        if period.seq != seq { return }
         let id = self.id_at(cur);
         // Read on gaplessly into a song that no longer follows.
         let astray = self.read_astray(period);
         self.app.clock(self.now_ms);
-        let seq = self.seq_at(cur);
         // Made as it still is to be: its passage may be gone by now, the next song's ending being next.
         let plan = self.engine.plans.plan_for(&mut self.app, &id, seq);
         if !astray && self.ending_made(period, plan.as_ref().map(|p| p.out_start_us())) == Some(plan) {
