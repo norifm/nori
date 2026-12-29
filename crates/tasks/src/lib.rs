@@ -251,11 +251,13 @@ mod tests {
         let waker = Waker::from(woken.clone());
         let mut cx = Context::from_waker(&waker);
         let mut before = pin!(notify.notified());
+        let mut unpolled = pin!(notify.notified());
         assert!(before.as_mut().poll(&mut cx).is_pending());
         assert!(before.as_mut().poll(&mut cx).is_pending(), "polled twice, it waits once");
         notify.notify();
         assert_eq!(woken.0.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(before.as_mut().poll(&mut cx).is_ready());
+        assert!(unpolled.as_mut().poll(&mut cx).is_ready(), "the notice came before the first poll");
         let mut after = pin!(notify.notified());
         assert!(after.as_mut().poll(&mut cx).is_pending(), "a notice is not kept for what comes after it");
     }

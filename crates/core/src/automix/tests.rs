@@ -23,6 +23,7 @@ fn analysis_stored_or_missing() {
     nori_automix::store::put_voice(&core.db.lock(), "a", &curve).unwrap();
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["b"]));
     core.analysis_store(TrackAnalysis { song_id: "b".into(), analysis_version: 38, ..t.clone() }).unwrap();
+    nori_automix::store::put_voice(&core.db.lock(), "b", &curve).unwrap();
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["b"]), "old version");
     core.analysis_store(TrackAnalysis { bpm: 99.5, ..t.clone() }).unwrap();
     assert_eq!(core.analysis_get(ItemKey::own("a")).unwrap().unwrap().bpm, 99.5, "store replaces");

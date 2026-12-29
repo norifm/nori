@@ -613,9 +613,7 @@ mod tests {
         wire.route("allowed.example", "{}");
         let group = c.plugin_groups("web").remove(0);
         let asked = std::thread::spawn(move || block_on(group));
-        while !wire.asked().iter().any(|u| u.contains(SEARCHES)) {
-            std::thread::yield_now();
-        }
+        wire.wait_for_request(SEARCHES);
         asked
     }
 
@@ -748,9 +746,7 @@ mod tests {
         let s = SearchSession::new();
         s.typed("web".into());
         let seen = asks(&s, &c, "web");
-        while !wire.asked().iter().any(|u| u.contains(SEARCHES)) {
-            std::thread::yield_now();
-        }
+        wire.wait_for_request(SEARCHES);
         s.typed("blue".into());
         let end = std::iter::from_fn(|| Some(seen.recv_timeout(nori_testdir::STUCK).unwrap())).find(Option::is_none);
         assert!(end.is_some(), "over, though the plugin's request never answered");

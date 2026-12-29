@@ -1307,13 +1307,16 @@ pub(crate) mod tests {
     /// a provider's items is never fresh, or its failure, not each waiting out the same dead server.
     #[test]
     fn readers_in_a_row_share_an_answer_and_a_failure() {
-        use crate::transport::FailureKind;
+        use crate::transport::{FailureKind, NetError};
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
         *wire.pends.lock() = true;
         let read = || c.cached_or_fetched(Read::AlbumById { id: "al".into() });
         wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"al","song":[{"id":"ext-deezer-song-1","title":"x","isDir":false}]}}}"#);
         let (a, b) = block(futures_util::future::join(read(), read()));
-        assert!(a.unwrap().is_some() && b.unwrap().is_some());
+        for answer in [a, b] {
+            let Some(Page::AlbumPage { v }) = answer.unwrap() else { panic!("expected an album") };
+            assert_eq!(v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ext-deezer-song-1"]);
+        }
         assert_eq!(wire.asked().len(), 1, "one request for both");
 
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
@@ -1321,10 +1324,12 @@ pub(crate) mod tests {
         let read = || c.cached_or_fetched(Read::AlbumById { id: "al".into() });
         wire.fail(FailureKind::Timeout);
         let (a, b, d) = block(futures_util::future::join3(read(), read(), read()));
-        assert!(a.is_err() && b.is_err() && d.is_err());
+        for answer in [a, b, d] {
+            assert!(matches!(answer, Err(NetError::Transport { kind: FailureKind::Timeout, .. })), "{answer:?}");
+        }
         assert_eq!(wire.asked().len(), 1, "one wait for all");
-        wire.fail(FailureKind::Timeout);
-        assert!(block(read()).is_err());
+        wire.fail(FailureKind::Connect);
+        assert!(matches!(block(read()), Err(NetError::Transport { kind: FailureKind::Connect, .. })));
         assert_eq!(wire.asked().len(), 2, "a later reader asks anew");
     }
 
@@ -1906,9 +1911,9 @@ pub(crate) mod tests {
         struct Silent;
         impl StarsShown for Silent { fn moved(&self) {} }
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-        let seen = Arc::new(Marks(Default::default(), c.core.clone()));
         let refused = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
         for ui_first in [true, false] {
+            let seen = Arc::new(Marks(Default::default(), c.core.clone()));
             c.core.stars.lock().insert(Starrable::Song, "lib-refused".into(), true);
             *fake.held.lock() = true;
             let mut ui = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, seen.clone()));
@@ -2053,31 +2058,34 @@ pub(crate) mod tests {
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":1,"albumCount":1}]}}}"#;
     const GENRES2: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":1,"albumCount":1}]}}}"#;
 
-    fn each(c: &Client, read: Read) -> (NetResult<()>, usize) {
-        let mut n = 0;
-        let r = block(c.read_each(read, |_| n += 1));
-        (r, n)
-    }
-
     #[test]
     fn read_each_shows_cached_then_changed() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let check = |expected: &[&str]| {
+            let mut shown = Vec::new();
+            let result = block(c.read_each(Read::GenreList, |page| {
+                let Page::Genres { v } = page else { panic!("expected genres") };
+                assert_eq!(v.len(), 1);
+                shown.push(v[0].name.clone());
+            }));
+            assert_eq!(shown, expected);
+            result
+        };
         fake.fail(crate::transport::FailureKind::Connect);
-        let (r, n) = each(&c, Read::GenreList);
-        assert!(r.is_err() && n == 0, "nothing cached");
+        assert!(check(&[]).is_err(), "nothing cached");
         fake.answer(GENRES);
-        assert_eq!(each(&c, Read::GenreList).1, 1);
-        assert_eq!(each(&c, Read::GenreList).1, 1, "fresh: not asked");
-        assert_eq!(fake.asked().len(), 2);
+        check(&["Rock"]).unwrap();
+        check(&["Rock"]).unwrap();
+        assert_eq!(fake.asked().len(), 2, "fresh: not asked");
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
         fake.answer(GENRES);
-        assert_eq!(each(&c, Read::GenreList).1, 1, "stale, unchanged");
+        check(&["Rock"]).unwrap();
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
         fake.answer(GENRES2);
-        assert_eq!(each(&c, Read::GenreList).1, 2, "stale, changed");
+        check(&["Rock", "Jazz"]).unwrap();
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
         fake.fail(crate::transport::FailureKind::Connect);
-        let (r, n) = each(&c, Read::GenreList);
-        assert!(r.is_ok() && n == 1, "offline with a cached page");
+        check(&["Jazz"]).unwrap();
+        assert_eq!(fake.asked().len(), 5, "each stale page asked once, including offline");
     }
 }

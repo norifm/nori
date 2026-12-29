@@ -4,15 +4,13 @@
 
 use nori_core::ItemKey;
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
-use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 
+use nori_core::cache_policy::{Page, Read};
 use nori_core::client::{login_check, Client, NetProfile, Starrable, Write};
 use nori_core::library::StarsShown;
-use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
+use nori_core::transport::{block_on as block, Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_core::{Core, ServerConfig};
 use parking_lot::Mutex;
 
@@ -166,17 +164,6 @@ impl Transport for Server {
     }
 }
 
-/// Polls `f` to completion; the server answers at once.
-fn block<F: Future>(f: F) -> F::Output {
-    let mut f = pin!(f);
-    let mut cx = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-    }
-}
-
 struct Unseen;
 
 impl StarsShown for Unseen {
@@ -228,7 +215,7 @@ fn a_kept_playlist_follows_the_server() {
     let songs = block(client.playlist_songs_of("p".into())).unwrap();
     assert_eq!(change(core.download_playlist("p".into(), songs).unwrap()), (vec![ItemKey::own("s1"), ItemKey::own("s2"), ItemKey::own("ext-deezer-song-9")], vec![]), "the provider's too");
     settle(&["s1", "s2", "ext-deezer-song-9"]);
-    let own = block(client.playlist_songs_of("p".into())).unwrap().into_iter().find(|s| s.id == "s1").map(|s| nori_core::Song { id: "s3".into(), ..s }).unwrap();
+    let Page::OneSong { v: Some(own) } = block(client.read_now(Read::SongById { id: "s3".into() })).unwrap() else { panic!("no song") };
     core.download_queue(vec![own]).unwrap();
     settle(&["s3"]);
 
@@ -240,6 +227,7 @@ fn a_kept_playlist_follows_the_server() {
     server.playlists.lock().clear();
     assert_eq!(change(block(client.kept_playlists_sync(nori_core::transfers::KeptCheck::Opened)).unwrap()), (vec![], vec![ItemKey::own("s5")]));
     assert_eq!(block(client.kept_playlists_sync(nori_core::transfers::KeptCheck::Opened)).unwrap(), Default::default(), "let go");
+    assert_eq!(core.download_song(&ItemKey::own("s3")).unwrap().title, "Sheep");
 }
 
 #[test]
@@ -260,9 +248,12 @@ fn moving_a_song_between_kept_playlists_preserves_its_download() {
         assert_eq!(sync(), Default::default(), "{from} to {to} needs no removal or download");
         let offline = core.downloaded_playlist(to.into(), None, false).unwrap().unwrap();
         assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s3", "s1"]);
+        assert_eq!(core.download_song(&ItemKey::own("s1")).unwrap().title, "Dogs");
 
         server.playlists.lock()[1].1.pop();
         assert_eq!(sync().gone, [ItemKey::own("s1")], "the last kept playlist let it go");
+        let offline = core.downloaded_playlist(to.into(), None, false).unwrap().unwrap();
+        assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s3"]);
         assert_eq!(sync(), Default::default());
     }
 }

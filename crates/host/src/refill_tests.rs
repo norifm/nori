@@ -3,8 +3,20 @@ use super::*;
 use nori_core::remote::RemotePlayer;
 use nori_engine::testing::{sine, wav, Stepper, Virtual};
 use super::test_card::Card;
-use std::io::Read as _;
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
+
+/// Read through the end of the headers. A single TCP read can return only part of the path.
+fn request_line(socket: &std::net::TcpStream) -> Option<String> {
+    let mut lines = BufReader::new(socket).lines();
+    let request = lines.next()?.ok()?;
+    for line in lines {
+        if line.ok()?.is_empty() {
+            return Some(request);
+        }
+    }
+    None
+}
 
 /// A server that holds every autofill request (similar songs) unanswered and turns the rest away; the
 /// paths of the held ones come out of the receiver.
@@ -16,9 +28,7 @@ fn holding_server() -> (String, std::sync::mpsc::Receiver<String>) {
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for mut c in listener.incoming().flatten() {
-            let mut buf = [0u8; 2048];
-            let n = c.read(&mut buf).unwrap_or(0);
-            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+            let Some(line) = request_line(&c) else { continue };
             if !line.contains("getSimilarSongs?") {
                 let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                 continue;
@@ -37,7 +47,7 @@ fn holding_server() -> (String, std::sync::mpsc::Receiver<String>) {
 fn caught_up(s: &Session) {
     let (done, ran) = std::sync::mpsc::channel();
     s.run(async move { done.send(()).unwrap() });
-    ran.recv().unwrap();
+    ran.recv_timeout(nori_testdir::STUCK).expect("the session handled its pending tasks");
 }
 
 #[test]
@@ -62,13 +72,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         let songs: Vec<_> = ["a", "b", "c", "d"].into_iter().enumerate().map(|(i, id)| Song {
             id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), album_id: Some(if i < 2 { "album" } else { id }.into()), ..Default::default()
         }).collect();
-        s.core.download_queue(songs.clone()).unwrap();
-        s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
-        for (i, song) in songs.iter().enumerate() {
-            let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
-        }
+        keep_downloads(&s, &songs);
         s.core.session.register(songs.clone());
         s.play(songs[..2].to_vec(), 0, false, Some(PageOrigin::new(nori_core::OriginKind::Album, "album")));
         time.clock.settle();
@@ -128,7 +132,11 @@ fn late_autofill_respects_playback_and_new_queues() {
         let heard = card.heard.lock().len() - before;
         let ids = s.core.session.playlist(|p| p.ids().to_vec());
         match action {
-            "ended" | "canceled" | "replay" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
+            "ended" | "canceled" | "replay" => {
+                assert!(heard >= 88_200, "{action}: heard {heard} samples");
+                let hz = card.last_second_hz();
+                assert!((hz - 660.0).abs() <= 1.0, "{action}: expected the appended song, heard {hz} Hz");
+            }
             "sleep" => {
                 assert_eq!(s.sleep(), nori_core::sleep::Sleep::Off);
                 assert_eq!(heard, 0, "a late refill must not undo the sleep timer");
@@ -296,7 +304,7 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
 #[test]
 fn a_shuffled_queue_is_arranged_for_automix() {
     let dir = nori_testdir::TempDir::new("host-arrange");
-    let (url, _asked) = holding_server();
+    let url = format!("http://{}", super::patient::nowhere());
     let (card, clock) = (Card::new(), Virtual::default());
     let time = Stepper::new(clock.clone(), card.pull.clone());
     let s = session_of_songs(&dir, &url, &card, clock).0;
@@ -311,12 +319,19 @@ fn a_shuffled_queue_is_arranged_for_automix() {
     })).collect();
     // Each can be read, so none is skipped before the look at the order.
     keep_downloads(&s, &songs);
-    // How often the tempo changes from one song to the next.
-    let changes = || {
+    let order = || {
         caught_up(&s);
-        let kinds: Vec<String> = s.core.session.playlist(|p| p.upcoming().map(|i| p.ids()[i].id[..4].to_string()).collect());
-        assert_eq!(kinds.len(), songs.len());
-        kinds.windows(2).filter(|w| w[0] != w[1]).count()
+        s.core.session.playlist(|p| p.upcoming().map(|i| p.ids()[i].id.clone()).collect::<Vec<_>>())
+    };
+    let original: Vec<_> = songs.iter().map(|s| s.id.clone()).collect();
+    let arranged = || {
+        let mut ids = order();
+        let changes = ids.windows(2).filter(|pair| pair[0].starts_with("fast") != pair[1].starts_with("fast")).count();
+        assert_eq!(changes, 1, "all of one tempo, then all of the other: {ids:?}");
+        ids.sort();
+        let mut expected = original.clone();
+        expected.sort();
+        assert_eq!(ids, expected, "every song exactly once");
     };
     // The player starts each before the next comes, or it marks its place in that one.
     let play = |shuffle| {
@@ -326,11 +341,11 @@ fn a_shuffled_queue_is_arranged_for_automix() {
     };
     s.setting("autoMix", "smooth").expect("a setting");
     play(true);
-    assert_eq!(changes(), 1, "all of one tempo, then all of the other");
+    arranged();
     play(false);
-    assert_eq!(changes(), 9, "a list in its own order");
+    assert_eq!(order(), original, "a list in its own order");
     s.shuffle(true);
-    assert_eq!(changes(), 1);
+    arranged();
     s.close();
 }
 
@@ -339,7 +354,7 @@ fn a_shuffled_queue_is_arranged_for_automix() {
 #[test]
 fn a_restart_keeps_shuffle_repeat_and_marks() {
     let dir = nori_testdir::TempDir::new("host-shuffle-kept");
-    let (url, _asked) = holding_server();
+    let url = format!("http://{}", super::patient::nowhere());
     let (s, songs) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
     s.play(songs[..3].to_vec(), 2, true, None);
     s.core.session.take(3, vec![ItemKey::own(songs[3].id.clone())], vec![nori_core::playlist::Hand::Next]);
@@ -402,7 +417,7 @@ impl nori_plugins::Bluetooth for Radio {
 #[test]
 fn an_audio_device_connecting_plays_while_the_switch_is_on() {
     let dir = nori_testdir::TempDir::new("host-play-on-bluetooth");
-    let (url, _asked) = holding_server();
+    let url = format!("http://{}", super::patient::nowhere());
     let (card, clock) = (Card::new(), Virtual::default());
     let time = Stepper::new(clock.clone(), card.pull.clone());
     let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
@@ -436,8 +451,7 @@ fn answering_server(body: &'static str) -> String {
     std::thread::spawn(move || {
         for mut c in listener.incoming().flatten() {
             use std::io::Write as _;
-            let mut buf = [0u8; 4096];
-            let _ = c.read(&mut buf);
+            if request_line(&c).is_none() { continue; }
             let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
@@ -451,9 +465,7 @@ fn playlist_server(entries: &'static [&'static str]) -> String {
     std::thread::spawn(move || {
         for mut c in listener.incoming().flatten() {
             use std::io::Write as _;
-            let mut buf = [0u8; 4096];
-            let n = c.read(&mut buf).unwrap_or(0);
-            let asked = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+            let Some(asked) = request_line(&c) else { continue };
             let songs: Vec<String> = entries.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}","duration":1,"suffix":"wav"}}"#)).collect();
             let page = if asked.contains("/getPlaylists") {
                 r#""playlists":{"playlist":[{"id":"p","name":"P"}]}"#.to_string()
@@ -495,9 +507,8 @@ fn a_delayed_playlist_append_stays_with_its_opening() {
         let (asked, held) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for mut c in listener.incoming().flatten() {
-                let mut buf = [0; 4096];
-                let n = c.read(&mut buf).unwrap_or(0);
-                if String::from_utf8_lossy(&buf[..n]).contains("/getPlaylist?") {
+                let Some(line) = request_line(&c) else { continue };
+                if line.contains("/getPlaylist?") {
                     let _ = asked.send(c);
                     break;
                 }
@@ -666,7 +677,7 @@ fn a_late_play_leaves_what_was_picked_after_it() {
         let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"al","name":"al","song":[{"id":"x","title":"x","duration":1,"suffix":"wav"},{"id":"y","title":"y","duration":1,"suffix":"wav"}]}}}"#;
         let _ = answers.recv();
         for mut c in listener.incoming().flatten() {
-            let _ = c.read(&mut [0u8; 4096]);
+            if request_line(&c).is_none() { continue; }
             let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });

@@ -83,20 +83,17 @@ fn responding(respond: impl Fn(&Heard) -> String + Send + 'static) -> (String, R
     (address, heard)
 }
 
-/// An HTTPS server on 127.0.0.1 with a self-signed certificate, asking for a client certificate from
-/// the test CA when `asks` is set; its address and, for each handshake, the certificate the client sent
-/// (None: none, or the handshake failed).
-fn tls_server(asks: bool) -> (String, Receiver<Option<Vec<u8>>>) {
+/// A self-signed server that requests a client certificate even when one isn't required.
+/// Otherwise a client configured with the wrong profile's certificate would never send it.
+fn tls_server(required: bool) -> (String, Receiver<Option<Vec<u8>>>) {
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap();
-    let builder = if asks {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(CertificateDer::from(CLIENT_CA.to_vec())).unwrap();
-        builder.with_client_cert_verifier(rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build().unwrap())
-    } else {
-        builder.with_no_client_auth()
-    };
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(CLIENT_CA.to_vec())).unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    let verifier = if required { verifier } else { verifier.allow_unauthenticated() };
+    let builder = builder.with_client_cert_verifier(verifier.build().unwrap());
     let config = Arc::new(builder.with_single_cert(vec![CertificateDer::from(SERVER_CERT.to_vec())], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(SERVER_KEY.to_vec()))).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("https://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -301,8 +298,7 @@ fn members_at_one_address_each_send_their_own_through_their_door() {
     }
 }
 
-/// In a group, each member's server is reached with that member's TLS: the one asking for a client
-/// certificate sees the member's, the other none, and both, self-signed, answer.
+/// Both self-signed servers ask for a client certificate. Only the member with one sends it.
 #[test]
 fn a_groups_members_use_their_own_tls() {
     let data = nori_testdir::TempDir::new("group-tls");

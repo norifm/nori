@@ -705,29 +705,34 @@ pub(crate) mod tests {
     /// is waited for, as part of it would pass for the whole.
     #[test]
     fn a_slow_source_shows_what_is_kept() {
+        use futures_util::FutureExt;
+        let playlists = |name: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#);
+        let titles = |p: BrowsePage| p.folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        let (empty, first) = client(NetProfile { url: "h".into(), ..Default::default() });
+        first.answer(&playlists("Road"));
+        *first.held.lock() = true;
+        let mut opening = std::pin::pin!(empty.browse_children("playlists".into(), 0, 100));
+        assert!(opening.as_mut().now_or_never().is_none());
+        first.wait_for_request("getPlaylists");
+
+        // The same slow read on a client with an old list can show it while the first still waits.
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-        let has = |name: &str| fake.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#));
-        let listed = || block(c.browse_children("playlists".into(), 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
-        let slow = || *fake.held_route.lock() = Some("getPlaylists".into());
-        has("Road");
-        slow();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                fake.release();
-            });
-            assert_eq!(listed(), ["Road"], "waited for");
-        });
+        let listed = || titles(block(c.browse_children("playlists".into(), 0, 100)));
+        c.core.cache_put("page:playlists".into(), playlists("Road").into_bytes()).unwrap();
         c.core.cache_stale("page:playlists").unwrap();
-        fake.unroute("getPlaylists");
-        has("Trip");
-        slow();
+        fake.answer(&playlists("Trip"));
+        *fake.held.lock() = true;
         assert_eq!(listed(), ["Road"], "as kept");
+        fake.wait_for_request("getPlaylists");
+        assert!(opening.as_mut().now_or_never().is_none(), "without a list the car still waits");
+        first.release();
+        assert_eq!(titles(block(opening)), ["Road"]);
+
         fake.release();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while listed() != ["Trip"] {
-            assert!(std::time::Instant::now() < until, "the read went on");
-        }
+        // Wait for the background read to finish without starting another fetch.
+        drop(block(c.turn(&Read::PlaylistList)));
+        assert_eq!(listed(), ["Trip"]);
+        assert_eq!(fake.asked().len(), 1, "the background read supplied the next visit");
     }
 
     /// Out of the server's reach, an album never opened here lists and plays as the offline index has it.

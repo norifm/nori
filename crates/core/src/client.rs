@@ -232,8 +232,7 @@ pub use nori_db::{db_file_name, db_forget_server, DB_FILE};
 pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
+    use std::task::Poll;
 
     use parking_lot::Mutex;
 
@@ -253,6 +252,7 @@ pub(crate) mod tests {
         /// A part of a URL, and the answer to every request whose URL has it.
         routes: Mutex<Vec<(String, String)>>,
         pub asked: Mutex<Vec<(String, u32)>>,
+        requested: nori_tasks::Notify,
         pub sent: Mutex<Vec<Exchange>>,
         pub switched: Mutex<u32>,
         /// Each request pends once before answering, as a real one would.
@@ -284,6 +284,11 @@ pub(crate) mod tests {
         pub fn asked(&self) -> Vec<String> {
             self.asked.lock().iter().map(|(u, _)| u.clone()).collect()
         }
+        #[track_caller]
+        pub fn wait_for_request(&self, part: &str) {
+            let asked = self.requested.until(|| self.asked.lock().iter().any(|(url, _)| url.contains(part)));
+            assert!(nori_tasks::block_within(nori_testdir::STUCK, asked), "no request for {part}: {:?}", self.asked());
+        }
         pub fn release(&self) {
             *self.held.lock() = false;
             self.held_route.lock().take();
@@ -295,6 +300,7 @@ pub(crate) mod tests {
     impl Transport for Fake {
         async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
             self.asked.lock().push((url.clone(), timeout_ms));
+            self.requested.notify();
             self.released.until(|| !*self.held.lock() && !self.held_route.lock().as_ref().is_some_and(|part| url.contains(part))).await;
             if *self.pends.lock() {
                 let mut pended = false;
@@ -336,15 +342,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Polls `f` to completion; the fake transport never pends.
+    /// Wait for wakes as a client would. Polling in a loop hides missed wakes.
+    #[track_caller]
     pub fn block<F: Future>(f: F) -> F::Output {
-        let mut f = pin!(f);
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
+        let mut result = None;
+        assert!(nori_tasks::block_within(nori_testdir::STUCK, async { result = Some(f.await) }), "future did not finish");
+        result.unwrap()
     }
 
     pub fn client(profile: NetProfile) -> (Arc<Client>, Arc<Fake>) {

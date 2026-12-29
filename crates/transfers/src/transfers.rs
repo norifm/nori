@@ -2096,7 +2096,7 @@ mod tests {
         t.follow_quality(192);
         t.follow_pending(&ids, |id| *id != running, 5);
         assert_eq!((t.batch.total, t.batch.failed), (2, 0));
-        assert_eq!(t.batch.expected_bytes, 2 * expected_bytes(4000, 100, 192));
+        assert_eq!(t.batch.expected_bytes, 4_800_000, "two 100-second songs at 192 kbps");
     }
 
     #[test]
@@ -2115,7 +2115,7 @@ mod tests {
         assert!(!offer(0.055, 1_600), "under a percent");
         assert!(offer(0.07, 1_600));
         let passed = (0..2_000).filter(|&t| offer(0.07 + t as f32 * 0.0004, 2_000 + t as i64)).count();
-        assert!(passed <= 8, "{passed} updates in two seconds");
+        assert_eq!(passed, 8, "one update per quarter second while the download advances");
 
         // Gate passes finish and unknown.
         assert!(gate(0.995, 0, 1.0, 10), "the finish is not held back by the interval");
@@ -2133,7 +2133,7 @@ mod tests {
         assert!(fraction(-1, 900, 400) < 1.0, "an estimate that is too low never reads as finished");
         assert_eq!(fraction(-1, 100, 0), -1.0);
         assert_eq!(expected_bytes(9_000_000, 240, 0), 9_000_000);
-        assert_eq!(expected_bytes(9_000_000, 240, 192), 240 * 192 * 125);
+        assert_eq!(expected_bytes(9_000_000, 240, 192), 5_760_000);
         assert_eq!(expected_bytes(9_000_000, 0, 192), 9_000_000);
 
         // Unstarted songs are sized by finished ones: estimates scaled by actual/estimate, else the average.
@@ -2577,9 +2577,7 @@ mod tests {
         add("b", "theirs", Some(1));
         let mut names = profile_files(&c, "a").unwrap();
         names.sort();
-        let mut want = vec![download_name("own", "a"), "bare".to_string(), download_name("unsettled", "a"), "unsettled".to_string()];
-        want.sort();
-        assert_eq!(names, want, "a song's id another profile's row may name stays");
+        assert_eq!(names, ["bare", "own\u{1f}a", "unsettled", "unsettled\u{1f}a"], "a song's id another profile's row may name stays");
     }
 
     #[test]

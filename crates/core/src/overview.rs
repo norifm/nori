@@ -528,8 +528,8 @@ mod tests {
                 let (k, at) = (random(400) as usize, 1_700_000_000_000 + random(40) as i64 * 86_400_000);
                 match random(3) {
                     0 => (songs[k].played, songs[k].play_count) = (Some(format!("2026-01-{:02}T00:00:00Z", 1 + random(28))), random(5) as u32),
-                    1 => drop(core.db.lock().execute("INSERT OR REPLACE INTO song_stats(server, song_id, plays, last_played_ms) VALUES('t', ?1, ?2, ?3)", rusqlite::params![songs[k].id, random(6) as i64, at]).unwrap()),
-                    _ => drop(core.db.lock().execute("INSERT INTO server_plays(server, id, song_id, at_ms) VALUES('t', (SELECT coalesce(max(id), 0) + 1 FROM server_plays), ?1, ?2)", rusqlite::params![songs[k].id, at]).unwrap()),
+                    1 => assert_eq!(core.db.lock().execute("INSERT OR REPLACE INTO song_stats(server, song_id, plays, last_played_ms) VALUES('t', ?1, ?2, ?3)", rusqlite::params![songs[k].id, random(6) as i64, at]).unwrap(), 1),
+                    _ => assert_eq!(core.db.lock().execute("INSERT INTO server_plays(server, id, song_id, at_ms) VALUES('t', (SELECT coalesce(max(id), 0) + 1 FROM server_plays), ?1, ?2)", rusqlite::params![songs[k].id, at]).unwrap(), 1),
                 }
             }
             db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();

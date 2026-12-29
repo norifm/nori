@@ -196,6 +196,20 @@ const RELOCKED: usize = 4;
 /// A song or a cover refused before a lock ended is heard of within this after.
 const JUST_UNLOCKED: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2_000 });
 
+// Keep request timestamps ordered even when a test pauses the account lock's expiry.
+#[cfg(test)]
+thread_local! {
+    static LOCK_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn lock_elapsed(since: Instant) -> Duration {
+    #[cfg(test)]
+    if let Some(now) = LOCK_NOW.get() {
+        return now.saturating_duration_since(since);
+    }
+    since.elapsed()
+}
+
 /// Covers the browser could not load, reported within this of each other, are one page's.
 const COVERS_FAILED: Duration = Duration::from_secs(1);
 
@@ -833,7 +847,7 @@ impl Client {
         let known = self.login_known.lock();
         let k = known.as_ref().filter(|k| k.login == self.core.server.read().login())?;
         let holds = match k.said {
-            Login::Locked => k.at.elapsed() < LOCK,
+            Login::Locked => lock_elapsed(k.at) < LOCK,
             Login::Taken | Login::Refused => k.at >= sent,
         };
         holds.then_some(k.said)
@@ -858,7 +872,7 @@ impl Client {
 
     /// Whether a lock ended within `lately`: what was refused then was refused for it.
     fn unlocked_within(&self, lately: Duration) -> bool {
-        self.login_known.lock().as_ref().is_some_and(|k| k.unlocked.is_some_and(|at| at.elapsed() < lately))
+        self.login_known.lock().as_ref().is_some_and(|k| k.unlocked.is_some_and(|at| lock_elapsed(at) < lately))
     }
 
     /// Whether `body` refuses a login that may be right: Navidrome's lock answers alike.
@@ -886,7 +900,7 @@ impl Client {
         loop {
             let said = self.login_since(sent).await;
             // Once more after a lock's time, for one not asked about before ([`Known::sure`]).
-            if said != Login::Locked || started.elapsed() >= LOCK + LOCK_ASKED {
+            if said != Login::Locked || lock_elapsed(started) >= LOCK + LOCK_ASKED {
                 return said;
             }
             let _one = self.login_asking.lock().await;
@@ -894,7 +908,7 @@ impl Client {
                 continue;
             }
             // Those that waited for this one waited as long.
-            if started.elapsed() >= LOCK + LOCK_ASKED {
+            if lock_elapsed(started) >= LOCK + LOCK_ASKED {
                 return said;
             }
             crate::sources::after(LOCK_ASKED).await;
@@ -1470,9 +1484,9 @@ mod tests {
 
     /// Navidrome with one account, whose password is `new`, and its lock (`auth_limiter.go`).
     struct Navidrome {
-        wrong: parking_lot::Mutex<(u32, Instant)>,
-        /// Another device goes on with a wrong password, as fast as it can: no lock ends meanwhile.
-        tried_on: std::sync::atomic::AtomicBool,
+        wrong: parking_lot::Mutex<(u32, Option<Instant>)>,
+        /// The other device keeps the account locked until the test lets it go.
+        held: bool,
         /// How often it locks the account anew just as a page is asked for.
         relocks: parking_lot::Mutex<u32>,
         /// Its own API is asked too often too.
@@ -1484,12 +1498,12 @@ mod tests {
     impl Navidrome {
         const LOCKED: Duration = Duration::from_millis(100);
 
-        fn locked(tried_on: bool) -> Arc<Navidrome> {
-            Arc::new(Self::new(tried_on))
+        fn locked() -> Arc<Navidrome> {
+            Arc::new(Self { held: true, ..Self::timed() })
         }
 
-        fn new(tried_on: bool) -> Navidrome {
-            Navidrome { wrong: parking_lot::Mutex::new((5, Instant::now())), tried_on: tried_on.into(), relocks: Default::default(), busy: false, asked: Default::default() }
+        fn timed() -> Navidrome {
+            Navidrome { wrong: parking_lot::Mutex::new((5, None)), held: false, relocks: Default::default(), busy: false, asked: Default::default() }
         }
 
         fn login(password: &str) -> ServerConfig {
@@ -1509,10 +1523,8 @@ mod tests {
             c
         }
 
-        /// The other device stops: the lock ends [`Self::LOCKED`] from now.
-        fn left_alone(&self) {
-            self.wrong.lock().1 = Instant::now();
-            self.tried_on.store(false, std::sync::atomic::Ordering::SeqCst);
+        fn unlock(&self) {
+            *self.wrong.lock() = (0, None);
         }
 
         fn times(&self, endpoint: &str) -> usize {
@@ -1521,14 +1533,15 @@ mod tests {
 
         fn takes(&self, url: &str) -> bool {
             let mut wrong = self.wrong.lock();
-            if wrong.1.elapsed() >= Self::LOCKED && !self.tried_on.load(std::sync::atomic::Ordering::SeqCst) {
-                *wrong = (0, Instant::now());
+            // Start the server's window at the first request, after client setup.
+            if !self.held && wrong.1.get_or_insert_with(Instant::now).elapsed() >= Self::LOCKED {
+                *wrong = (0, Some(Instant::now()));
             }
             if wrong.0 < 5 && !url.contains(LOGIN_ASKED) {
                 let mut relocks = self.relocks.lock();
                 if *relocks > 0 {
                     *relocks -= 1;
-                    *wrong = (5, Instant::now());
+                    *wrong = (5, Some(Instant::now()));
                 }
             }
             if wrong.0 >= 5 {
@@ -1575,43 +1588,58 @@ mod tests {
     /// was asked for comes once the lock ends, and nobody is asked to sign in.
     #[test]
     fn an_account_locked_by_another_device_is_waited_for() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let c = nav.client("new");
         let cover = "http://nav/rest/getCoverArt?".to_string() + Navidrome::login("new").server().login() + "&id=a";
         let song = cover.replace("getCoverArt", "stream");
         assert_eq!(block(c.login_at(&song)), Login::Locked, "a song is told at once");
-        nav.left_alone();
-        let page = futures_util::future::join_all(["getAlbumList2", "ping", "getOpenSubsonicExtensions", "getStarred2"].map(|e| c.fetch(e, vec![])));
+        let locked = c.login_known.lock().as_ref().unwrap().at;
+        LOCK_NOW.set(Some(locked + LOCK - Duration::from_millis(1)));
+        let endpoints = ["getAlbumList2", "ping", "getOpenSubsonicExtensions", "getStarred2"];
+        let page = futures_util::future::join_all(endpoints.map(|e| c.fetch(e, vec![])));
         let loaded = crate::transport::Transport::get(&*c.covers, cover.clone(), 0);
-        let (pages, loaded, again) = block(futures_util::future::join3(page, loaded, c.cover_failed(&cover)));
+        let mut requests = std::pin::pin!(futures_util::future::join3(page, loaded, c.cover_failed(&cover)));
+        // All requests see the refusal before any can recheck the login.
+        let asking = block(c.login_asking.lock());
+        assert_eq!(futures_util::FutureExt::now_or_never(c.login_at(&song)), Some(Login::Locked), "the cached lock answers without waiting");
+        assert!(futures_util::FutureExt::now_or_never(requests.as_mut()).is_none());
+        nav.unlock();
+        drop(asking);
+        let (pages, loaded, again) = block(requests);
+        for endpoint in endpoints.into_iter().chain(["getCoverArt"]) {
+            let refused: Vec<_> = nav.asked.lock().iter().filter(|(name, _)| name == endpoint).map(|(_, refused)| *refused).collect();
+            assert_eq!(refused, [true, false], "{endpoint} was refused, then served");
+        }
         assert!(pages.into_iter().all(|p| wire::parse(&p.unwrap()).is_ok()));
         assert!(wire::parse(&loaded.unwrap().body).is_ok());
         assert!(again, "a cover the browser asked for is worth loading again");
         assert!(!c.core.signed_out());
         assert_eq!(nav.times("login"), 1, "asked once for all of them");
-        assert!(nav.times("getMusicFolders") <= 8, "one asks for all: {}", nav.times("getMusicFolders"));
+        assert_eq!(nav.times("getMusicFolders"), 2, "one check found the lock and one saw it end for all requests");
         // A song refused just before the lock ended is asked for again.
+        let unlocked = c.login_known.lock().as_ref().unwrap().unlocked.expect("the client saw the lock end");
+        LOCK_NOW.set(Some(unlocked + JUST_UNLOCKED - Duration::from_millis(1)));
         assert_eq!(block(c.login_at(&song)), Login::Locked);
-        std::thread::sleep(JUST_UNLOCKED);
+        LOCK_NOW.set(Some(unlocked + JUST_UNLOCKED));
         assert_eq!(block(c.login_at(&song)), Login::Taken);
+        LOCK_NOW.set(None);
     }
 
     /// A like the server did not take while the account was locked is kept: it was no refusal of the like.
     #[test]
     fn a_like_waits_out_a_locked_account() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let c = nav.client("new");
         let refused = NetError::Http { status: 404 };
-        assert!(block(c.outcome_of(&refused)) == Outcome::Offline);
-        nav.left_alone();
-        std::thread::sleep(Navidrome::LOCKED);
-        assert!(block(c.outcome_of(&refused)) == Outcome::Refused);
+        assert_eq!(block(c.outcome_of(&refused)), Outcome::Offline);
+        nav.unlock();
+        assert_eq!(block(c.outcome_of(&refused)), Outcome::Refused);
     }
 
     /// The other device goes on: a request refused again after a lock waits for the next one's end too.
     #[test]
     fn an_account_locked_again_is_waited_for_again() {
-        let nav = Arc::new(Navidrome { relocks: parking_lot::Mutex::new(2), ..Navidrome::new(false) });
+        let nav = Arc::new(Navidrome { relocks: parking_lot::Mutex::new(2), ..Navidrome::timed() });
         let c = nav.client("new");
         assert!(wire::parse(&block(c.fetch("getAlbumList2", vec![])).unwrap()).is_ok());
         *nav.relocks.lock() = 2;
@@ -1626,7 +1654,7 @@ mod tests {
     #[test]
     fn a_login_that_may_be_wrong_rests_for_a_lock() {
         for (busy, legacy, password, taken) in [(true, false, "new", true), (false, true, "key", false), (false, true, "new", true)] {
-            let nav = Arc::new(Navidrome { busy, ..Navidrome::new(false) });
+            let nav = Arc::new(Navidrome { busy, ..Navidrome::timed() });
             let c = nav.signed_in(password, legacy);
             let page = block(c.fetch("getAlbumList2", vec![])).unwrap();
             assert_eq!((wire::parse(&page).is_ok(), c.core.signed_out()), (taken, !taken), "{password}, busy {busy}");
@@ -1634,9 +1662,9 @@ mod tests {
             assert!(taken || nav.wrong.lock().0 <= 2, "wrong logins sent: {}", nav.wrong.lock().0);
         }
         // Signing in: the wrong one is told as wrong.
-        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::new(false) });
+        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::timed() });
         assert!(!block(login_check(nav.clone(), Navidrome::login("new"), String::new())).unwrap());
-        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::new(false) });
+        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::timed() });
         assert!(block(login_check(nav.clone(), Navidrome::login("typo"), String::new())).is_err_and(|e| refuses_login(&e)));
         assert_eq!(nav.wrong.lock().0, 1, "tried once after the lock");
     }
@@ -1644,11 +1672,10 @@ mod tests {
     /// An answer let in ends what is known of a lock.
     #[test]
     fn an_answer_let_in_ends_the_lock() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let c = nav.client("new");
         assert_eq!(block(c.login_since(Instant::now())), Login::Locked);
-        nav.left_alone();
-        std::thread::sleep(Navidrome::LOCKED);
+        nav.unlock();
         let (now, asked) = (Instant::now(), nav.times("getMusicFolders"));
         block(c.fetch("getAlbumList2", vec![])).unwrap();
         assert_eq!(nav.times("getMusicFolders"), asked);
@@ -1658,21 +1685,23 @@ mod tests {
     /// A password that is wrong signs out at once, locked or not, and signing in says which of the two it is.
     #[test]
     fn a_wrong_password_is_told_from_a_locked_account() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let c = nav.client("old");
         block(c.fetch("getAlbumList2", vec![])).unwrap();
         assert!(c.core.signed_out());
         assert_eq!(nav.wrong.lock().0, 5, "without waiting for the lock");
         assert!(block(login_check(nav.clone(), Navidrome::login("typo"), String::new())).is_err_and(|e| refuses_login(&e)));
         assert_eq!(nav.wrong.lock().0, 5, "nor here");
-        nav.left_alone();
-        assert!(!block(login_check(nav.clone(), Navidrome::login("new"), String::new())).unwrap());
+        let mut right = std::pin::pin!(login_check(nav.clone(), Navidrome::login("new"), String::new()));
+        assert!(futures_util::FutureExt::now_or_never(right.as_mut()).is_none());
+        nav.unlock();
+        assert!(!block(right).unwrap());
     }
 
     /// A device that never stops keeps the account locked: the page fails as the server's trouble, not the login's.
     #[test]
     fn an_account_that_stays_locked_fails_the_page_and_not_the_login() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let c = nav.client("new");
         assert!(matches!(block(c.fetch("getAlbumList2", vec![])), Err(NetError::Http { status: 429 })));
         assert!(!c.core.signed_out());
@@ -1682,7 +1711,7 @@ mod tests {
     /// An address that refuses the login is there: it is not left for the second.
     #[test]
     fn a_locked_account_keeps_the_first_address() {
-        let nav = Navidrome::locked(true);
+        let nav = Navidrome::locked();
         let first = Navidrome::login("new").server();
         assert!(block(first_answers(&*nav, &first, &first.rebased("http://away"))));
     }

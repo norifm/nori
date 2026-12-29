@@ -3519,19 +3519,13 @@ mod tests {
         let mut prefs = settings.open(&db_path(dir.path())).unwrap();
         prefs.remote_control = false;
         settings.put(prefs);
-        // A server that takes every request and answers none until it is let go.
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // Hold the first connection and keep any others in the listener's backlog.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
-        let (let_go, held) = mpsc::channel::<()>();
+        let (accepted, connections) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut taken = Vec::new();
-            server.set_nonblocking(true).unwrap();
-            while held.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                match server.accept() {
-                    Ok((c, _)) => taken.push(c),
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-                }
-            }
+            let (socket, _) = server.accept().unwrap();
+            let _ = accepted.send((socket, server));
         });
         let (told, said) = mpsc::channel();
         let out: Out = Arc::new(move |s| {
@@ -3546,8 +3540,9 @@ mod tests {
         while said.try_recv().is_ok() {}
         s.sync();
         said.recv_timeout(nori_testdir::STUCK).expect("its start said");
+        let held = connections.recv_timeout(nori_testdir::STUCK).expect("the client reached the server");
         assert!(s.syncing(), "running while the server keeps it waiting");
-        let_go.send(()).unwrap();
+        drop(held);
         said.recv_timeout(nori_testdir::STUCK).expect("its end said");
         assert!(!s.syncing());
     }
@@ -3623,14 +3618,19 @@ mod tests {
         let album = PageOrigin::new(nori_core::OriginKind::Album, "al");
         let songs: Vec<Song> = (0..20).map(|i| Song { id: format!("s{i}"), artist: format!("ar{}", i % 5), ..Default::default() }).collect();
         s.play(songs.clone(), 0, true, Some(album.clone()));
-        let first_order: Vec<usize> = s.core.session.playlist(|p| p.play_order().collect());
+        let shuffled_entries = || s.core.session.playlist(|p| {
+            let mut order = p.shuffle_order().expect("the page is shuffled").to_vec();
+            order.sort_unstable();
+            assert_eq!(order, (0..20).collect::<Vec<_>>(), "each song plays once");
+            p.seqs().clone()
+        });
+        let first = shuffled_entries();
         let b = s.page_buttons(&album, true, false);
         assert_eq!((b.shuffle_lit, b.shuffle_press, b.play_press), (false, nori_core::pages::HeroPress::Start, nori_core::pages::HeroPress::Toggle));
-        // Shuffling the same page again generates a fresh randomized queue rather than toggling shuffle off.
+        // Two shuffles can draw the same order. New queue entries identify a fresh play.
         s.play(songs, 0, true, Some(album));
         assert!(s.core.session.shuffle_shown());
-        let second_order: Vec<usize> = s.core.session.playlist(|p| p.play_order().collect());
-        assert_ne!(second_order, first_order, "re-shuffling produces a new order");
+        assert_ne!(shuffled_entries(), first, "Shuffle on the page starts a fresh queue");
         // The player's own Shuffle still toggles the existing queue without changing the playing song.
         let playing = || s.core.session.playlist(|p| p.current_id().map(|k| k.id.clone()));
         while lands.recv_timeout(nori_testdir::STUCK).expect("the second Play lands") < 2 {}
@@ -4078,6 +4078,15 @@ mod tests {
         s.close();
     }
 
+    /// A Home read ends when the callback is dropped. A stalled read must fail even if some parts came.
+    fn home_parts<T>(parts: mpsc::Receiver<T>) -> impl Iterator<Item = T> {
+        std::iter::from_fn(move || match parts.recv_timeout(nori_testdir::STUCK) {
+            Ok(part) => Some(part),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("Home never finished loading"),
+        })
+    }
+
     /// A Home shelf with nothing stored whose read fails comes empty, so the page stops waiting for it.
     #[test]
     fn a_home_shelf_that_cannot_be_read_comes_empty() {
@@ -4114,8 +4123,7 @@ mod tests {
             let _ = part.lock().send(p);
         });
         let mut shelves = None;
-        // The read is over when its sender goes.
-        while let Ok(p) = parts.recv_timeout(nori_testdir::STUCK) {
+        for p in home_parts(parts) {
             if let Ok(crate::pages::HomePart::Shelves(home)) = p {
                 shelves = Some(home.rows);
             }
@@ -4176,7 +4184,7 @@ mod tests {
                 let _ = part.lock().send((p.unwrap(), drawn));
             });
             let (mut order, mut mixes, mut shelves) = (Vec::new(), Vec::new(), None);
-            while let Ok((p, drawn)) = parts.recv_timeout(nori_testdir::STUCK) {
+            for (p, drawn) in home_parts(parts) {
                 order.push((matches!(p, HomePart::Mixes(_)), drawn));
                 match p {
                     HomePart::Mixes(m) => mixes.push(m),

@@ -724,7 +724,7 @@ pub(crate) mod tests {
     #[test]
     fn prefetch_waits_for_a_lyrics_view() {
         let (c, fake) = setup();
-        let queue = ["current", "s1", "s2", "s3"];
+        let queue = ["current", "s1", "s2", "s3", "s4"];
         c.core.session.register(queue.iter().map(|id| Song { id: id.to_string(), ..song() }).collect());
         c.core.session.set(queue.iter().map(|id| id.to_string()).map(ItemKey::own).collect(), Some(0), false, None);
         block(c.lyrics_prefetch());
@@ -735,8 +735,14 @@ pub(crate) mod tests {
         assert_eq!(fake.asked().len(), 3, "a view open: the songs ahead are warmed");
         c.lyrics_view(false);
         c.core.session.moved_to(1);
+        fake.answer(SYNCED);
         block(c.lyrics_prefetch());
         assert_eq!(fake.asked().len(), 3, "closed again: the next song brings nothing");
+        c.lyrics_view(true);
+        block(c.lyrics_prefetch());
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 4, "only the newly eligible song on reopening");
+        assert!(asked[3].contains("id=s4&"), "{asked:?}");
     }
 
     #[test]

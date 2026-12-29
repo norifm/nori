@@ -570,7 +570,7 @@ pub(crate) mod tests {
         assert_eq!(core.search_remember_recent("🎵".into()).unwrap(), Some(vec!["🎵".to_string()]));
         let history = core.search_remember_recent("dogs".into()).unwrap().unwrap();
         assert_eq!(history.len(), 2);
-        assert!(history.contains(&"dogs".to_string()));
+        assert!(history.iter().any(|query| query == "dogs"));
     }
 
     #[test]

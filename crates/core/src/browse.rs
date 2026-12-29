@@ -1803,7 +1803,11 @@ pub(crate) mod tests {
         core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let listed = core.genres_listed(genres);
         core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
-        assert!(listed.iter().all(|t| t.cover_art.as_deref() == Some(&format!("c{}", &t.name[1..]))));
+        assert_eq!(listed.len(), 200);
+        for (k, tile) in listed.iter().enumerate() {
+            assert_eq!(tile.name, format!("g{k}"));
+            assert_eq!(tile.cover_art, Some(format!("c{k}")));
+        }
         assert!(STATEMENTS.load(std::sync::atomic::Ordering::Relaxed) <= 2, "the songs, and how many there are");
     }
 
@@ -1862,26 +1866,34 @@ pub(crate) mod tests {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let songs: Vec<Song> = (0..250).map(|i| song(&format!("s{i}"), "T", "A", "B", if i % 2 == 0 { "R&B" } else { "r&b" }, 1990)).collect();
         db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
-        assert_eq!(core.genre_songs_indexed("R&B".into()).unwrap().len(), core.genre_tiles(1).unwrap()[0].song_count as usize);
+        assert_eq!(core.genre_songs_indexed("R&B".into()).unwrap().len(), 250);
+        assert_eq!(core.genre_tiles(1).unwrap()[0].song_count, 250);
 
         // From the server: page after page until one comes back short.
         let (client, fake) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
-        let page = |n: u32| {
-            let songs: Vec<String> = (0..n).map(|i| format!(r#"{{"id":"g{i}","title":"T","isDir":false}}"#)).collect();
+        let page = |ids: std::ops::Range<u32>| {
+            let songs: Vec<String> = ids.map(|i| format!(r#"{{"id":"g{i}","title":"T","isDir":false}}"#)).collect();
             format!(r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","songsByGenre":{{"song":[{}]}}}}}}"#, songs.join(","))
         };
-        fake.answer(&page(GENRE_PAGE));
-        fake.answer(&page(3));
+        let first = page(0..GENRE_PAGE);
+        let last = page(GENRE_PAGE..GENRE_PAGE + 3);
+        fake.answer(&first);
+        fake.answer(&last);
         let got = crate::client::tests::block(client.genre_songs("Jazz".into())).unwrap();
-        assert_eq!(got.len(), GENRE_PAGE as usize + 3);
+        assert_eq!(got.into_iter().map(|s| s.id).collect::<Vec<_>>(), (0..GENRE_PAGE + 3).map(|i| format!("g{i}")).collect::<Vec<_>>());
         let asked = fake.asked();
-        assert!(asked.iter().any(|u| u.contains("offset=0")) && asked.iter().any(|u| u.contains(&format!("offset={GENRE_PAGE}"))), "{asked:?}");
+        assert_eq!(asked.len(), 2);
+        for (request, expected) in asked.iter().zip([0, GENRE_PAGE]) {
+            let url = url::Url::parse(request).unwrap();
+            let offsets: Vec<_> = url.query_pairs().filter(|(key, _)| key == "offset").map(|(_, value)| value.parse::<u32>().unwrap()).collect();
+            assert_eq!(offsets, [expected], "{request}");
+        }
 
         // A server that answers every offset with its first page: read twice, listed once.
         let (client, fake) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
-        fake.answer(&page(GENRE_PAGE));
-        fake.answer(&page(GENRE_PAGE));
-        fake.answer(&page(3));
+        fake.answer(&first);
+        fake.answer(&first);
+        fake.answer(&last);
         assert_eq!(crate::client::tests::block(client.genre_songs("Jazz".into())).unwrap().len(), GENRE_PAGE as usize);
         assert_eq!(fake.asked().len(), 2);
     }
@@ -1925,13 +1937,13 @@ pub(crate) mod tests {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let songs: Vec<Song> = ["T1", "T2", "T10"].iter().enumerate().map(|(i, t)| song(&format!("s{i}"), t, "A", "B", "", 1990)).collect();
         let album = |id: &str, name: &str, year: u32| crate::Album { id: id.into(), name: name.into(), artist: "A".into(), year, ..Default::default() };
-        let albums = vec![album("a", "LP 2", 2001), album("b", "LP 10", 1999), album("c", "LP 1", 2010)];
+        let albums = vec![album("a", "LP 2", 2012), album("b", "LP 10", 1999), album("c", "LP 1", 2010)];
         db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();
         let titles = |reversed| core.songs_page("TITLE".into(), reversed, false, 0, 0, 0).unwrap().songs.into_iter().map(|s| s.title).collect::<Vec<_>>();
         assert_eq!((titles(false), titles(true)), (vec!["T1".to_string(), "T2".into(), "T10".into()], vec!["T10".to_string(), "T2".into(), "T1".into()]));
         let ids = |sort, reversed| core.albums_indexed(sort, reversed, 0, 10).unwrap().into_iter().map(|a| a.id).collect::<String>();
         assert_eq!((ids(AlbumSort::ByName, false), ids(AlbumSort::ByName, true)), ("cab".into(), "bac".into()));
-        assert_eq!((ids(AlbumSort::ByYear, false), ids(AlbumSort::ByYear, true)), ("cab".into(), "bac".into()));
+        assert_eq!((ids(AlbumSort::ByYear, false), ids(AlbumSort::ByYear, true)), ("acb".into(), "bca".into()));
         let favorites = |sort, reversed| favorites_in_order(albums.clone(), sort, reversed).into_iter().map(|a| a.id).collect::<String>();
         assert_eq!(favorites(AlbumSort::ByName, true), "bac");
     }

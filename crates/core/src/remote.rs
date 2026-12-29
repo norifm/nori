@@ -8010,9 +8010,17 @@ mod tests {
         assert_eq!(back.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["navidrome", "youtube"]);
     }
 
+    fn desktop_mirror() -> Mirror {
+        Mirror {
+            id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0,
+            duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None,
+            position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None,
+        }
+    }
+
     #[test]
     fn the_players_controls_become_the_devices_commands() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
+        let mut m = desktop_mirror();
         let pressed = [
             (Press::Toggle, Some(Op::Pause)),
             (Press::Play, Some(Op::Play)),
@@ -8036,7 +8044,7 @@ mod tests {
 
     #[test]
     fn a_bluetooth_play_or_pause_leaves_the_device_playing_and_its_skips_reach_it() {
-        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
+        let m = desktop_mirror();
         // press: from this device, from Bluetooth
         let table = [
             (Press::Pause, Some(Op::Pause), None),
@@ -8053,7 +8061,7 @@ mod tests {
 
     #[test]
     fn a_volume_key_steps_the_devices_volume_by_fives_within_its_range() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { len: 0, rev: 0, volume: None, ..desktop_mirror() };
         assert_eq!(m.volume_key(true), None, "a volume the device does not offer");
         // volume now: up, down
         let table = [(40, 45, 35), (42, 45, 40), (98, 100, 95), (100, 100, 95), (3, 5, 0), (0, 5, 0)];
@@ -8065,7 +8073,7 @@ mod tests {
 
     #[test]
     fn a_system_volume_panel_sees_the_devices_volume_one_key_step_a_notch() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { len: 0, rev: 0, volume: None, ..desktop_mirror() };
         assert_eq!(m.volume_step(), None, "a volume the device does not offer");
         // volume now: the notch shown, the volume of the notch above
         for (now, step, above) in [(0, 0, 5), (2, 0, 5), (3, 1, 10), (45, 9, 50), (47, 9, 50), (100, 20, 100)] {
@@ -9364,6 +9372,15 @@ mod tests {
         let one: Vec<u32> = (0..300).collect();
         let mut two: Vec<u32> = one.iter().copied().filter(|&n| n != 200).collect();
         two.insert(150, 900);
+        let finish_pages = |m: &mut Mirrored, rev| {
+            let entries = rows(&two);
+            let mut next = 0;
+            while let Some((from, count)) = m.wanted() {
+                assert!(from >= next && count > 0 && (from as usize) < entries.len(), "no progress at row {from}, count {count}");
+                next = (from + count).min(entries.len() as u32);
+                m.page(rev, from, entries[from as usize..next as usize].to_vec(), None, None, 0);
+            }
+        };
         let edit = Edited { gone: vec![200], came: vec![row(150, 900)] };
         let whole = || {
             let mut m = Mirrored::new("desk".into(), 0);
@@ -9405,9 +9422,7 @@ mod tests {
         let mut m = edited();
         assert_eq!(m.placed(6, Op::Remove { index: 250, rev: 1 }), None);
         m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
-        while let Some((from, count)) = m.wanted() {
-            m.page(2, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
-        }
+        finish_pages(&mut m, 2);
         assert!(shows(&mut m, &two));
         assert_eq!(m.released(), [(6, Some(Op::Remove { index: 250, rev: 2 }))]);
 
@@ -9424,9 +9439,7 @@ mod tests {
         ] {
             m.page(2, 41, vec![row(41, two[41])], told, edit.as_ref(), 0);
             assert!(shows(&mut m, &one) && m.since.is_none() && m.wanted() == Some((42, PAGE)), "{what}");
-            while let Some((from, count)) = m.wanted() {
-                m.page(2, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
-            }
+            finish_pages(&mut m, 2);
             assert!(shows(&mut m, &two), "{what}");
         }
 
@@ -9462,9 +9475,7 @@ mod tests {
         assert_eq!(m.wanted(), None);
         assert!(shows(&mut m, &[]), "the owner cleared the queue");
         m.heard(&state(3, &two), 0, "me", None);
-        while let Some((from, count)) = m.wanted() {
-            m.page(3, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
-        }
+        finish_pages(&mut m, 3);
         assert!(shows(&mut m, &two));
 
         // The owner removed the same occurrence while the controller still showed both.
@@ -9607,20 +9618,25 @@ mod tests {
 
     #[test]
     fn the_last_confirmed_command_replaces_earlier_ones() {
-        for ops in [vec![Op::Next, Op::Next], vec![Op::Pause, Op::Play]] {
+        for (ops, expected) in [
+            ([Op::Next, Op::Next], [(1, true), (2, true)]),
+            ([Op::Pause, Op::Play], [(0, false), (0, true)]),
+        ] {
             let entries = (0..3).map(|index| Entry { index, turn: index, duration: 300, ..Default::default() }).collect();
             let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, playing: true, ..Default::default() };
-            let mut m = Mirrored::new("desk".into(), clock::now_us());
+            let mut m = Mirrored::new("desk".into(), 0);
             m.heard(&old, 0, "me", None);
             for (k, op) in ops.iter().enumerate() {
-                m.foresee(k as u64 + 1, op, clock::now_us());
+                m.foresee(k as u64 + 1, op, k as i64 + 1);
+                let shown = m.shown.as_ref().unwrap();
+                assert_eq!((shown.index, shown.playing), (Some(expected[k].0), expected[k].1), "{op:?}");
             }
-            let expected = m.shown.clone().unwrap();
-            let confirmed = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..expected.clone() };
-            m.heard(&confirmed, 1, "me", None);
+            let (index, playing) = expected[1];
+            let confirmed = DeviceState { seq: 2, index: Some(index), playing, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+            m.heard(&confirmed, 3, "me", None);
             assert!(m.foreseen.is_empty());
             let shown = m.shown.as_ref().unwrap();
-            assert_eq!((shown.index, shown.playing), (expected.index, expected.playing));
+            assert_eq!((shown.index, shown.playing), (Some(index), playing));
         }
     }
 
