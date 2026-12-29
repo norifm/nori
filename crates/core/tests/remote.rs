@@ -6826,8 +6826,12 @@ fn a_host_whose_app_died_comes_back_to_its_jam() {
     // Alone in it: back within minutes, over after an hour.
     let invite = opened(&host);
     host.died();
+    relay.sync.wall(true);
     let host = start();
-    assert_eq!(host.until("its empty jam", |r| r.jam_view()).link, Some(invite));
+    relay.sim.settle();
+    assert!(host.remote.jam_view().is_none(), "no guest controls while the host reconnects");
+    relay.sync.wall(false);
+    assert_eq!(host.until("its empty jam", |r| r.jam_view().filter(|v| v.hosting)).link, Some(invite));
     host.died();
     relay.sim.pass(Duration::from_secs(3600));
     let host = start();
