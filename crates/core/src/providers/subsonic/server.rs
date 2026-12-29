@@ -65,12 +65,14 @@ impl ServerConfig {
     }
 }
 
-/// A queued star or unstar identifies the kind by the parameter name alone.
+/// A queued Subsonic star or unstar identifies the kind by the parameter name alone.
 const STAR_PARAMS: [(Starrable, &str); 3] = [(Starrable::Song, "id"), (Starrable::Album, "albumId"), (Starrable::Artist, "artistId")];
 
 fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
-    let ("star" | "unstar", [(key, _)]) = (endpoint, params) else { return None };
-    STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind))
+    match (endpoint, params) {
+        ("star" | "unstar", [(key, _)]) => STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind)),
+        _ => crate::providers::jellyfin::queued_star_kind(endpoint, params),
+    }
 }
 
 /// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
