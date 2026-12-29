@@ -229,7 +229,10 @@ impl Session {
             if p.list_rev() != list_rev {
                 return None;
             }
-            p.next_of(index?, walk_repeat(p))
+            // Seek past the end is a manual skip, including when one song repeats.
+            use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+            let repeat = if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() };
+            p.next_of(index?, repeat)
         })
     }
 
@@ -937,7 +940,7 @@ pub(crate) mod tests {
         let rev = s.playlist(|p| p.list_rev());
         s.moved_to(0);
         assert_eq!(s.next_after(Some(2), rev), Some(0), "the two copies of a are distinct");
-        s.repeat(REPEAT_ONE);
+        s.repeat(nori_player::playlist::REPEAT_ONE);
         assert_eq!(s.next_after(Some(1), rev), Some(2), "Next still skips on repeat one");
         s.set(ids(&["a", "b"]), Some(0), false, None);
         assert_eq!(s.next_after(Some(0), rev), None, "the old index belongs to a different list");
