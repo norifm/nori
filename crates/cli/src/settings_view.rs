@@ -888,6 +888,7 @@ pub fn slider_step(min: f32, max: f32) -> f32 {
 fn page_facts(f: &Facts) -> PageFacts {
     PageFacts {
         parts: f.rules.settings.clone(),
+        indexed: f.rules.indexed,
         folders: f.folders.iter().map(|m| m.id.clone()).collect(),
         has_downloads: f.has_downloads,
         syncing: f.syncing,

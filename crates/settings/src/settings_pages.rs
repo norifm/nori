@@ -229,6 +229,10 @@ pub enum LibraryDownload {
 pub struct PageFacts {
     /// The parts of the settings the open profile offers.
     pub parts: Vec<SettingsPart>,
+    /// Only an indexed source can update offline search on this device.
+    pub indexed: bool,
+    /// Saved server queues are a Subsonic feature.
+    pub subsonic: bool,
     /// Drawn on a car's own screen.
     pub car: bool,
     /// The active server's music folders, by id.
@@ -393,7 +397,7 @@ impl Page<'_> {
         between.push(self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()));
         between.push(self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)));
         let mut queue = vec![self.setting("skipExplicit")];
-        if self.phone() && self.f.parts.contains(&SettingsPart::Library) {
+        if self.phone() && self.f.subsonic {
             queue.push(self.setting("queueOffer"));
         }
         let autoplay = vec![
@@ -543,7 +547,7 @@ impl Page<'_> {
             out.push((SectionId::Lists, vec![self.setting("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft")]));
             out.push((SectionId::Playlists, vec![self.setting("playlistNotes")]));
         }
-        if !self.web() {
+        if self.f.indexed && !self.web() {
             out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
         }
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
@@ -684,7 +688,7 @@ mod tests {
     };
 
     fn facts() -> PageFacts {
-        PageFacts { parts: ALL_PARTS.to_vec(), folders: vec!["1".into(), "2".into()], car: true, ..PageFacts::default() }
+        PageFacts { parts: ALL_PARTS.to_vec(), indexed: true, subsonic: true, folders: vec!["1".into(), "2".into()], car: true, ..PageFacts::default() }
     }
 
     fn every_row(client: SettingsClient, p: &StoredPrefs, f: &PageFacts) -> Vec<SettingsRow> {
@@ -1034,8 +1038,26 @@ mod tests {
     }
 
     #[test]
-    fn a_paired_library_can_reach_its_devices_without_server_controls() {
-        let local = PageFacts { parts: vec![SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Devices], ..facts() };
+    fn library_preferences_do_not_require_an_index_or_saved_server_queues() {
+        let d = StoredPrefs::default();
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
+            for indexed in [false, true] {
+                let profile = PageFacts { indexed, subsonic: false, ..facts() };
+                let rows = every_row(client, &d, &profile);
+                let scan = rows.iter().any(|r| r.item == RowItem::Action { action: SettingsAction::SyncLibrary });
+                assert_eq!(scan, indexed && client != SettingsClient::Web, "{client:?}");
+                let settings = names(&rows, true);
+                assert!(!settings.iter().any(|k| k == "queueOffer"));
+                for key in ["tasteModel", "thirdPartyLookups", "similarListenBrainz", "wifi"] {
+                    assert_eq!(settings.iter().filter(|k| *k == key).count(), 1, "{client:?}: {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn devices_are_reachable_even_without_library_settings() {
+        let local = PageFacts { parts: vec![SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Devices], ..Default::default() };
         let d = StoredPrefs::default();
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
             let pages = pages(client, &local.parts);
@@ -1049,7 +1071,7 @@ mod tests {
 
     #[test]
     fn a_guest_sees_only_this_devices_settings() {
-        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
+        let guest = PageFacts { indexed: false, subsonic: false, parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
         let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
