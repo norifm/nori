@@ -34,6 +34,7 @@ struct Pending {
     local: bool,
     suspended: bool,
     waiting: bool,
+    batch: bool,
 }
 
 impl Pending {
@@ -47,6 +48,7 @@ impl Pending {
             local: true,
             suspended: false,
             waiting: false,
+            batch: false,
         }
     }
 
@@ -66,6 +68,13 @@ impl Pending {
         self.packets.clear();
         self.bytes = 0;
         self.waiting = false;
+        self.batch = false;
+    }
+
+    // A deep output ring can outlast the entire staging queue. Leave room
+    // for the next burst while the worker is waking up.
+    fn ready_batch(&self) -> bool {
+        self.packets.len() >= MAX_PACKETS / 2 || self.bytes >= MAX_PENDING / 2
     }
 
     fn advance(&mut self) {
@@ -228,7 +237,7 @@ impl Input {
         packet.advance(offset);
         pending.packets.push_back(Packet { at_us, data: packet });
         pending.bytes += len;
-        let wake = std::mem::take(&mut pending.waiting);
+        let wake = std::mem::take(&mut pending.waiting) || pending.ready_batch() && std::mem::take(&mut pending.batch);
         drop(pending);
         if wake {
             (self.wake)();
@@ -530,12 +539,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         match update {
             Update::Attach(_) => unreachable!(),
             Update::Detach => {
-                if self.away.is_none() {
-                    self.parked = l.return_to.take();
+                // A cast parks a server entry to show its position. It is
+                // never a local decoder source when the target disconnects.
+                self.parked = l.return_to.take();
+                if let Some(away) = &mut self.away {
+                    away.playing = false;
+                } else {
                     self.stop_receiving();
                     self.focus_paused();
-                    self.receiver_idle();
                 }
+                self.receiver_idle();
                 self.receiver = None;
             }
             Update::Clear => {
@@ -674,8 +687,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let mut pending = l.pending.lock();
         // An explicit pause can cancel a transient hold without a focus gain.
         pending.suspend(self.focus.state.hold == Hold::Held);
-        pending.waiting = active && l.accepting && pending.epoch == l.epoch && track.filled_us() <= REFILL_US;
-        if pending.waiting && !pending.packets.is_empty() {
+        let accepting = active && l.accepting && pending.epoch == l.epoch;
+        pending.waiting = accepting && track.filled_us() <= REFILL_US;
+        pending.batch = accepting && !pending.waiting;
+        if pending.waiting && !pending.packets.is_empty() || pending.batch && pending.ready_batch() {
             wake = Some(0);
         }
         drop(pending);

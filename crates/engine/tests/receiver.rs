@@ -342,3 +342,33 @@ fn returning_to_local_output_accepts_pcm_in_stream_order() {
     rig.run(80);
     assert_eq!(*rig.heard.lock(), vec![2000; 1536]);
 }
+
+#[test]
+fn continuous_small_packets_do_not_overflow_while_a_deep_ring_drains() {
+    let (rig, input, _) = setup();
+    for second in 0..5 {
+        assert!(input.pcm(second * 1_000_000, packet(2000, 48_000), 9));
+    }
+    rig.run(50);
+    let sleeps = rig.time.clock.sleeps();
+    for i in 0..260 {
+        assert!(input.pcm(5_000_000 + i * 16_000, packet(3000, 768), 9), "lost packet {i}");
+        rig.run(16);
+    }
+    assert!(rig.time.clock.sleeps() - sleeps <= 3);
+    rig.run(5100);
+    assert_eq!(*rig.heard.lock(), [vec![2000; 480_000], vec![3000; 260 * 1536]].concat());
+}
+
+#[test]
+fn a_receiver_detached_during_cast_never_reopens_a_server_song_locally() {
+    let (rig, input, _) = setup();
+    rig.engine.play_elsewhere(Some(true), Some(910));
+    rig.time.clock.settle();
+    input.detach();
+    rig.time.clock.settle();
+    rig.engine.come_back();
+    rig.run(150);
+    assert!(rig.server.requests.lock().is_empty());
+    assert_eq!(rig.engine.status().state, State::Idle);
+}
