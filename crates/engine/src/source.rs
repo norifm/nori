@@ -1339,6 +1339,7 @@ impl Run {
     /// The open body is let go, ending its burst.
     fn let_go(&mut self, s: &mut State) {
         self.open = false;
+        s.asked = None;
         s.burst_from = None;
     }
 }
@@ -1404,6 +1405,11 @@ impl Filling {
         self.begin();
         let loaded = self.loaded.clone();
         let mut s = loaded.state.lock();
+        if s.restart.is_some() && loaded.cancel.cancelled() {
+            // The abandoned request may have been reading forward from the start.
+            self.rewound = None;
+            self.skipping = None;
+        }
         match self.next_locked(&mut s) {
             Next::Wait => {
                 s.pusher = Some(cx.waker().clone());
@@ -2366,6 +2372,9 @@ impl Loaded {
     /// A request from `from` answered: its body's length, or why there is none. The rest to take before
     /// the next step, if any.
     fn opened(&self, run: &mut Run, from: u64, answer: Result<Option<u64>, OpenError>) -> Option<Duration> {
+        if answer.is_err() {
+            self.state.lock().asked = None;
+        }
         match answer {
             // Another way to the song: opened at once before any bytes came; after, not spliced on.
             Err(OpenError::Moved) => {
@@ -2733,8 +2742,8 @@ impl Read for LoadedReader {
             }
             if !s.live && s.far(self.pos, l.now()) {
                 s.restart = Some(self.pos);
-                // The body bringing bytes from elsewhere is let go at once, not after its next read.
-                if s.burst_from.is_some() {
+                // A pushed request can be interrupted even while it waits for headers or its first byte.
+                if s.burst_from.is_some() || (s.pushed && s.asked.is_some()) {
                     l.cancel.call_off(false);
                 }
             }
@@ -3587,12 +3596,12 @@ mod tests {
                 None
             }
         }
+        let (off, called) = std::sync::mpsc::channel();
         let source = Arc::new(Takes::default());
         let l = start(source.clone(), "song", LOAD, Some(50_000));
         let mut fill = source.0.lock().take().unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
-        let (off, called) = std::sync::mpsc::channel();
         let first = off.clone();
         fill.cancel().on_cancel(move || first.send(0).unwrap());
         fill.opened(0, Ok((0, Some(5_000_000))));
@@ -3604,11 +3613,19 @@ mod tests {
         assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(called.try_recv(), Ok(0));
         assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(4_000_000)));
-        fill.cancel().on_cancel(move || off.send(1).unwrap());
+        let second = off.clone();
+        fill.cancel().on_cancel(move || second.send(1).unwrap());
+        assert!(called.try_recv().is_err(), "the new range is still wanted");
+
+        reader.seek(SeekFrom::Start(2_000_000)).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(called.try_recv(), Ok(1), "cancel the open before its headers arrive");
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(2_000_000)));
+        fill.cancel().on_cancel(move || off.send(2).unwrap());
         assert!(called.try_recv().is_err(), "the new range is still wanted");
         drop(reader);
         drop(l);
-        assert_eq!(called.try_recv(), Ok(1));
+        assert_eq!(called.try_recv(), Ok(2));
     }
 
     // ---- requests called off ----
