@@ -1088,7 +1088,7 @@ impl Client {
         let window = within_ms.unwrap_or(window);
         let kept = self.core.kept.lock().get(&k).cloned();
         let (page, digest, at) = match kept {
-            Some(kept) => (Some(kept.page), kept.digest, kept.at),
+            Some(kept) => (kept.page, kept.digest, kept.at),
             None => {
                 let row: Option<(Vec<u8>, i64)> = {
                     let c = self.core.db.lock();
@@ -1096,11 +1096,15 @@ impl Client {
                     st.query_row([&k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
                 };
                 let Some((body, ts)) = row else { return Ok(self.saved(&read, &k)) };
-                (self.core.provider().parse(self, &read, &body).ok(), digest(&body), ts)
+                // A digest tells refresh it can fall back to this page if the server is down.
+                let Ok(page) = self.core.provider().parse(self, &read, &body) else {
+                    return Ok(Stored { page: None, digest: None, fresh: false });
+                };
+                (page, digest(&body), ts)
             }
         };
-        let fresh = page.as_ref().is_some_and(|p| !lists_provider_items(p)) && at != DRAW_OVER && crate::db::now_ms() - at < window;
-        Ok(Stored { page: page.map(|p| self.overlaid(&read, p)), digest: Some(digest), fresh })
+        let fresh = !lists_provider_items(&page) && at != DRAW_OVER && crate::db::now_ms() - at < window;
+        Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh })
     }
 
     /// Whether an answer to `read` was kept within its window, told without reading the page.
@@ -1642,11 +1646,39 @@ mod tests {
         fake.fail(FailureKind::Connect);
         assert!(block(c.read_each(read(), |_| {})).is_ok());
 
-        // Unreadable cache is stale.
+        // An unreadable answer cannot stand in for the server.
         let (c, _) = setup();
         c.core.cache_put("page:genres".into(), b"garbage".to_vec()).unwrap();
         let s = c.read_stored(Read::GenreList).unwrap();
-        assert!(s.page.is_none() && s.digest.is_some() && !s.fresh);
+        assert!(s.page.is_none() && s.digest.is_none() && !s.fresh);
+    }
+
+    #[test]
+    fn incomplete_replies_keep_an_artists_songs_playable() {
+        let (c, fake) = setup();
+        let play = || block(c.artist_songs_of("ar".into())).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+        // The album has no track count, so playing the artist checks both pages.
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar","name":"A","album":[{"id":"al","name":"B","artistId":"ar"}]}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"B","artistId":"ar","song":[{"id":"s","title":"One","albumId":"al"}]}}}"#);
+        assert_eq!(play(), ["s"]);
+
+        c.core.cache_stale("page:").unwrap();
+        fake.answer(crate::client::tests::OK);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","album":{}}}"#);
+        assert_eq!(play(), ["s"], "the last usable artist and album pages");
+        for read in [Read::ArtistById { id: "ar".into() }, Read::AlbumById { id: "al".into() }] {
+            let stored = c.read_stored(read).unwrap();
+            assert!(stored.page.is_some() && !stored.fresh, "still available and due for a retry");
+        }
+
+        // An earlier version could already have saved a status-only answer.
+        c.core.cache_put("page:artist/ar".into(), crate::client::tests::OK.into()).unwrap();
+        fake.fail(FailureKind::Connect);
+        fake.fail(FailureKind::Connect);
+        assert_eq!(play(), ["s"], "the indexed artist still opens offline");
+
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar","name":"A","album":[]}}}"#);
+        assert!(play().is_empty(), "a real artist with no releases replaces the old page");
     }
 
     /// A profile pointed at another server or user keeps nothing of the old one's: its pages, Home, mixes
