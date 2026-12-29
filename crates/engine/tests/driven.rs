@@ -111,6 +111,33 @@ fn a_driven_engine_plays_songs_as_their_bytes_come() {
     assert!(turn > 1 && held == wav_a, "whole, from turn {turn} on");
 }
 
+/// A queue refresh behind a jump in the same turn must not hide a replacement at the same index.
+#[test]
+fn an_edit_after_a_jump_still_reports_the_new_entry() {
+    let queue = SharedQueue::default();
+    queue.0.lock().set(vec![ItemKey::own("a"); 2], Some(0), false, 0);
+    let seqs = queue.0.lock().seqs().clone();
+    let songs = Songs { bytes: Arc::default() };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = said.clone();
+    let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue.clone(), Box::new(Card::new()), Config::default(), Virtual::default(), || {}, move |event| {
+        if let nori_engine::Event::Song { seq, .. } = event {
+            heard.lock().push(seq);
+        }
+    });
+    engine.play_at(0, 0);
+    driven.turn();
+    assert_eq!(engine.status().seq, Some(seqs[0]));
+    queue.0.lock().remove(0, 1);
+    engine.queue_changed();
+    // A skip with no fade lands immediately, before the next refresh in the same turn.
+    engine.skip_to(0, 0);
+    engine.queue_changed();
+    driven.turn();
+    assert_eq!(engine.status().seq, Some(seqs[1]));
+    assert_eq!(*said.lock(), [Some(seqs[0]), Some(seqs[1])]);
+}
+
 /// A press shows in the status before the engine takes it: read at once (a device answering a
 /// transfer right after it was handed the music), the status says what was asked, not what was.
 #[test]

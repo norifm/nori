@@ -1067,8 +1067,6 @@ struct Told {
     heard_seq: Option<u64>,
     /// The audible song whose [`Status::file_quality`] has already been published (avoids cloning per burst).
     quality_for: Option<(usize, ItemKey)>,
-    /// [`Worker::taken`] when the queue last changed.
-    edited: u64,
     loops: u32,
     stalled: bool,
     /// Since when (engine ms) a stall has gone on, and whether it was logged ([`Worker::say_waits`]).
@@ -1322,8 +1320,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     restarted: Option<ItemKey>,
     /// A jump under way: a panic during it restarts there.
     jumping: Option<(usize, i64)>,
-    /// Jumps taken ([`Worker::jump_with`]), the engine's own too.
-    taken: u64,
+    /// Entry opened by a jump but not reported yet. A queue refresh may arrive in between.
+    jumped_to: Option<u64>,
     /// Why the song plays on the CPU, in words: kept to compare with the status's without allocating.
     why: String,
     /// Another device's playback followed, and its speed and pitch.
@@ -1383,7 +1381,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             stall: None,
             restarted: None,
             jumping: None,
-            taken: 0,
+            jumped_to: None,
             why: String::new(),
             following: None,
             card: Card::Own,
@@ -1634,7 +1632,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// [`Worker::jump`], the song's server waited for as `patience` says.
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
-        self.taken += 1;
+        self.jumped_to = self.seqs.get(i).copied();
         self.jumping = Some((i, ms));
         self.told.title = None;
         self.told.quality_for = None;
@@ -2774,7 +2772,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// The queue changed: the song heard follows its entry, and the offload path finds its songs again,
     /// restarting where the ear is when a song it already wrote no longer follows.
     fn follow_queue(&mut self) {
-        self.told.edited = self.taken;
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().clone()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
@@ -3496,7 +3493,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn announce(&mut self, now: i64) {
         if let Some((t, _, i)) = self.told.title.take_if(|t| now >= t.1) {
             if self.told.heard.as_ref().is_some_and(|h| h.0 == i) {
-                self.told.announced_for = self.seqs.get(i).copied();
+                self.told.announced_for = self.told.heard_seq;
                 self.status.lock().announced = Some(t.clone());
                 (self.events)(Event::Title(t));
             } else if self.p.reading_index() == Some(i) {
@@ -3603,7 +3600,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         match &self.told.heard {
             Some((h, heard_id)) if *h == i => match id {
                 Some(id) => replaced() || id != heard_id,
-                None => self.taken != self.told.edited && (replaced() || self.p.queue.read(|q| q.ids().get(i) != Some(heard_id))),
+                None => self.jumped_to.is_some_and(|seq| self.seqs.get(i) == Some(&seq))
+                    && (replaced() || self.p.queue.read(|q| q.ids().get(i) != Some(heard_id))),
             },
             _ => true,
         }
@@ -3862,6 +3860,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the song, place (as of `at`), state and releases into the status, then `more`; returns
     /// whether a mix was audible before.
     fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> bool {
+        self.jumped_to = None;
         let id = self.told.heard.as_ref().map(|h| &h.1);
         let mut s = self.status.lock();
         let was = s.mixing;
@@ -3870,7 +3869,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let pressed = self.pressed.load(Ordering::Acquire) != 0;
         if !pressed {
             s.state = self.state();
-            if s.announced.is_some() && (s.id.as_ref() != id || self.told.announced_for.is_none_or(|seq| self.seqs.get(i) != Some(&seq))) {
+            if s.announced.is_some() && (s.id.as_ref() != id || self.told.announced_for != self.told.heard_seq) {
                 s.announced = None;
                 self.told.announced_for = None;
             }
