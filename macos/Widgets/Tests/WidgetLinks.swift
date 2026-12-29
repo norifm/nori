@@ -1,6 +1,3 @@
-#if os(macOS)
-import AppKit
-#endif
 #if canImport(CryptoKit)
 import CryptoKit
 #else
@@ -12,15 +9,10 @@ import Foundation
 struct WidgetLinksTest {
     static func main() throws {
         #if os(macOS)
-        var registration = WidgetHostRegistration()
-        guard let config = registration.takeConfiguration() else {
-            preconditionFailure("first reload must launch the widget host")
-        }
+        let config = WidgetHost.registrationConfiguration()
         precondition(config.createsNewApplicationInstance)
         precondition(config.arguments == ["--register"])
         precondition(!config.activates && !config.addsToRecentItems)
-        // Both subsequent updates and the launch-error fallback use the ordinary reload path.
-        precondition(registration.takeConfiguration() == nil)
         #endif
 
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

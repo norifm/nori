@@ -4,12 +4,14 @@ import CryptoKit
 import Foundation
 import WidgetKit
 
-struct WidgetHostRegistration {
-    private var pending = true
+enum WidgetHost {
+    static let app = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nori.app")
+    static let executable: URL? = {
+        let url = app.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }()
 
-    mutating func takeConfiguration() -> NSWorkspace.OpenConfiguration? {
-        guard pending else { return nil }
-        pending = false
+    static func registrationConfiguration() -> NSWorkspace.OpenConfiguration {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
@@ -20,33 +22,37 @@ struct WidgetHostRegistration {
     }
 }
 
-// The Rust host loads this bridge when it first publishes the widget snapshot.
+// Called at desktop startup, even when there is no profile to publish a snapshot.
+@_cdecl("nori_widgets_register_host")
+public func noriWidgetsRegisterHost() {
+    guard WidgetHost.executable != nil else { return }
+    let status = LSRegisterURL(WidgetHost.app as CFURL, true)
+    if status != noErr {
+        NSLog("nori: cannot register widget host: %d", status)
+    }
+    // Launch through AppKit so PlugInKit can discover the host's nested extension.
+    NSWorkspace.shared.openApplication(at: WidgetHost.app, configuration: WidgetHost.registrationConfiguration()) { _, error in
+        if let error {
+            NSLog("nori: cannot launch widget host: %@", error.localizedDescription)
+        }
+    }
+}
+
+// Publish a command key only once the first snapshot is available.
 private final class WidgetBridge: NSObject {
     static let shared = WidgetBridge()
     private let key = SymmetricKey(size: .bits256)
-    private let hostAppURL: URL?
-    private let hostExecutableURL: URL?
     private let commands = DispatchQueue(label: "dev.nori.widget-commands", qos: .userInitiated)
-    private var registration = WidgetHostRegistration() // Access only on reloads.
     private let reloads = DispatchQueue(label: "dev.nori.widget-reloads", qos: .utility)
 
     private override init() {
-        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nori.app")
-        let exe = candidate.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
-        if FileManager.default.isExecutableFile(atPath: exe.path) {
-            self.hostAppURL = candidate
-            self.hostExecutableURL = exe
-        } else {
-            self.hostAppURL = nil
-            self.hostExecutableURL = nil
-        }
         super.init()
 
         if !WidgetCommand.publish(key) {
             NSLog("nori: cannot prepare widget links")
         }
 
-        if hostAppURL == nil {
+        if WidgetHost.executable == nil {
             // Fallback for unpacked/legacy layouts where NoriWidgets.appex lives directly in nori.app.
             DispatchQueue.main.async {
                 NSAppleEventManager.shared().setEventHandler(
@@ -58,7 +64,7 @@ private final class WidgetBridge: NSObject {
     }
 
     func reload(kind: String?) {
-        guard let hostAppURL, let hostExecutableURL else {
+        guard let hostExecutableURL = WidgetHost.executable else {
             if let kind {
                 WidgetCenter.shared.reloadTimelines(ofKind: kind)
             } else {
@@ -67,21 +73,6 @@ private final class WidgetBridge: NSObject {
             return
         }
         reloads.sync {
-            if let config = registration.takeConfiguration() {
-                let status = LSRegisterURL(hostAppURL as CFURL, true)
-                if status != noErr {
-                    NSLog("nori: cannot register widget host: %d", status)
-                }
-                // The registration delegate reloads all timelines, including this first request.
-                NSWorkspace.shared.openApplication(at: hostAppURL, configuration: config) { _, error in
-                    if let error {
-                        NSLog("nori: cannot launch widget host: %@", error.localizedDescription)
-                        self.reload(kind: kind)
-                    }
-                }
-                return
-            }
-
             let proc = Process()
             proc.executableURL = hostExecutableURL
             proc.arguments = kind.map { ["--reload", $0] } ?? ["--reload"]
