@@ -1755,10 +1755,13 @@ impl Measurer {
             // The classical read can finish after a shuffle moved this song
             // outside the pair. Save that work but leave the model free.
             if self.plan.lock().wants_beats(entry) {
-                heard = listen(core, id, model, ends, measured);
-                if !heard {
-                    self.beats_stopped(core);
-                }
+                heard = listen_while(core, id, model, ends, measured, || {
+                    if !beats_enabled(core) {
+                        self.beats_stopped(core);
+                        return false;
+                    }
+                    self.plan.lock().wants_beats(entry)
+                });
             } else {
                 heard = false;
             }
@@ -2173,26 +2176,35 @@ fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey]) -> Vec<
     out
 }
 
+// The pair can change while waiting for the download worker or during the intro.
+fn read_ends(mut read: impl FnMut(MixEnd) -> beats::EndRead, wanted: impl Fn() -> bool) -> Option<(beats::EndRead, beats::EndRead)> {
+    if !wanted() {
+        return None;
+    }
+    let intro = read(MixEnd::Intro);
+    if !wanted() {
+        return None;
+    }
+    let outro = read(MixEnd::Outro);
+    Some((intro, outro))
+}
+
 /// Runs the rhythm model over both ends of `id`, just measured, and stores what the song is by them.
 /// Returns false when switching AutoMix off interrupted the read.
-pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, mut ends: Ends, measured: Measured) -> bool {
+pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: Ends, measured: Measured) -> bool {
+    listen_while(core, id, model, ends, measured, || beats_enabled(core))
+}
+
+fn listen_while(core: &Core, id: &ItemKey, model: &Model, mut ends: Ends, measured: Measured, wanted: impl Fn() -> bool) -> bool {
     let Some(beats_model) = &model.loaded else { return false };
     let _one = model.models.running.lock();
-    if !beats_enabled(core) {
-        return false;
-    }
     // The other worker may have finished this song while we waited.
     if !core.analysis_neural_missing(vec![id.clone()]).is_ok_and(|unread| !unread.is_empty()) {
         return true;
     }
     let t0 = nori_time::Instant::now();
-    let mut read = beats_model.reader(&mut ends, &measured.track);
-    let intro = read(MixEnd::Intro);
-    if !beats_enabled(core) {
-        return false;
-    }
-    let outro = read(MixEnd::Outro);
-    drop(read);
+    let read = beats_model.reader(&mut ends, &measured.track);
+    let Some((intro, outro)) = read_ends(read, wanted) else { return false };
     let ms = t0.elapsed().as_millis();
     let stored = core.analysis_read(id, measured, &intro, &outro).ok().flatten();
     nori_core::alog::info(&match &stored {
@@ -2555,6 +2567,28 @@ mod tests {
         assert_eq!(s.next(), Some((Look::Queue, ids(&["a", "b"]))), "one more look for both arrivals");
         assert_eq!(s.next(), None);
         assert!(s.arrived(), "a later arrival starts a thread again");
+    }
+
+    #[test]
+    fn beat_reads_stop_when_the_pair_changes() {
+        for after in [0, 1, 2] {
+            let plan = Mutex::new(Schedule { beats: true, songs: ids(&["a", "b", "c"]), ..Default::default() });
+            let song = (ItemKey::own("b"), 0);
+            let replace = || plan.lock().songs.swap(1, 2);
+            if after == 0 {
+                replace(); // While waiting for the download worker to release the model.
+            }
+            let mut reads = Vec::new();
+            let result = read_ends(|end| {
+                reads.push(end);
+                if reads.len() == after {
+                    replace();
+                }
+                beats::EndRead::default()
+            }, || plan.lock().wants_beats(&song));
+            assert_eq!(reads, [MixEnd::Intro, MixEnd::Outro][..after]);
+            assert_eq!(result.is_some(), after == 2, "never store a partial grid");
+        }
     }
 
     #[test]

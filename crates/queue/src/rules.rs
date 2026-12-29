@@ -78,12 +78,19 @@ impl Session {
     /// empty when the profile measures nothing.
     pub fn measure(&self) -> Vec<ItemKey> {
         // AutoMix prepares the next song even at zero (precache_range). This only reads local bytes.
-        let ahead = self.settings.in_effect(|p| {
-            let minimum = i32::from(p.auto_mix.on() && !self.planner.transitions_off());
-            p.songs_ahead_wifi.max(p.songs_ahead_mobile).max(minimum) as usize
+        let (ahead, skip) = self.settings.in_effect(|p| {
+            let mixing = p.auto_mix.on() && !self.planner.transitions_off();
+            (p.songs_ahead_wifi.max(p.songs_ahead_mobile).max(i32::from(mixing)) as usize, mixing && p.skip_explicit)
         });
         let n = if self.planner.measures() { 1 + ahead } else { 0 };
-        self.playlist(|p| p.upcoming().take(UPCOMING).take(n).map(|i| &p.ids()[i]).filter(|id| crate::queue::analysable(&id.id)).cloned().collect())
+        self.playlist(|p| {
+            // The first two entries get beat analysis. Keep the playing song even if the
+            // skip setting changed since it started, then follow playback's arrival rule.
+            p.upcoming()
+                .filter(|&i| !skip || Some(i) == p.current() || !self.skips(p, i))
+                .take(n.min(UPCOMING))
+                .map(|i| &p.ids()[i]).filter(|id| crate::queue::analysable(&id.id)).cloned().collect()
+        })
     }
 
     /// A song failed to play: what to do (`nori_player::queue::on_error`). `bridge_ready`: the platform
@@ -352,6 +359,24 @@ mod tests {
         });
         s.set(ids(&["playing", "ext-next", "ext-later"]), Some(0), false, None);
         assert_eq!(plain(s.measure()), ["playing", "ext-next"]);
+    }
+
+    #[test]
+    fn automix_measures_past_skipped_entries() {
+        use nori_model::{ExplicitStatus, Song};
+        let (_dir, s) = crate::playlist::tests::opened(|p| {
+            p.auto_mix = nori_settings::settings::AutoMixMode::Dj;
+            p.skip_explicit = true;
+            p.songs_ahead_wifi = 2;
+            p.songs_ahead_mobile = 0;
+        });
+        let explicit = |id: &str| Song { explicit_status: ExplicitStatus::Explicit, ..Song::only_id(id.into()) };
+        s.register(vec![explicit("playing"), explicit("skipped"), explicit("last")]);
+        s.set(ids(&["playing", "next", "last"]), Some(0), false, None);
+        let before = s.measure();
+        s.set(ids(&["playing", "skipped", "next", "last"]), Some(0), false, None);
+        assert_eq!(s.measure(), before, "the current song stays and the last explicit song has no successor");
+        assert_eq!(plain(before), ["playing", "next", "last"]);
     }
 
     #[test]
