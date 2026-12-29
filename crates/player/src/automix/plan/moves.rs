@@ -353,7 +353,7 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
     if !clear || (from + ROLL_AHEAD_MS - start).abs() > 35.0 {
         return false;
     }
-    m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, triplet_delay_ms: None, incoming: true });
+    m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: true, solo_finish: false });
     m.reason += ", its own last bar rolling into the drop";
     true
 }
@@ -378,7 +378,7 @@ fn roll_out(m: &mut TransitionPlan, a: &TrackAnalysis, beat: f64, lengths: &[f64
         if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit {
             continue;
         }
-        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, triplet_delay_ms: None, incoming: false });
+        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: false, solo_finish: false });
         // What it played on would come back under the drop.
         m.out_fade_end_ms = (m.out_fade_start_ms + ROLL_GONE_MS).min(m.duration_ms);
         m.low_pass = None;
@@ -394,7 +394,7 @@ const ROLL_STABILITY: f32 = 0.85;
 const ROLL_BPM: [(f64, f64); 2] = [(118.0, 150.0), (160.0, 180.0)];
 const ROLL_TEMPOS: f64 = 0.08;
 /// How far ahead of its attack a rolled beat is taken, ms.
-pub(super) const ROLL_AHEAD_MS: f64 = 6.0;
+const ROLL_AHEAD_MS: f64 = 6.0;
 /// How soon the outgoing song is gone after a roll, ms.
 const ROLL_GONE_MS: i64 = 20;
 

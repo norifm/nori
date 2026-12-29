@@ -218,34 +218,23 @@ pub(super) fn drum_finish(a: &TrackAnalysis, at: i64) -> Option<bool> {
     Some(true)
 }
 
-/// Look for six distinct attacks in the last two beats. The 200 ms
-/// band levels can identify a build but cannot resolve its rhythm.
-/// Read the 20 ms envelope on the incoming clock, compare on the mix
-/// clock, and keep the recorded offset rather than quantizing it away.
-fn triplet_delay(m: &TransitionPlan, b: &TrackAnalysis, hit: i64, beat: f64) -> Option<i64> {
-    let wave = &b.head.as_ref()?.waveform;
-    let mut delays = [0; 6];
-    for (i, delay) in delays.iter_mut().enumerate() {
-        let grid = hit as f64 - (6 - i) as f64 * beat / 3.0;
-        let index = |t| (m.in_start_ms + m.in_sample_ms(t).round() as i64).div_euclid(Edge::WAVE_MS);
-        let first = index(grid - Edge::WAVE_MS as f64).max(1) as usize;
-        let last = usize::try_from(index(grid + beat / 6.0)).ok()?;
-        let cells = wave.get(first - 1..=last)?;
-        // Five high bits encode level in 2 dB steps. A rise of at
-        // least 6 dB distinguishes each hit from a sustained wash.
-        let (j, rise) = cells.windows(2).map(|w| (w[1] >> 3).saturating_sub(w[0] >> 3))
-            .enumerate().max_by_key(|&(_, rise)| rise)?;
-        if rise < 3 { return None; }
-        let source = (first + j) as i64 * Edge::WAVE_MS - m.in_start_ms;
-        *delay = (m.wall_of_in_song(source as f64) - grid).round() as i64;
+/// Only replace an isolated percussion fill. A singer, riff or bass
+/// pickup must survive even when there are bright hats over it.
+fn percussion_fill(b: &TrackAnalysis, from: i64, down: i64) -> Option<bool> {
+    let edge = b.head.as_ref()?;
+    let at = (down + STEP / 2) / STEP * STEP;
+    let highs = Levels::starting(&edge.highs);
+    let mids = Levels::starting(&edge.mids);
+    if highs.db(at - 4 * STEP, 4)? < mids.db(at - 4 * STEP, 4)? + 8.0 { return Some(false); }
+    for t in (from..at).step_by(STEP as usize) {
+        let drums = Levels::starting(edge.part(DRUMS)).power(t)?;
+        let other = |part| Levels::starting(edge.part(part)).power(t);
+        if drums < 4.0 * (other(VOICE)? + other(BAND)? + other(BASS)?) { return Some(false); }
     }
-    delays.sort_unstable();
-    if delays[5] - delays[0] > 2 * Edge::WAVE_MS { return None; }
-    let delay = (delays[2] + delays[3]) / 2;
-    (delay >= -Edge::WAVE_MS && delay as f64 <= beat / 6.0).then_some(delay.max(0))
+    Some(true)
 }
 
-/// Repeat the outgoing kick only if it can follow the recorded fill.
+/// Give the roll the space occupied by the incoming percussion.
 fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64, again: bool) -> Option<()> {
     if m.out_fade_start_ms != hit || m.high_pass.is_some() || m.noise.is_some()
         || m.out_eq.is_some() || m.in_eq.is_some() || m.bend.is_some() || m.out_glide.is_some()
@@ -261,14 +250,18 @@ fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
         || !moves::bar_at(&b.intro_bars, down as f64 + beat).is_some_and(moves::kick) { return None; }
     let end = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
     if drum_finish(a, end)? { return None; }
-    let delay = triplet_delay(m, b, hit, beat)?;
+    let from = m.in_start_ms + m.in_sample_ms(hit as f64 - 3.0 * beat).floor() as i64;
+    if !percussion_fill(b, from, down)? { return None; }
     let mut next = m.clone();
     if !moves::roll(&mut next, a, b, beat, again) { return None; }
     let roll = next.roll.as_mut().filter(|r| !r.incoming)?;
-    // The captured sample starts just before the kick itself.
-    roll.triplet_delay_ms = Some((delay - moves::ROLL_AHEAD_MS as i64).max(0));
+    roll.solo_finish = true;
+    // Keep weight in the roll until its final two beats.
+    let swap = next.bass_swap.as_mut()?;
+    swap.len_ms = swap.len_ms.min((2.0 * beat).round() as i64);
+    swap.at_ms = hit - swap.len_ms;
     next.out_tail = None;
-    next.reason += ", following the recorded triplets";
+    next.reason += ", clearing the incoming fill for the roll";
     *m = next;
     Some(())
 }
@@ -335,24 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_straight_or_incomplete_fill_does_not_trigger_triplets() {
-        let (mut m, _, mut b) = pair();
-        m.in_start_ms = 2_000;
-        m.in_delay_ms = 1_000;
-        let mut wave = vec![12 << 3; 550];
-        for i in (502..550).step_by(6) { wave[i] = 20 << 3; }
-        b.head.as_mut().unwrap().waveform = wave;
-        assert_eq!(triplet_delay(&m, &b, 10_000, 480.0), None);
-        let mut wave = vec![12 << 3; 550];
-        for i in (504..550).step_by(8) { wave[i] = 20 << 3; }
-        b.head.as_mut().unwrap().waveform = wave;
-        assert_eq!(triplet_delay(&m, &b, 10_000, 480.0), Some(40));
-        b.head.as_mut().unwrap().waveform.truncate(540);
-        assert_eq!(triplet_delay(&m, &b, 10_000, 480.0), None);
-    }
-
-    #[test]
-    fn the_outgoing_kick_can_extend_a_short_recorded_fill() {
+    fn a_roll_can_replace_only_an_isolated_percussion_fill() {
         let (mut m, mut a, mut b) = pair();
         a.bpm = 120.0;
         a.outro_bpm = 120.0;
@@ -365,17 +341,21 @@ mod tests {
         }).collect();
         let head = b.head.as_mut().unwrap();
         head.highs[46..50].fill(42);
-        head.levels[46..50].fill(54);
-        let mut plain = m.clone();
-        shape(&mut plain, &a, &b, None);
-        assert!(plain.roll.is_none(), "coarse levels cannot resolve the rhythm");
-        let wave = &mut b.head.as_mut().unwrap().waveform;
-        *wave = vec![12 << 3; 500];
-        for i in [452, 460, 469, 477, 485, 494] { wave[i] = 20 << 3; }
+        head.levels[46..50].fill(44);
+        head.mids[46..50].fill(80);
+        head.parts[42..50].fill(44);
+        for part in [BAND, BASS, VOICE] {
+            let mut busy = b.clone();
+            busy.head.as_mut().unwrap().parts[part * Edge::LEVELS + 48] = 40;
+            let mut plain = m.clone();
+            shape(&mut plain, &a, &busy, None);
+            assert!(plain.roll.is_none());
+        }
+        m.bass_swap = Some(BassSwap { at_ms: 8_000, len_ms: 2_000, cut_hz: 180.0 });
         shape(&mut m, &a, &b, None);
         let roll = m.roll.expect("the roll leads into the recorded downbeat");
-        assert!(!roll.incoming);
-        assert_eq!(roll.triplet_delay_ms, Some(34));
+        assert!(!roll.incoming && roll.solo_finish);
+        assert_eq!(m.bass_swap.unwrap().at_ms, 9_000);
         assert_eq!(roll.end_ms, 10_000);
         assert_eq!(m.out_fade_end_ms, 10_020);
     }
