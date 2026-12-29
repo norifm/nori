@@ -82,6 +82,17 @@ class FeedTest {
         }
     }
 
+    @Test fun aLaterSubmissionCannotPassAnUnfinishedBuilder() {
+        val feed = Feed<Int>(NetworkNeed(), most = 4, low = 2) { emptySequence() }
+        feed.add(listOf(1))
+        val first = feed.next()
+        feed.add(listOf(2, 3))
+        assertEquals(emptyList<Int>(), feed.next())
+        assertEquals(listOf(2), feed.drop(listOf(2)))
+        feed.made(first)
+        assertEquals(listOf(3), feed.next())
+    }
+
     @Test fun changingProfilesReleasesUnfinishedBuilders() {
         val feed = Feed<Int>(NetworkNeed(), most = 4, low = 2) { emptySequence() }
         feed.add((1..5).toList())

@@ -857,7 +857,9 @@ class Downloads(
      */
     suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
         val owner = core
-        if (playlist == null) queued(owner.downloadQueue(songs)) else applyKept(owner, owner.downloadPlaylist(playlist, songs))
+        val opening = DownloadsJni.opening
+        if (opening?.core !== owner || coreNow() !== owner) return@submit DownloadSubmission(0)
+        if (playlist == null) queued(owner.downloadQueue(songs), opening.handle) else applyKept(owner, owner.downloadPlaylist(playlist, songs))
     }
 
     /** Applies automatic changes to kept playlists. */
@@ -909,7 +911,7 @@ class Downloads(
             result
         }
 
-    private suspend fun queued(q: DownloadQueued, h: Long = DownloadsJni.h): DownloadSubmission {
+    private suspend fun queued(q: DownloadQueued, h: Long): DownloadSubmission {
         if (q.fresh.isNotEmpty()) publish()
         val asked = (q.fresh + q.again).distinct()
         // The songs of a source the profile no longer has get no request.

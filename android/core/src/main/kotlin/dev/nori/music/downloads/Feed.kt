@@ -45,9 +45,10 @@ internal class Feed<K>(
     }
 
     fun next(): List<K> {
-        if (waiting.isEmpty()) return emptyList()
+        // A later batch built on another worker could reach media3 first.
+        if (waiting.isEmpty() || making.isNotEmpty()) return emptyList()
         // A refill can run again before the first callback. A retry already in media3 still takes just one slot.
-        val held = making.size + needs.adding.size + active().count { it !in needs.adding }
+        val held = needs.adding.size + active().count { it !in needs.adding }
         if (held > low) return emptyList()
         val next = waiting.take(most - held)
         for (id in next) {
