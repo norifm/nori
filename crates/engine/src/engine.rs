@@ -2818,11 +2818,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.set_preparing(preparing);
         }
         // The plan out of the current song was made under the old transition settings.
-        let replan = first || was.untouched != now.untouched || (self.settings.crossfade_s, self.settings.auto_mix) != (s.crossfade_s, s.auto_mix);
+        let mix_changed = self.settings.auto_mix != s.auto_mix;
+        let replan = first || was.untouched != now.untouched || self.settings.crossfade_s != s.crossfade_s || mix_changed;
         self.applied = Some(now);
         self.settings = s;
         self.follow_chain(self.now());
         self.follow_offload(blocked);
+        if !first && mix_changed {
+            // The queue can stay put while its songs start needing beats
+            // or go back to just lyrics timing.
+            self.p.refresh_measurements();
+        }
         if replan {
             self.replan();
         }
@@ -3088,6 +3094,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // The queue moves now, so a queue saved while paused restores this song.
         if !matches!(s, Switched::Seek(_)) {
             self.p.queue.moved_to(i);
+            self.p.refresh_parked_measurements();
         }
     }
 

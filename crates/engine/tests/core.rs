@@ -100,10 +100,29 @@ fn webm_arrivals_keep_analysis_and_voice() {
         assert!(writer.write(0, &bytes));
         assert!(writer.finish(bytes.len() as u64));
         measurer.wait();
+        // On the second song Android delivers only the final setting, after streaming ends.
+        let interrupted = cfg!(feature = "neural-beats") && song.id == "yt-b";
+        if interrupted {
+            core.session.settings.edit_by_name("autoMix", "OFF").unwrap();
+        }
         for piece in bytes.chunks(256 << 10) { listening.take(piece); }
         listening.end(true);
-        notice.recv_timeout(std::time::Duration::from_secs(30)).expect("the stored analysis wakes the planner");
+        let timeout = std::time::Duration::from_secs(30);
+        notice.recv_timeout(timeout).expect("the stored analysis wakes the planner");
+        // The beat reader runs at low priority and can outlast the notification timeout.
         measurer.wait();
+        if cfg!(feature = "neural-beats") && !interrupted {
+            notice.recv_timeout(timeout).expect("the beat grids also wake the planner");
+        }
+        if interrupted {
+            assert_eq!(core.analysis_neural_missing(vec![id.clone()]).unwrap(), vec![id.clone()]);
+            assert_eq!(measurer.decoded(), 1, "no beat decode while off");
+            let unchanged = core.session.measure();
+            core.session.settings.edit_by_name("autoMix", "SMOOTH").unwrap();
+            assert_eq!(core.session.measure(), unchanged);
+            measurer.ask(unchanged);
+            measurer.wait();
+        }
         let found = core.analysis_get(id.clone()).unwrap().expect("a whole WebM song is analyzed");
         #[cfg(feature = "neural-beats")]
         assert!(core.analysis_neural_missing(vec![id]).unwrap().is_empty(), "the model read the cached song");
@@ -271,35 +290,98 @@ fn downloads_and_measuring_over_core() {
     assert!(core.analysis_get(ItemKey::own("m-4")).unwrap().is_some(), "measured as soon as it is whole");
     assert_eq!(measurer.decoded(), 3, "once");
     assert_eq!(told.load(std::sync::atomic::Ordering::Relaxed), 2, "told of each song stored, to plan again");
-    measurer.ask(Vec::new());
-    assert!(!measurer.busy(), "nothing asked: nothing to measure");
 
-    // Turning AutoMix on can check the ends of earlier songs without a network or model file.
+    // Turning AutoMix on checks the ends without a queue change, cache event or model download.
+    let unchanged = core.session.measure();
+    disk.asked.lock().clear();
     let before = net.asked.lock().clone();
     let mut prefs = settings.current().unwrap();
     prefs.auto_mix = nori_core::settings::AutoMixMode::Dj;
     settings.put(prefs);
+    assert_eq!(core.session.measure(), unchanged);
     measurer.ask(core.session.measure());
     settle(&measurer);
     assert_eq!(*net.asked.lock(), before, "no model download");
     assert!(!dir.join("models").exists());
+    measurer.ask(Vec::new());
+    assert!(!measurer.busy(), "nothing asked: nothing to measure");
     #[cfg(not(feature = "neural-beats"))]
-    assert_eq!(measurer.decoded(), 3, "without the model no song needs a second decode");
+    {
+        assert_eq!(measurer.decoded(), 3, "without the model no song needs a second decode");
+        assert!(disk.asked.lock().is_empty());
+    }
     #[cfg(feature = "neural-beats")]
     {
         use nori_core::automix::beats::GRID_CHECKED;
         assert_eq!(measurer.decoded(), 5);
+        assert_eq!(disk.asked.lock().as_slice(), ["m-3", "m-4"], "only the current and next song need the model");
         for id in ["m-3", "m-4"] {
             let a = core.analysis_get(ItemKey::own(id)).unwrap().unwrap();
             assert!(a.intro_grid_source >= GRID_CHECKED && a.outro_grid_source >= GRID_CHECKED, "{id}: both ends read");
         }
         assert!(core.analysis_neural_missing(vec![ItemKey::own("m-3"), ItemKey::own("m-4")]).unwrap().is_empty());
-        measurer.ask(Vec::new());
         measurer.ask(core.session.measure());
         settle(&measurer);
         assert_eq!(measurer.decoded(), 5, "a completed grid survives a repeat request");
     }
     downloads_take_up_rightly(&core, &client, &store, &analyses);
+}
+
+#[cfg(feature = "neural-beats")]
+#[test]
+fn interrupted_beat_read_retries_on_the_same_queue() {
+    use nori_core::automix::mixing::{Mixing, Proposal, Refined};
+    use nori_player::types::{TrackAnalysis, TransitionPlan};
+
+    // The model is ready and the song decoded. Switch off just as the classical result is stored.
+    struct SwitchOff(Arc<nori_core::settings_store::Settings>);
+    impl Mixing for SwitchOff {
+        fn mixes(&self, _: &ItemKey, _: &ItemKey, _: bool) -> Option<bool> { None }
+        fn plan(&self, _: &ItemKey, _: &ItemKey, _: Option<&TrackAnalysis>, _: Option<&TrackAnalysis>, _: &TransitionPlan) -> Option<Proposal> { None }
+        fn refine(&self, _: &ItemKey, _: &TrackAnalysis) -> Option<Refined> {
+            self.0.edit_by_name("autoMix", "OFF").unwrap();
+            None
+        }
+    }
+
+    let dir = nori_testdir::TempDir::new("beat-retry");
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
+    let song = dir.join("song.wav");
+    std::fs::write(&song, beat_wav()).unwrap();
+    let disk = Arc::new(Disk::default());
+    disk.whole.lock().insert("a".into(), vec![song]);
+    let ids = vec![ItemKey::own("a")];
+    core.session.register(vec![Song { id: "a".into(), duration: 40, ..Default::default() }]);
+    core.session.set(ids.clone(), Some(0), false, None);
+    let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(OnDisk(disk.clone())), None);
+    core.session.planner.set_mixing(Some(Arc::new(SwitchOff(core.session.settings.clone()))));
+    let (wake, wakes) = std::sync::mpsc::channel();
+    measurer.update(core.session.measure(), Arc::new(move || wake.send(()).unwrap()));
+    measurer.wait();
+    assert_eq!(wakes.try_iter().count(), 1, "the new analysis wakes the planner");
+    assert_eq!(core.analysis_neural_missing(ids.clone()).unwrap(), ids, "only the classical analysis was stored");
+
+    // Android can coalesce the two settings notifications into one update.
+    core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
+    measurer.ask(core.session.measure());
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 2);
+    assert_eq!(wakes.try_iter().count(), 0, "canceling the beat-only pass needs no replan");
+
+    core.session.planner.set_mixing(None);
+    core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
+    measurer.ask(core.session.measure());
+    measurer.wait();
+    assert!(core.analysis_neural_missing(ids).unwrap().is_empty(), "both ends were checked on retry");
+    assert_eq!(measurer.decoded(), 3);
+    assert_eq!(wakes.try_iter().count(), 1, "the grids wake the planner");
+    let looked = disk.asked.lock().len();
+    for mode in ["DJ", "SMOOTH", "OFF"] {
+        core.session.settings.edit_by_name("autoMix", mode).unwrap();
+        measurer.ask(core.session.measure());
+        measurer.wait();
+    }
+    assert_eq!(disk.asked.lock().len(), looked, "changing style or switching off needs no disk lookups");
 }
 
 /// Songs' lyrics, as a server that times only their lines has them.
