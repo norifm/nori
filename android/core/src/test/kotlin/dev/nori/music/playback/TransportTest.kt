@@ -125,4 +125,17 @@ class TransportTest {
     @Test fun engineStatesFollowTheEngineCodes() {
         assertEquals(listOf(EngineState.IDLE, EngineState.PLAYING, EngineState.PAUSED, EngineState.ENDED), (0..3).map(EngineState::of))
     }
+
+    @Test fun unplugDuringALongCallStillReachesAPausedGuest() {
+        val watch = OutputWatch()
+        watch.wanted()
+        watch.focus(1)
+        watch.released()
+        assertEquals(true, watch.listen)
+        watch.focus(2) // unplug or explicit pause cancels automatic resume
+        assertEquals(false, watch.listen)
+        watch.focus(1)
+        watch.focus(0)
+        assertEquals(false, watch.listen)
+    }
 }
