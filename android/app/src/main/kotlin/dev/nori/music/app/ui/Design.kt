@@ -650,6 +650,13 @@ fun GroupRow(
     }
 }
 
+// String-backed fields use VisualTransformation to mask secrets without changing the stored text.
+@Suppress("DEPRECATION")
+@Composable
+private fun fieldTransformation(masked: Boolean) =
+    if (masked) remember { androidx.compose.ui.text.input.PasswordVisualTransformation() }
+    else androidx.compose.ui.text.input.VisualTransformation.None
+
 /**
  * A text field as a row of a group card: no box of its own, the card is it. With a [label], the label
  * stands on the left and what is typed on the right, or with [stacked] (for addresses and other long
@@ -669,7 +676,7 @@ fun GroupField(
     minLines: Int = 1,
     divider: Boolean = true,
     enabled: Boolean = true,
-    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+    masked: Boolean = false,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
     autofocus: Boolean = false,
     onDone: (() -> Unit)? = null,
@@ -683,12 +690,14 @@ fun GroupField(
     val align = if (beside) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start
     val style = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface, textAlign = align)
     Column(Modifier.fillMaxWidth()) {
+        // Keep the caller in control of every edit, including rejected input.
+        @Suppress("DEPRECATION")
         androidx.compose.foundation.text.BasicTextField(
             value, onValueChange,
             modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.keyboardOnSelect().then(if (autofocus) Modifier.takesFocus() else Modifier),
             enabled = enabled, singleLine = minLines == 1, minLines = minLines, textStyle = style,
             cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
-            visualTransformation = visualTransformation,
+            visualTransformation = fieldTransformation(masked),
             keyboardOptions = (if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions),
             keyboardActions = if (onDone != null) androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }) else androidx.compose.foundation.text.KeyboardActions.Default,
             decorationBox = { field ->
@@ -696,9 +705,9 @@ fun GroupField(
                     Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = GROUP_INSET, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (beside) Text(label!!, Modifier.padding(end = 16.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                    if (beside) Text(label, Modifier.padding(end = 16.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                     Column(Modifier.weight(1f)) {
-                        if (raised) Text(label!!, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                        if (raised) Text(label, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (beside) Alignment.CenterEnd else Alignment.CenterStart) {
                             if (value.isEmpty() && hint != null) Text(
                                 hint, Modifier.fillMaxWidth(), style = style.copy(color = scheme.onSurfaceVariant.copy(alpha = if (raised) 0.5f else 1f)), maxLines = 1,
@@ -1007,6 +1016,8 @@ fun SearchField(
             // at the top of the capsule while the typed text sat in the middle of it.
             Box(Modifier.weight(1f).padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 0.dp else 11.dp)) {
                 if (value.isEmpty()) Text(placeholder, style = words, color = scheme.onSurfaceVariant, maxLines = 1)
+                // Search and its clear button share the caller's query.
+                @Suppress("DEPRECATION")
                 androidx.compose.foundation.text.BasicTextField(
                     value, onValue, singleLine = true,
                     textStyle = words.copy(color = scheme.onSurface),
@@ -1417,7 +1428,7 @@ fun FormField(
     singleLine: Boolean = false,
     minLines: Int = 1,
     maxLines: Int = Int.MAX_VALUE,
-    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+    masked: Boolean = false,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
     /** Takes the focus, keyboard up, once it is placed: the one field a dialog asks for. */
     autofocus: Boolean = false,
@@ -1430,7 +1441,7 @@ fun FormField(
         value, onValueChange, modifier.keyboardOnSelect().then(if (autofocus) Modifier.takesFocus() else Modifier),
         label = label, placeholder = placeholder, supportingText = supportingText,
         singleLine = singleLine, minLines = minLines, maxLines = maxLines,
-        visualTransformation = visualTransformation,
+        visualTransformation = fieldTransformation(masked),
         keyboardOptions = (if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions),
         keyboardActions = if (onDone != null) androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }) else androidx.compose.foundation.text.KeyboardActions.Default,
         shape = CardShape,

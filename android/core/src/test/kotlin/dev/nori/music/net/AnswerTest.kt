@@ -6,6 +6,7 @@ import okio.BufferedSource
 import okio.Source
 import okio.Timeout
 import okio.buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -16,11 +17,12 @@ class AnswerTest {
     /** A body of [length] bytes that counts how many were read; its length unsaid when not [said]. */
     private class Song(val length: Long, val said: Boolean) : ResponseBody() {
         var read = 0L
+        private val packet = ByteArray(8192) { it.toByte() }
         private val bytes = object : Source {
             override fun read(sink: Buffer, byteCount: Long): Long {
-                val n = minOf(byteCount, length - read, 8192L)
+                val n = minOf(byteCount, length - read, packet.size.toLong())
                 if (n == 0L) return -1
-                sink.write(ByteArray(n.toInt()))
+                sink.write(packet, 0, n.toInt())
                 read += n
                 return n
             }
@@ -35,17 +37,20 @@ class AnswerTest {
     @Test fun aPartOfAWholeSongIsReadNoFurther() {
         for (said in listOf(true, false)) {
             val song = Song(300L shl 20, said)
-            assertEquals(1000, song.answer(1000).size)
+            val part = song.answer(1000)
+            assertEquals(1000, part.size)
+            assertArrayEquals(byteArrayOf(0, 1, 2, 3), part.copyOf(4))
             assertTrue("${song.read}", song.read < 64 * 1024)
+            assertArrayEquals("one shorter than asked comes whole", byteArrayOf(0, 1, 2), Song(3, said).answer(1000))
         }
-        assertEquals("one shorter than asked comes whole", 10, Song(10, true).answer(1000).size)
     }
 
     @Test fun anAnswerTooLongForMemoryFailsUnread() {
         for (said in listOf(true, false)) {
             val song = Song(300L shl 20, said)
             assertThrows(AnswerTooLongException::class.java) { song.answer(null) }
-            assertTrue("${song.read}", song.read < 100L shl 20)
+            if (said) assertEquals("reject a known oversized length before reading", 0L, song.read)
+            else assertTrue("read ${song.read} bytes", song.read in ((64L shl 20) + 1)..((64L shl 20) + 8192))
         }
         assertEquals(5 shl 20, Song(5L shl 20, false).answer(null).size)
     }

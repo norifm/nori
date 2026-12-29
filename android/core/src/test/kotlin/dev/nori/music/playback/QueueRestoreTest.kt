@@ -14,19 +14,18 @@ class QueueRestoreTest {
             val current = random.nextInt(size.coerceAtLeast(1))
             val positions = (0 until 100).shuffled(random).take(random.nextInt(101))
             val back = (if (trial % 5 == 0) positions else positions.sorted()).map { it to it % 4 }
-            val expectedItems = ArrayList(items)
-            val expectedUids = ArrayList(uids)
-            var playing = current
-            var uid = 200L
-            for ((index, item) in back) {
-                val at = index.coerceIn(0, expectedItems.size)
-                if (expectedItems.isNotEmpty() && at <= playing) playing++
-                expectedItems.add(at, item)
-                expectedUids.add(at, uid++)
+            // Follow the original entry by identity through ordinary list insertions.
+            // An empty queue starts playing the first entry restored.
+            val nextUid = 200L
+            val playingUid = uids.getOrNull(current) ?: nextUid
+            val expected = uids.zip(items).toMutableList()
+            back.forEachIndexed { offset, (index, item) ->
+                expected.add(index.coerceAtMost(expected.size), nextUid + offset to item)
             }
-            assertEquals(playing, restoreQueueEntries(items, uids, current, 200L, back))
-            assertEquals(expectedItems, items)
-            assertEquals(expectedUids, uids)
+            val playing = restoreQueueEntries(items, uids, current, nextUid, back)
+            assertEquals("trial $trial: songs", expected.map { it.second }, items)
+            assertEquals("trial $trial: entry IDs", expected.map { it.first }, uids)
+            assertEquals("trial $trial: playing entry", if (expected.isEmpty()) 0 else uids.indexOf(playingUid), playing)
         }
     }
 }

@@ -12,6 +12,7 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Looper
 import android.os.PowerManager
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -1191,7 +1192,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             // getDirectPlaybackSupport, whose answer a phone may give where getPlaybackOffloadSupport says no.
             when {
                 Build.VERSION.SDK_INT >= 33 -> (3 shl 8) or (AudioManager.getDirectPlaybackSupport(format, PLATFORM_ATTRIBUTES) and 0xFF)
-                Build.VERSION.SDK_INT >= 31 -> (2 shl 8) or (AudioManager.getPlaybackOffloadSupport(format, PLATFORM_ATTRIBUTES) and 0xFF)
+                Build.VERSION.SDK_INT >= 31 -> {
+                    @Suppress("DEPRECATION")
+                    val support = AudioManager.getPlaybackOffloadSupport(format, PLATFORM_ATTRIBUTES)
+                    (2 shl 8) or (support and 0xFF)
+                }
                 else -> (1 shl 8) or (if (AudioManager.isOffloadedPlaybackSupported(format, PLATFORM_ATTRIBUTES)) 1 else 0)
             }
         }.getOrDefault(-1)
@@ -1377,8 +1382,10 @@ private class QueueTimeline(private val items: List<MediaItem>, private val uids
     override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
         window.set(uids[windowIndex], items[windowIndex], null, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, true, false, null, 0, durationUs(windowIndex), windowIndex, windowIndex, 0)
 
-    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
-        period.set(if (setIds) uids[periodIndex] else null, if (setIds) uids[periodIndex] else null, periodIndex, durationUs(periodIndex), 0)
+    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period {
+        val uid = if (setIds) uids[periodIndex] else null
+        return period.set(uid, uid, periodIndex, durationUs(periodIndex), 0, AdPlaybackState.NONE, false)
+    }
 
     override fun getIndexOfPeriod(uid: Any): Int = byUid[uid] ?: C.INDEX_UNSET
     override fun getUidOfPeriod(periodIndex: Int): Any = uids[periodIndex]

@@ -7,7 +7,6 @@ import androidx.compose.ui.platform.LocalContext
 import com.stripe.android.PaymentConfiguration
 import com.stripe.android.paymentsheet.PaymentSheet
 import com.stripe.android.paymentsheet.PaymentSheetResult
-import com.stripe.android.paymentsheet.rememberPaymentSheet
 import dev.nori.music.app.R
 import dev.nori.music.ffi.SupportService
 
@@ -18,13 +17,13 @@ import dev.nori.music.ffi.SupportService
 @Composable
 fun rememberPaySheet(service: SupportService, taken: (paid: Boolean, failure: String?) -> Unit): (clientSecret: String, currency: String) -> Unit {
     val context = LocalContext.current
-    val sheet = rememberPaymentSheet { r ->
+    val sheet = PaymentSheet.Builder { r ->
         when (r) {
             is PaymentSheetResult.Completed -> taken(true, null)
             is PaymentSheetResult.Canceled -> taken(false, null)
             is PaymentSheetResult.Failed -> taken(false, r.error.localizedMessage ?: say.supportFailed)
         }
-    }
+    }.build()
     val appearance = sheetAppearance()
     return { secret, currency ->
         PaymentConfiguration.init(context, service.publishableKey)

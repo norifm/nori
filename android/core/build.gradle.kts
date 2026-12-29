@@ -62,6 +62,13 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
+// InitOrderTest reads the declaration order from source, which can change without changing the bytecode.
+tasks.withType<Test>().configureEach {
+    inputs.files(fileTree("src/main/kotlin/dev/nori/music") {
+        include("Nori.kt", "playback/RustPlayer.kt", "playback/PlayerConnection.kt")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // ---- Rust core -------------------------------------------------------------
 
 @CacheableTask
