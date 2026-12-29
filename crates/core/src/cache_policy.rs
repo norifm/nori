@@ -492,7 +492,12 @@ fn merged(mut shown: Vec<FeedShelf>, fresh: Vec<FeedShelf>) -> Vec<FeedShelf> {
 
 /// The reads on their way to the source, by kept key ([`Client::turn`]).
 #[derive(Default)]
-pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<Asked>>>>);
+pub(crate) struct Asking {
+    turns: parking_lot::Mutex<HashMap<String, std::sync::Weak<futures_util::lock::Mutex<Asked>>>>,
+    // A shifted boundary retires only this offset's outstanding answers. Other Home
+    // shelves can still finish under the same cache revision.
+    shifted: parking_lot::Mutex<HashMap<String, std::sync::Weak<parking_lot::Mutex<bool>>>>,
+}
 
 /// How the last read of a page's row of reads ended; those in the row waited for it.
 #[derive(Default)]
@@ -846,7 +851,7 @@ impl Client {
     pub(crate) async fn turn(&self, read: &Read) -> Option<Turn> {
         let (key, _) = self.kept_key(read)?;
         let lock = {
-            let mut asking = self.core.asking.0.lock();
+            let mut asking = self.core.asking.turns.lock();
             asking.retain(|_, w| w.strong_count() > 0);
             match asking.get(&key).and_then(std::sync::Weak::upgrade) {
                 Some(lock) => lock,
@@ -874,6 +879,31 @@ impl Client {
         let pages = self.core.kept.lock();
         let kept = pages.get(&key)?;
         (kept.version == Some(version)).then(|| kept.page.clone())
+    }
+
+    fn album_boundary(&self, key: &str) -> Arc<parking_lot::Mutex<bool>> {
+        let mut pages = self.core.asking.shifted.lock();
+        pages.retain(|_, page| page.strong_count() > 0);
+        if let Some(page) = pages.get(key).and_then(std::sync::Weak::upgrade) {
+            return page;
+        }
+        let page = Arc::new(parking_lot::Mutex::new(false));
+        pages.insert(key.into(), Arc::downgrade(&page));
+        page
+    }
+
+    pub(crate) fn invalidate_album_page(&self, read: &Read) -> NetResult<()> {
+        let Some((key, _)) = self.kept_key(read) else { return Ok(()) };
+        let pending = self.core.asking.shifted.lock().remove(&key).and_then(|page| page.upgrade());
+        if let Some(page) = pending {
+            *page.lock() = true;
+        }
+        let c = self.core.db.lock();
+        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1 AND ts > 0", [&key])?;
+        if let Some(page) = self.core.kept.lock().get_mut(&key) {
+            page.at = page.at.min(0);
+        }
+        Ok(())
     }
 
     /// The key `read`'s page is kept under, the source's scope included, and how long it is fresh.
@@ -1267,6 +1297,8 @@ impl Client {
             check(&page)?;
             return Ok(Some(page));
         };
+        let boundary = matches!(read, Read::AlbumList { offset, .. } | Read::AlbumsByYear { offset, .. } if offset > 0)
+            .then(|| self.album_boundary(&k));
         let revision = self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed);
         // The owner can undo a press and return exactly the last saved page.
         // Compare this session's marks too, since the screen shows them over that page.
@@ -1281,6 +1313,9 @@ impl Client {
             (None, Some(parts)) => provider.read_in_parts(self, read.clone(), parts).await?,
             (None, None) => provider.read(self, read.clone()).await?,
         };
+        // Serialize the freshness check and cache write with invalidation, never the network wait.
+        let shifted = boundary.as_ref().map(|page| page.lock());
+        let current = !shifted.as_deref().copied().unwrap_or(false);
         let page = match answer {
             Some(Answer::Raw(body)) => {
                 let page = if stored_digest != Some(digest(&body)) {
@@ -1303,7 +1338,9 @@ impl Client {
                 } else {
                     None
                 };
-                self.core.cache_put_checked(k, body, Some(revision))?;
+                if current {
+                    self.core.cache_put_checked(k, body, Some(revision))?;
+                }
                 page
             }
             answer => {
@@ -1313,7 +1350,9 @@ impl Client {
                     _ => (empty(&read)?, None),
                 };
                 check(&page)?;
-                let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
+                let digest = if !current {
+                    page_digest(&page)
+                } else if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
                     known
                 } else {
                     if listed {

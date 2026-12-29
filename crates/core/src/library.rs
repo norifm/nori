@@ -844,7 +844,9 @@ impl Client {
             let now = self.read_stored(read.clone())?;
             // A page with a provider's items is never fresh, but it came this moment.
             let came = matches!(t.heard(), Asked::Came(at) if *at == self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed));
-            if now.fresh || came && now.page.is_some() {
+            // A shifted album page may still have its old offline copy after the request finishes.
+            let paged = matches!(read, Read::AlbumList { offset, .. } | Read::AlbumsByYear { offset, .. } if offset > 0);
+            if now.fresh || came && now.page.is_some() && (!paged || self.kept_lately(&read)?) {
                 return Ok(now.page.filter(|_| now.digest != stored_digest));
             }
         }
