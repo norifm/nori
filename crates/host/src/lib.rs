@@ -571,7 +571,8 @@ pub fn tasks() -> Arc<dyn Tasks> {
 
 /// Saves the queue and playback position.
 pub fn save(core: &Core, engine: &Engine) {
-    let _ = core.playlist_save(engine.status_with(|s| s.position_now()).max(0) as u64);
+    let (heard, ms) = engine.status_with(|s| (s.index.zip(s.seq), s.position_now()));
+    let _ = core.playlist_save_heard(heard, ms.max(0) as u64);
 }
 
 /// Debounced queue saves (`rules::queue_keep`): a task that sleeps until a save is due, alive while one

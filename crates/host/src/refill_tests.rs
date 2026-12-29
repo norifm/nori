@@ -343,11 +343,19 @@ fn a_paused_seek_before_crossfade_takeover_skips_from_the_song_shown() {
     time.clock.settle();
     assert_eq!(nori_mpris::Controls::now(&*s).index, Some(0));
     assert_eq!(s.core.session.playlist(|p| p.current()), Some(1));
+    // Closing here must not seek the second song to the end of the first.
+    let saved = || {
+        s.keep(QueueMoment::Closing);
+        let q = s.core.load_queue().unwrap();
+        (q.index, q.position_ms)
+    };
+    assert_eq!(saved(), (0, s.engine.status().position_ms as u64));
     let heard = card.heard.lock().len();
     nori_mpris::Controls::seek_by(&*s, 10_000_000);
     time.run(Duration::from_secs(1));
     let st = s.engine.status();
     assert_eq!((st.state, st.index, st.position_ms), (State::Paused, Some(1), 0));
+    assert_eq!(saved(), (1, 0));
     assert_eq!(card.heard.lock().len(), heard);
 
     nori_mpris::Controls::play(&*s);

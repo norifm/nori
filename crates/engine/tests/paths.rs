@@ -2192,9 +2192,18 @@ fn an_announced_title_follows_only_its_queue_entry() {
     time.run(Duration::from_secs(2));
     assert_eq!(engine.status().index, Some(1));
     assert_eq!(engine.status().announced, title, "the current stream kept playing");
-    engine.play_at(0, 0);
+    // Its replacement at the same index is silent until the controller's jump.
+    {
+        let mut list = queue.0.lock();
+        list.insert(2, vec![ItemKey::own("radio:1")], nori_player::playlist::Hand::No);
+        list.remove(1, 2);
+    }
+    engine.queue_changed();
+    time.clock.settle();
+    assert_eq!(engine.status().announced, title, "the original stream is still audible");
+    engine.play_at(1, 0);
     time.run(Duration::from_secs(5));
-    assert_eq!(engine.status().index, Some(0));
+    assert_eq!(engine.status().index, Some(1));
     assert_eq!(engine.status().announced, None, "the new stream never announced a title");
 }
 

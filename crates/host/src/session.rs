@@ -4596,7 +4596,7 @@ mod tests {
         let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
         let core = Core::new(db_path(dir.path()), profile.id.clone(), queue.clone()).unwrap();
         core.configure_profile(profile.clone()).unwrap();
-        core.save_queue(nori_core::PlayQueue { songs: vec![song], position_ms: 500, ..Default::default() }).unwrap();
+        core.save_queue(nori_core::PlayQueue { songs: vec![song.clone()], position_ms: 500, ..Default::default() }).unwrap();
         drop(core);
 
         let tasks = Arc::new(nori_tasks::Native::new("host-scrobble").unwrap());
@@ -4647,6 +4647,15 @@ mod tests {
         tasks.settle();
         assert!((card.last_second_hz() - 440.0).abs() < 5.0);
         assert_eq!(announcements(), 2);
+
+        // Removing the playing entry starts the next listen at the same index and song ID.
+        s.enqueue(vec![song], true);
+        time.clock.settle();
+        s.remove(0);
+        assert!(time.until(Duration::from_secs(5), || card.secs() >= 3.0));
+        tasks.settle();
+        assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+        assert_eq!(announcements(), 3);
         s.close();
     }
 
