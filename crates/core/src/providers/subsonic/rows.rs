@@ -246,11 +246,13 @@ impl Client {
 
     /// The songs of playlist `id` as the server has them, without the edits still waiting here.
     async fn server_rows(&self, id: &str) -> NetResult<Vec<String>> {
-        Ok(match self.server_page(Read::PlaylistSongs { id: id.into() }).await? {
-            Page::Songs { v } => v.into_iter().map(|s| s.id).collect(),
-            Page::PlaylistPage { v } => v.songs.into_iter().map(|s| s.id).collect(),
-            _ => return Err(crate::providers::nowhere("playlist")),
-        })
+        // A move replaces the whole list. Check the raw reply before applying any queued edits.
+        match self.server_page(Read::PlaylistById { id: id.into() }).await? {
+            Page::PlaylistPage { v } if self.complete_playlist(id, &v) => {
+                Ok(v.songs.into_iter().map(|s| s.id).collect())
+            }
+            _ => Err(NetError::Parse { reason: "the source did not return the complete playlist".into() }),
+        }
     }
 
     async fn server_page(&self, read: Read) -> NetResult<Page> {
@@ -381,6 +383,42 @@ mod tests {
         fake.answer(OK);
         change(&c, PlaylistChange::Move { songs: ids("abcd"), from: 0, to: 2 });
         assert_eq!(wrote(&fake), ["songId=b&songId=c&songId=a&songId=d&songId=x&songId=y"]);
+    }
+
+    #[test]
+    fn playlist_edits_allow_an_omitted_count_or_an_empty_list() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","entry":[{"id":"a"},{"id":"a"}]}}}"#);
+        assert_eq!(block(c.server_rows("p")).unwrap(), ids("aa"));
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","songCount":0}}}"#);
+        assert!(block(c.server_rows("p")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_queued_move_waits_for_its_whole_playlist() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(&list("abacd"));
+        block(c.read_each(Read::PlaylistById { id: "p".into() }, |_| {})).unwrap();
+        fake.fail(FailureKind::Connect);
+        change(&c, PlaylistChange::Move { songs: ids("abacd"), from: 2, to: 4 });
+
+        fake.route("createPlaylist", OK);
+        for (id, count, last) in [("p", 5, "c"), ("q", 4, "z"), ("p", 4, "")] {
+            let bad = serde_json::json!({"subsonic-response": {"status": "ok", "playlist": {
+                "id": id, "songCount": count, "entry": [{"id":"a"}, {"id":"b"}, {"id":"a"}, {"id":last}]
+            }}});
+            fake.answer(&bad.to_string());
+            block(c.flush_pending()).unwrap();
+            assert!(wrote(&fake).is_empty(), "{bad}");
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+            assert_eq!(shown(&c), "abcda");
+        }
+
+        // Move the second copy of a, keeping the song added elsewhere.
+        fake.answer(&list("xabacd"));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(wrote(&fake), ["songId=x&songId=a&songId=b&songId=c&songId=d&songId=a"]);
+        assert!(!c.core.pending_any().unwrap());
     }
 
     /// Out of the server's reach the songs leave the page at once, and the server gets each edit as it was
