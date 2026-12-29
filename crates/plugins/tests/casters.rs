@@ -352,6 +352,8 @@ fn fetch_at(url: &str, method: &str, range: Option<&str>) -> (String, Vec<u8>) {
 
 // A DLNA renderer.
 
+type Resume = Box<dyn FnOnce() -> String + Send>;
+
 /// A renderer that answers searches at a UDP port and SOAP at an HTTP one; what it was asked.
 struct Renderer {
     search: std::net::SocketAddr,
@@ -361,7 +363,7 @@ struct Renderer {
     /// It takes its time as a real TV does ([`SLOW`]).
     slow: Arc<AtomicBool>,
     /// The queued file it advances to on resume, before the next position check.
-    next_on_resume: Arc<Mutex<Option<String>>>,
+    next_on_resume: Arc<Mutex<Option<Resume>>>,
     searches: Arc<Mutex<u32>>,
     actions: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -396,7 +398,7 @@ impl Renderer {
         let rejecting = reject.clone();
         let slow: Arc<AtomicBool> = Arc::default();
         let slowly = slow.clone();
-        let next_on_resume = Arc::new(Mutex::new(None));
+        let next_on_resume = Arc::new(Mutex::new(None::<Resume>));
         let advancing = next_on_resume.clone();
         // When a slow renderer was given its URI, when told to play it, and where in it it plays, ms.
         let (mut given, mut told, mut at) = (Instant::now(), None::<Instant>, 0u64);
@@ -476,7 +478,7 @@ impl Renderer {
                         "GetPositionInfo" => format!("<TrackURI>{uri}</TrackURI><RelTime>0:{:02}:{:02}</RelTime>", at / 60_000, at / 1000 % 60),
                         "Play" => {
                             if let Some(next) = advancing.lock().unwrap().take() {
-                                (uri, at) = (next, 0);
+                                (uri, at) = (next(), 0);
                             }
                             let (stream, files) = *refusing.lock().unwrap();
                             // It fetches what it was sent, can't play it and stops, saying it failed.
@@ -739,7 +741,16 @@ fn a_slow_renderer_is_given_time_to_start_the_song() {
 
 #[test]
 fn a_paused_seek_reopens_the_song_if_the_renderer_already_advanced() {
-    let rig = Rig::new("casters-dlna-gapless-seek");
+    check_gapless_seek(false);
+}
+
+#[test]
+fn a_new_seek_during_resume_still_checks_the_playing_file() {
+    check_gapless_seek(true);
+}
+
+fn check_gapless_seek(seek_again: bool) {
+    let rig = Arc::new(Rig::new("casters-dlna-gapless-seek"));
     rig.moment_at(0, true, 179_800);
     let renderer = Renderer::start();
     cast_to_renderer(&rig, &renderer);
@@ -753,7 +764,14 @@ fn a_paused_seek_reopens_the_song_if_the_renderer_already_advanced() {
 
     // The last fraction of A plays out before nori can retry the seek.
     let next = renderer.asked("SetNextAVTransportURI").unwrap();
-    *renderer.next_on_resume.lock().unwrap() = Some(tag(&next, "NextURI").to_string());
+    let client = rig.clone();
+    *renderer.next_on_resume.lock().unwrap() = Some(Box::new(move || {
+        // Queue the newer request before Play replies, while the file is still unconfirmed.
+        if seek_again {
+            client.moment_at(0, true, 120_000);
+        }
+        tag(&next, "NextURI").to_string()
+    }));
     let before = renderer.actions.lock().unwrap().len();
     rig.moment_at(0, true, 90_000);
     until("the seek is retried", || renderer.actions.lock().unwrap()[before..].iter().any(|(a, _)| a == "Seek"));
@@ -762,7 +780,7 @@ fn a_paused_seek_reopens_the_song_if_the_renderer_already_advanced() {
     let (action, load) = sent.next().unwrap();
     assert_eq!(action, "SetAVTransportURI", "sought in song B");
     assert!(load.contains("&lt;dc:title&gt;A&lt;/dc:title&gt;"));
-    assert_eq!(tag(&sent.next().unwrap().1, "Target"), "0:01:30");
+    assert_eq!(tag(&sent.next().unwrap().1, "Target"), if seek_again { "0:02:00" } else { "0:01:30" });
     assert!(!rig.session.controls.lock().unwrap().contains(&Control::Next));
 }
 

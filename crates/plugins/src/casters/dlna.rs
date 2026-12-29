@@ -761,7 +761,7 @@ impl Dlna {
     /// nori moved to `ms` in its song. After an end nori was told of, or the renderer going on by
     /// itself, it is the song nori stayed on (repeat one).
     fn sought(&mut self, cx: &mut Cx, ms: u64) {
-        let Some(Casting { feed: Feed::Files(Some(track)), moved, .. }) = &self.casting else { return };
+        let Some(Casting { feed: Feed::Files(Some(track)), moved, resuming, .. }) = &self.casting else { return };
         if track.ended || moved.is_some() {
             if let Some(index) = cx.now().index {
                 self.load(cx, index, ms);
@@ -770,7 +770,9 @@ impl Dlna {
         }
         // Some renderers accept a seek while paused. Those that refuse it until Play get
         // the same deferred seek as a renderer still loading the file.
-        let mut waits = !track.began;
+        // A newer seek while resuming must wait for the same file check as the first one.
+        let checking_resume = resuming.is_some() || (track.from.is_some() && track.next.is_some());
+        let mut waits = !track.began || checking_resume;
         let paused = !track.playing;
         let Some(casting) = &mut self.casting else { return };
         if !waits {
@@ -782,7 +784,11 @@ impl Dlna {
         if let Feed::Files(Some(track)) = &mut casting.feed {
             track.from = waits.then_some(ms);
             track.heard(ms);
-            track.time_end(cx);
+            if checking_resume && track.playing {
+                cx.start_timer(END, SEEK_BEGIN_MS, false);
+            } else {
+                track.time_end(cx);
+            }
         }
         casting.report(cx);
     }
