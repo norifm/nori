@@ -1,3 +1,16 @@
+## Refresh the icon in Add Widgets
+
+If Add Widgets still shows the old nori icon after an upgrade and the Dock shows the
+new one, close Add Widgets. With nori installed in Applications, run these commands
+in Terminal to register just nori’s background widget helper again.
+
+```sh
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f '/Applications/nori.app/Contents/Helpers/nori.app'
+open -gj '/Applications/nori.app/Contents/Helpers/nori.app' --args --register
+```
+
+Reopen Add Widgets and search for nori. Its icon should now match the Dock.
+
 ## Update the app icon
 
 Edit `Nori.icon` in Icon Composer. Keep the record opaque so it stays visible in Clear appearances. The app and its Widget Gallery helper both use `Assets.car`. Check it in alongside the source so Linux can package the same Mac icon without Xcode.
