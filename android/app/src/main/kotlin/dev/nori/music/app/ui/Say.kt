@@ -932,6 +932,8 @@ class Say(private val r: Resources) {
     val addScrobblerAccount: String = r.getString(R.string.add_scrobbler_account)
     val scrobblerBuiltIn: String = r.getString(R.string.scrobbler_built_in)
     val showSources: String = r.getString(R.string.show_sources)
+    val playbackOnly: String = r.getString(R.string.playback_only)
+    val playbackOnlyDetail: String = r.getString(R.string.playback_only_detail)
     val editPicture: String = r.getString(R.string.edit_picture)
     val addScrobblerTitle: String = r.getString(R.string.add_scrobbler_title)
     /** What a [k] account costs, where it does. */
