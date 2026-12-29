@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The listening stats, as Android's (from History): whose plays and how far back, the plays in large type
-  // with what else they count on plates, the listening day as 24 bars and when it peaks, then the top lists.
-  // A wide window sets the plates beside the plays and the top lists two across (the core's `stats_page`).
+  // One ranking at a time. Changing the ranking never re-reads the account.
+  import { player } from "../state/player.svelte";
+  import { href, itemHref } from "../state/route.svelte";
+  import type { Song } from "../state/types";
   import { untrack } from "svelte";
   import { ask } from "../rpc";
   import { library, reading } from "../state/library.svelte";
@@ -11,7 +12,7 @@
   import SectionTitle from "../ui/SectionTitle.svelte";
   import { underline } from "../ui/underline";
 
-  type Entry = { name: string; artist?: string; plays: number; listenedMs: number; cover?: string };
+  type Entry = { id: string; source?: string | null; name: string; plays: number; listenedMs: number; cover?: string };
   type Stats = {
     source: string;
     server: string | null;
@@ -22,7 +23,7 @@
     hours: number[];
     busiestHour: number | null;
     busiestWeekday: number | null;
-    songs: Entry[];
+    songs: { song: Song; plays: number }[];
     artists: Entry[];
     albums: Entry[];
     genres: Entry[];
@@ -58,27 +59,33 @@
   });
 
   const fromServer = $derived(page.data?.source === "ServerAccount");
-  /** The top lists with something in them: a line under each name, an artist's cover round. */
+  type Row = { name: string; plays: number; cover?: string; sub?: string; link?: string; song?: Song };
+  type Ranking = { kind: string; title: string; rows: Row[] };
+  let chosen = $state("Songs");
+  let expanded = $state(false);
   const lists = $derived.by(() => {
     const d = page.data;
     if (!d) return [];
-    const timed = (e: Entry) => W.statsDuration(e.listenedMs, fromServer);
-    return [
-      { title: W.topSongs, round: false, rows: d.songs.map((e) => ({ ...e, sub: e.artist ?? "" })) },
-      { title: W.topArtists, round: true, rows: d.artists.map((e) => ({ ...e, sub: timed(e) })) },
-      { title: W.topAlbums, round: false, rows: d.albums.map((e) => ({ ...e, sub: "" })) },
-      { title: W.topGenres, round: false, rows: d.genres.map((e) => ({ ...e, sub: "" })) },
-    ].filter((l) => l.rows.length > 0);
+    const detail = (e: Entry, kind: "artist" | "album") => e.id ? itemHref(kind, e.id, { source: e.source }) : undefined;
+    const groups: Ranking[] = [
+      { kind: "Songs", title: W.topSongs, rows: d.songs.map(({ song, plays }) => ({ song, plays, name: song.title, sub: song.artist, cover: song.cover })) },
+      { kind: "Artists", title: W.topArtists, rows: d.artists.map((e) => ({ ...e, sub: W.statsDuration(e.listenedMs, fromServer), link: detail(e, "artist") })) },
+      { kind: "Albums", title: W.topAlbums, rows: d.albums.map((e) => ({ ...e, link: detail(e, "album") })) },
+      { kind: "Genres", title: W.topGenres, rows: d.genres.map((e) => ({ ...e, link: href("genre", e.name) })) },
+    ];
+    return groups.filter((l) => l.rows.length);
   });
+  const active = $derived(lists.find((l) => l.kind === chosen) ?? lists[0]);
+  const covers = $derived([...new Set(page.data?.songs.map(({ song }) => song.cover).filter((c): c is string => !!c))].slice(0, 3));
   const TICKS = [0, 6, 12, 18, 23];
 </script>
 
-<Page title={W.listening} back ready={!!page.data} error={page.error} again={page.again}>
+<Page title={W.listening} back narrow ready={!!page.data} error={page.error} again={page.again}>
   {#if choices}
     <div class="choices-bar">
       <span class="sources" use:underline={shownSource}>
         {#each choices.sources as s (s)}
-          <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => (source = s)}>{W.statsSources[s]}</button>
+          <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => { source = s; expanded = false; }}>{W.statsSources[s]}</button>
         {/each}
       </span>
       {#if shownSource === "Device" || page.data?.dated !== false}
@@ -86,7 +93,7 @@
         <!-- The periods are the chips [ and ] step (shortcuts.svelte.ts). -->
         <span class="periods" data-key-chips use:underline={shownPeriod}>
           {#each choices.periods as p (p)}
-            <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
+            <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => { period = p; expanded = false; }}>{W.statsPeriods[p]}</button>
           {/each}
         </span>
       {/if}
@@ -98,41 +105,73 @@
       <div class="headline">
         <p class="plays">{d.plays}</p>
         <p class="what">{W.statsHeadline(W.statsDuration(d.listenedMs, fromServer))}</p>
-        {#if fromServer}<p class="note">{W.statsServerNote(server)}</p>{/if}
+        <ul class="tiles">
+          {#each d.tiles.filter((t) => ["Songs", "Artists", "Albums"].includes(t.kind)) as t (t.kind)}
+            <li><b>{t.value}</b> <span>{W.statKinds[t.kind]}</span></li>
+          {/each}
+        </ul>
       </div>
-      <ul class="tiles" class:five={d.tiles.length === 5}>
-        {#each d.tiles as t (t.kind)}<li><b>{t.value}</b><span>{W.statKinds[t.kind]}</span></li>{/each}
-      </ul>
+      {#if covers.length}
+        <div class="sleeves" aria-hidden="true">
+          {#each covers as cover, i (cover)}
+            <div class="sleeve" style:z-index={covers.length - i} style:transform="translateX({(i - (covers.length - 1) / 2) * 18}%) rotate({(i - (covers.length - 1) / 2) * 11}deg)">
+              <Cover src={cover} radius="var(--r-card)" />
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
-    {#if d.busiestHour !== null}
+    {#if fromServer}<p class="note">{W.statsServerNote(server)}</p>{/if}
+    {#if active}
+      <section class="ranking" aria-label={active.title}>
+        <div class="kinds" use:underline={active.kind}>
+          {#each lists as l (l.kind)}
+            <button class="chip" class:on={l === active} aria-pressed={l === active} onclick={() => { chosen = l.kind; expanded = false; }}>{W.librarySections[l.kind]}</button>
+          {/each}
+        </div>
+        <ol>
+          {#each active.rows.slice(0, expanded ? undefined : 5) as r, i}
+            {#snippet content()}
+              <span class="rank">{i + 1}</span>
+              {#if active.kind !== "Genres"}<span class="art"><Cover src={r.cover} round={active.kind === "Artists"} fallback={active.kind === "Artists" ? "user" : "music-note"} /></span>{/if}
+              <span class="text"><span class="name">{r.name}</span>{#if r.sub}<span class="sub">{r.sub}</span>{/if}</span>
+              <span class="count">{r.plays}</span>
+            {/snippet}
+            <li>
+              {#if r.song?.id}
+                {@const song = r.song}
+                <button class="row" onclick={() => player.play([song], 0)}>{@render content()}</button>
+              {:else if r.link}
+                <a class="row" href={r.link}>{@render content()}</a>
+              {:else}
+                <div class="row">{@render content()}</div>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+        {#if active.rows.length > 5}
+          <button class="text-action more" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? W.showLess : W.showAll}</button>
+        {/if}
+      </section>
+    {/if}
+    {@const activity = d.tiles.filter((t) => !["Songs", "Artists", "Albums"].includes(t.kind))}
+    {#if d.busiestHour !== null || activity.some((t) => t.value)}
       <section class="day">
         <SectionTitle title={W.whenYouListen} />
+        {#if d.busiestHour !== null}
         <div class="bars" aria-hidden="true">
-          {#each d.hours as share, h (h)}<span class="bar"><span style:height="{share * 100}%"></span></span>{/each}
+          {#each d.hours as share, h (h)}<span class="bar" class:peak={h === d.busiestHour}><span style:height="{share * 100}%"></span></span>{/each}
         </div>
         <div class="ticks" aria-hidden="true">
           {#each TICKS as h (h)}<span style:grid-column={h + 1}>{String(h).padStart(2, "0")}</span>{/each}
         </div>
         <p class="habit">{W.statsHabit(d.busiestHour, d.busiestWeekday)}</p>
+        {/if}
+        <ul class="tiles">
+          {#each activity as t (t.kind)}<li><b>{t.value}</b> <span>{W.statKinds[t.kind]}</span></li>{/each}
+        </ul>
       </section>
     {/if}
-    <div class="tops">
-      {#each lists as l (l.title)}
-        <section>
-          <SectionTitle title={l.title} />
-          <ol>
-            {#each l.rows as r, i (i)}
-              <li>
-                <span class="rank">{i + 1}</span>
-                <span class="art"><Cover src={r.cover} round={l.round} /></span>
-                <span class="text"><span class="name">{r.name}</span>{#if r.sub}<span class="sub">{r.sub}</span>{/if}</span>
-                <span class="count">{r.plays}</span>
-              </li>
-            {/each}
-          </ol>
-        </section>
-      {/each}
-    </div>
   {/if}
 </Page>
 
@@ -142,7 +181,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin: -6px 0 28px;
+    margin: -6px 0 var(--gap-row);
   }
   .rule {
     width: 1px;
@@ -151,14 +190,28 @@
     background: var(--line);
   }
   .hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-row);
+    padding-block: var(--gap-section);
+  }
+  .sleeves {
+    flex: none;
+    width: min(42%, 210px);
     display: grid;
-    gap: 20px;
-    margin-bottom: 40px;
+    place-items: center;
+  }
+  .sleeve {
+    grid-area: 1 / 1;
+    width: 65%;
+    border: 2px solid var(--page);
+    border-radius: calc(var(--r-card) + 2px);
   }
   .plays {
     margin: 0;
-    font-size: 64px;
-    line-height: 1;
+    font-size: clamp(32px, 7vw, 52px);
+    line-height: 1.05;
     font-weight: 700;
     letter-spacing: -1.5px;
     font-variant-numeric: tabular-nums;
@@ -166,58 +219,43 @@
   .what {
     margin: 8px 0 0;
     color: var(--ink2);
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 500;
   }
   .note {
-    margin: 8px 0 0;
+    margin: 0 0 var(--gap-section);
     color: var(--ink2);
     font-size: 13px;
     max-width: 46ch;
   }
   .tiles {
     list-style: none;
-    margin: 0;
+    margin: var(--gap-row) 0 0;
     padding: 0;
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 10px;
-  }
-  .tiles li {
-    grid-column: span 2;
     display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 2px;
-    min-height: 84px;
-    padding: 0 16px;
-    border-radius: var(--r-tile);
-    background: var(--veil);
-    min-width: 0;
-  }
-  /* Without skips, the second row's two share it. */
-  .five li:nth-child(n + 4) {
-    grid-column: span 3;
-  }
-  .tiles b {
-    font-size: 26px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .tiles span {
+    flex-wrap: wrap;
+    gap: 4px var(--gap-section);
     color: var(--ink2);
-    font-size: 13px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 14px;
   }
-  .day {
-    margin-bottom: 40px;
+  .tiles b { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .ranking, .day { border-top: var(--hairline) solid var(--hair); }
+  .ranking { padding: var(--gap-row) 0; }
+  .kinds {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 var(--gap-tight);
+    max-width: 440px;
   }
+  .kinds .chip, .choices-bar .chip { --chip-inset: 0px; border: 0; height: 40px; }
+  .kinds .chip { font-weight: 600; }
+  .more { display: block; margin: var(--gap-tight) auto 0; }
+  .day :global(.section-title) { margin: 0; }
   .bars {
     display: grid;
     grid-template-columns: repeat(24, 1fr);
-    height: 104px;
+    height: 64px;
     margin-top: 12px;
   }
   .bar {
@@ -234,6 +272,7 @@
     border-radius: 999px;
     background: var(--ink);
   }
+  .bar.peak span { background: var(--accent); }
   .ticks {
     display: grid;
     grid-template-columns: repeat(24, 1fr);
@@ -250,23 +289,28 @@
     color: var(--ink2);
     font-size: 14px;
   }
-  .tops {
-    display: grid;
-    gap: 32px;
-  }
   ol {
     list-style: none;
     margin: 6px 0 0;
     padding: 0;
   }
-  ol li {
-    display: grid;
-    grid-template-columns: 22px 44px 1fr auto;
+  .row {
+    display: flex;
+    width: calc(100% + 16px);
+    margin-inline: -8px;
+    padding-inline: 8px;
+    text-align: left;
+    text-decoration: none;
+    border-radius: var(--r-cover);
+    color: inherit;
     align-items: center;
     gap: 12px;
     height: 56px;
   }
+  button.row:hover, a.row:hover { background: var(--hover); }
   .rank {
+    flex: none;
+    width: 20px;
     color: var(--ink2);
     font-size: 14px;
     font-weight: 600;
@@ -274,9 +318,10 @@
     font-variant-numeric: tabular-nums;
   }
   .art {
-    width: 44px;
+    flex: none; width: 44px;
   }
   .text {
+    flex: 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -299,25 +344,15 @@
   .count {
     font-variant-numeric: tabular-nums;
   }
-  @media (min-width: 960px) {
-    .hero {
-      grid-template-columns: minmax(240px, 1fr) 2fr;
-      gap: 48px;
-      align-items: start;
-      margin-bottom: 44px;
-    }
-    .bars {
-      height: 150px;
-    }
-    .tops {
-      grid-template-columns: 1fr 1fr;
-      column-gap: 48px;
-    }
-  }
   .sources, .periods {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 0 var(--gap-section);
+  }
+  @media (max-width: 580px) {
+    .rule { display: none; }
+    .periods { width: 100%; justify-content: space-between; gap: 4px; }
+    .headline .tiles { flex-direction: column; }
   }
 </style>

@@ -26,6 +26,7 @@
     kind = "",
     id = "",
     source,
+    headings,
     numbered = false,
     rows,
     lines,
@@ -34,7 +35,7 @@
     one = false,
     libraryOnly = false,
     extra = () => [],
-  }: SongRows & { numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
+  }: SongRows & { headings?: Map<number, string>; numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
@@ -42,7 +43,13 @@
   /** Song `s` with its seal as shown, for its menu. */
   const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
-  const near = new Near(() => drawn.length, "li:not(.gap)");
+  // Day headings take one virtual row. Song actions always use the original queue position.
+  const pieces = $derived(headings?.size ? drawn.flatMap((i): (string | number)[] => {
+    const label = headings?.get(i);
+    return label ? [label, i] : [i];
+  }) : drawn);
+  const pieceKey = (row: number | string, at: number) => typeof row === "string" ? `day:${at}` : `${row}:${songs[row].id}`;
+  const near = new Near(() => pieces.length, "li:not(.gap)");
   /** What the keys do to a row (shortcuts.svelte.ts): x plays from it, X shuffles the list, a and A queue it,
    * f seals it or not. */
   const keysOf = (s: Song, play: () => unknown) => ({
@@ -53,20 +60,24 @@
   });
 </script>
 
-{#if ui.wide && !numbered && !one}
+{#if ui.wide && !numbered && !one && !headings?.size}
   <div class="heads" aria-hidden="true">
     <span class="cols"><span></span><span>{W.songHeads.song}</span><span>{W.songHeads.artist}</span><span>{W.songHeads.album}</span></span>
     <span class="seal"></span><span class="len">{W.songHeads.time}</span><span class="room dots"></span>{#if moved}<span class="room"></span>{/if}
   </div>
 {/if}
 <ol class="songs" class:numbered class:bare={lines?.every((l) => !l)} use:near.watch use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page", long: () => (near.long ? { first: 0, count: drawn.length } : null), hold: (at) => near.hold(at) }}>
-  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : `${drawn[p.at]}:${songs[drawn[p.at]].id}`)}
+  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : pieceKey(pieces[p.at], p.at))}
     {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
-    {@const i = drawn[p.at]}
+    {@const row = pieces[p.at]}
+    {#if typeof row === "string"}
+      <li class="day" data-piece={p.at}><h2 class="section-title">{row}</h2></li>
+    {:else}
+    {@const i = row}
     {@const s = songs[i]}
     {@const play = rowPlay(player, { songs, kind, id, source, one }, i)}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => (e.preventDefault(), void songMenu(shownAs(s), pointer(e), { play, extra: extra(s, i) }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined} use:keyed={keysOf(s, play)}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => (e.preventDefault(), void songMenu(shownAs(s), pointer(e), { play, extra: extra(s, i) }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? (headings?.size ? i : p.at) + 1 : undefined} use:keyed={keysOf(s, play)}>
       <button class="play" onclick={play}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
@@ -91,6 +102,7 @@
       {/if}
     </li>
     {/if}
+    {/if}
   {/each}
 </ol>
 {#if drawn.length < at.length}<button class="text-action all" onclick={() => (all = true)}>{W.showAll}</button>{/if}
@@ -113,7 +125,14 @@
     padding-right: 8px;
     border-radius: 10px;
   }
-  li:not(.gap):hover {
+  .day {
+    padding-left: 8px;
+    height: 62px;
+  }
+  @media (min-width: 720px) {
+    .day { height: 56px; }
+  }
+  li:not(.gap, .day):hover {
     background: var(--hover);
   }
   li:has(> .play:active) {
