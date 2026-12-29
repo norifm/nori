@@ -322,6 +322,9 @@ class Say(private val r: Resources) {
         else -> r.getString(R.string.playlist_has_some, holds, asked)
     }
     val details: String = r.getString(R.string.details)
+    val mixPreview = r.getString(R.string.mix_preview)
+    val noTransition = r.getString(R.string.mix_no_transition)
+    val noWaveform = r.getString(R.string.mix_no_waveform)
     val seeMix = r.getString(R.string.mix_see)
     val fullMix = r.getString(R.string.mix_full)
     val zoomMix = r.getString(R.string.mix_zoom)

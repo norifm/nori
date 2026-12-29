@@ -232,6 +232,10 @@ fn automix_on_before_play_mixes() {
 fn the_status_shows_the_mixes() {
     for (one_album, mixes) in [(false, true), (true, false)] {
         let rig = Rig::new("replan-span", &["h1", "h2"], one_album).measured(&["h1", "h2"]);
+        let solo = rig.core.session.mix_screen(0, ItemKey::own("h1"), false, None).unwrap();
+        assert!(solo.mix.is_none());
+        assert_eq!(solo.waveform.len(), nori_player::types::TrackAnalysis::OVERVIEW_BINS);
+        assert!(solo.waveform.contains(&255));
         rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
         let mut spans = Vec::new();
         let mut seen = [false; 2];
@@ -242,7 +246,10 @@ fn the_status_shows_the_mixes() {
                 let current = s.index.unwrap();
                 if !seen[current] {
                     let song = ItemKey::own(["h1", "h2"][current]);
-                    let view = r.core.session.mix_view(from as u32, song, true).unwrap();
+                    let screen = r.core.session.mix_screen(current as u32, song.clone(), false, Some(from as u32)).unwrap();
+                    assert_eq!(screen.song.id, song.id);
+                    assert_eq!(Some(screen.seq), s.seq);
+                    let view = screen.mix.unwrap();
                     assert_eq!((view.outgoing.song.id.as_str(), view.incoming.song.id.as_str()), ("h1", "h2"));
                     assert!(at >= view.start_ms && at <= view.start_ms + view.duration_ms as i64, "{at} during {s:?}");
                     for lane in [&view.outgoing, &view.incoming] {

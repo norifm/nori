@@ -160,6 +160,9 @@
         <item quantity="other">Tiene las %d</item>
     </plurals>
     <string name="playlist_has_some">Tiene %1$d de %2$d</string>
+    <string name="mix_preview">Vista previa</string>
+    <string name="mix_no_transition">Sin transición prevista</string>
+    <string name="mix_no_waveform">Forma de onda no disponible</string>
     <string name="mix_see">Ver mezcla</string>
     <string name="mix_bass">Graves</string>
     <string name="mix_full">Mezcla completa</string>

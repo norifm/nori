@@ -68,6 +68,20 @@ pub fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
     fader_gains(p, p.out_gain_db, p.in_gain_db)
 }
 
+/// Planned bass ownership before the mixer's sample-dependent phase correction.
+/// As in the renderer, an inaudible deck cannot take the other one's lows.
+pub fn deck_bass(p: &TransitionPlan) -> impl Fn(f64) -> Option<(f64, f64)> + '_ {
+    let out = outgoing_fader(p);
+    let (from, to) = span_ms(p.in_fade_start_ms, p.in_fade_end_ms, p.duration_ms as f64);
+    move |t| {
+        let s = p.bass_swap?;
+        let progress = if t <= from { 0. } else if t >= to { 1. } else { (t - from) / (to - from) };
+        let inc = opening(p.fade_curve, progress, p.opening);
+        let x = ((t - s.at_ms as f64) / s.len_ms.max(1) as f64).clamp(0., 1.);
+        Some(bass_shares(out(t), inc, raised_cos(x)))
+    }
+}
+
 /// Pass zero trims when comparing bar levels already relative to each recording.
 pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32) -> impl Fn(f64) -> (f64, f64) + '_ {
     let len = p.duration_ms.max(0) as f64;

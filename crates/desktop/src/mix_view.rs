@@ -1,17 +1,56 @@
 //! Draw the static score once. Scrolling and the live cursor only move Slint layers.
 use crate::i18n_gen::tr;
-use crate::{AppWindow, MixPoint, MixTrack};
-use nori_core::mix_view::{MixLane, MixMove, MixView};
+use crate::{AppWindow, MixPoint, MixTrack, MixValue};
+use nori_core::mix_view::{MixLane, MixMove, MixScreen, MixView};
 use skia_safe::{paint::Style, AlphaType, Color, ColorType, ImageInfo, Paint, PathBuilder};
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 pub struct Picture {
-    pub view: MixView,
-    pixels: SharedPixelBuffer<Rgba8Pixel>,
+    pub screen: MixScreen,
+    pixels: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    waveform: Option<SharedPixelBuffer<Rgba8Pixel>>,
+}
+
+// Keep cue lines on the beat. Move only their hit targets, reserving room
+// for every visible neighbor even when several effects start together.
+fn marker(marks: &[f32], index: usize, span: f32, start: f32, width: f32) -> f32 {
+    let mut left = -13.;
+    let mut right = width - 13.;
+    for (i, &position) in marks.iter().enumerate() {
+        let x = position * span - start;
+        if !(0.0..=width).contains(&x) { continue; }
+        if i <= index { left = x.max(left + 26.); } else { right -= 26.; }
+    }
+    left.min(right)
 }
 
 impl Picture {
-    pub fn draw(view: MixView) -> Option<Self> {
+    pub fn draw(screen: MixScreen) -> Self {
+        let waveform = Self::overview(&screen.waveform);
+        let pixels = screen.mix.as_ref().and_then(Self::chart);
+        Self { screen, pixels, waveform }
+    }
+
+    // One alpha mask for both the played and remaining portions, tinted by Slint.
+    fn overview(peaks: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+        if peaks.is_empty() { return None; }
+        let mut pixels = SharedPixelBuffer::new(1536, 112);
+        let info = ImageInfo::new((1536, 112), ColorType::RGBA8888, AlphaType::Premul, None);
+        {
+            let mut surface = skia_safe::surfaces::wrap_pixels(&info, pixels.make_mut_bytes(), None, None)?;
+            let mut ink = Paint::default();
+            ink.set_color(Color::WHITE).set_anti_alias(true);
+            for (i, chunk) in peaks.chunks(4).enumerate() {
+                let x = (i as f32 + 0.5) * 1536. / peaks.len().div_ceil(4) as f32;
+                let h = *chunk.iter().max()? as f32 / 255. * 52.;
+                let bar = skia_safe::Rect::new(x - 2., 56. - h, x + 2., 56. + h);
+                surface.canvas().draw_round_rect(bar, 2., 2., &ink);
+            }
+        }
+        Some(pixels)
+    }
+
+    fn chart(view: &MixView) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
         let w = (view.duration_ms / 8).clamp(1280, 4096);
         let h = 480;
         let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Premul, None);
@@ -55,31 +94,49 @@ impl Picture {
                     ink.set_style(if fill { Style::Fill } else { Style::Stroke }).set_color(Color::new(color)).set_stroke_width(3.5);
                     canvas.draw_path(&path, &ink);
                 };
+                plot(&data.source, (light & 0x00ffffff) | 0x30000000, 0.195, 0., true, false);
                 plot(&data.wave, base, 0.195, 0., true, false);
-                plot(&data.upper, light, 0.135, 0., true, false);
+                plot(&data.upper, light, 0.155, 0., true, false);
                 plot(&data.volume, 0xfff2f4ff, 0.35, 0.155, false, false);
                 plot(&data.bass, 0xffffca59, 0.38, 0.19, false, false);
                 plot(&data.filter, 0xff85e3b2, 0.32, 0.14, false, true);
             };
-            lane(&view.outgoing, 0.26, 0xffbd3f65, 0xffff89a8);
-            lane(&view.incoming, 0.74, 0xff277e99, 0xff6ed6ed);
+            lane(&view.outgoing, 0.24, 0xffc24764, 0xffff98af);
+            lane(&view.incoming, 0.76, 0xff248caa, 0xff79d8ec);
         }
-        Some(Self { view, pixels })
+        Some(pixels)
     }
 
     pub fn show(self, ui: &AppWindow) {
-        let track = |lane: &MixLane| MixTrack {
-            title: lane.song.title.as_str().into(),
-            artist: lane.song.artist.as_str().into(),
-            art: lane.song.cover_art.as_deref().unwrap_or_default().into(),
-            bpm: lane.bpm,
+        let track = |song: &nori_core::Song, bpm, readings| MixTrack {
+            title: song.title.as_str().into(),
+            artist: song.artist.as_str().into(),
+            art: song.cover_art.as_deref().unwrap_or_default().into(),
+            bpm, readings,
         };
-        let v = self.view;
-        ui.set_mix_before(track(&v.outgoing));
-        ui.set_mix_after(track(&v.incoming));
+        ui.set_mix_current(track(&self.screen.song, self.screen.bpm, Default::default()));
+        ui.set_mix_wave(self.waveform.map(Image::from_rgba8_premultiplied).unwrap_or_default());
+        ui.set_mix_picture(self.pixels.map(Image::from_rgba8_premultiplied).unwrap_or_default());
+        ui.set_mix_ready(true);
+        let Some(v) = self.screen.mix else {
+            ui.set_mix_length(0);
+            ui.set_mix_points(Default::default());
+            return;
+        };
+        let deck = |lane: &MixLane| {
+            let values = lane.readings.iter().map(|r| MixValue {
+                time: r.song_ms.unwrap_or(-1),
+                gain: r.gain_db.map_or_else(|| "−∞ dB".into(), |db| format!("{db} dB").into()),
+            }).collect::<Vec<_>>();
+            track(&lane.song, lane.bpm, ModelRc::new(VecModel::from(values)))
+        };
+        ui.set_mix_before(deck(&v.outgoing));
+        ui.set_mix_after(deck(&v.incoming));
         ui.set_mix_bass(!v.outgoing.bass.is_empty());
         ui.set_mix_filter(!v.outgoing.filter.is_empty() || !v.incoming.filter.is_empty());
         ui.set_mix_length(v.duration_ms);
+        let marks: Vec<_> = v.cues.iter().map(|cue| cue.at_ms as f32 / v.duration_ms as f32).collect();
+        ui.on_mix_marker(move |i, span, start, width| marker(&marks, i as usize, span, start, width));
         let cues = v.cues.iter().enumerate().map(|(i, cue)| {
             use MixMove::*;
             let (name, detail) = match cue.action {
@@ -95,13 +152,28 @@ impl Picture {
                 Loop => (tr("Loop"), tr("A section repeats to keep the beat.")),
             };
             let ink = match cue.action { Blend => 0xfff2f4ff, BassSwap | Handoff => 0xffffca59, _ => 0xff85e3b2 };
+            let title = match (cue.from_hz, cue.to_hz) {
+                (Some(a), Some(b)) if a != b => format!("{name} · {a} → {b} Hz"),
+                (Some(a), _) => format!("{name} · {a} Hz"),
+                _ => name.to_owned(),
+            };
+            let highlight_until = if cue.end_ms > cue.at_ms { cue.end_ms } else {
+                v.cues.iter().find(|other| other.at_ms > cue.at_ms).map_or(i32::MAX, |other| other.at_ms)
+            };
             MixPoint {
-                at: cue.at_ms, name: name.into(), info: detail.into(),
+                at: cue.at_ms, end: cue.end_ms, highlight_until, name: title.into(), info: detail.into(),
                 letter: ((b'A' + i as u8) as char).to_string().into(),
                 ink: slint::Color::from_argb_encoded(ink),
             }
         }).collect::<Vec<_>>();
         ui.set_mix_points(ModelRc::new(VecModel::from(cues)));
-        ui.set_mix_picture(Image::from_rgba8_premultiplied(self.pixels));
     }
+}
+
+#[test]
+fn see_mix_keeps_coincident_markers_separate_at_both_ends_and_when_zoomed() {
+    let points = [0., 0., 0., 0.99, 1.];
+    let x = |i| marker(&points, i, 400., 0., 400.);
+    assert_eq!([x(0), x(1), x(2), x(3), x(4)], [13., 39., 65., 361., 387.]);
+    assert_eq!(marker(&points, 3, 1200., 800., 400.), 361.);
 }

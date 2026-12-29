@@ -166,6 +166,9 @@
         <item quantity="other">Has all %d</item>
     </plurals>
     <string name="playlist_has_some">Has %1$d of %2$d</string>
+    <string name="mix_preview">Preview</string>
+    <string name="mix_no_transition">No transition planned</string>
+    <string name="mix_no_waveform">Waveform unavailable</string>
     <string name="mix_see">See mix</string>
     <string name="mix_bass">Bass</string>
     <string name="mix_full">Full mix</string>

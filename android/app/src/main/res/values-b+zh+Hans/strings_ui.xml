@@ -157,6 +157,9 @@
         <item quantity="other">已全部包含 %d 首</item>
     </plurals>
     <string name="playlist_has_some">已有 %1$d/%2$d</string>
+    <string name="mix_preview">预览</string>
+    <string name="mix_no_transition">暂无过渡计划</string>
+    <string name="mix_no_waveform">暂无波形</string>
     <string name="mix_see">查看混音</string>
     <string name="mix_bass">低音</string>
     <string name="mix_full">完整混音</string>

@@ -16,6 +16,19 @@ pub enum MixMove {
 pub struct MixCue {
     pub at_ms: i32,
     pub action: MixMove,
+    pub end_ms: i32,
+    pub from_hz: Option<i32>,
+    pub to_hz: Option<i32>,
+}
+
+/// A deck's actual read position through loops, rolls and tempo changes.
+/// Silence before a delayed start or after a brake has no source time.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixReading {
+    pub song_ms: Option<i32>,
+    /// Planned fader and trim, before master headroom. None when fully down.
+    pub gain_db: Option<i32>,
 }
 
 /// Equally spaced samples including both endpoints. The two envelopes are
@@ -26,6 +39,10 @@ pub struct MixCue {
 pub struct MixLane {
     pub song: Song,
     pub bpm: i32,
+    /// Lower resolution than the graph, for the two clocks printed beside it.
+    pub readings: Vec<MixReading>,
+    /// Source before the fader, on the same scale as both decks' faded sound.
+    pub source: Vec<u8>,
     pub wave: Vec<u8>,
     pub upper: Vec<u8>,
     pub volume: Vec<u8>,
@@ -47,26 +64,60 @@ pub struct MixView {
     pub beats_ms: Vec<i32>,
 }
 
+/// The song under the playback cursor can change halfway through the same transition.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixScreen {
+    pub song: Song,
+    pub seq: u64,
+    pub bpm: i32,
+    pub waveform: Vec<u8>,
+    pub mix: Option<MixView>,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
-    /// Use the engine's outgoing index through takeover, even when the new
-    /// song already has another mix planned. Never fetch a track for a graph.
-    pub fn mix_view(&self, from_index: u32, song: ItemKey, live: bool) -> Option<MixView> {
+    /// Only read cached measurements. An unplanned song still has a seekable
+    /// overview. A speculative or superseded plan must never appear as live.
+    pub fn mix_screen(&self, index: u32, song: ItemKey, planned: bool, live_from: Option<u32>) -> Option<MixScreen> {
+        let (id, seq) = self.playlist(|list| {
+            let i = index as usize;
+            Some((list.ids().get(i)?.clone(), list.seqs()[i]))
+        })?;
+        if id != song && live_from.is_none() { return None; }
+        let current = self.song(&id)?;
+        let track = self.planner.analysis(&id);
+        let mix = if planned || live_from.is_some() {
+            self.pair_view(live_from.unwrap_or(index), &song, live_from.is_some(), &id, track.as_ref())
+                .filter(|m| m.from_seq == seq || m.to_seq == seq)
+        } else { None };
+        if mix.is_none() && id != song { return None; }
+        let bpm = track.as_ref().map_or(0, |a| a.bpm.round() as i32);
+        let waveform = track.map(overview).unwrap_or_default();
+        Some(MixScreen { song: current, seq, bpm, waveform, mix })
+    }
+}
+
+impl Session {
+    /// Keep the outgoing index through takeover, even if the new song already
+    /// has another plan. Reuse the current song's measurement for its lane.
+    fn pair_view(&self, from_index: u32, song: &ItemKey, live: bool, current: &ItemKey, track: Option<&TrackAnalysis>) -> Option<MixView> {
         let (from_seq, to_seq, a, b) = self.playlist(|list| {
             let from = from_index as usize;
             let a = list.ids().get(from)?;
             let to = list.next_of(from, list.repeat())?;
             let b = list.ids().get(to)?;
-            if a != &song && (!live || b != &song) { return None; }
+            if a != song && (!live || b != song) { return None; }
             Some((list.seqs()[from], list.seqs()[to], a.clone(), b.clone()))
         })?;
         let plan = self.planner.mix_between(from_seq, to_seq)?;
         if plan.incoming_id != b || (!live && (plan.awaits_analysis || plan.parted.is_some())) { return None; }
         let p = &plan.mixer;
         if p.duration_ms <= 0 || p.duration_ms > i32::MAX as i64 { return None; }
-        let left = self.planner.analysis(&a);
-        let right = self.planner.analysis(&b);
-        let (outgoing, incoming, beats_ms) = lanes(p, (self.song(&a)?, left.as_ref()), (self.song(&b)?, right.as_ref()));
+        let other = if &a == current { &b } else { &a };
+        let second = if other == current { None } else { self.planner.analysis(other) };
+        let read = |id: &ItemKey| if id == current { track } else { second.as_ref() };
+        let (outgoing, incoming, beats_ms) = lanes(p, (self.song(&a)?, read(&a)), (self.song(&b)?, read(&b)));
         Some(MixView {
             outgoing, incoming, from_index, from_seq, to_seq,
             start_ms: p.out_start_ms, duration_ms: p.duration_ms as i32, cues: cues(p), beats_ms,
@@ -74,29 +125,71 @@ impl Session {
     }
 }
 
+/// Older analyses cover only the ends. Bin their measured peaks at their actual
+/// positions, leaving a gap in the middle rather than stretching either end.
+fn overview(track: TrackAnalysis) -> Vec<u8> {
+    if !track.overview.is_empty() { return normalize(track.overview); }
+    if track.duration_ms <= 0 { return vec![]; }
+    let mut peaks = Vec::new();
+    for (edge, tail) in [(track.head, false), (track.tail, true)] {
+        let Some(edge) = edge.filter(|e| !e.levels.is_empty()) else { continue };
+        let step = if edge.waveform.is_empty() { Edge::LEVEL_MS } else { Edge::WAVE_MS };
+        let span = edge.levels.len() as i64 * Edge::LEVEL_MS;
+        let start = if tail { (track.duration_ms - span).max(0) } else { 0 };
+        let n = TrackAnalysis::OVERVIEW_BINS;
+        peaks.resize(n, 0);
+        let bin = |ms: i64| ((ms as f64 / track.duration_ms as f64 * n as f64) as usize).min(n);
+        for ms in (0..span).step_by(step as usize) {
+            let v = (255. * envelope(&edge, ms as f64).0.sqrt()).round() as u8;
+            let lo = bin(start + ms);
+            let hi = bin(start + ms + step).max(lo + 1).min(n);
+            for peak in &mut peaks[lo..hi] { *peak = (*peak).max(v); }
+        }
+    }
+    normalize(peaks)
+}
+
+// The overview stands alone. Use its available height even for quiet recordings.
+// In the transition, both decks instead share one reference.
+fn normalize(mut peaks: Vec<u8>) -> Vec<u8> {
+    if let Some(peak) = peaks.iter().copied().max().filter(|&v| v > 0) {
+        for v in &mut peaks { *v = (u16::from(*v) * 255 / u16::from(peak)) as u8; }
+    }
+    peaks
+}
+
 fn cues(p: &TransitionPlan) -> Vec<MixCue> {
     use MixMove::*;
     let mut list = Vec::new();
-    let mut add = |t: i64, action| list.push(MixCue { at_ms: t.clamp(0, p.duration_ms) as i32, action });
-    add(p.in_heard_ms(), Blend);
-    if let Some(r) = p.roll { add(r.start_ms, Roll); }
-    for s in [p.high_pass, p.low_pass, p.in_high_pass, p.in_low_pass].into_iter().flatten() { add(s.start_ms, Filter); }
-    if let Some(e) = p.echo { add(e.send.map_or(0, |w| w.start_ms), Echo); }
-    if let Some(r) = p.reverb { add(r.send.start_ms, Reverb); }
-    if let Some(b) = p.brake { add(b.start_ms, Brake); }
-    if let Some(l) = p.out_loop { add(p.wall_of_out_song(l.at_ms as f64) as i64, Loop); }
-    if p.in_loop.is_some() { add(p.in_delay_ms, Loop); }
-    if let Some(s) = p.bass_swap { add(s.at_ms, BassSwap); } else { add(crossover_ms(p), Handoff); }
+    let time = |t: i64| t.clamp(0, p.duration_ms) as i32;
+    let mut add = |t: i64, end: i64, action, hz: Option<(f32, f32)>| list.push(MixCue {
+        at_ms: time(t), end_ms: time(end.max(t)), action,
+        from_hz: hz.map(|(a, _)| a.round() as i32), to_hz: hz.map(|(_, b)| b.round() as i32),
+    });
+    let fade_end = if p.in_fade_start_ms < 0 || p.in_fade_end_ms < p.in_fade_start_ms { p.duration_ms } else { p.in_fade_end_ms };
+    add(p.in_heard_ms(), fade_end, Blend, None);
+    if let Some(r) = p.roll { add(r.start_ms, r.end_ms, Roll, None); }
+    for s in [p.high_pass, p.low_pass, p.in_high_pass, p.in_low_pass].into_iter().flatten() {
+        add(s.start_ms, s.end_ms, Filter, Some((s.from_hz, s.to_hz)));
+    }
+    if let Some(e) = p.echo { add(e.send.map_or(0, |w| w.start_ms), e.send.map_or(p.duration_ms, |w| w.end_ms), Echo, None); }
+    if let Some(r) = p.reverb { add(r.send.start_ms, r.send.end_ms, Reverb, None); }
+    if let Some(b) = p.brake { add(b.start_ms, b.start_ms + b.len_ms, Brake, None); }
+    if let Some(l) = p.out_loop { add(p.wall_of_out_song(l.at_ms as f64) as i64, 0, Loop, None); }
+    if p.in_loop.is_some() { add(p.in_delay_ms, 0, Loop, None); }
+    if let Some(s) = p.bass_swap { add(s.at_ms, s.at_ms + s.len_ms, BassSwap, Some((s.cut_hz, s.cut_hz))); }
+    let handoff = crossover_ms(p);
+    add(handoff, handoff, Handoff, None);
     list.sort_by_key(|c| c.at_ms);
-    // A roll and a sweep often differ by just a few milliseconds.
+    // A roll and sweep often start together. Keep independent actions, including
+    // a simultaneous bass swap and handoff, on their own clocks.
     let mut result: Vec<MixCue> = Vec::new();
     for cue in list {
-        if let Some(last) = result.last_mut().filter(|l| cue.at_ms - l.at_ms < 80) {
-            match (last.action, cue.action) {
-                (Roll, Filter) | (Filter, Roll) => last.action = RollFilter,
-                (Blend, _) | (_, BassSwap) => *last = cue,
-                _ => {}
-            }
+        if let Some(last) = result.iter_mut().rev().take_while(|l| cue.at_ms - l.at_ms < 80)
+            .find(|l| matches!((l.action, cue.action), (Roll, Filter) | (Filter, Roll))) {
+            last.action = RollFilter;
+            last.end_ms = last.end_ms.max(cue.end_ms);
+            if cue.action == Filter { last.from_hz = cue.from_hz; last.to_hz = cue.to_hz; }
         } else {
             result.push(cue);
         }
@@ -133,7 +226,9 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
     let len = p.duration_ms as f64;
     let n = (p.duration_ms as usize / 10).clamp(256, 8192);
     let gains = deck_gains(p);
+    let shares = nori_player::automix::mixer::deck_bass(p);
     let mut beats = Vec::new();
+    let mut peak = 0.01f64;
     let mut lane = |(song, track): (Song, Option<&TrackAnalysis>), incoming: bool| {
         let bpm = track.map_or(0., |a| {
             let end = if incoming { a.intro_bpm } else { a.outro_bpm };
@@ -147,39 +242,64 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
             }
         }
         let edge = track.and_then(|a| if incoming { a.head.as_ref() } else { a.tail.as_ref() });
-        let origin = if incoming { 0 } else { track.zip(edge).map_or(0, |(a, e)| (a.duration_ms - e.levels.len() as i64 * Edge::LEVEL_MS).max(0)) };
+        let span = edge.map_or(0, |e| e.levels.len() as i64 * Edge::LEVEL_MS);
+        let duration = track.map_or(0, |a| a.duration_ms);
+        let origin = if incoming { 0 } else { (duration - span).max(0) };
+        let peaks = track.map_or(&[][..], |a| a.overview.as_slice());
+        let measured = |ms: f64| {
+            if let Some(e) = edge.filter(|_| (origin as f64..(origin + span) as f64).contains(&ms)) {
+                return envelope(e, ms - origin as f64);
+            }
+            // Long blends can leave the detailed first or last minute. The
+            // overview has level there but no information about the bass.
+            if !(0.0..duration as f64).contains(&ms) { return (0., 0.); }
+            let bin = (ms * peaks.len() as f64 / duration as f64) as usize;
+            peaks.get(bin).map_or((0., 0.), |&v| ((v as f64 / 255.).powi(2), 0.))
+        };
         let filters = if incoming { [p.in_high_pass, p.in_low_pass] } else { [p.high_pass, p.low_pass] };
-        let mut lane = MixLane { song, bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
+        let steps = (p.duration_ms as usize).div_ceil(100).clamp(1, 1024);
+        let readings = (0..=steps).map(|i| {
+            let t = i as f64 * len / steps as f64;
+            let song_ms = deck_source_ms(p, incoming, t).map(|ms| ms.round() as i32);
+            let (a, b) = gains(t);
+            let gain = if incoming { b } else { a };
+            let gain_db = (song_ms.is_some() && gain > 0.00001).then(|| (20. * gain.log10()).round() as i32);
+            MixReading { song_ms, gain_db }
+        }).collect();
+        let mut lane = MixLane { song, readings, source: vec![], bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
         let mut sound = Vec::with_capacity(n + 1);
-        let mut peak = 0.01f64;
         for i in 0..=n {
             let t = i as f64 * len / n as f64;
             let (a, b) = gains(t);
             let gain = if incoming { b } else { a };
             lane.volume.push((gain.sqrt() * 200.).round() as u8);
-            let bass = if let Some(s) = p.bass_swap {
-                let x = ((t - s.at_ms as f64) / s.len_ms.max(1) as f64).clamp(0., 1.);
-                let swap = 0.5 - 0.5 * (x * std::f64::consts::PI).cos();
-                let share = if incoming { swap } else { 1. - swap };
+            let bass = if let Some((a, b)) = shares(t) {
+                let share = if incoming { b } else { a };
                 lane.bass.push((share * 255.).round() as u8);
                 share
             } else { 1. };
             if filters.iter().any(Option::is_some) { lane.filter.push(filter(filters, t)); }
-            let Some(edge) = edge else { continue };
-            let (amp, low) = deck_source_ms(p, incoming, t).map_or((0., 0.), |ms| envelope(edge, ms - origin as f64));
+            if span == 0 && peaks.is_empty() { continue; }
+            let (amp, low) = deck_source_ms(p, incoming, t).map_or((0., 0.), measured);
             let above = amp * (1. - low).sqrt() * gain;
             let whole = above.hypot(amp * low.sqrt() * bass * gain);
-            peak = peak.max(whole);
-            sound.push((whole, above));
+            peak = peak.max(amp).max(whole);
+            sound.push((amp, whole, above));
         }
+        (lane, sound)
+    };
+    let out = lane(out, false);
+    let inc = lane(inc, true);
+    let finish = |(mut lane, sound): (MixLane, Vec<(f64, f64, f64)>)| {
         let scale = |v: f64| (255. * (v / peak).sqrt()).round() as u8;
-        for (whole, above) in sound {
+        for (amp, whole, above) in sound {
+            lane.source.push(scale(amp));
             lane.wave.push(scale(whole));
             lane.upper.push(scale(above));
         }
         lane
     };
-    (lane(out, false), lane(inc, true), beats)
+    (finish(out), finish(inc), beats)
 }
 
 #[cfg(test)]
@@ -195,11 +315,15 @@ mod tests {
         p.roll = Some(Roll { start_ms: 2_000, end_ms: 6_000, beat_ms: 500., incoming: false, solo_finish: false });
         p.high_pass = Some(Sweep { start_ms: 2_006, end_ms: 6_000, from_hz: 40., to_hz: 300. });
         p.bass_swap = Some(BassSwap { at_ms: 5_879, len_ms: 121, cut_hz: 180. });
-        assert_eq!(cues(&p).iter().map(|c| (c.at_ms, c.action)).collect::<Vec<_>>(),
-            [(0, MixMove::Blend), (2_000, MixMove::RollFilter), (5_879, MixMove::BassSwap)]);
+        p.takeover_ms = Some(5_880);
+        let points = cues(&p);
+        assert_eq!((points[1].from_hz, points[1].to_hz, points[1].end_ms), (Some(40), Some(300), 6_000));
+        assert_eq!(points.iter().map(|c| (c.at_ms, c.action)).collect::<Vec<_>>(),
+            [(0, MixMove::Blend), (2_000, MixMove::RollFilter), (5_879, MixMove::BassSwap), (5_880, MixMove::Handoff)]);
         let (a, b, _) = lanes(&p, (Song::only_id("a".into()), None), (Song::only_id("b".into()), None));
         assert!(a.wave.is_empty() && b.wave.is_empty(), "no invented waveform for an unmeasured fade");
         assert_eq!((a.bass[587], b.bass[587], a.bass[600], b.bass[600]), (255, 0, 0, 255));
+        assert_eq!(a.readings[43].song_ms, Some(p.out_start_ms as i32 + 2_050));
         assert_eq!((a.filter[200], a.filter[201], a.filter[600], a.filter[601]), (0, 1, 255, 0));
         assert_eq!(deck_source_ms(&p, false, 4_300.), Some(p.out_start_ms as f64 + 2_050.));
     }
@@ -212,6 +336,9 @@ mod tests {
         assert_eq!(deck_source_ms(&p, true, 499.), None);
         assert_eq!(deck_source_ms(&p, true, 500.), Some(p.in_start_ms as f64));
         assert_eq!(cues(&p)[0].at_ms, 500);
+        let (out, inc, _) = lanes(&p, (Song::default(), None), (Song::default(), None));
+        assert_eq!(inc.readings[0].song_ms, None);
+        assert!(out.readings.last().unwrap().song_ms.is_none());
         let stopped = deck_source_ms(&p, false, 2999.).unwrap();
         assert!((stopped - p.out_start_ms as f64 - 1000. - p.brake.unwrap().read_ms()).abs() < 1.);
         assert_eq!(deck_source_ms(&p, false, 3000.), None);
@@ -226,6 +353,33 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_song_covers_blends_outside_the_detailed_ends() {
+        let mut p = plan(None, None, 200_000, 200_000, &Default::default());
+        p.out_start_ms = 134_000;
+        p.duration_ms = 12_000;
+        let edge = Edge { levels: vec![0; Edge::LEVELS], ..Default::default() };
+        let a = TrackAnalysis { duration_ms: 200_000, tail: Some(edge), overview: vec![90; TrackAnalysis::OVERVIEW_BINS], ..Default::default() };
+        let (out, _, _) = lanes(&p, (Song::default(), Some(&a)), (Song::default(), None));
+        assert_eq!((out.source[0], out.source[599], out.source[600]), (90, 90, 255));
+    }
+
+    #[test]
+    fn both_decks_keep_the_same_level_reference_and_the_unfaded_source() {
+        let mut p = plan(None, None, 200_000, 200_000, &Default::default());
+        p.out_start_ms = 196_000;
+        p.duration_ms = 4_000;
+        let edge = |level| Some(Edge { levels: vec![level; 20], ..Default::default() });
+        let a = TrackAnalysis { duration_ms: 200_000, tail: edge(0), ..Default::default() };
+        let b = TrackAnalysis { duration_ms: 200_000, head: edge(40), ..Default::default() };
+        let (out, inc, _) = lanes(&p, (Song::only_id("a".into()), Some(&a)), (Song::only_id("b".into()), Some(&b)));
+        assert_eq!((out.source[0], inc.source[0], inc.wave[0]), (255, 81, 0));
+        assert!(inc.wave.iter().all(|&v| v <= 81), "a quiet entrance must stay quiet");
+        assert_eq!(overview(TrackAnalysis { overview: vec![0, 12, 24], ..Default::default() }), [0, 127, 255]);
+        let old = overview(TrackAnalysis { duration_ms: 200_000, head: edge(40), tail: edge(0), ..Default::default() });
+        assert_eq!((old[0], old[512], old[1023]), (81, 0, 255));
+    }
+
+    #[test]
     fn a_preview_tracks_both_queue_entries_across_takeover_and_edits() {
         let session = crate::playlist::tests::session(&["a", "b", "a", "b"], 0);
         let a = ItemKey::own("a");
@@ -235,11 +389,18 @@ mod tests {
         let seq = session.playlist(|p| p.seqs()[0]);
         session.planner.handed(&a, &b, &plan(None, None, 200_000, 200_000, &Default::default()));
         session.planner.plan_for(&a, seq).unwrap();
-        let preview = session.mix_view(0, a.clone(), false).unwrap();
-        assert_eq!(session.mix_view(0, b.clone(), true).unwrap().from_seq, preview.from_seq);
-        assert!(session.mix_view(0, b, false).is_none());
-        assert!(session.mix_view(2, a.clone(), false).is_none());
+        let solo = session.mix_screen(0, a.clone(), false, None).unwrap();
+        assert_eq!(solo.seq, seq);
+        assert!(solo.mix.is_none() && solo.waveform.is_empty());
+        assert!(session.mix_screen(1, a.clone(), false, None).is_none());
+        let next = session.mix_screen(1, a.clone(), false, Some(0)).unwrap();
+        assert_eq!(next.mix.unwrap().to_seq, next.seq);
+        assert!(session.mix_screen(3, a.clone(), false, Some(0)).is_none());
+        let preview = session.mix_screen(0, a.clone(), true, None).unwrap().mix.unwrap();
+        assert_eq!(session.mix_screen(0, b.clone(), false, Some(0)).unwrap().mix.unwrap().from_seq, preview.from_seq);
+        assert!(session.mix_screen(0, b, true, None).is_none());
+        assert!(session.mix_screen(2, a.clone(), true, None).unwrap().mix.is_none());
         session.move_range(3, 4, 1);
-        assert!(session.mix_view(0, a, false).is_none(), "same song, different next entry");
+        assert!(session.mix_screen(0, a, true, None).unwrap().mix.is_none(), "same song, different next entry");
     }
 }
