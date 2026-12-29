@@ -24,8 +24,8 @@
       <div class="group-row">
         <span class="words"><span>{W.lyricsTiming}</span><span class="sub timing">{W.timing(shown.timing)}</span></span>
         {#if shown.lyrics.synced}
-          <button class="glyph" aria-label={W.lyricsLater} title={W.lyricsLater} onclick={() => nudge(-1)}><Icon name="minus" /></button>
-          <button class="glyph" aria-label={W.lyricsSooner} title={W.lyricsSooner} onclick={() => nudge(1)}><Icon name="plus" /></button>
+          <button class="glyph" aria-label={W.lyricsLater} data-hint onclick={() => nudge(-1)}><Icon name="minus" /></button>
+          <button class="glyph" aria-label={W.lyricsSooner} data-hint onclick={() => nudge(1)}><Icon name="plus" /></button>
         {/if}
       </div>
     </div>

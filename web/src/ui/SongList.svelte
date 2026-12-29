@@ -90,9 +90,9 @@
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
       <span class="len">{W.time(s.duration * 1000)}</span>
-      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play, extra: extra(s, i) })}><Icon name="more-horiz" /></button>
+      <button class="more" aria-label={W.more} data-hint onclick={(e) => void songMenu(shownAs(s), beside(e), { play, extra: extra(s, i) })}><Icon name="more-horiz" /></button>
       {#if moved}
-        <button class="handle" data-handle aria-label={W.reorder} title={W.reorder} onkeydown={(e) => {
+        <button class="handle" data-handle aria-label={W.reorder} data-hint onkeydown={(e) => {
           if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
           e.preventDefault();
           e.stopPropagation();

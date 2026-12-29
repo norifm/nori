@@ -21,7 +21,7 @@
 <button
   class="chip on sort-chip list-action"
   aria-label={runs ? `${W.sortBy} ${label}, ${runs}` : `${W.sortBy} ${label}`}
-  title={runs}
+  data-hint={runs}
   onclick={(e) => (orders.length <= 1 ? void choose(name) : ui.drop(e, orders.map((s) => ({ label: labels[s] ?? s, chosen: s === name, run: () => void choose(s) }))))}
 >
   {label}

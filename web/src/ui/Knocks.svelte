@@ -13,8 +13,8 @@
   <div class="knock">
     <Icon name="user" />
     <span class="who">{W.jamKnocking(m.name)}</span>
-    <button class="glyph" aria-label={W.decline} title={W.decline} onclick={() => admit(m.id, false)}><Icon name="xmark" /></button>
-    <button class="glyph solid" aria-label={W.jamLetIn} title={W.jamLetIn} onclick={() => admit(m.id, true)}><Icon name="check" /></button>
+    <button class="glyph" aria-label={W.decline} data-hint onclick={() => admit(m.id, false)}><Icon name="xmark" /></button>
+    <button class="glyph solid" aria-label={W.jamLetIn} data-hint onclick={() => admit(m.id, true)}><Icon name="check" /></button>
   </div>
 {/each}
 

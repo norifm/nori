@@ -106,10 +106,10 @@
     {:else if finding}
       <div class="finding">
         <FindField bind:value={find} label={looksIn} bind:input={field} close={() => toggleFind(false)} />
-        <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
+        <button class="glyph quiet close-find" aria-label={W.close} data-hint onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
       </div>
     {:else}
-      <button class="glyph quiet find-button" bind:this={trigger} aria-label={looksIn} title={looksIn} onclick={() => toggleFind(true)}><Icon name="search" /></button>
+      <button class="glyph quiet find-button" bind:this={trigger} aria-label={looksIn} data-hint onclick={() => toggleFind(true)}><Icon name="search" /></button>
     {/if}
   {/if}
 {/snippet}
@@ -124,10 +124,10 @@
 <div class="page" class:narrow class:library={!!section}>
   {#if back && !heading && !ui.wide && hostConfig.navidromeUi}
     <div class="mobile-bar">
-      <button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>
-      <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
+      <button class="glyph back" aria-label={W.back} data-hint onclick={() => history.back()}><Icon name="arrow-left" /></button>
+      <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} data-hint><Icon name="server" /></a>
     </div>
-  {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
+  {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} data-hint onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if heading}
     <header class="page-head" class:library-head={!!section}>
       {#if finding}
@@ -142,7 +142,7 @@
                   {#if ui.wide}
                     <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
                   {:else}
-                    <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+                    <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} data-hint><Icon name={sectionPage[p][1]} /></a>
                   {/if}
                 {/each}
               </div>
@@ -153,7 +153,7 @@
         {/if}
       {/if}
       {#if !ui.wide && hostConfig.navidromeUi && !finding}
-        <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
+        <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} data-hint><Icon name="server" /></a>
       {/if}
     </header>
   {/if}

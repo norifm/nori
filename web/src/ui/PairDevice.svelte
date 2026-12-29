@@ -120,7 +120,7 @@
     <div class="body">
       <h2>{W.syncPair}</h2>
       {#if side === "Show" && !["Join", "Confirm", "Waiting", "Merging"].includes(v?.pairing ?? "")}
-        <button class="glyph quiet dismiss" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
+        <button class="glyph quiet dismiss" aria-label={W.close} data-hint onclick={close}><Icon name="xmark" /></button>
       {/if}
       {#if v?.pairing === "Confirm" && v.confirm}
         {@const c = v.confirm}

@@ -33,7 +33,7 @@
 
 <div class="vol" class:mute class:guest use:wheel={(steps) => !watching && void player.control("wheel_volume", steps)}>
   {#if (mute || guest) && !remote.guestAudio}
-    <button class="glyph" class:quiet={!guest} class:jam-speaker={guest} aria-label={label} title={label} onclick={toggle}><Icon name={glyph} /></button>
+    <button class="glyph" class:quiet={!guest} class:jam-speaker={guest} aria-label={label} data-hint onclick={toggle}><Icon name={glyph} /></button>
   {:else if !mute}
     <Icon name={ends ? "sound-low" : glyph} />
   {/if}

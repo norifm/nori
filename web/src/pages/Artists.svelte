@@ -116,8 +116,8 @@
         <div class="title">
           {#if chosen}
             <a class="clip" href={itemHref("artist", chosen.id, chosen)}>{chosen.name}</a>
-            <button class="plate" data-key-play aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
-            <button class="plate" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
+            <button class="plate" data-key-play aria-label={W.play} data-hint onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
+            <button class="plate" data-key-shuffle aria-label={W.shuffle} data-hint onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
           {/if}
         </div>
         {#if chosen}

@@ -182,9 +182,9 @@
      none installed, the list's own button says it. -->
 {#snippet tools(named?: boolean)}
   {#if host && host.installed.length > 0}
-    <input type="checkbox" class="switch" aria-label={W.pluginsEvery} title={W.pluginsEvery} data-plugins-every checked={!host.allOff} onchange={(e) => void host!.setAllOff(!e.currentTarget.checked)} />
+    <input type="checkbox" class="switch" aria-label={W.pluginsEvery} data-hint data-plugins-every checked={!host.allOff} onchange={(e) => void host!.setAllOff(!e.currentTarget.checked)} />
   {/if}
-  {#if !named}<a class="glyph" href={sub(GET)} aria-label={W.pluginsGet} title={W.pluginsGet} data-plugins-get><Icon name="plus" /></a>
+  {#if !named}<a class="glyph" href={sub(GET)} aria-label={W.pluginsGet} data-hint data-plugins-get><Icon name="plus" /></a>
   {:else if host && host.installed.length > 0}<a class="chip list-action" href={sub(GET)} data-plugins-get><Icon name="plus" />{W.pluginsGet}</a>{/if}
 {/snippet}
 
@@ -211,7 +211,7 @@
         <div class="group-row plugin" data-row={host.installed.length > 1 ? "" : undefined} data-at={ki}>
           {@render line(i.plugin.id, i.plugin.name, i.icon, null, dotted(W.pluginKinds(i.plugin.points, i.plugin.overrides.length > 0), i.plugin.version), { "data-installed": i.plugin.id })}
           {#if host.installed.length > 1}
-            <button class="glyph handle" data-handle title={W.reorder} aria-label={W.reorder} onkeydown={(e) => {
+            <button class="glyph handle" data-handle data-hint aria-label={W.reorder} onkeydown={(e) => {
               if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
               e.preventDefault();
               e.stopPropagation();
@@ -347,7 +347,7 @@
       <h1>{name}</h1>
       <span class="sub">{dotted(card?.plugin.version ?? newest?.version, card && W.pluginKinds(card.plugin.points, card.plugin.overrides.length > 0), fileWord)}</span>
     </span>
-    {#if card}<button class="glyph" aria-label={W.more} title={W.more} data-plugin-menu onclick={(e) => menu(e, card!)}><Icon name="more-horiz" /></button>{/if}
+    {#if card}<button class="glyph" aria-label={W.more} data-hint data-plugin-menu onclick={(e) => menu(e, card!)}><Icon name="more-horiz" /></button>{/if}
   </header>
   <div class="intro">
     {#if about}<p>{about}</p>{/if}
@@ -413,7 +413,7 @@
 
 {#if shown === GET}
   {#snippet getHead()}
-    <label class="glyph" aria-label={W.pluginsInstallFile} title={W.pluginsInstallFile}>
+    <label class="glyph" aria-label={W.pluginsInstallFile} data-hint>
       <Icon name="folder-plus" />
       <input type="file" accept=".noriplugin" hidden disabled={!host || busy !== ""} onchange={fromFile} />
     </label>

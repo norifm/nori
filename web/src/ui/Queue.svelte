@@ -14,6 +14,7 @@
   import { W } from "../words";
   import type { QueueSong, Song } from "../state/types";
   import Cover from "./Cover.svelte";
+  import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
   import PlayingBars from "./PlayingBars.svelte";
   import { Near } from "./near.svelte";
@@ -180,10 +181,10 @@
     <!-- Where what plays next comes from (the core's `QueueRows::from`), else how much plays next. -->
     <span class="from clip">{n?.from ? W.queueFrom(n.from) : n?.nextSongs ? W.nextCaption(n.nextSongs, n.nextSeconds) : ""}</span>
     {#if direction}
-      <button class="glyph follow" aria-label={W.showCurrentSong} title={W.showCurrentSong} onclick={follow}><Icon name={direction} /></button>
+      <button class="glyph follow" aria-label={W.showCurrentSong} data-hint onclick={follow}><Icon name={direction} /></button>
     {/if}
     {#if offers.includes("Clear")}<button class="clear" onclick={() => void player.clear(after)}>{W.clear}</button>{/if}
-    {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
+    {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} data-hint onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
   </div>
 {/if}
 {#if !guest || modes.length > 0}
@@ -192,14 +193,14 @@
     {#each modes as q (q.name)}
       {@const name = W.settingNames[q.name] ?? q.name}
       {@const hint = `${name}: ${W.choice(q.name, q.value)}`}
-      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label={hint} title={hint} onclick={(e) => choose(e, q)}>
+      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label={hint} data-hint onclick={(e) => choose(e, q)}>
         <Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} />
         <span class="clip">{q.name === "autoMix" ? name : W.autoplay}</span>
       </button>
     {/each}
     {#if !guest}
-      <button class="mode" class:on={!!n?.shuffle} aria-pressed={!!n?.shuffle} aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
-      <button class="mode" class:on={!!n?.repeat} aria-pressed={!!n?.repeat} aria-label={W.repeat} title={n?.repeat === 1 ? W.repeatOne : W.repeat} onclick={() => void player.control("cycle_repeat")}><Icon name={n?.repeat === 1 ? "repeat-once" : "repeat"} /></button>
+      <button class="mode" class:on={!!n?.shuffle} aria-pressed={!!n?.shuffle} aria-label={W.shuffle} data-hint onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
+      <button class="mode" class:on={!!n?.repeat} aria-pressed={!!n?.repeat} aria-label={W.repeat} {...describedHint(n?.repeat === 1 ? W.repeatOne : undefined)} onclick={() => void player.control("cycle_repeat")}><Icon name={n?.repeat === 1 ? "repeat-once" : "repeat"} /></button>
     {/if}
   </div>
 {/if}
@@ -250,10 +251,10 @@
           {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>
           {:else if q.id && remote.jam?.unplayable.includes(q.id)}<span class="by clip">{W.jamSkippedHere}</span>{/if}
           {#if q.id}
-            <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), canSkip ? { play: () => jump(q) } : {})}><Icon name="more-horiz" /></button>
+            <button class="tool" data-still aria-label={W.more} data-hint onclick={(e) => void songMenu(q as Song, beside(e), canSkip ? { play: () => jump(q) } : {})}><Icon name="more-horiz" /></button>
           {/if}
           {#if at !== current && remote.can("reorder")}
-            <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
+            <button class="tool" data-still aria-label={W.remove} data-hint onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
           {/if}
         {:else if !p.gap}
           {item.head}

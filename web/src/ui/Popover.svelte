@@ -86,7 +86,7 @@
     class:on={it.lit}
     class:stamp={it === stamped && it.lit}
     aria-label={it.label}
-    title={it.label}
+    data-hint
     disabled={it.disabled}
     onclick={() => (stamped = ui.choose(it))}><Icon name={it.icon ?? "more-horiz"} /></button
   >

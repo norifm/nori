@@ -35,8 +35,8 @@
   {#if mix}
     <Hero cover={mix.covers[0]} mosaic={mix.covers.length >= 4 ? mix.covers : undefined} title={W.mixNames[mix.name] ?? mix.name} fallback="sparks" item={itemMark("mix", id, { title: W.mixNames[mix.name] ?? mix.name, cover: mix.covers[0] }, { source: null })} label={songs.length ? W.listCaption(songs.length, mix.seconds) : ""} playable={songs.length > 0} page={{ kind: "Mix", id }} onplay={(s) => void player.play(songs, 0, s, "Mix", id)}>
       {#snippet actions()}
-        {#if mix.refreshable}<button class="glyph" aria-label={W.newMix} title={W.newMix} disabled={drawing} onclick={() => void redraw()}><Icon name="refresh-double" /></button>{/if}
-        {#if songs.length}<button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>{/if}
+        {#if mix.refreshable}<button class="glyph" aria-label={W.newMix} data-hint disabled={drawing} onclick={() => void redraw()}><Icon name="refresh-double" /></button>{/if}
+        {#if songs.length}<button class="glyph" aria-label={W.more} data-hint onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>
     {#if songs.length}<SongList {songs} kind="Mix" {id} />{:else}<Empty icon="music-note" title={W.noSongs} />{/if}

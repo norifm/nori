@@ -81,7 +81,7 @@
               <span class="line clip">{on && player.song!.title !== s.name ? `${player.song!.title} · ${player.song!.artist}` : s.song.artist}</span>
             </span>
           </button>
-          <button class="remove" aria-label="{W.delete} · {s.name}" title={W.delete} onclick={() => void remove(s)}><Icon name="trash" /></button>
+          <button class="remove" aria-label="{W.delete} · {s.name}" data-hint={W.delete} onclick={() => void remove(s)}><Icon name="trash" /></button>
         </li>
       {/each}
     </ul>

@@ -222,7 +222,7 @@
       {/snippet}
       {#snippet actions()}
         {#if data}<PageTools tools={data.tools} onqueue={ordering.enqueue} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
-        {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
+        {#if data && pl.editable}<button class="glyph" aria-label={W.more} data-hint onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>
     <!-- None offered for a song or two in their own order (the core's `playlist_songs_ordered`). -->

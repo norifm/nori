@@ -19,12 +19,12 @@
 
 {#each tools as t (t)}
   {#if t === "Update" && onsync}
-    <button class="glyph quiet" aria-label={W.sync} title={W.sync} onclick={onsync}><Icon name="refresh-double" /></button>
+    <button class="glyph quiet" aria-label={W.sync} data-hint onclick={onsync}><Icon name="refresh-double" /></button>
   {:else if t === "AddToQueue"}
-    <button class="glyph quiet" aria-label={W.addToQueue} title={W.addToQueue} onclick={onqueue ?? enqueue}><Icon name="playlist" /></button>
+    <button class="glyph quiet" aria-label={W.addToQueue} data-hint onclick={onqueue ?? enqueue}><Icon name="playlist" /></button>
   {:else if t === "InstantMix" && artist}
-    <button class="glyph quiet" aria-label={W.radio} title={W.radio} onclick={() => void player.artistRadio(artist.id, artist)}><Icon name="sparks" /></button>
+    <button class="glyph quiet" aria-label={W.radio} data-hint onclick={() => void player.artistRadio(artist.id, artist)}><Icon name="sparks" /></button>
   {:else if t === "Share" && share}
-    <button class="glyph quiet" id="page-share" aria-label={W.share} title={W.share} onclick={() => (ui.sharing = share)}><Icon name="share-ios" /></button>
+    <button class="glyph quiet" id="page-share" aria-label={W.share} data-hint onclick={() => (ui.sharing = share)}><Icon name="share-ios" /></button>
   {/if}
 {/each}

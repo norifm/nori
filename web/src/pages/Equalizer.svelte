@@ -332,13 +332,13 @@
         {/if}
       </div>
       <div class="preset-row">
-        <button class="preset" aria-haspopup="menu" aria-label={W.eq.presets + ", " + preset} title={preset} onclick={choosePreset}>
+        <button class="preset" aria-haspopup="menu" aria-label={W.eq.presets + ", " + preset} data-hint={preset} onclick={choosePreset}>
           <span>{W.eq.presets}</span>
           <span class="clip">{preset}</span>
           <Icon name="nav-arrow-down" />
         </button>
-        <button class="glyph quiet" id="open-headphones" title={W.eq.headphones} aria-label={W.eq.headphones} onclick={(e) => openPicker("headphones", e.currentTarget)}><Icon name="headset" /></button>
-        <button class="glyph quiet" id="open-paste" title={W.eq.pasteTitle} aria-label={W.eq.pasteTitle} onclick={(e) => openPaste(e.currentTarget)}><Icon name="copy" /></button>
+        <button class="glyph quiet" id="open-headphones" data-hint aria-label={W.eq.headphones} onclick={(e) => openPicker("headphones", e.currentTarget)}><Icon name="headset" /></button>
+        <button class="glyph quiet" id="open-paste" data-hint aria-label={W.eq.pasteTitle} onclick={(e) => openPaste(e.currentTarget)}><Icon name="copy" /></button>
       </div>
       <div class="curve" bind:clientWidth={w}>
         {#if w}
@@ -386,7 +386,7 @@
               <div class="tools">
                 {@render navigator(band.freq, eq.bands.length)}
                 <span class="fill"></span>
-                <button class="glyph quiet" aria-label={W.eq.remove} title={W.eq.remove} onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
+                <button class="glyph quiet" aria-label={W.eq.remove} data-hint onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
               </div>
               <button class="group-row" onclick={chooseKind}>
                 <span class="words">{W.eq.filterType}</span><span class="selection">{W.eq.kinds[band.kind]}</span><Icon name="nav-arrow-down" />
@@ -426,7 +426,7 @@
       <dialog class="card picker" bind:this={dialog} onclose={closePicker} aria-labelledby="picker-title" closedby="any">
         <div class="picker-head">
           <h2 id="picker-title">{picker === "headphones" ? W.eq.headphones : W.eq.profiles}</h2>
-          <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => dialog?.close()}><Icon name="xmark" /></button>
+          <button class="glyph quiet" aria-label={W.close} data-hint onclick={() => dialog?.close()}><Icon name="xmark" /></button>
         </div>
         {#if picker === "headphones"}
           <div class="picker-list" id="headphones">
@@ -457,7 +457,7 @@
             {#each extras.profiles as p, ki (keyAt(extras.profiles, ki, (p) => p.name))}
               <div class="profile">
                 <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
-                <button class="glyph quiet" aria-label={W.eq.removeProfile(p.name)} title={W.eq.removeProfile(p.name)} onclick={() => void removeProfile(p)}><Icon name="trash" /></button>
+                <button class="glyph quiet" aria-label={W.eq.removeProfile(p.name)} data-hint onclick={() => void removeProfile(p)}><Icon name="trash" /></button>
               </div>
             {/each}
             {#if naming}
