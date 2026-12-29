@@ -435,13 +435,21 @@ fn member(s: &Shared, method: &str, target: &str, body: &[u8]) -> Option<String>
 }
 
 /// One bounded read from the host, including the guest check for each part.
-fn audio_part(s: &Shared, method: &str, target: &str, from: u64, to: Option<u64>) -> Result<Audio, &'static str> {
-    let member = member(s, method, target, b"").ok_or("401 Unauthorized")?;
-    let (asker, outside) = match s.jam.lock().as_ref() {
-        Some(jam) => (jam.asker.clone(), jam.outside.contains(&member)),
-        None => return Err("401 Unauthorized"),
+fn audio_part(s: &Shared, came_ms: i64, method: &str, target: &str, from: u64, to: Option<u64>) -> Result<Audio, &'static str> {
+    let asker = {
+        let jam = s.jam.lock();
+        let jam = jam.as_ref().ok_or("401 Unauthorized")?;
+        // A slow stream can outlive its signature. Check membership on each part
+        // using the time this one request arrived.
+        let (_, member) = jam.members.iter().find(|(key, _)| {
+            !jam.joining.contains(key) && s.signed_by(came_ms, key, method, target, b"")
+        }).ok_or("401 Unauthorized")?;
+        if jam.outside.contains(&member.id) {
+            return Err("403 Forbidden");
+        }
+        jam.asker.clone()
     };
-    let id = query(target, "id").and_then(crate::decode).filter(|_| !outside).ok_or("403 Forbidden")?;
+    let id = query(target, "id").and_then(crate::decode).ok_or("403 Forbidden")?;
     match asker(Ask::Audio { id, from, to }) {
         Ok(Told::Audio(a)) => Ok(a),
         Err(Unanswered::NotAllowed) => Err("403 Forbidden"),
@@ -453,12 +461,13 @@ fn audio_part(s: &Shared, method: &str, target: &str, from: u64, to: Option<u64>
 /// first part's Content-Range can tell us how much to send before closing the body.
 fn audio(s: &Shared, method: &str, target: &str, range: Option<Range>, out: &mut impl Write) -> std::io::Result<()> {
     let (from, to) = range.unwrap_or((0, None));
-    let mut a = match audio_part(s, method, target, from, to) {
+    let came_ms = s.tasks.unix_ms();
+    let mut a = match audio_part(s, came_ms, method, target, from, to) {
         Ok(a) => a,
         Err(status) => return write!(out, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"),
     };
     let mut at = a.start;
-    let first_end = at + a.bytes.len() as u64;
+    let first_end = at.checked_add(a.bytes.len() as u64).ok_or_else(|| std::io::Error::other("invalid audio range"))?;
     let limit = match (method, to, a.total) {
         ("GET", None, Some(total)) if at == from && total > first_end => total,
         _ => first_end,
@@ -482,7 +491,7 @@ fn audio(s: &Shared, method: &str, target: &str, range: Option<Range>, out: &mut
             return Err(std::io::Error::other("audio stream stopped"));
         }
         drop(a);
-        a = audio_part(s, method, target, at, Some(end)).map_err(std::io::Error::other)?;
+        a = audio_part(s, came_ms, method, target, at, Some(end)).map_err(std::io::Error::other)?;
         if a.start != at || a.total.is_some_and(|n| n != limit) || a.bytes.len() as u64 > limit - at {
             return Err(std::io::Error::other("audio range changed"));
         }
@@ -1217,8 +1226,11 @@ mod tests {
         let song: Vec<u8> = (0..=255).collect();
         let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _, _| {}));
         let kept = song.clone();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let asked = reads.clone();
         door.open_jam("invite-secret".into(), Box::new(|_, _, _| {}), Box::new(|_| {}), Box::new(move |ask| match ask {
             Ask::Audio { id, from, to } if id == "s 1" => {
+                asked.lock().push((from, to));
                 // Like answer_audio, the host caps each read even for an open-ended request.
                 let end = to.map_or(kept.len() as u64, |t| t + 1).min(kept.len() as u64).min(from + 100);
                 Ok(Told::Audio(Audio { bytes: kept[from as usize..end as usize].to_vec(), start: from, total: Some(kept.len() as u64), content_type: "audio/flac".into() }))
@@ -1255,10 +1267,15 @@ mod tests {
         let (head, got) = bytes(&member, "s 1", Some("10-19"));
         assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[10..20]));
         assert!(head.iter().any(|line| line == "Content-Range: bytes 10-19/256"), "{head:?}");
+        assert_eq!(*reads.lock(), [(10, Some(19))]);
+        reads.lock().clear();
         let (head, got) = bytes(&member, "s 1", Some("37-"));
         assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[37..]));
         assert!(head.iter().any(|line| line == "Content-Range: bytes 37-255/256"), "{head:?}");
+        assert_eq!(*reads.lock(), [(37, None), (137, Some(255)), (237, Some(255))]);
+        reads.lock().clear();
         let (head, got) = bytes(&member, "s 1", None);
+        assert_eq!(*reads.lock(), [(0, None), (100, Some(255)), (200, Some(255))]);
         assert_eq!((head[0].as_str(), got), ("HTTP/1.1 200 OK", song));
         assert_eq!(bytes(&member, "other", None).0[0], "HTTP/1.1 403 Forbidden", "the host's refusal");
         assert_eq!(bytes("invite-secret", "s 1", None).0[0], "HTTP/1.1 401 Unauthorized", "only members");
