@@ -2985,6 +2985,25 @@ pub enum ProfilePlace {
     Alone { before: Option<String> },
 }
 
+/// Translate a final row index in Library or Playback only into a move in the
+/// group's single saved order. Move just past the target when moving down, so
+/// unrelated members after the target keep their place.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_member_place(servers: Vec<SavedServer>, group: String, member: String, index: u32) -> Option<ProfilePlace> {
+    let saved = servers.iter().find(|s| s.id == group && s.is_group())?.clone();
+    let members = group_members(servers, saved.clone());
+    let playback = playback_members(&members, &saved);
+    let from = members.iter().position(|m| m.id == member)?;
+    let role = playback.contains(&member);
+    let (to, target) = members.iter().enumerate().filter(|(_, m)| playback.contains(&m.id) == role).nth(index as usize)?;
+    let before = match from.cmp(&to) {
+        std::cmp::Ordering::Equal => return None,
+        std::cmp::Ordering::Less => saved.members.iter().position(|id| id == &target.id).and_then(|i| saved.members.get(i + 1)).cloned(),
+        std::cmp::Ordering::Greater => Some(target.id.clone()),
+    };
+    Some(ProfilePlace::Group { group, before })
+}
+
 /// `list` with saved profile `id` put at `to`: out of every group it is in, then among the members of the
 /// group `to` names, or among the profiles listed. None when nothing moves: it is there already, it isn't
 /// saved, the group to go into isn't, or it is a group told to go into one. What is in use stays in use.
@@ -4066,6 +4085,27 @@ mod tests {
         assert_eq!(removed.active_server_id, "");
         assert_eq!(removed.servers[0].members, ["audio"]);
         assert!(library_profiles(removed.servers).is_empty());
+    }
+
+    #[test]
+    fn reorder_in_one_role_preserves_the_other_role_and_the_active_group() {
+        let mut g = group("g", &["a", "provider", "b", "hidden"]);
+        g.playback_only = vec!["hidden".into()];
+        let provider = SavedServer { playback_provider: true, ..profile("provider") };
+        let list = ServerList { active_server_id: "g".into(), servers: vec![g, profile("a"), provider, profile("b"), profile("hidden")] };
+        let place = |id: &str, at| group_member_place(list.servers.clone(), "g".into(), id.into(), at);
+        assert_eq!(place("a", 0), None);
+        assert_eq!(place("a", 2), None);
+        assert_eq!(place("gone", 0), None);
+        for (id, index, expected) in [
+            ("a", 1, ["provider", "b", "a", "hidden"]),
+            ("hidden", 0, ["a", "hidden", "provider", "b"]),
+        ] {
+            let moved = servers_profile_placed(list.clone(), id.into(), place(id, index).unwrap(), vec![]).unwrap();
+            assert_eq!(moved.active_server_id, "g");
+            assert_eq!(moved.servers[0].members, expected);
+            assert_eq!(moved.servers[0].playback_only, ["hidden"]);
+        }
     }
 
     #[test]

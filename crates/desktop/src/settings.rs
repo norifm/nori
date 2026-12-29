@@ -59,6 +59,9 @@ const PICK: i32 = 30;
 const INPUT: i32 = 31;
 /// The page's main button, under a line (`detail`) saying what it is for.
 const MAIN: i32 = 32;
+/// Separate ranks keep a drag inside the account's role.
+const LIBRARY_MEMBER: i32 = 33;
+const PLAYBACK_MEMBER: i32 = 34;
 /// A Home row shown: its switch, dragged to another place.
 pub(crate) const HOME_ROW: i32 = 28;
 
@@ -135,8 +138,6 @@ pub struct Facts {
     pub unsent: (u32, u32),
     /// What the open profile offers: a jam guest's settings are this computer's own.
     pub rules: nori_core::browse::ProfileRules,
-    /// The groups whose folders the viewer shut on the profiles page, by id.
-    pub folded: Vec<String>,
     pub advanced_output_open: bool,
     pub sync: SyncFacts,
 }
@@ -217,8 +218,8 @@ const PAIR_PLAYBACK: &str = "pair-playback:";
 const JOIN_GROUP: &str = "join-group:";
 /// A group's name typed on its Edit page, kept as the field is left.
 pub const PROFILE_NAME: &str = "profile-name";
-/// A group's folder on the profiles page, shut or opened: the group's id after it.
-const FOLD: &str = "fold:";
+/// Opens the group's account sheet.
+const MEMBERS: &str = "members:";
 const BACKUP: &str = "backup";
 const RESTORE: &str = "restore";
 const CHECK_UPDATE: &str = "check-update";
@@ -276,8 +277,8 @@ pub enum Act {
     Edit(String),
     /// Makes a group, an empty folder, its name asked for.
     NewGroup,
-    /// A group's folder shut, or opened again.
-    Fold(String),
+    /// Show the accounts of a group.
+    Members(String),
     /// A server row's Remove: asked first ([`REMOVE_PROFILE`]).
     Remove(String),
     /// A profile's Move to group: the groups it can go into, and no group.
@@ -350,8 +351,8 @@ impl Act {
         if let Some((id, group)) = name.strip_prefix(JOIN_GROUP).and_then(pair_of) {
             return Some(Act::JoinGroup(id, group));
         }
-        if let Some(id) = name.strip_prefix(FOLD) {
-            return Some(Act::Fold(id.to_string()));
+        if let Some(id) = name.strip_prefix(MEMBERS) {
+            return Some(Act::Members(id.to_string()));
         }
         if let Some(at) = name.strip_prefix(LICENCE) {
             return at.parse().ok().map(Act::Licence);
@@ -457,7 +458,9 @@ struct Row {
     picture: slint::Image,
     /// A flags row's options that are on.
     lit: Vec<bool>,
-    /// A profile row's place in its folder, or an expandable link's state.
+    /// The first few account pictures on a group row.
+    members: Vec<Mark>,
+    /// An expandable link's state.
     fold: Fold,
 }
 
@@ -844,45 +847,32 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         }),
         RowItem::Server { index } => {
             let sv = p.servers.get(index as usize)?;
-            let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
             let no_user = match () {
                 _ if nori_core::remote::is_guest_key(&sv.api_key) => tr("Guest"),
                 _ if f.sync.libraries_elsewhere.contains(&sv.id) => tr("On another device"),
                 _ => words.no_user,
             };
-            // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
-            let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
-            if group.is_some_and(|g| f.folded.contains(&g.id)) {
+            // A group occupies one slot. Its accounts are managed in the sheet.
+            if r.depth > 0 {
                 return None;
             }
-            let members = group.map(|g| nori_core::settings::group_members(p.servers.clone(), g.clone()));
-            let (title, mut detail) = match &members {
-                Some(members) => {
-                    let under = match nori_core::settings::member_under(members.clone(), sv.clone()) {
-                        nori_core::settings::MemberUnder::Text { text } => text,
-                        nori_core::settings::MemberUnder::NoUser => no_user.to_string(),
-                        nori_core::settings::MemberUnder::Nothing => String::new(),
-                    };
-                    (words::member_label(members, sv, kinds), under)
-                }
-                None => {
-                    // Who signs in; a shut group's members, unless they are its name.
-                    let who = match sv.is_group() {
-                        true if !f.folded.contains(&sv.id) && !sv.members.is_empty() => None,
-                        true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| words::members_line(&line, kinds)),
-                        false => Some(sv.user.clone()),
-                    };
-                    let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
-                    let mut parts: Vec<String> = Vec::new();
-                    parts.extend(who.filter(|w| !w.is_empty()));
-                    if !sv.alt_url.trim().is_empty() {
-                        parts.push(tr("second address").into());
-                    }
-                    (crate::words::profile_label(sv, kinds), parts.join(" · "))
-                }
+            let title = words::profile_label(sv, kinds);
+            let mut members = Vec::new();
+            let who = if sv.is_group() {
+                members = nori_core::settings::group_members(p.servers.clone(), sv.clone()).iter().take(3)
+                    .map(|m| profile_mark(plugged, m, &words::profile_label(m, kinds))).collect();
+                nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| words::members_line(&line, kinds))
+            } else {
+                Some(sv.user.clone())
             };
-            let mark = profile_mark(plugged, sv, &crate::words::profile_label(sv, kinds));
+            let mut parts = Vec::new();
+            parts.extend(who.map(|w| if w.is_empty() { no_user.to_string() } else { w }).filter(|w| !w.is_empty()));
+            if !sv.alt_url.trim().is_empty() {
+                parts.push(tr("second address").into());
+            }
+            let mut detail = parts.join(" · ");
+            let mark = profile_mark(plugged, sv, &title);
             // A plugin's profile, synced to a computer that runs no plugins.
             let unavailable = kinds.waits(sv.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins);
             if unavailable {
@@ -891,22 +881,19 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 let who = std::mem::take(&mut detail);
                 detail = [who.as_str(), tr("Signed out")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
             }
-            if group.is_none() && unused_playback(kinds, p, sv) {
+            if unused_playback(kinds, p, sv) {
                 detail = tr("Not used yet").to_string();
             }
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
-            let menu = if edits { vec![(tr("Remove").to_string(), format!("remove:{}", sv.id))] } else { Vec::new() };
-            let fold = match (group, sv.is_group(), f.folded.contains(&sv.id)) {
-                (Some(_), _, _) => Fold::Member,
-                (None, true, true) => Fold::Shut,
-                (None, true, false) => Fold::Open,
-                (None, false, _) => Fold::Loose,
+            let menu = if edits {
+                vec![(tr("Edit profile").to_string(), format!("edit:{}", sv.id)), (tr("Remove").to_string(), format!("remove:{}", sv.id))]
+            } else {
+                Vec::new()
             };
-            // Its place among the rows drawn, which a drag counts in.
-            let rank = nori_core::settings::profile_rows(&p.servers, &f.folded).iter().position(|row| row.id == sv.id).unwrap_or_default();
+            let control = if sv.is_group() { format!("{MEMBERS}{}", sv.id) } else { String::new() };
             Row {
-                kind: SERVER, name: sv.id.clone(), title, detail, on: active, enabled: !unavailable, options: menu, rank: rank as i32, fold,
+                kind: SERVER, name: sv.id.clone(), title, detail, enabled: !unavailable, options: menu, control, members,
                 icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default()
             }
         }
@@ -1009,11 +996,12 @@ pub struct ProfileAccount {
     pub signed_out: bool,
 }
 
-/// The profile editor below the sign-in form, or the members and roles of a group.
-pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, account: ProfileAccount, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+/// The profile editor below the sign-in form.
+pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, account: ProfileAccount, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     // A group's members sign in and scrobble on their own.
     if sv.is_group() {
-        return model(group_rows(plugged, kinds, sv, p, f), p, f, today);
+        let badges = Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show source badges").into(), on: !sv.hides_sources, enabled: true, ..Default::default() };
+        return model(vec![(String::new(), vec![badges])], p, f, today);
     }
     let mut groups = Vec::new();
     if unused_playback(kinds, p, sv) {
@@ -1064,26 +1052,39 @@ pub fn profile_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, account:
     model(groups, p, f, today)
 }
 
-/// A group's Edit page: the members whose music it shows, those that only play matching songs, each with a
-/// menu of what can change, then taking in another, then how its covers look.
+/// A group sheet uses the same controls as the editor, with one ranked section per role.
+pub fn member_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, p: &StoredPrefs, f: &Facts) -> ModelRc<SettingRow> {
+    model(group_rows(plugged, kinds, sv, p, f), p, f, Today::now())
+}
+
 fn group_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, p: &StoredPrefs, f: &Facts) -> Vec<(String, Vec<Row>)> {
     let servers = kinds.profile_roles(p.servers.clone());
     let members = nori_core::settings::group_members(servers.clone(), sv.clone());
+    let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
     let (mut library, mut playback) = (Vec::new(), Vec::new());
     for choice in nori_core::settings::group_playback_choices(servers.clone(), sv.clone()) {
         let Some(member) = members.iter().find(|m| m.id == choice.id) else { continue };
         let title = if choice.label.is_empty() { words::provider_of(kinds, &choice.kind).name } else { choice.label };
         let mark = profile_mark(plugged, member, &words::profile_label(member, kinds));
         let mut options = Vec::new();
-        // The last library, and a profile that has none to show, keep their role.
-        if choice.enabled {
-            options.push(match choice.on {
-                true => (tr("Show in library").to_string(), ProfilePart::InLibrary(choice.id.clone()).name()),
-                false => (tr("Use for playback only").to_string(), ProfilePart::PlaybackOnly(choice.id.clone()).name()),
-            });
+        if edits {
+            // The last library, and a profile that has none to show, keep their role.
+            if choice.enabled {
+                options.push(match choice.on {
+                    true => (tr("Show in library").to_string(), ProfilePart::InLibrary(choice.id.clone()).name()),
+                    false => (tr("Use for playback only").to_string(), ProfilePart::PlaybackOnly(choice.id.clone()).name()),
+                });
+            }
+            options.push((tr("Edit profile").to_string(), format!("edit:{}", choice.id)));
+            let places = nori_core::providers::profile_places(servers.clone(), choice.id.clone());
+            if places.iter().any(|to| matches!(to, ProfilePlace::Group { .. })) {
+                options.push((tr("Move to group").to_string(), format!("move:{}", choice.id)));
+            }
+            if places.iter().any(|to| matches!(to, ProfilePlace::Alone { .. })) {
+                options.push((tr("Move out of group").to_string(), ProfilePart::Leaves(choice.id.clone()).name()));
+            }
+            options.push((tr("Remove").to_string(), format!("remove:{}", choice.id)));
         }
-        options.push((tr("Edit profile").to_string(), format!("edit:{}", choice.id)));
-        options.push((tr("Move out of group").to_string(), ProfilePart::Leaves(choice.id.clone()).name()));
         let detail = if let Some(wait) = kinds.waits(member.clone()) {
             use nori_core::providers::ProfileWait;
             match wait {
@@ -1097,33 +1098,36 @@ fn group_rows(plugged: &Plugged, kinds: &Kinds, sv: &SavedServer, p: &StoredPref
         } else {
             match nori_core::settings::member_under(members.clone(), member.clone()) {
                 nori_core::settings::MemberUnder::Text { text } => text,
-                _ => String::new(),
+                nori_core::settings::MemberUnder::NoUser if f.sync.libraries_elsewhere.contains(&choice.id) => tr("On another device").into(),
+                nori_core::settings::MemberUnder::NoUser => words::provider_of(kinds, &choice.kind).no_user.into(),
+                nori_core::settings::MemberUnder::Nothing => String::new(),
             }
         };
         let row = Row {
-            kind: INFO, name: format!("member:{}", choice.id), control: format!("edit:{}", choice.id), title, detail, enabled: true, options,
+            kind: if choice.on { PLAYBACK_MEMBER } else { LIBRARY_MEMBER },
+            chosen: Some((if choice.on { playback.len() } else { library.len() }) as i32),
+            name: choice.id, title, detail, enabled: true, options,
             icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default()
         };
         if choice.on { playback.push(row) } else { library.push(row) }
     }
-    let candidates = nori_core::providers::group_candidates(servers, sv.id.clone());
+    let candidates = if edits { nori_core::providers::group_candidates(servers, sv.id.clone()) } else { Vec::new() };
     let button = |title: &str, name: String| Row { kind: BUTTON, name, title: title.into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() };
     // A group shows nothing until it has a library: with none saved to take in, one is added first.
-    if library.is_empty() && candidates.iter().all(|c| c.playback_provider) {
+    if edits && library.is_empty() && candidates.iter().all(|c| c.playback_provider) {
         library.push(button(tr("Add a library"), ADD_SERVER.into()));
     }
     let mut groups = Vec::new();
-    if !library.is_empty() {
-        groups.push((tr("Library").to_string(), library));
+    if library.is_empty() {
+        library.push(info(tr("No library yet"), String::new()));
     }
+    groups.push((tr("Library").to_string(), library));
     if !playback.is_empty() {
-        playback.push(note(tr("Plays matching songs without adding them to your library.")));
         groups.push((tr("Playback only").to_string(), playback));
     }
     if !candidates.is_empty() {
-        groups.push((String::new(), vec![button(tr("Add profile"), ProfilePart::AddMember.name())]));
+        groups.push((String::new(), vec![button(tr("Add profiles"), ProfilePart::AddMember.name())]));
     }
-    groups.push((String::new(), vec![Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show source badges").into(), on: !sv.hides_sources, enabled: true, ..Default::default() }]));
     groups
 }
 
@@ -1354,7 +1358,12 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
                 options: audio_outputs(f), enabled: true, ..Default::default()
             }),
             SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::your_devices().into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
-            SectionId::Accounts => rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds))),
+            SectionId::Accounts => {
+                for (rank, row) in rows.iter_mut().filter(|r| r.kind == SERVER).enumerate() {
+                    row.rank = rank as i32;
+                }
+                rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds)));
+            }
             _ => {}
         }
         // The season stands under a heading of its own, as on Android, above the rest of the theme.
@@ -1669,6 +1678,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
                 picture: r.picture,
                 lit: ModelRc::new(VecModel::from(r.lit)),
                 fold: r.fold,
+                members: if r.members.is_empty() { ModelRc::default() } else { ModelRc::new(VecModel::from(r.members)) },
                 first: i == 0 || !plated[i - 1],
                 last: i + 1 == n || !plated[i + 1],
             });
@@ -2947,7 +2957,7 @@ mod tests {
         let account = SavedScrobbler { id: "a".into(), kind: ScrobblerKind::ListenBrainz, on: true, user: "me".into(), ..Default::default() };
         let sv = SavedServer { id: "p".into(), scrobblers: vec![account], scrobble_off: true, ..Default::default() };
         let shown = |sv: &SavedServer, itself: bool| -> Vec<(i32, String, bool, Vec<String>, String)> {
-            profile_rows(&Plugged::default(), &kinds, sv, ProfileAccount { scrobbles: itself, signed_out: false }, &StoredPrefs::default(), &Facts::default(), OCTOBER)
+            profile_rows(&kinds, sv, ProfileAccount { scrobbles: itself, signed_out: false }, &StoredPrefs::default(), &Facts::default(), OCTOBER)
                 .iter()
                 .map(|r| (r.kind, r.name.to_string(), r.on, r.values.iter().map(|v| v.to_string()).collect(), r.detail.to_string()))
                 .collect()
@@ -2968,43 +2978,27 @@ mod tests {
         }
     }
 
-    /// The profiles page shows each group as a folder, its members under it called as it calls them, unless
-    /// shut; a removal action on each row; then Add
-    /// profile and New group. Move to group offers the groups a profile isn't in, then No group.
+    /// Members have a single home in their group's sheet. The list still ranks and removes whole profiles.
     #[test]
-    fn a_group_is_a_folder_of_its_members() {
+    fn a_group_has_one_place_in_profiles() {
         let kinds = Kinds::builtin();
         let plugged = Plugged::default();
         let saved = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
         let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
         let home = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "l".into()], ..saved("home") };
         let prefs = StoredPrefs { servers: vec![home, saved("a"), local, saved("c")], ..Default::default() };
-        let listed = |folded: &[&str], elsewhere: Vec<String>| {
-            let facts = Facts { sync: SyncFacts { libraries_elsewhere: elsewhere, ..Default::default() }, rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
-            groups(&prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
-                .into_iter()
-                .flat_map(|(_, rs)| rs)
-                .filter(|r| r.kind == SERVER || r.kind == BUTTON)
-                .map(|r| (r.name, r.title, r.detail, r.fold, r.rank, r.options.into_iter().map(|(_, v)| v).collect::<Vec<_>>()))
-                .collect::<Vec<_>>()
-        };
-        let menu = |id: &str| vec![format!("remove:{id}")];
-        let row = |id: &str, title: &str, detail: &str, fold, rank, options| (id.to_string(), title.to_string(), detail.to_string(), fold, rank, options);
-        let button = |name: &str, title: &str| row(name, title, "", Fold::Loose, 0, vec![]);
-        assert_eq!(
-            listed(&[], Vec::new()),
-            [
-                row("home", "home", "", Fold::Open, 0, menu("home")),
-                row("a", "a", "API key", Fold::Member, 1, menu("a")),
-                row("l", "Local files", "On this computer", Fold::Member, 2, menu("l")),
-                row("c", "c", "API key", Fold::Loose, 3, menu("c")),
-                button(ADD_SERVER, "Add profile"),
-            ]
-        );
-        assert_eq!(listed(&[], vec!["l".into()])[2].2, "On another device");
-        let shut = listed(&["home"], Vec::new());
-        assert_eq!((shut[0].2.as_str(), shut[0].3, shut[1].0.as_str(), shut[1].4), ("a, Local files", Fold::Shut, "c", 1), "shut: its members named under it");
-        assert_eq!(Act::of("fold:home"), Some(Act::Fold("home".into())));
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let listed = groups(&prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
+            .into_iter().flat_map(|(_, rs)| rs).filter(|r| r.kind == SERVER).collect::<Vec<_>>();
+        assert_eq!(listed.iter().map(|r| (r.name.as_str(), r.rank)).collect::<Vec<_>>(), [("home", 0), ("c", 1)]);
+        assert_eq!(listed[0].members.len(), 2);
+        assert_eq!(listed[0].detail, "a, Local files");
+        assert_eq!(Act::of(&listed[0].control), Some(Act::Members("home".into())));
+        assert_eq!(listed[0].options[1].1, "remove:home");
+        assert!(listed[1].control.is_empty() && listed[1].members.is_empty());
+        let facts = Facts { sync: SyncFacts { libraries_elsewhere: vec!["l".into()], ..Default::default() }, ..facts };
+        let rows = member_rows(&plugged, &kinds, &prefs.servers[0], &prefs, &facts);
+        assert_eq!(rows.iter().find(|r| r.name == "l").unwrap().detail, "On another device");
         let places = |id: &str| move_places(&plugged, &prefs, &kinds, id).into_iter().map(|o| (o.name.to_string(), o.title.to_string())).collect::<Vec<_>>();
         assert_eq!(places("c"), [("place:0".to_string(), "home".to_string())]);
         assert_eq!(places("a"), [("place:0".to_string(), "No group".to_string())]);
@@ -3013,10 +3007,10 @@ mod tests {
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
     }
 
-    /// A group's Edit page lists its members by what they do. The last library and a playback plugin keep
+    /// A group's sheet lists its members by what they do. The last library and a playback plugin keep
     /// their role, and only profiles in no group can be added.
     #[test]
-    fn a_groups_edit_rows_part_its_library_from_playback() {
+    fn a_groups_sheet_parts_its_library_from_playback() {
         let kinds = Kinds::builtin();
         let plugged = Plugged::default();
         let saved = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
@@ -3024,19 +3018,18 @@ mod tests {
         let group = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "studio".into(), "b".into()], ..saved("home") };
         let shown = |group: &SavedServer, others: Vec<SavedServer>| {
             let prefs = StoredPrefs { servers: std::iter::once(group.clone()).chain(others).collect(), ..Default::default() };
-            group_rows(&plugged, &kinds, group, &prefs, &Facts::default())
+            group_rows(&plugged, &kinds, group, &prefs, &Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() })
                 .into_iter()
                 .map(|(title, rows)| (title, rows.into_iter().filter(|r| r.kind != NOTE).map(|r| (r.title, r.options.into_iter().map(|(_, v)| v).collect::<Vec<_>>())).collect::<Vec<_>>()))
                 .collect::<Vec<_>>()
         };
-        let member = |id: &str, role: Option<&str>| (id.to_string(), role.map(|r| format!("{r}:{id}")).into_iter().chain([format!("edit:{id}"), format!("leaves-group:{id}")]).collect::<Vec<_>>());
+        let member = |id: &str, role: Option<&str>| (id.to_string(), role.map(|r| format!("{r}:{id}")).into_iter().chain([format!("edit:{id}"), format!("leaves-group:{id}"), format!("remove:{id}")]).collect::<Vec<_>>());
         let line = |title: &str| (title.to_string(), Vec::new());
         let others = vec![saved("a"), studio.clone(), saved("b"), saved("c")];
         assert_eq!(shown(&group, others.clone()), [
             ("Library".to_string(), vec![member("a", Some("playback-only")), member("b", Some("playback-only"))]),
             ("Playback only".to_string(), vec![member("studio", None)]),
-            (String::new(), vec![line("Add profile")]),
-            (String::new(), vec![line("Show source badges")]),
+            (String::new(), vec![line("Add profiles")]),
         ]);
         let one = SavedServer { playback_only: vec!["b".into()], ..group.clone() };
         let rows = shown(&one, others);
@@ -3053,7 +3046,7 @@ mod tests {
         let plugged = Plugged::default();
         let saved = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
         let studio = SavedServer { kind: ServerKind::Plugin { id: "studio".into() }, playback_provider: true, ..saved("studio") };
-        let names = |p: &StoredPrefs| profile_rows(&plugged, &kinds, &studio, ProfileAccount::default(), p, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
+        let names = |p: &StoredPrefs| profile_rows(&kinds, &studio, ProfileAccount::default(), p, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
         let mut prefs = StoredPrefs { servers: vec![studio.clone()], ..Default::default() };
         assert!(names(&prefs).iter().any(|n| n == ADD_SERVER), "no library yet");
         prefs.servers.extend([saved("a"), saved("b")]);

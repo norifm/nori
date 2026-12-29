@@ -7,7 +7,6 @@
   // its row in the list; its circle heads the page, a click picking what it shows. A group's page holds
   // its circle and whether its items show the member each comes from.
   import { ask } from "../rpc";
-  import { folder } from "../state/folder.svelte";
   import { reading } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
   import { sync } from "../state/sync.svelte";
@@ -20,14 +19,10 @@
   import Page from "./Page.svelte";
   import ProfileMark from "./ProfileMark.svelte";
 
-  type PlaybackChoice = Pick<Profile, "id" | "label" | "kind"> & { on: boolean; enabled: boolean };
-
-  let { id, pick, move, editMember, moveMember }: {
+  let { id, pick, move }: {
     id: string;
     move?: () => void;
     pick: (p: Profile) => void;
-    editMember: (id: string) => void;
-    moveMember: (id: string, group: string | null) => void;
   } = $props();
   void sync.read();
   let rev = $state(0);
@@ -37,7 +32,7 @@
     // Fails for a profile that is not saved.
     const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;
     const kinds = JSON.parse(await ask<string>("scrobbler_kinds")) as ScrobblerKindForm[];
-    const profile = JSON.parse(await ask<string>("profile", id)) as Profile & { playback?: PlaybackChoice[]; candidates?: Profile[] };
+    const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
     return { profile, scrobbling, kinds };
   });
 
@@ -96,36 +91,7 @@
     rev++;
   }
 
-  async function playbackOnly(member: PlaybackChoice) {
-    const on = !member.on;
-    if (busy) return;
-    busy = true;
-    try {
-      await ui.opening(async () => {
-        if (await ask<boolean>("group_playback_only", id, member.id, on)) {
-          remote.switched();
-          void folder.opened();
-        }
-      });
-      ui.profilesRev++;
-    } catch {
-      ui.say(W.profilesUnsaved);
-      rev++;
-    } finally {
-      busy = false;
-    }
-  }
-
   const sourceLabel = (p: Pick<Profile, "label" | "kind">) => p.label || W.provider(p.kind);
-
-  function memberMenu(event: MouseEvent, member: PlaybackChoice) {
-    const role = { label: member.on ? W.showInLibrary : W.useForPlayback, run: () => playbackOnly(member) };
-    ui.drop(event, [
-      ...(member.enabled ? [role] : []),
-      { label: W.editProfile, run: () => editMember(member.id) },
-      { label: W.moveOut, run: () => moveMember(member.id, null) },
-    ]);
-  }
 
   async function renameGroup(input: HTMLInputElement) {
     const name = input.value.trim();
@@ -183,32 +149,6 @@
     {/if}
   {/if}
   {#if page.data?.profile.kind === "group"}
-    {@const group = page.data.profile}
-    {@const candidates = group.candidates ?? []}
-    {#each [false, true] as playback}
-      {@const members = group.playback?.filter((m) => m.on === playback) ?? []}
-      {#if members.length}
-        <div class="group-label">{playback ? W.playbackOnly : W.library}</div>
-        <div class="group">
-          {#each members as member (member.id)}
-            <button class="group-row" data-member={member.id} disabled={busy} aria-haspopup="menu" onclick={(e) => memberMenu(e, member)}>
-              <span class="words">{sourceLabel(member)}</span><Icon name="nav-arrow-right" />
-            </button>
-          {/each}
-        </div>
-      {/if}
-    {/each}
-    {#if candidates.length}
-      <div class="group">
-        <button class="group-row" id="group-add-profile" aria-haspopup="menu" onclick={(e) => ui.drop(e, candidates.map((p) => ({
-          label: sourceLabel(p), line: p.user, run: () => moveMember(p.id, id),
-        })))}>
-          <Icon name="plus" />{W.addProfile}
-        </button>
-      </div>
-    {:else if !group.playback?.length}
-      <p class="note">{W.groupNeedsLibrary}</p>
-    {/if}
     <div class="group">
       <label class="group-row" id="show-sources">
         <span class="words"><span>{W.showSources}</span><span class="sub">{W.badgesDetail}</span></span>

@@ -2638,11 +2638,11 @@ mod tests {
         let dir = nori_testdir::TempDir::new("cli-runner-member-edit");
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
         settings_page(&mut r, &mut app, &rx);
-        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "a"));
-        let menu = app.settings.scrobbling_menu().expect("the member's menu");
-        let crate::app::Overlay::Picker { options, .. } = &menu else { panic!("a picker") };
-        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit"), "Edit first, as Android's: {options:?}");
-        app.overlay = Some(menu);
+        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "g"));
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Enter);
+        let Some(crate::app::Overlay::Picker { options, .. }) = &app.overlay else { panic!("the member's menu") };
+        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit"));
         let s = draw(&mut app, 140, 40);
         dump("member-menu", &s);
         assert!(s.contains("Edit"), "{s}");
@@ -2654,6 +2654,15 @@ mod tests {
         assert!(s.contains("enter save · esc back") && !s.contains("choose again"), "its keys say Esc goes back:\n{s}");
         key(&mut app, KeyCode::Esc);
         assert_eq!((app.view, app.login.editing.as_deref()), (View::Settings, None), "back to the settings");
+        // Expanding the group still gives access to account shortcuts.
+        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "g"));
+        key(&mut app, KeyCode::Right);
+        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "a"));
+        key(&mut app, KeyCode::Char('m'));
+        let Some(crate::app::Overlay::Picker { options, .. }) = &app.overlay else { panic!("the account's menu") };
+        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit"));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.login.editing.as_deref(), Some("a"));
         r.session.take().unwrap().close();
     }
 

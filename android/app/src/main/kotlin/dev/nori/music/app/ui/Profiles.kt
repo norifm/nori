@@ -1,6 +1,10 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -329,19 +336,93 @@ fun PairingHost(vm: SettingsViewModel) {
     }
 }
 
-/**
- * The profiles in group [group]: those whose music it shows, then those that only play it, each with what can
- * be changed about it behind its ⋯ (or a tap), then adding saved ones. Every change is kept at once.
- */
+/** Preview the accounts in the group without making them separate rows in Settings. */
 @Composable
-fun GroupProfiles(vm: SettingsViewModel, group: String) {
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val choices by remember(vm, group) { vm.playbackChoices(group) }.collectAsStateWithLifecycle(null)
-    val candidates by remember(vm, group) { vm.groupCandidates(group) }.collectAsStateWithLifecycle(emptyList())
+fun GroupMarks(vm: SettingsViewModel, members: List<SavedServer>) {
+    Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+        members.take(3).forEach { member ->
+            ProfileMark(member, profileLabel(vm, member), 24.dp, Modifier.border(1.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape))
+        }
+    }
+    Icon(Iconoir.NavArrowRight, say.showProfiles, Modifier.padding(start = 4.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** A member's move actions stay separate from deleting the profile itself. */
+@Composable
+fun ProfileActions(
+    vm: SettingsViewModel, profile: SavedServer, label: String, onEdit: () -> Unit,
+    member: SettingsViewModel.Member? = null, group: String? = null, onMove: (ProfilePlace) -> Unit = {},
+) {
+    var open by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    if (member != null) ProfilePlaces(vm, profile.takeIf { moving }) { moving = false }
+    NoriDialog(removing, { removing = false }) {
+        val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
+        val synced = profile.id in sync.view.collectAsStateWithLifecycle().value.synced
+        val isGroup = profile.kind == ServerKind.Group
+        AlertCard(
+            title = { Text(say.removeProfileTitle(label)) },
+            text = { Text(listOfNotNull(say.syncRemoveEverywhere.takeIf { synced }, if (isGroup) say.removeGroupText else say.removeProfileText.takeIf { !synced }).joinToString(" ")) },
+            confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(profile.id) }, destructive = true) },
+            dismissButton = { TextAction(say.cancel, { removing = false }) },
+        )
+    }
+    Box {
+        val tag = if (member == null) "profile-more" else "member-more"
+        GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.testTag("$tag-${profile.id}"), quiet = true, iconSize = 20.dp) { open = true }
+        NoriPopover(open, { open = false }) {
+            val choice = member?.choice
+            if (group != null && choice != null && choice.enabled) {
+                PopoverItem(if (choice.on) say.showInLibrary else say.useForPlayback) {
+                    open = false
+                    vm.playbackOnly(group, choice.id, !choice.on)
+                }
+            }
+            PopoverItem(say.edit) { open = false; onEdit() }
+            if (member != null) {
+                if (member.places.any { it is ProfilePlace.Group }) PopoverItem(say.moveToGroup) { open = false; moving = true }
+                member.places.firstOrNull { it is ProfilePlace.Alone }?.let { out ->
+                    PopoverItem(say.moveOutOfGroup) { open = false; onMove(out) }
+                }
+            }
+            PopoverItem(say.remove) { open = false; removing = true }
+        }
+    }
+}
+
+@Composable
+fun GroupProfiles(vm: SettingsViewModel, id: String?, visible: Boolean, close: () -> Unit, edit: ((SavedServer) -> Unit)?) {
+    val data = androidx.compose.runtime.key(id) {
+        id?.let { remember(vm, it) { vm.groupProfiles(it) }.collectAsStateWithLifecycle(null).value }
+    }
+    NoriSheet(data.takeIf { visible }, close) { group ->
+        val profile = group.profile
+        val name = profileLabel(vm, profile)
+        Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState()).testTag("group-profiles")) {
+            Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = SHEET_SIDE), verticalAlignment = Alignment.CenterVertically) {
+                ProfileMark(profile, name, PROFILE_MARK)
+                Text(
+                    name, Modifier.weight(1f).padding(horizontal = 12.dp),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (edit != null) GlyphButton(Iconoir.EditPencil, say.edit, Modifier.testTag("group-edit"), quiet = true, iconSize = 20.dp) { edit(profile) }
+                GlyphButton(Iconoir.Xmark, say.close, Modifier.testTag("group-close"), quiet = true, iconSize = 20.dp, onClick = close)
+            }
+            GroupAccounts(vm, group, edit)
+        }
+    }
+}
+
+@Composable
+private fun GroupAccounts(vm: SettingsViewModel, data: SettingsViewModel.Group, edit: ((SavedServer) -> Unit)?) {
+    val group = data.profile.id
+    val candidates = data.candidates
     var asking by remember { mutableStateOf<ProfileMove?>(null) }
     ProfileMoveAsk(vm, asking) { asking = it }
     var adding by remember { mutableStateOf(false) }
-    NoriSheet(adding && candidates.isNotEmpty(), { adding = false }) {
+    NoriSheet(edit != null && adding && candidates.isNotEmpty(), { adding = false }) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState())) {
             SheetTitle(say.addProfiles)
             GroupCard {
@@ -351,7 +432,6 @@ fun GroupProfiles(vm: SettingsViewModel, group: String) {
                             vm, profile, active = false, divider = i < candidates.lastIndex, Modifier.testTag("group-add-${profile.id}"),
                             trailing = { Icon(Iconoir.Plus, null, Modifier.padding(horizontal = 10.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         ) {
-                            // The last one added has nothing left to choose.
                             if (candidates.size == 1) adding = false
                             asking = profileMove(vm, profile.id, ProfilePlace.Group(group, null))
                         }
@@ -360,35 +440,42 @@ fun GroupProfiles(vm: SettingsViewModel, group: String) {
             }
         }
     }
-    val (playing, library) = (choices ?: return).partition { it.on }
-    val members = remember(prefs.servers, group) {
-        prefs.servers.firstOrNull { it.id == group }?.let { dev.nori.music.ffi.settings.groupMembers(prefs.servers, it) }.orEmpty()
-    }
+    val (playing, library) = data.members.partition { it.choice.on }
     @Composable
-    fun Members(shown: List<dev.nori.music.ffi.settings.PlaybackChoice>) = shown.forEachIndexed { i, choice ->
-        val profile = members.firstOrNull { it.id == choice.id } ?: return@forEachIndexed
-        androidx.compose.runtime.key(choice.id) {
-            var open by remember { mutableStateOf(false) }
-            val out = remember(prefs.servers, choice.id) { vm.profilePlaces(choice.id).firstOrNull { it is ProfilePlace.Alone } }
-            val under = remember(members, profile) { dev.nori.music.ffi.settings.memberUnder(members, profile) }
-            ProfileLine(
-                vm, profile, active = false, divider = i < shown.lastIndex, Modifier.testTag("member-${choice.id}"),
-                called = choice.label.ifBlank { providerWords(vm, profile).name },
-                detail = when (under) {
-                    is dev.nori.music.ffi.settings.MemberUnder.Text -> under.text
-                    dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
-                    dev.nori.music.ffi.settings.MemberUnder.NoUser -> null
-                },
-                trailing = {
-                    Box {
-                        GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.testTag("member-more-${choice.id}"), quiet = true) { open = true }
-                        NoriPopover(open, { open = false }) {
-                            if (choice.enabled) PopoverItem(if (choice.on) say.showInLibrary else say.useForPlayback) { open = false; vm.playbackOnly(group, choice.id, !choice.on) }
-                            if (out != null) PopoverItem(say.moveOutOfGroup) { open = false; asking = profileMove(vm, choice.id, out) }
-                        }
-                    }
-                },
-            ) { open = true }
+    fun Members(shown: List<SettingsViewModel.Member>) {
+        // Each plate owns its drag. Crossing the gap must never change a profile's role.
+        val drag = remember(shown) { QueueDrag().apply { size = shown.size } }
+        fun move(from: Int, to: Int) { vm.reorderMember(group, shown[from].profile.id, to) }
+        shown.forEachIndexed { i, member ->
+            val profile = member.profile
+            val choice = member.choice
+            val label = choice.label.ifBlank { providerWords(vm, profile).name }
+            androidx.compose.runtime.key(choice.id) {
+                var picking by remember { mutableStateOf(false) }
+                if (edit != null) ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
+                val held = drag.from == i
+                val step by remember(drag, i) { androidx.compose.runtime.derivedStateOf { drag.step(i) } }
+                val aside by animateFloatAsState(step, AppMotion.settle(), label = "account")
+                var height by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                val row = Modifier.testTag("member-${choice.id}").onSizeChanged { height = it.height.toFloat() }
+                    .zIndex(if (held) 1f else 0f)
+                    .graphicsLayer { translationY = if (held) drag.offset.floatValue else if (drag.from == null) 0f else aside }
+                    .then(if (held) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
+                ProfileLine(
+                    vm, profile, active = false, divider = i < shown.lastIndex, row, called = label,
+                    detail = when (val under = member.detail) {
+                        is dev.nori.music.ffi.settings.MemberUnder.Text -> under.text
+                        dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
+                        dev.nori.music.ffi.settings.MemberUnder.NoUser -> null
+                    },
+                    onMark = if (edit != null) ({ picking = true }) else null,
+                    trailing = {
+                        if (edit != null && shown.size > 1) MemberHandle(choice.id, i, height, drag, ::move)
+                        if (edit != null) ProfileActions(vm, profile, label, { edit(profile) }, member, group) { asking = profileMove(vm, choice.id, it) }
+                    },
+                    onClick = if (edit != null) ({ edit(profile) }) else null,
+                )
+            }
         }
     }
     GroupLabel(say.library)
@@ -399,8 +486,51 @@ fun GroupProfiles(vm: SettingsViewModel, group: String) {
         GroupLabel(say.playbackOnly)
         GroupCard(Modifier.testTag("group-playback")) { Members(playing) }
     }
-    if (candidates.isNotEmpty()) GroupCard(Modifier.padding(top = 12.dp)) {
+    if (edit != null && candidates.isNotEmpty()) GroupCard(Modifier.padding(top = 12.dp)) {
         GroupRow(say.addProfiles, { adding = true }, Modifier.testTag("group-add"), icon = Iconoir.Plus, divider = false)
+    }
+}
+
+/** A tap offers the same moves as the handle's accessibility actions. */
+@Composable
+private fun MemberHandle(id: String, at: Int, height: Float, drag: QueueDrag, move: (Int, Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ReorderHandle(at, drag.size, move, Modifier.testTag("reorder-$id").clickable { open = true }.pointerInput(drag, at, height) {
+            // Own the grip from the first movement so a downward drag cannot dismiss the sheet.
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                if (drag.from != null) return@awaitEachGesture
+                down.consume()
+                var distance = 0f
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (change.id != down.id || change.isConsumed) break
+                        val dy = change.positionChange().y
+                        change.consume()
+                        if (!change.pressed) {
+                            if (drag.from == null) open = true
+                            else drag.target()?.takeIf { it != at }?.let { move(at, it) }
+                            break
+                        }
+                        distance += dy
+                        if (drag.from != null) drag.moveBy(dy)
+                        else if (kotlin.math.abs(distance) > viewConfiguration.touchSlop) {
+                            drag.rowHeight = height
+                            drag.from = at
+                            drag.moveBy(distance)
+                        }
+                    }
+                } finally {
+                    drag.clear()
+                }
+            }
+        })
+        NoriPopover(open, { open = false }) {
+            if (at > 0) PopoverItem(say.moveUp) { open = false; move(at, at - 1) }
+            if (at + 1 < drag.size) PopoverItem(say.moveDown) { open = false; move(at, at + 1) }
+        }
     }
 }
 

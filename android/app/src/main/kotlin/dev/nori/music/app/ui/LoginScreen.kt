@@ -432,7 +432,6 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 }
                 if (nameOnly) GroupCard(Modifier.padding(top = 8.dp)) { Option(Field.NAME, false) }
                 if (saved != null && saved.kind == ServerKind.Group) {
-                    GroupProfiles(vm, saved.id)
                     GroupCard(Modifier.padding(top = 8.dp)) {
                         GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), subtitle = say.sourceBadgesDetail, divider = false) {
                             Spacer(Modifier.width(12.dp))

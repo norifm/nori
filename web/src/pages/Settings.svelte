@@ -1,15 +1,10 @@
 <script lang="ts">
   // Settings. On a wide screen as the desktop's: the servers first, the pages the core lays out for a
   // browser (`settings_pages`), then the plugins, as tabs under the title, the one open below them. On a phone as
-  // Android's: the root lists them, each with its glyph and what it holds, and a page (`#/settings/<page>`)
-  // opens on its own. A page has its sections as small-caps labels over grouped cards, each row drawn by
-  // its kind and worded here. A row says only what is not obvious from its name. Appearance is the look
-  // the top bar's menu has too. Servers lists the saved profiles as Android does: the one in use checked,
-  // a click editing the profile, with separate actions to move or remove it, then adding
-  // one. A group is a folder, its members under it, one step in, shut or opened by its chevron. A profile
-  // dragged onto a group goes into it, onto another profile makes a group of the two; let go between rows,
-  // it goes where the core says they put it (`profile_slot`): into a folder, out of one, or among the listed. Plugins come
-  // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
+  // Android's: the root lists them and a page opens on its own. Profiles shows one row per group.
+  // Drag onto a group to join it, onto another profile to make a group, or between rows to reorder.
+  // The group sheet keeps members in their own lists while the page uses the folded placement rules.
+  import { Tween } from "svelte/motion";
   import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
   import { reading, syncIndex } from "../state/library.svelte";
@@ -32,6 +27,7 @@
   import Page from "../ui/Page.svelte";
   import Plugins from "../ui/Plugins.svelte";
   import Support from "./Support.svelte";
+  import ProfileGroup from "../ui/ProfileGroup.svelte";
   import ProfileEdit from "../ui/ProfileEdit.svelte";
   import ProfileIconPicker from "../ui/ProfileIconPicker.svelte";
   import ProfileMark from "../ui/ProfileMark.svelte";
@@ -145,15 +141,28 @@
   }
   /** A profile being added. */
   let adding = $state(false);
-  /** The groups whose folders are shut, by id: this viewer's, while the page lives. */
-  let folded = $state<string[]>([]);
-  const fold = (id: string) => (folded = folded.includes(id) ? folded.filter((f) => f !== id) : [...folded, id]);
-  /** The rows drawn: a shut folder's members are none of them. */
-  const rows = $derived((profiles?.list ?? []).filter((r) => !r.group || !folded.includes(r.group)));
-  const isGroup = (r: ProfileRow) => r.kind === "group";
-  /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
-  const detail = (r: ProfileRow) => [who(r), ui.signedOut.includes(r.id) ? W.signedOut : ""].filter(Boolean).join(" · ");
-  const who = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? (r.elsewhere ? W.libraryElsewhere : W.noUser(r.kind)) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
+  const rows = $derived(profiles?.list.filter((r) => !r.group) ?? []);
+  const folded = $derived(rows.filter((r) => r.kind === "group").map((r) => r.id));
+  const members = (group: string) => profiles?.list.filter((r) => r.group === group) ?? [];
+  const detail = (r: ProfileRow) => [sub(r), ui.signedOut.includes(r.id) ? W.signedOut : ""].filter(Boolean).join(" · ");
+  // Reopening the active library refreshes Settings. Keep the sheet raised across that refresh.
+  let managing = $state.raw<{ id: string; reveal: Tween<number> }>();
+  const group = $derived(rows.find((r) => r.id === managing?.id));
+  const edit = (id: string) => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`);
+
+  async function moveOut(p: Profile) {
+    const places = JSON.parse(await ask<string>("profile_places", p.id)) as ProfilePlace[];
+    const out = places.find((to) => !to.group);
+    if (out) await place(p, out);
+  }
+
+  function profileMenu(e: MouseEvent, p: ProfileRow) {
+    ui.drop(e, [
+      { label: p.kind === "group" ? W.editGroup : W.editProfile, icon: "edit-pencil", run: () => edit(p.id) },
+      ...(p.moves ? [{ label: W.moveToGroup, icon: "folder-plus", run: () => openPlaces(p) }] : []),
+      { label: W.remove, icon: "trash", run: () => remove(p) },
+    ]);
+  }
 
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);
@@ -203,10 +212,7 @@
   const DRAG = 4;
   /** The share of a row's height, at its top and bottom, where a held row is put beside it, not dropped on it. */
   const DROP_EDGE = 0.25;
-  /** The rows drawn that move with `id`: itself, and a group's members under it. */
-  const block = (id: string) => rows.filter((r) => r.id === id || r.group === id).map((r) => r.id);
-  /** The other rows drawn, those a held row passes. */
-  const others = $derived(held ? rows.filter((r) => !block(held!.id).includes(r.id)) : []);
+  const others = $derived(held ? rows.filter((r) => r.id !== held?.id) : []);
   /** A press on a profile's row, away from its circle, chevron and menu, which drags it once it moves. */
   function press(e: PointerEvent, id: string) {
     if (e.button !== 0 || !profiles?.picks || (e.target as Element).closest(".mark, .glyph")) return;
@@ -341,12 +347,7 @@
 {:else if name === "Servers" && route.sub}
   {@const editing = profiles?.list.find((p) => p.id === route.sub)}
   {#key route.sub}
-    <ProfileEdit id={route.sub} pick={(p) => (picking = p)} move={editing?.moves ? () => void openPlaces(editing) : undefined}
-      editMember={(id) => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)}
-      moveMember={(id, group) => {
-        const member = profiles?.saved.find((p) => p.id === id);
-        if (member) void place(member, { group, before: null });
-      }} />
+    <ProfileEdit id={route.sub} pick={(p) => (picking = p)} move={editing?.moves ? () => void openPlaces(editing) : undefined} />
   {/key}
 {:else if name === "About" && route.sub}
   <Licences />
@@ -398,19 +399,21 @@
 {/snippet}
 
 {#snippet serversPage()}
+  {#if managing && group && profiles}
+    <ProfileGroup {group} reveal={managing.reveal} groupCount={folded.length} members={members(group.id)} editable={profiles.picks} close={() => (managing = undefined)}
+      {edit} {place} {moveOut} {remove} move={openPlaces} pick={(p) => (picking = p)} />
+  {/if}
   <div class="group-label">{W.profiles}</div>
   <div class="group" id="profiles" role="list" class:lifted={held}>
     {#each rows as p (p.id)}
       <div
         class="group-row profile"
         role="listitem"
-        class:on={p.on}
-        class:inset={!!p.group}
         class:held={held?.id === p.id}
         class:over={held?.over === p.id}
         class:gap-above={held && !held.over && others[held.above]?.id === p.id}
         class:gap-below={held && !held.over && held.above === others.length && others.at(-1)?.id === p.id}
-        style:translate={held && block(held.id).includes(p.id) ? `0 ${held.dy}px` : null}
+        style:translate={held?.id === p.id ? `0 ${held.dy}px` : null}
         data-profile={p.id}
         onpointerdown={(e) => press(e, p.id)}
       >
@@ -419,14 +422,20 @@
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
         {/if}
-        <button class="opens" disabled={!profiles?.picks} onclick={() => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`)}><span class="words"><span>{p.called || named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
-        {#if p.on}<span class="in-use">{W.inUse}</span>{/if}
-        {#if isGroup(p)}
-          {@const shut = folded.includes(p.id)}
-          <button class="glyph fold" aria-label={shut ? W.showProfiles : W.hideProfiles} data-hint aria-expanded={!shut} onclick={() => fold(p.id)}><Icon name={shut ? "nav-arrow-right" : "nav-arrow-down"} /></button>
-        {/if}
+        <button class="opens" disabled={!profiles?.picks && p.kind !== "group"} aria-haspopup={p.kind === "group" ? "dialog" : undefined}
+          onclick={() => p.kind === "group" ? (managing = { id: p.id, reveal: new Tween(0) }) : edit(p.id)}>
+          <span class="words"><span>{named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub clip">{detail(p)}</span>{/if}</span>
+          {#if p.kind === "group"}
+            <span class="stack" aria-hidden="true">
+              {#each members(p.id).slice(0, 3) as member (member.id)}
+                <span><ProfileMark icon={member.icon} letter={member.letter} kind={member.kind} picture={member.picture} side={24} /></span>
+              {/each}
+            </span>
+            <Icon name="nav-arrow-right" />
+          {/if}
+        </button>
         {#if profiles?.picks}
-          <button class="glyph" aria-label="{W.remove} · {named(p)}" data-hint={W.remove} onclick={() => void remove(p)}><Icon name="trash" /></button>
+          <button class="glyph" aria-label="{W.more} · {named(p)}" data-hint={W.more} aria-haspopup="menu" onclick={(e) => profileMenu(e, p)}><Icon name="more-horiz" /></button>
         {/if}
       </div>
     {/each}
@@ -691,8 +700,7 @@
     margin-top: var(--gap-tight);
     scroll-margin-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
   }
-  /* A profile's row: its mark, its words, the check on the one in use and its trash button; the hairline from where
-     its words start. A click anywhere else on it opens it. */
+  /* Keep the actions at the same edge even when a group has a long name. */
   .profile {
     padding-top: 10px;
     padding-bottom: 10px;
@@ -707,7 +715,25 @@
   .profile:has(.opens:active:enabled) {
     background: var(--press);
   }
+  .stack {
+    display: flex;
+    margin-inline-start: 12px;
+  }
+  .stack > span {
+    display: grid;
+    margin-inline-start: -8px;
+    border: 2px solid var(--surface);
+    border-radius: 50%;
+  }
+  .opens :global(.icon) {
+    color: var(--ink2);
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
   .opens {
+    align-items: center;
+    gap: 4px;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -752,13 +778,6 @@
   .profile {
     touch-action: pan-x;
   }
-  /* A folder's member, one step in from the profiles around the folder. */
-  .inset {
-    padding-left: 42px;
-  }
-  .inset::after {
-    left: 96px;
-  }
   /* Where a held profile would be let go between the rows: a line of ink. */
   .gap-above {
     box-shadow: inset 0 2px 0 var(--ink);
@@ -769,10 +788,6 @@
   .mark {
     display: grid;
     border-radius: 50%;
-  }
-  .in-use {
-    font-size: 13px;
-    color: var(--accent);
   }
   .off {
     opacity: 0.38;

@@ -2765,6 +2765,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         drops.with(|a| takes = a.profile_takes(&held, &onto));
         takes
     });
+    on!(ui.on_member_placed, h, |a, id, at| {
+        let group = a.ui().get_group_id();
+        let servers = a.kinds().profile_roles(a.root.app.settings.prefs(|p| p.servers.clone()));
+        if let Some(to) = nori_core::settings::group_member_place(servers, group.to_string(), id.to_string(), at as u32) {
+            a.profile_moving(&id, to);
+        }
+    });
     on!(ui.on_profile_dropped, h, |a, id, onto| a.profile_dropped(&id, &onto));
     let marks = h.clone();
     ui.global::<crate::SourceMarks>().on_mark(move |source| {
@@ -3766,6 +3773,9 @@ impl App {
                 self.playback = Playback::Here;
                 self.follow();
                 self.jam_shown();
+                // Reopening the active group after an order or role change briefly visits Home.
+                // Keep its sheet only if the listener hasn't dismissed it in the meantime.
+                let group = ui.get_group_id();
                 self.show_view(View::Home, Spot::default());
                 self.follow_sync();
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
@@ -3790,6 +3800,9 @@ impl App {
                 }
                 if let Some(view) = then.view {
                     self.go(view);
+                    if view == View::Settings && !group.is_empty() {
+                        self.show_group(&group);
+                    }
                 }
                 if let Some(s) = &self.session {
                     self.updates.opened(&ui, s.account().client());
@@ -8298,7 +8311,8 @@ impl App {
     /// What a row of the Edit page under its form does: `on` is a switch's new state.
     fn profile_part(&mut self, part: crate::settings::ProfilePart, on: bool) {
         use crate::settings::ProfilePart;
-        let Some(id) = self.editing.clone() else { return };
+        let group = self.ui().get_group_id();
+        let Some(id) = (!group.is_empty()).then(|| group.to_string()).or_else(|| self.editing.clone()) else { return };
         let settings = &self.root.app.settings;
         match part.clone() {
             ProfilePart::Account => {
@@ -8331,7 +8345,7 @@ impl App {
             ProfilePart::AddMember => {
                 let prefs = settings.current().unwrap_or_default();
                 let places = crate::settings::member_places(&self.plugged, &prefs, self.kinds(), &id);
-                return self.ask_place(words::add_profile(), places, "");
+                return self.ask_place(crate::i18n_gen::tr("Add profiles"), places, "");
             }
             ProfilePart::Sync if on => nori_host::profile_look(settings, &id, |p| p.sync_off = false),
             // A profile the other devices have: asked whether they keep it.
@@ -9364,7 +9378,7 @@ impl App {
             },
             _ => crate::settings::ProfileAccount { scrobbles: self.kinds().rules_of(profile.clone(), false).scrobbles, signed_out: false },
         };
-        let rows = crate::settings::profile_rows(&self.plugged, self.kinds(), &profile, account, &prefs, &self.facts, crate::look::Today::now());
+        let rows = crate::settings::profile_rows(self.kinds(), &profile, account, &prefs, &self.facts, crate::look::Today::now());
         self.ui().set_profile_rows(rows);
     }
 
@@ -9682,12 +9696,11 @@ impl App {
             Msg::Facts(f) => {
                 self.logins_shown(f.rules.signed_out.clone());
                 self.accounts_needed(f.rules.needs_account.clone());
-                // The folders shut, and the sync, are followed here.
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
                 let device = session::own::text(&self.root.app.settings, session::own::DEVICE).unwrap_or_default();
                 self.facts = crate::settings::Facts {
-                    device, folders, folded: std::mem::take(&mut self.facts.folded),
+                    device, folders,
                     advanced_output_open: self.facts.advanced_output_open, current_output: std::mem::take(&mut self.facts.current_output),
                     syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f
                 };
@@ -10844,6 +10857,23 @@ impl App {
         }
     }
 
+    /// Rebuild the open sheet after an account, role or picture changes, including changes from sync.
+    fn show_group(&self, id: &str) {
+        let ui = self.ui();
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let Some(group) = prefs.servers.iter().find(|p| p.id == id && p.is_group()) else {
+            return ui.set_group_id("".into());
+        };
+        let title = words::profile_label(group, self.kinds());
+        ui.set_group_mark(crate::settings::profile_mark(&self.plugged, group, &title));
+        ui.set_group_title(title.into());
+        let rows = crate::settings::member_rows(&self.plugged, self.kinds(), group, &prefs, &self.facts);
+        if let Some(rows) = refilled(&ui.get_member_rows(), rows) {
+            ui.set_member_rows(rows);
+        }
+        ui.set_group_id(id.into());
+    }
+
     /// The gear menu's profiles in their saved order, the one in use checked where it stands, its mark
     /// on the top pill, and whether covers show their source's mark.
     fn profiles_shown(&mut self) {
@@ -10861,6 +10891,10 @@ impl App {
         ui.set_offline_offered(self.session.is_some() && !self.guest());
         ui.set_profiles(ModelRc::new(VecModel::from(profiles)));
         ui.set_profiles_editable(self.facts.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions));
+        let group = ui.get_group_id();
+        if !group.is_empty() {
+            self.show_group(&group);
+        }
     }
 
     /// nori's caption buttons, or the system's title bar where the setting asks for it.
@@ -10913,13 +10947,13 @@ impl App {
         self.queue_settings_shown();
         self.library_waits_changed();
         self.devices_shown();
-        self.profiles_shown();
         let today = crate::look::Today::now();
         let view = ui.get_view();
         let upgrade = ui.global::<crate::YourDevices>().get_upgrade_open();
         if view == View::Settings || upgrade || self.setup.is_some() {
             self.facts.sync = self.sync_facts();
         }
+        self.profiles_shown();
         if upgrade {
             let page = ui.global::<crate::YourDevices>();
             if let Some(rows) = refilled(&page.get_upgrade_rows(), crate::settings::upgrade_rows(&prefs, &self.facts, today)) {
@@ -11889,7 +11923,8 @@ impl App {
         }
         let Some(p) = self.root.app.settings.current() else { return };
         if kind == crate::settings::SERVER {
-            let Some(slot) = nori_core::providers::profile_moved_by(&p.servers, &self.facts.folded, id, by) else { return };
+            let folded = p.servers.iter().filter(|s| s.is_group()).map(|s| s.id.clone()).collect::<Vec<_>>();
+            let Some(slot) = nori_core::providers::profile_moved_by(&p.servers, &folded, id, by) else { return };
             return self.profile_moving(id, slot);
         }
         if kind == crate::settings::HOME_ROW {
@@ -12011,8 +12046,14 @@ impl App {
     /// Saved profile `id` moved to `to`, emptying the groups `agreed`, which go, and the profile open as the
     /// move leaves it (`settings::in_use_after`).
     fn profile_placed(&mut self, id: &str, to: ProfilePlace, agreed: Vec<String>) {
+        let alone = matches!(to, ProfilePlace::Alone { .. });
         match nori_host::profile_placed(&self.root.app.settings, id, to, &agreed) {
-            Ok(Some(after)) => self.in_use_moved(id, after, &agreed),
+            Ok(Some(after)) => {
+                if alone {
+                    self.ui().set_group_id("".into());
+                }
+                self.in_use_moved(id, after, &agreed);
+            }
             Ok(None) => {}
             Err(e) => self.profiles_unsaved(e),
         }
@@ -12153,14 +12194,7 @@ impl App {
                 self.open(p, None);
             }
             Some(Act::Edit(id)) => self.edit_profile(id),
-            Some(Act::Fold(id)) => {
-                let folded = &mut self.facts.folded;
-                match folded.iter().position(|f| *f == id) {
-                    Some(at) => drop(folded.remove(at)),
-                    None => folded.push(id),
-                }
-                self.settings_shown();
-            }
+            Some(Act::Members(id)) => self.show_group(&id),
             Some(Act::NewGroup) => self.ask_sheet(crate::words::new_group(), crate::words::new_group_how(), crate::settings::GROUP_NAME, crate::words::create_group(), Some(""), false),
             Some(Act::Move(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
@@ -15178,7 +15212,7 @@ pub(crate) mod tests {
         bar
     }
 
-    /// An active profile edits directly and has its own removal target. Scrobblers keep their menu.
+    /// An active profile edits directly. Its menu and a scrobbler's menu keep their own targets.
     #[test]
     fn a_rows_menu_sends_each_entry() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -15196,17 +15230,9 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
         ui.show().unwrap();
-        let click = |x: f32, y: f32| {
-            let position = slint::LogicalPosition::new(x, y);
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
-            slint::platform::update_timers_and_animations();
-        };
         let strings = |list: &[&str]| ModelRc::new(VecModel::from(list.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()));
         for (kind, labels, values) in [
-            (crate::settings::SERVER, ["Remove"].as_slice(), ["remove:7"].as_slice()),
+            (crate::settings::SERVER, ["Edit profile", "Remove"].as_slice(), ["edit:7", "remove:7"].as_slice()),
             (1, ["Remove"].as_slice(), ["scrobbler-remove:a"].as_slice()),
         ] {
             let row = crate::SettingRow { kind, name: "7".into(), title: "Home".into(), on: true, enabled: true, first: true, last: true, options: strings(labels), values: strings(values), ..Default::default() };
@@ -15216,17 +15242,14 @@ pub(crate) mod tests {
             // before each.
             ui.window().take_snapshot().unwrap();
             let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Home").next().expect("the row");
-            let y = row.absolute_position().y + row.size().height / 2.0;
             if kind == crate::settings::SERVER {
                 click_middle(&ui, &row);
-                let trash = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Remove Home").next().unwrap();
-                click_middle(&ui, &trash);
-                assert_eq!(*did.borrow(), ["edit:7", "remove:7"]);
-                continue;
+                assert_eq!(*did.borrow(), ["edit:7"]);
+                did.borrow_mut().clear();
             }
             for at in 0..labels.len() {
-                click(1129.0, y);
-                click(1039.0, y + 42.0 + 32.0 * at as f32);
+                open_row_menu(&ui, "Home");
+                pick_option(&ui, at);
             }
             assert_eq!(*did.borrow(), values, "kind {kind}");
         }
@@ -22193,8 +22216,20 @@ pub(crate) mod tests {
         settled(ui);
     }
 
+    fn open_row_menu(ui: &AppWindow, title: &str) {
+        let y = middle(ui, title).unwrap().1;
+        let menu = i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, "More")
+            .find(|e| (e.absolute_position().y + e.size().height / 2.0 - y).abs() < 15.0)
+            .expect("the row's menu");
+        click_middle(ui, &menu);
+    }
+
     fn choose_option(ui: &AppWindow, label: &str, index: usize) {
         click(ui, label);
+        pick_option(ui, index);
+    }
+
+    fn pick_option(ui: &AppWindow, index: usize) {
         // The menu has a 6 px inset and 32 px lines.
         let (left, top) = {
             let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
@@ -22990,13 +23025,9 @@ pub(crate) mod tests {
         assert_eq!(*typed.borrow(), ["m"]);
     }
 
-    /// The Profiles list shows a group beside the profiles, its line its members; its Edit lists the
-    /// members, each movable and taken out, then Add profile, whose dialog offers the profiles it lacks; a
-    /// profile's Edit has no members.
-    /// Settings -> Profiles draws a group as a folder: its members under it, stepped in, until its chevron
-    /// shuts it, which names them under the group instead.
+    /// A group has one row. Its sheet edits accounts, ranks each role separately and returns to the list.
     #[test]
-    fn a_group_shows_as_a_folder_of_its_members() {
+    fn a_group_opens_its_accounts_in_a_sheet() {
         use nori_core::settings::StoredPrefs;
         let ui = shown_window(1280.0, 900.0);
         let kinds = nori_core::providers::Kinds::builtin();
@@ -23010,22 +23041,88 @@ pub(crate) mod tests {
         ui.set_view(View::Settings);
         ui.set_settings_tab(0);
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Profiles"), SharedString::from("Sound"), SharedString::from("Appearance")])));
-        let shown = |folded: Vec<String>| {
-            let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), folded, ..Default::default() };
-            ui.set_settings(crate::settings::rows(&prefs, &facts, &kinds, &plugged, 0, today));
-            settled(&ui)
-        };
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        ui.set_settings(crate::settings::rows(&prefs, &facts, &kinds, &plugged, 0, today));
         ui.show().unwrap();
-        let open = shown(Vec::new());
-        let (group_at, member_at, archive_at) = (middle(&ui, "Everything").unwrap(), middle(&ui, "Navidrome").unwrap(), middle(&ui, "Archive").unwrap());
-        assert!(group_at.1 < member_at.1 && member_at.1 < archive_at.1, "the members under the group, before the profiles after it");
-        let left = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().map(|e| e.absolute_position().x);
-        assert!(left("Local Music").zip(left("Archive")).is_some_and(|(member, profile)| member > profile), "stepped in");
-        keep_shot(&open, "profiles-folder-open");
-        let shut = shown(vec!["home".into()]);
-        assert!(middle(&ui, "Local Music").is_none() && middle(&ui, "Navidrome, Local Music").is_some(), "shut: named under the group");
-        keep_shot(&shut, "profiles-folder-shut");
+        keep_shot(&settled(&ui), "profiles-groups");
+        assert!(middle(&ui, "Local Music").is_none() && middle(&ui, "Navidrome, Local Music").is_some());
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let seen = did.clone();
+        let weak = ui.as_weak();
+        ui.on_setting_action(move |name| {
+            if let Some(crate::settings::Act::Members(group)) = crate::settings::Act::of(&name) {
+                weak.unwrap().set_group_id(group.into());
+            }
+            seen.borrow_mut().push(name.to_string());
+        });
+        let rows = |group: &SavedServer| crate::settings::member_rows(&plugged, &kinds, group, &prefs, &facts);
+        ui.set_profiles_editable(true);
+        ui.set_group_title("Everything".into());
+        ui.set_group_mark(crate::settings::profile_mark(&plugged, &prefs.servers[0], "Everything"));
+        ui.set_member_rows(rows(&prefs.servers[0]));
+        click(&ui, "Everything");
+        assert_eq!(*did.borrow(), ["members:home"]);
+        assert!(ui.get_dialog_open() && middle(&ui, "Navidrome").is_some());
+        keep_shot(&settled(&ui), "group-accounts");
+        click(&ui, "Local Music");
+        assert_eq!(did.borrow().last().unwrap(), "edit:local");
+        let roles = || ui.get_member_rows().iter().flat_map(|row| row.values.iter().collect::<Vec<_>>()).filter_map(|v| crate::settings::ProfilePart::of(&v)).filter(|part| !matches!(part, crate::settings::ProfilePart::Leaves(_))).collect::<Vec<_>>();
+        use crate::settings::ProfilePart::{InLibrary, PlaybackOnly};
+        assert_eq!(roles(), [PlaybackOnly("nd".into()), PlaybackOnly("local".into())]);
+        let placed = Rc::new(RefCell::new(Vec::new()));
+        let seen = placed.clone();
+        ui.on_member_placed(move |id, at| seen.borrow_mut().push((id.to_string(), at)));
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        let (x, y) = middle(&ui, "Local Music").unwrap();
+        let top = middle(&ui, "Navidrome").unwrap().1;
+        let at = |i| slint::LogicalPosition::new(x, y + (top - y) * i as f32 / 12.);
+        ui.window().dispatch_event(PointerMoved { position: at(0) });
+        ui.window().dispatch_event(PointerPressed { position: at(0), button: Left });
+        for i in 1..=12 {
+            ui.window().dispatch_event(PointerMoved { position: at(i) });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+            slint::platform::update_timers_and_animations();
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("group-drag-{i:02}"));
+        }
+        ui.window().dispatch_event(PointerReleased { position: at(12), button: Left });
+        assert_eq!(*placed.borrow(), [("local".into(), 0)]);
+        assert_eq!(*did.borrow(), ["members:home", "edit:local"], "dragging never opens the editor");
+        use nori_core::settings::{ServerList, group_member_place, servers_profile_placed, servers_playback_only};
+        let list = ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        let (id, index) = placed.borrow()[0].clone();
+        let to = group_member_place(list.servers.clone(), "home".into(), id.clone(), index as u32).unwrap();
+        let moved = servers_profile_placed(list, id, to, vec![]).unwrap();
+        assert_eq!(moved.servers[0].members, ["local", "nd"]);
+        ui.set_member_rows(rows(&moved.servers[0]));
+        keep_shot(&settled(&ui), "group-reordered");
+        open_row_menu(&ui, "Local Music");
+        keep_shot(&settled(&ui), "group-role-menu");
+        pick_option(&ui, 0);
+        assert_eq!(did.borrow().last().unwrap(), "playback-only:local");
+        let changed = servers_playback_only(moved, "home".into(), "local".into(), true).unwrap();
+        ui.set_member_rows(rows(&changed.servers[0]));
+        keep_shot(&settled(&ui), "group-roles");
+        assert_eq!(roles(), [InLibrary("local".into())], "the last library has no other role");
+        ui.window().dispatch_event(KeyPressed { text: slint::platform::Key::Escape.into() });
+        ui.window().dispatch_event(KeyReleased { text: slint::platform::Key::Escape.into() });
+        assert!(!ui.get_dialog_open());
+        click(&ui, "Everything");
+        assert!(ui.get_dialog_open());
+        press(ui.window(), 10., 10., Left);
+        assert!(ui.get_group_id().is_empty());
 
+        let guest = crate::settings::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() };
+        ui.set_profiles_editable(false);
+        ui.set_settings(crate::settings::rows(&prefs, &guest, &kinds, &plugged, 0, today));
+        ui.set_member_rows(crate::settings::member_rows(&plugged, &kinds, &prefs.servers[0], &prefs, &guest));
+        settled(&ui);
+        click(&ui, "Everything");
+        assert!(ui.get_dialog_open() && middle(&ui, "Local Music").is_some());
+        assert!(ui.get_member_rows().iter().all(|r| r.options.row_count() == 0));
+        assert!(middle(&ui, "Add profiles").is_none());
+        click(&ui, "Local Music");
+        assert_eq!(did.borrow().last().unwrap(), "members:home");
+        press(ui.window(), 10., 10., Left);
         ui.set_view(View::Login);
         ui.set_login_choosing(false);
         ui.set_login_editing(true);
@@ -23033,11 +23130,9 @@ pub(crate) mod tests {
         ui.set_login_form(LoginKind { name: "Everything".into(), asks_name: true, ..Default::default() });
         ui.set_login_mark(crate::settings::profile_mark(&plugged, &prefs.servers[0], "Everything"));
         let facts = crate::settings::Facts::default();
-        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &prefs.servers[0], Default::default(), &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &prefs.servers[0], Default::default(), &prefs, &facts, today));
         keep_shot(&settled(&ui), "group-editor");
-        let roles = |ui: &AppWindow| ui.get_profile_rows().iter().flat_map(|row| row.values.iter().collect::<Vec<_>>()).filter_map(|v| crate::settings::ProfilePart::of(&v)).filter(|part| !matches!(part, crate::settings::ProfilePart::Leaves(_))).collect::<Vec<_>>();
-        use crate::settings::ProfilePart::{InLibrary, PlaybackOnly};
-        assert_eq!(roles(&ui), [PlaybackOnly("nd".into()), PlaybackOnly("local".into())]);
+        assert!(middle(&ui, "Show source badges").is_some());
         assert!(middle(&ui, "Save").is_none(), "every change is kept at once");
         // The name is kept as its field is left.
         let typed = Rc::new(RefCell::new(Vec::new()));
@@ -23048,11 +23143,6 @@ pub(crate) mod tests {
         ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Return.into() });
         ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: slint::platform::Key::Return.into() });
         assert_eq!(typed.borrow().first(), Some(&(crate::settings::PROFILE_NAME.to_string(), "Everything".to_string())));
-        let mut copy = prefs.servers[0].clone();
-        copy.playback_only.push("local".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &copy, Default::default(), &prefs, &facts, today));
-        keep_shot(&settled(&ui), "group-editor-local");
-        assert_eq!(roles(&ui), [InLibrary("local".into())], "the last library has no other role");
         // What a playback-only profile can be used with.
         let studio = SavedServer { id: "studio".into(), name: "Studio".into(), kind: nori_core::settings::ServerKind::Plugin { id: "studio".into() }, playback_provider: true, ..Default::default() };
         let mut prefs = prefs;

@@ -5789,8 +5789,7 @@ fn two_profiles_make_a_group_from_move_to_group() {
     assert_eq!(a.cmds.pop(), Some(Cmd::Grouped { onto: "a".into(), id: "b".into(), name: "Both".into() }));
 }
 
-/// A group is a folder: its members under it, one step in, until ← shuts it and → opens it again. K and
-/// m on a group's row offers its Show sources line, which switches it.
+/// Enter opens the group's accounts. A role change leaves the last library visible.
 #[test]
 fn a_group_menu_switches_its_sources() {
     use nori_core::settings::{SavedServer, ServerKind};
@@ -5809,18 +5808,27 @@ fn a_group_menu_switches_its_sources() {
     pick(&mut a, "on");
     assert_eq!(a.cmds.pop(), Some(Cmd::SourcesShown("g".into(), true)));
     key(&mut a, KeyCode::Char('m'));
-    pick(&mut a, "playback");
-    let s = draw(&mut a, 140, 40);
-    dump("playback-only", &s);
-    assert!(s.contains("Local Music · Library and playback") && s.contains("Profile roles"), "{s}");
-    pick(&mut a, "on:b");
+    pick(&mut a, "member:b");
+    pick(&mut a, "up");
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile {
+        id: "b".into(), to: nori_core::settings::ProfilePlace::Group { group: "g".into(), before: Some("a".into()) }, emptied: vec![],
+    }));
+    key(&mut a, KeyCode::Enter);
+    pick(&mut a, "member:b");
+    pick(&mut a, "hide");
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaybackOnly { group: "g".into(), member: "b".into(), on: true }));
     a.prefs.servers[0].playback_only.push("b".into());
     key(&mut a, KeyCode::Char('m'));
-    pick(&mut a, "playback");
-    pick(&mut a, "");
-    assert!(a.cmds.is_empty(), "the last visible member stays visible");
-    pick(&mut a, "off:b");
+    let s = draw(&mut a, 140, 40);
+    dump("playback-only", &s);
+    assert!(s.contains("Local Music") && s.contains("Playback only"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no member menu") };
+    assert!(!options.iter().any(|(_, v)| v == "hide"), "the last library stays visible");
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    pick(&mut a, "show");
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaybackOnly { group: "g".into(), member: "b".into(), on: false }));
 }
 
@@ -5838,6 +5846,9 @@ fn a_profile_moves_into_and_out_of_a_group() {
         let pages = a.settings.pages(&a.prefs.clone()).to_vec();
         SettingsView::lines(&pages).iter().filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect::<Vec<_>>()
     };
+    assert_eq!(listed(&mut a), ["g", "b"], "members start in the group menu");
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Right);
     assert_eq!(listed(&mut a), ["g", "a", "b"], "a under its group");
     let s = draw(&mut a, 140, 40);
     dump("profiles-folder-open", &s);
@@ -5848,6 +5859,7 @@ fn a_profile_moves_into_and_out_of_a_group() {
     let s = draw(&mut a, 140, 40);
     dump("profiles-folder-shut", &s);
     assert!(s.contains("▸ Home"), "{s}");
+    assert_eq!(s.matches("Sync this profile").count(), 2, "only visible profiles have sync switches");
     key(&mut a, KeyCode::Right);
     assert_eq!(listed(&mut a), ["g", "a", "b"], "open again");
 
@@ -5863,6 +5875,12 @@ fn a_profile_moves_into_and_out_of_a_group() {
     pick(&mut a, "g");
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into(), before: None }, emptied: Vec::new() }));
 
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Enter);
+    pick(&mut a, "member:a");
+    pick(&mut a, "out");
+    assert!(matches!(a.overlay, Some(Overlay::Confirm { .. })));
+    key(&mut a, KeyCode::Esc);
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     key(&mut a, KeyCode::Char('a'));
     pick(&mut a, "");
@@ -6019,6 +6037,7 @@ fn a_groups_members_are_called_by_their_accounts() {
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Right);
     let open = draw(&mut a, 140, 40);
     assert!(open.contains("    admin") && open.contains("    bob"), "{open}");
     key(&mut a, KeyCode::Left);

@@ -81,13 +81,9 @@ sealed interface SettingRow {
         val following: String, val now: Int, val followTitle: String,
     ) : SettingRow
     /** A saved server; the one in use carries its [libraries] when it has more than one, under [note]. */
-    /**
-     * A profile, or a group ([folded] set: a folder, shut or open); [inset], a group's member under it,
-     * [hidden] while its folder is shut.
-     */
     data class Server(
-        override val id: String, val label: String, val detail: String, val active: Boolean, val libraries: List<Pick> = emptyList(), val note: String = "",
-        val inset: Boolean = false, val hidden: Boolean = false, val folded: Boolean? = null,
+        override val id: String, val label: String, val detail: String, val libraries: List<Pick>, val note: String,
+        val members: List<SavedServer>?,
     ) : Placed
     data class Button(val title: String, val action: String) : SettingRow
     /** One of a ranked list (the lyrics services), switched where it stands and picked up to move. [keyButton]: its key
@@ -129,8 +125,6 @@ data class SettingsFacts(
     /** Installed plugins' names by id, which name their kinds of profile. */
     val pluginNames: Map<String, String> = emptyMap(),
     val backup: BackupUi = BackupUi.Idle,
-    /** The groups folded on the profiles page, by id. */
-    val folded: Set<String> = emptySet(),
     val librariesElsewhere: Set<String> = emptySet(),
     /** The device the equalizer runs on; null while it runs in nori. */
     val eqOn: String? = null,
@@ -680,25 +674,11 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             val accents = dev.nori.music.ffi.look.usageAccents(season, today.monthValue.toUInt(), today.dayOfMonth.toUInt(), southern, isDark()).map { it.toInt() }
             SettingRow.Usage(settingKey(t), t, bytes(parts.sumOf { it.bytes }), parts, byProfile, accents)
         }
-        is RowItem.Server -> p.servers.getOrNull(item.index.toInt())?.let { sv ->
-            val active = sv.id == p.activeServerId
-            val folded = (sv.id in f.folded).takeIf { sv.kind == dev.nori.music.ffi.settings.ServerKind.Group }
-            // A member is called as its group calls it; an open folder shows its members, not their names again.
-            val group = if (r.depth > 0u) p.servers.firstOrNull { sv.id in it.members } else null
-            val members = group?.let { dev.nori.music.ffi.settings.groupMembers(p.servers, it) }
-            val label = members?.let { memberName(it, sv, f.pluginNames) } ?: serverLabel(sv)
-            val detail = when {
-                members != null -> when (val under = dev.nori.music.ffi.settings.memberUnder(members, sv)) {
-                    is dev.nori.music.ffi.settings.MemberUnder.Text -> under.text
-                    dev.nori.music.ffi.settings.MemberUnder.NoUser -> noUser(sv)
-                    dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
-                }
-                folded == false && sv.members.isNotEmpty() -> ""
-                else -> serverDetail(sv)
-            }
+        // A group occupies one row. Its sheet lists the nested profiles by role.
+        is RowItem.Server -> if (r.depth > 0u) null else p.servers.getOrNull(item.index.toInt())?.let { sv ->
             SettingRow.Server(
-                sv.id, label, detail, active, if (active) libraries else emptyList(), str(R.string.settings_music_folder_detail),
-                inset = group != null, hidden = group != null && group.id in f.folded, folded = folded,
+                sv.id, serverLabel(sv), serverDetail(sv), if (sv.id == p.activeServerId) libraries else emptyList(), str(R.string.settings_music_folder_detail),
+                if (sv.kind == dev.nori.music.ffi.settings.ServerKind.Group) dev.nori.music.ffi.settings.groupMembers(p.servers, sv) else null,
             )
         }
         is RowItem.LyricsSource -> s.lyricsSources.getOrNull(item.index.toInt())?.let { src ->

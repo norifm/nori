@@ -237,6 +237,8 @@ int32_t nori_ios_group_profiles(const char *data_dir, const char *onto, const ch
 /// labels of the groups that move leaves without members, null for none; `emptied` their ids, given back
 /// to nori_ios_place_profile.
 char *nori_ios_profile_places(const char *data_dir, const char *id);
+/// Placement at a zero-based index within the member's role, as JSON to free, or NULL for no move.
+char *nori_ios_group_member_place(const char *data_dir, const char *group, const char *member, uint32_t index);
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids one per line), is let go
 /// with `above` of the other rows over it (its own members not counted), `under` 1 once under the whole
 /// list, as JSON to free: {group, before, label, empties, emptied, at}, `at` how many of the other rows are

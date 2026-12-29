@@ -277,9 +277,9 @@ Preserve the `source` on every item, even if there's only one member at the mome
 
 `ServerKind::Group` stores ordered members in `SavedServer::members`. A profile can belong to
 one group at most. Groups cannot nest. For the picker, pass the saved profiles through
-`Kinds::profile_roles` and then `settings::library_profiles`. Use `settings::profile_rows` for
-the editable folder view and keep its expanded state in the view. Members retain their own
-sign-in, settings and icon.
+`Kinds::profile_roles` and then `settings::library_profiles`. In Settings, show each group
+as one row. Open the group to manage its members. Each member keeps its own sign-in,
+settings and icon. The terminal also lets users expand the row for account shortcuts.
 
 A provider in the plugin manifest’s `Playback` category supplies matching audio only. It stays
 editable in Settings and cannot be selected as a library. A group needs at least one library
@@ -301,10 +301,13 @@ host for duplicates), then a server address. Fall back to the provider label.
   its members. Removing a member updates the group through `settings::servers_removed`.
 - **Move.** Use `providers::profile_places` in the profile editor, `profile_drop` for a drop on a row and
   `profile_slot` for a drop between rows. Dropping one ungrouped profile on another creates a
-  group through `settings::servers_grouped`. Dropping inside a folder sets membership and order.
-  Dropping below the list removes membership. Move groups with their members. The terminal uses
-  `K`/`J` with `profile_moved_by` and `a` for the menu.
-- **Confirm.** If the move empties folders, ask before removing the groups returned by
+  group through `settings::servers_grouped`. Drop a profile on a group to add it. In the group,
+  **Move out of group** puts a member immediately after the group it leaves. The terminal
+  also supports `K`/`J` with `profile_moved_by` and `a` for the menu.
+- **Reorder.** Pass the final zero-based index within the member's role to
+  `settings::group_member_place`. It maps that row to the saved order, which can interleave
+  both roles. Use the same profile roles for display and placement.
+- **Confirm.** If the move empties groups, ask before removing the groups returned by
   `settings::profile_place_empties`. Cancel the move if the user declines or the affected
   groups change before confirmation. Apply `settings::servers_profile_placed` (host
   `profile_placed`). `settings::in_use_after` decides whether to update the open session,

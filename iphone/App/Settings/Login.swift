@@ -154,7 +154,6 @@ struct LoginPage: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
         if fields.isEmpty { Group { row("name") } }
-        if p.isGroup { GroupMembers(group: p.id) }
         if p.pairs {
             Group { GroupRow(L("Use with a library"), arrow: true) { Nori.shared.pairing = p } }.padding(.top, 8)
         } else if p.moves {
