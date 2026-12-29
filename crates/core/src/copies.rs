@@ -66,7 +66,7 @@ impl Client {
     /// The queue, its history and all library operations keep the original ItemKey.
     pub fn playback_source(&self, id: &ItemKey) -> Option<PlaybackSource> {
         let source = id.source.as_ref()?;
-        let members = {
+        let mut members = {
             let sources = self.core.sources.read();
             if !sources.iter().any(|s| s.playback_only) || !sources.iter().any(|s| &s.id == source && !s.playback_only) {
                 return None;
@@ -77,7 +77,16 @@ impl Client {
             return None;
         }
         let song = self.core.session.song(id)?;
-        if song.title.trim().is_empty() || self.source_file(id).is_some() || self.copy_file(id).is_some() { return None }
+        if song.title.trim().is_empty() { return None }
+        if let Some(file) = self.source_file(id) {
+            // An unreadable folder keeps its index. Only try indexed alternatives
+            // for a missing file here. A paired device's path is just a format hint.
+            if !self.core.source(source)?.core.owns_local_files() { return None }
+            members.retain(|(_, client)| client.core.holds() != SourceKind::Service);
+            if members.is_empty() || file.available() { return None }
+        } else if self.copy_file(id).is_some() {
+            return None;
+        }
         let title = db::natural_key(&song.title);
         let mut plugins = Vec::new();
         // Keep the user's order within each tier. An unplugged drive is not a match.
@@ -520,19 +529,10 @@ mod tests {
         assert!(wire.asked().is_empty());
     }
 
-    /// A server's song plays from its file in the group's local profile and is not fetched ahead; the
-    /// group shows the server's copy; the group opened again still plays it from the file, before any
-    /// sync; once the file is gone, it streams.
-    #[test]
-    fn playback_only_files_are_scanned_but_never_browsed_or_queued() {
-        let dir = TempDir::new("playback-only");
-        let music = dir.join("music");
-        let tags = ["TITLE=Opening", "ARTIST=Ann", "ALBUM=First"];
-        put(&music, "Song.flac", &tags);
-        put(&music, "Secret.flac", &["TITLE=Secret", "ARTIST=Ann", "ALBUM=First"]);
+    fn playback_group(dir: &TempDir, music: &std::path::Path, playback_only: Vec<String>) -> Arc<Client> {
         let db = dir.join("nori.db").to_string_lossy().into_owned();
         let core = crate::Core::new(db.clone(), "g".into(), Arc::default()).unwrap();
-        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["service".into(), "nd".into(), "local".into()], playback_only: vec!["nd".into(), "local".into()], ..Default::default() };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["service".into(), "nd".into(), "local".into()], playback_only, ..Default::default() };
         let service = SavedServer { id: "service".into(), kind: ServerKind::Plugin { id: "fake".into() }, ..Default::default() };
         let nd = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
         let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
@@ -548,7 +548,17 @@ mod tests {
         for source in [nd, local] {
             core.clone().open_source(db.clone(), source, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         }
-        let g = Client::new(core, wire, crate::covers::CoverNet::new());
+        Client::new(core, wire, crate::covers::CoverNet::new())
+    }
+
+    #[test]
+    fn playback_only_files_are_scanned_but_never_browsed_or_queued() {
+        let dir = TempDir::new("playback-only");
+        let music = dir.join("music");
+        let tags = ["TITLE=Opening", "ARTIST=Ann", "ALBUM=First"];
+        put(&music, "Song.flac", &tags);
+        put(&music, "Secret.flac", &["TITLE=Secret", "ARTIST=Ann", "ALBUM=First"]);
+        let g = playback_group(&dir, &music, vec!["nd".into(), "local".into()]);
         assert_eq!(g.core.others().len(), 1);
         assert!(!g.library_home(), "a playback source cannot take over the service feed");
         let song = Song { source: Some("service".into()), ..indexed("ext-1", "Opening", "", 0) };
@@ -591,6 +601,42 @@ mod tests {
         assert!(g.resolve(owned, false, false).unwrap().url.starts_with("http://nd/"));
     }
 
+    #[test]
+    fn an_unplugged_library_can_play_its_song_from_a_playback_only_server() {
+        let dir = TempDir::new("playback-unplugged");
+        let music = dir.join("music");
+        put(&music, "Song.flac", &["TITLE=Opening", "ARTIST=Ann", "ALBUM=First"]);
+        let g = playback_group(&dir, &music, vec!["nd".into()]);
+        block(g.sync_automatic(true)).unwrap();
+        let server = g.core.source("nd").unwrap();
+        db::index(&mut server.core.db.lock(), &[], &[], &[indexed("owned", "Opening", "Opening.flac", 120)]).unwrap();
+        let song = g.core.members_found("Opening".into(), 10).unwrap().songs.pop().unwrap();
+        let id = song.key();
+        assert_eq!(id.source.as_deref(), Some("local"));
+        g.core.session.register(vec![song]);
+        g.core.session.set(vec![id.clone()], Some(0), false, None);
+        assert!(g.playback_source(&id).is_none(), "the selected file wins while present");
+
+        std::fs::rename(&music, dir.join("away")).unwrap();
+        assert!(matches!(block(g.sync_automatic(true)), Err(crate::transport::NetError::LocalScan { .. })));
+        assert!(!g.source_file(&id).unwrap().available(), "the failed scan kept the path");
+        assert_eq!(g.playback_copy(&id), Some(ItemKey { source: Some("nd".into()), id: "owned".into() }));
+        g.core.session.playlist(|p| assert_eq!(p.ids(), std::slice::from_ref(&id)));
+
+        g.recording_opened(&id, true);
+        assert!(!g.original_available(id.clone()));
+        assert_eq!(g.play_original(id.clone()), None, "a stale menu cannot disable the only playable copy");
+        assert!(g.playback_copy(&id).is_some());
+
+        std::fs::rename(dir.join("away"), &music).unwrap();
+        assert!(g.original_available(id.clone()));
+        assert!(g.playback_source(&id).is_none(), "the file is back even before the next scan");
+        assert_eq!(g.play_original(id), Some(0));
+    }
+
+    /// A server's song plays from its file in the group's local profile and is not fetched ahead; the
+    /// group shows the server's copy; the group opened again still plays it from the file, before any
+    /// sync; once the file is gone, it streams.
     #[test]
     fn a_groups_server_song_plays_from_its_local_file() {
         let dir = TempDir::new("copies-group");

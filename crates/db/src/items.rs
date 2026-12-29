@@ -761,6 +761,52 @@ pub fn compared<T: Item>(c: &Connection, items: &[T]) -> rusqlite::Result<Vec<Ke
     }).collect()
 }
 
+/// Whether a listed album is complete in the index, differs only in plays, or needs its songs read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlbumChange {
+    Same,
+    Plays,
+    Refresh,
+}
+
+/// Check a page in one read transaction. Use the input position for duplicate IDs and leave
+/// missing albums marked for refresh. The song count uses the items_album index.
+pub fn album_changes(c: &Connection, albums: &[Album]) -> rusqlite::Result<Vec<AlbumChange>> {
+    let mut changes = vec![AlbumChange::Refresh; albums.len()];
+    if albums.is_empty() {
+        return Ok(changes);
+    }
+    let ids = albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>();
+    let sql = format!(
+        "SELECT p.key, (SELECT count(*) FROM items WHERE server=sid() AND kind=2 AND album_id=i.id), {}
+         FROM json_each(?1) p CROSS JOIN items i ON i.server=sid() AND i.kind=1 AND i.id=p.value",
+        Album::COLUMNS.join(", ")
+    );
+    let mut st = c.prepare_cached(&sql)?;
+    let mut rows = st.query([serde_json::to_string(&ids).expect("album ids are strings")])?;
+    let mut scratch = ColScratch::default();
+    let plays = Album::COLUMNS.iter().position(|&name| name == "play_count").unwrap();
+    while let Some(row) = rows.next()? {
+        let at = row.get::<_, u32>(0)? as usize;
+        let album = &albums[at];
+        // Browsing can update the album record before its new songs reach the index.
+        if row.get::<_, u32>(1)? < album.song_count {
+            continue;
+        }
+        let mut cols = [RefVal::Null; MAX_COLS];
+        let n = album.columns(&mut scratch, &mut cols);
+        if holds(row, &cols[..n], 2) {
+            changes[at] = AlbumChange::Same;
+        } else if let Ok(count) = row.get::<_, u32>(2 + plays) {
+            cols[plays] = RefVal::Int(count.into());
+            if holds(row, &cols[..n], 2) {
+                changes[at] = AlbumChange::Plays;
+            }
+        }
+    }
+    Ok(changes)
+}
+
 /// After clearing the statement bindings, bind `cols` from parameter `first` on, then the natural keys of the sorted ones.
 fn bind_row<T: Item>(stmt: &mut Statement<'_>, first: usize, cols: &[RefVal<'_>], keys: &mut [Vec<u8>; 3]) -> rusqlite::Result<()> {
     for (k, &val) in cols.iter().enumerate() {
@@ -956,6 +1002,26 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
 #[cfg(test)]
 mod tests {
     use super::by_table;
+
+    #[test]
+    fn album_changes_keep_missing_and_repeated_positions() {
+        use super::{album_changes, Album, AlbumChange::*, Song};
+
+        let mut c = crate::open("", "s").unwrap();
+        let album = Album { id: "音".into(), name: "One".into(), song_count: 1, ..Default::default() };
+        let song = Song { id: "track".into(), album_id: Some(album.id.clone()), ..Default::default() };
+        let short = Album { id: "short".into(), ..album.clone() };
+        crate::index(&mut c, &[], &[album.clone(), short.clone()], &[song]).unwrap();
+        let page = [
+            Album { play_count: 1, ..album.clone() },
+            Album { id: "missing".into(), ..album.clone() },
+            album.clone(),
+            short,
+            Album { name: "Two".into(), ..album },
+        ];
+        assert_eq!(album_changes(&c, &page).unwrap(), [Plays, Refresh, Same, Refresh, Refresh]);
+        assert!(album_changes(&c, &[]).unwrap().is_empty());
+    }
 
     #[test]
     fn a_table_is_read_through_only_where_that_reads_less() {

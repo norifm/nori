@@ -8,7 +8,7 @@ use rusqlite::{params, OptionalExtension};
 
 use super::lockout::{self, Known, Login, Meant, LOCK, LOCK_ASKED};
 use super::{rows, wire};
-use crate::db::items::{compared, Kept};
+use crate::db::items::{album_changes, compared, AlbumChange, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
@@ -65,12 +65,14 @@ impl ServerConfig {
     }
 }
 
-/// A queued star or unstar identifies the kind by the parameter name alone.
+/// A queued Subsonic star or unstar identifies the kind by the parameter name alone.
 const STAR_PARAMS: [(Starrable, &str); 3] = [(Starrable::Song, "id"), (Starrable::Album, "albumId"), (Starrable::Artist, "artistId")];
 
 fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
-    let ("star" | "unstar", [(key, _)]) = (endpoint, params) else { return None };
-    STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind))
+    match (endpoint, params) {
+        ("star" | "unstar", [(key, _)]) => STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind)),
+        _ => crate::providers::jellyfin::queued_star_kind(endpoint, params),
+    }
 }
 
 /// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
@@ -712,19 +714,13 @@ impl Client {
             artists.extend(others.into_iter().zip(kept).filter(|(_, kept)| *kept != Kept::Same).map(|(a, _)| a));
             let albums: Vec<_> = found.albums.into_iter().filter(|a| !a.is_provider()).collect();
             listed[1].extend(albums.iter().map(|a| a.id.clone()));
-            let kept = compared(&db, &albums)?;
-            // A list of albums read meanwhile, as Home's, keeps a new record without the songs it came with.
-            let short = {
-                let mut held = db.prepare_cached("SELECT count(*) FROM items WHERE server=sid() AND kind=2 AND album_id=?1")?;
-                albums.iter().map(|a| Ok(held.query_row([&a.id], |r| r.get::<_, u32>(0))? < a.song_count)).collect::<rusqlite::Result<Vec<bool>>>()?
-            };
+            let changes = album_changes(&db, &albums)?;
             drop(db);
-            for ((a, kept), short) in albums.into_iter().zip(kept).zip(short) {
-                let unplayed = |had: crate::Album| compared(&self.core.db.lock(), &[crate::Album { play_count: had.play_count, ..a.clone() }]);
-                match kept {
-                    Kept::Same if !short => {}
-                    Kept::Other if !short && self.core.indexed_album(&a.id).map(unplayed).transpose()?.is_some_and(|k| k == [Kept::Same]) => played.push(a.id),
-                    _ => drop(changed.insert(a.id)),
+            for (a, change) in albums.into_iter().zip(changes) {
+                match change {
+                    AlbumChange::Same => {}
+                    AlbumChange::Plays => played.push(a.id),
+                    AlbumChange::Refresh => drop(changed.insert(a.id)),
                 }
             }
             if changed.len() > most {
@@ -1152,7 +1148,19 @@ impl Client {
         if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, params).await? {
             return Ok(());
         }
-        let sent = self.write_status(&p.endpoint, params, self.get(&p.endpoint, params, 0, account).await);
+        let mut reply = self.get(&p.endpoint, params, 0, account).await;
+        // A reconnect can leave the same interface addresses. Like a live favorite, retry
+        // once if the other address wins. Other queued edits may not be safe to repeat.
+        if matches!(p.endpoint.as_str(), "star" | "unstar")
+            && matches!(&reply, Err(NetError::Transport { kind, .. }) if !matches!(kind, FailureKind::Metered | FailureKind::Other))
+            && !blank(&self.profile.read().alt_url)
+            && self.core.server_account()?.as_deref() == account
+            && self.choose_address().await
+            && self.core.server_account()?.as_deref() == account
+        {
+            reply = self.get(&p.endpoint, params, 0, account).await;
+        }
+        let sent = self.write_status(&p.endpoint, params, reply);
         if matches!(&sent, Err(e) if twice && !e.nothing_sent() && e.outcome() != Outcome::Refused) {
             if let Err(e) = self.core.apply_reply(account, |c| {
                 if p.still_pending(c)? {
@@ -1261,36 +1269,58 @@ impl Client {
     /// Returns how the server refused the caller's write, when this replay sent it.
     /// That write is the caller's to report, not counted as dropped.
     async fn replay(&self, mut asked: Option<i64>) -> NetResult<Option<NetError>> {
-        if std::mem::replace(&mut *self.replaying.lock(), true) {
-            return Ok(None);
+        use crate::client::Replay;
+        {
+            let mut state = self.replaying.lock();
+            if !matches!(*state, Replay::Idle) {
+                // A flush may be the only notice that the network came back during a request.
+                // Merely queuing another edit should not retry a failing server.
+                if asked.is_none() {
+                    *state = Replay::FlushRequested;
+                }
+                return Ok(None);
+            }
+            *state = Replay::Running;
         }
-        /// Ends the replay however it stops, unless it found nothing left (ended then, under the lock).
-        struct Done<'a>(&'a parking_lot::Mutex<bool>, bool);
+        /// Release on cancellation or error unless the replay already ended under the lock.
+        struct Done<'a>(&'a parking_lot::Mutex<Replay>, bool);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
                 if self.1 {
-                    *self.0.lock() = false;
+                    *self.0.lock() = Replay::Idle;
                 }
             }
         }
         let mut done = Done(&self.replaying, true);
         let account = self.core.server_account()?;
         let mut refused = None;
+        let mut failed = false;
         loop {
             let queued = {
-                let mut replaying = self.replaying.lock();
-                let queued = self.core.pending_for(account.as_deref())?;
-                if queued.is_empty() {
-                    (*replaying, done.1) = (false, false);
+                let mut state = self.replaying.lock();
+                // Consume overlapping flushes together or release ownership atomically.
+                if failed && !matches!(*state, Replay::FlushRequested) {
+                    (*state, done.1) = (Replay::Idle, false);
                     return Ok(refused);
                 }
+                let queued = self.core.pending_for(account.as_deref())?;
+                if queued.is_empty() {
+                    (*state, done.1) = (Replay::Idle, false);
+                    return Ok(refused);
+                }
+                *state = Replay::Running;
+                failed = false;
                 queued
             };
+            // Subsonic replay uses get directly. Choose only for members with work, before
+            // checking the account again, since a probe can outlast a profile change.
+            if self.core.provider().subsonic_api() {
+                self.address_chosen().await;
+            }
             for p in queued {
                 if self.core.server_account()? != account {
                     return Ok(refused);
                 }
-                let caller = asked.take_if(|row| *row == p.row_id).is_some();
                 let params = p.params();
                 let delete_id = deleted_playlist_id(&p.endpoint, &params);
                 let deletion = if let Some(id) = delete_id {
@@ -1315,7 +1345,10 @@ impl Client {
                 let refusal = match sent {
                     Ok(()) => None,
                     Err(e) => match self.outcome_of(&e).await {
-                        Outcome::Offline => return Ok(refused),
+                        Outcome::Offline => {
+                            failed = true;
+                            break;
+                        }
                         Outcome::Later => {
                             let Some(dropped) = self.core.apply_reply(account.as_deref(), |c| Core::pending_put_off(c, &p, crate::db::now_ms()))? else {
                                 return Ok(refused);
@@ -1324,11 +1357,13 @@ impl Client {
                             if dropped {
                                 self.dropped.fetch_add(1, Ordering::Relaxed);
                             }
-                            return Ok(refused);
+                            failed = true;
+                            break;
                         }
                         Outcome::Refused => Some(e),
                     },
                 };
+                let caller = asked.take_if(|row| *row == p.row_id).is_some();
                 let deleted = deletion.as_ref().filter(|_| refusal.is_none());
                 let applied = self.core.apply_reply(account.as_deref(), |c| Core::pending_done(c, &p, deleted))?;
                 // A profile switch invalidates the database change, but the caller still needs its error.
@@ -1348,6 +1383,10 @@ impl Client {
                 }
                 if applied.is_none() {
                     return Ok(refused);
+                }
+                // A flush during a successful send applies to the next row, if any.
+                if matches!(*self.replaying.lock(), Replay::FlushRequested) {
+                    break;
                 }
             }
         }
@@ -2297,6 +2336,71 @@ mod tests {
     }
 
     #[test]
+    fn replay_chooses_the_address_only_for_waiting_writes() {
+        let (c, fake) = client(two_addresses());
+        *c.nets.lock() = || NETS.with(|n| n.borrow().clone());
+        join_network([10, 0, 0, 5]);
+        fake.answer(OK);
+        block(c.choose_address());
+        join_network([172, 20, 1, 9]);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(fake.asked().len(), 1, "no probe for an empty queue");
+
+        let queue = |endpoint| c.core.pending_add(endpoint, &[("id".into(), "s".into())]).unwrap();
+        queue("star");
+        fake.fail(FailureKind::Connect);
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        queue("unstar");
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert!(asked[1].starts_with("http://lan:4533/rest/ping?"));
+        assert!(asked[2].starts_with("https://wan.example/rest/star?"));
+        assert!(asked[3].starts_with("https://wan.example/rest/unstar?"));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+    }
+
+    #[test]
+    fn a_queued_favorite_can_switch_addresses_without_an_interface_change() {
+        let (c, fake) = client(two_addresses());
+        *c.nets.lock() = Vec::new;
+        *c.chosen_on.lock() = Some(Vec::new());
+        c.core.pending_add("star", &[("id".into(), "s".into())]).unwrap();
+        fake.fail(FailureKind::Connect);
+        fake.fail(FailureKind::Timeout);
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked[0].starts_with("http://lan:4533/rest/star?"));
+        assert!(asked[1].starts_with("http://lan:4533/rest/ping?"));
+        assert!(asked[2].starts_with("https://wan.example/rest/star?"));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+    }
+
+    #[test]
+    fn overlapping_flushes_retry_a_failed_request_once() {
+        for recovered in [false, true] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            c.core.pending_add("star", &[("id".into(), "s".into())]).unwrap();
+            *fake.pends.lock() = true;
+            fake.fail(FailureKind::Connect);
+            if recovered {
+                fake.answer(OK);
+            }
+            let reconnect = async {
+                c.flush_pending().await.unwrap();
+                c.flush_pending().await.unwrap();
+            };
+            block(futures_util::future::join(c.flush_pending(), reconnect)).0.unwrap();
+            assert_eq!(fake.asked().len(), 2);
+            assert_eq!(c.unsent().unwrap().waiting, u32::from(!recovered));
+        }
+    }
+
+    #[test]
     fn the_first_address_is_tried_again_once_the_network_changes() {
         let (c, fake) = client(two_addresses());
         *c.nets.lock() = || NETS.with(|n| n.borrow().clone());
@@ -2801,6 +2905,35 @@ mod tests {
         }
 
         const NOTHING: Change = |_| ();
+
+        #[test]
+        fn unchanged_albums_on_a_page_add_no_sql_statements() {
+            use rusqlite::trace::{TraceEvent, TraceEventCodes};
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+            let statements = |had: Change| {
+                let (c, server) = synced(&[], had);
+                changes(&server, |l| l.albums.push(album("next", 6, "ann", 4)));
+                STATEMENTS.store(0, Ordering::Relaxed);
+                c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event| {
+                    if matches!(event, TraceEvent::Stmt(_, sql) if sql.starts_with("SELECT") && sql.contains("FROM items")) {
+                        STATEMENTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }));
+                assert_eq!(look(&c, &server, false), Some(false));
+                c.core.db.lock().trace_v2(TraceEventCodes::empty(), None);
+                let count = STATEMENTS.load(Ordering::Relaxed);
+                let refreshed = rows(&c);
+                block(c.sync_library()).unwrap();
+                assert_eq!(refreshed, rows(&c));
+                count
+            };
+            let few = statements(NOTHING);
+            assert!(few > 0);
+            let many = statements(|l| l.albums.extend("a b c d e f g h i j".split(' ').map(|id| album(id, 3, "ann", 10))));
+            assert_eq!(many, few);
+        }
 
         /// After each change the index is what a full read makes of it, and only what adds up is read by itself.
         #[test]

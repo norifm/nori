@@ -4161,8 +4161,9 @@ impl Remote {
         if let Some(view) = self.jam_view_there(i) {
             return Some(view);
         }
-        let in_room = i.room_jam.is_some();
-        if i.joined().is_none() && !in_room {
+        // A returning host has a room before it knows whether the jam still runs.
+        let guest_room = i.room_jam.as_ref().is_some_and(|r| !r.hosts());
+        if i.joined().is_none() && !guest_room {
             return None;
         }
         let host = i.joined().and_then(|(_, h)| h);

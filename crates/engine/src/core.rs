@@ -1261,15 +1261,19 @@ impl Downloader {
         let (mut idle, mut locked) = (0, 0);
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
         let mut furthest = 0;
+        // A rejected range needs a full request, but the old bytes are still
+        // useful on a later retry if that request brings nothing.
+        let mut restart = false;
         loop {
-            let have = size(&part.path)?;
+            let have = if restart { 0 } else { size(&part.path)? };
             furthest = have.max(furthest);
             check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
-                // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
-                Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| then != now) => {
+                // A range from another version cannot be appended. A full response can
+                // replace the part directly once the first bytes arrive.
+                Ok(b) if have > 0 && b.start != 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
                     drop(b);
-                    part.anew(None);
+                    restart = true;
                     (taker, idle, furthest) = (None, idle + 1, 0);
                     continue;
                 }
@@ -1285,7 +1289,7 @@ impl Downloader {
                 Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part.path, &name).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.
                 Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
-                    part.anew(None);
+                    restart = true;
                     (taker, idle, furthest) = (None, idle + 1, 0);
                     continue;
                 }
@@ -1302,22 +1306,33 @@ impl Downloader {
                     return Err((reason, e.to_string()));
                 }
             };
-            // A response from byte zero replaces the file, even if its length reveals a path we missed.
             let append = have > 0 && body.start == have;
-            if !append {
-                if have > 0 {
-                    taker = None;
+            // A server ignoring the range can send an empty response. Keep the part
+            // until the replacement's first bytes arrive.
+            let mut open_file = || {
+                if !append {
+                    part.anew(body.len);
                 }
-                part.anew(body.len);
-            }
-            let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path);
-            let mut file = file.map_err(storage)?;
-            let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
+                std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path).map_err(storage)
+            };
+            let mut file = None;
+            let start = if append { have } else { 0 };
+            let (mut at, mut reader) = (start, body.reader);
             let read_error = loop {
                 check_network()?;
                 match reader.read(&mut chunk) {
                     Ok(0) => break None,
                     Ok(n) => {
+                        let file = match &mut file {
+                            Some(file) => file,
+                            None => {
+                                if !append && have > 0 {
+                                    taker = None;
+                                }
+                                restart = false;
+                                file.insert(open_file()?)
+                            }
+                        };
                         file.write_all(&chunk[..n]).map_err(storage)?;
                         if let Some(t) = taker.as_mut() {
                             t.take(&chunk[..n]);
@@ -1331,10 +1346,10 @@ impl Downloader {
                     Err(e) => break Some(e),
                 }
             };
-            if read_error.is_none() && body.len.is_none_or(|l| at == l) {
-                file.flush().map_err(storage)?;
-                #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
-                drop(file);
+            if at > start && read_error.is_none() && body.len.is_none_or(|l| at == l) {
+                if let Some(mut file) = file {
+                    file.flush().map_err(storage)?;
+                }
                 let kept = Store::finish_download(&part.path, &name).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
@@ -1494,11 +1509,17 @@ impl Schedule {
             self.running = false;
             return None;
         };
-        let n = match look {
-            Look::Queue => self.songs.len(),
-            Look::Beats => self.songs.len().min(LISTEN_AHEAD),
-        };
-        Some((look, self.songs[..n].to_vec()))
+        let songs = self.batch(&look).to_vec();
+        Some((look, songs))
+    }
+
+    // A beat-only pass sees just the next mix. Compare the same slice when
+    // an arrival asks for a full pass without changing the queue.
+    fn batch(&self, look: &Look) -> &[(ItemKey, i64)] {
+        match look {
+            Look::Queue => &self.songs,
+            Look::Beats => &self.songs[..self.songs.len().min(LISTEN_AHEAD)],
+        }
     }
 
     fn wants_beats(&self, entry: &(ItemKey, i64)) -> bool {
@@ -1651,7 +1672,7 @@ impl Measurer {
     fn run(&self) {
         crate::arriving::lower_priority();
         let mut model = Model::new(&self.analyses.models);
-        loop {
+        'rounds: loop {
             let Some((look, songs)) = self.plan.lock().next() else {
                 self.idle.notify_all();
                 return;
@@ -1672,9 +1693,16 @@ impl Measurer {
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
             for entry @ (id, _) in todo {
-                if !missing.contains(id) && !self.plan.lock().wants_beats(entry) {
+                let plan = self.plan.lock();
+                // An edit can move a song into the next mix. Take the new order
+                // so one decode supplies both its lyrics timing and its beats.
+                if plan.pending == Some(Look::Queue) && plan.batch(&look) != songs {
+                    continue 'rounds;
+                }
+                if !missing.contains(id) && !plan.wants_beats(entry) {
                     continue;
                 }
+                drop(plan);
                 // Measured as it arrives: that decode's end is news here.
                 if self.analyses.arrivals.lock().has(id) {
                     waiting += 1;
@@ -2580,6 +2608,15 @@ mod tests {
             assert!(!s.ask(ids(&["a", "b", "c"])), "no thread, no look");
         }
         assert!(s.ask(ids(&["b", "c", "d"])), "the queue moved: a look");
+
+        let _ = s.next();
+        s.want_beats(true, &AtomicU64::default());
+        let (look, pair) = s.next().unwrap();
+        assert_eq!(pair, ids(&["b", "c"]));
+        assert!(!s.arrived());
+        assert_eq!(s.batch(&look), pair, "an arrival leaves the current pair alone");
+        assert!(!s.ask(ids(&["b", "d", "c"])));
+        assert_ne!(s.batch(&look), pair, "a different next song needs a new pass");
 
         // Arrival during a look is kept.
         let mut s = Schedule::default();

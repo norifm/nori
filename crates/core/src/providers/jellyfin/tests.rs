@@ -21,6 +21,56 @@ pub(super) fn logged_in() -> (Arc<Client>, Arc<Fake>) {
 }
 
 #[test]
+fn replay_refreshes_jellyfin_favorites_read_before_the_write_arrived() {
+    use crate::transport::{FailureKind, HttpMethod};
+    const EMPTY: &str = r#"{"Items":[],"TotalRecordCount":0}"#;
+    const FAVORITE: &str = r#"{"Items":[{"Id":"a","Name":"One","Type":"Audio","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#;
+
+    let dir = nori_testdir::TempDir::new("jellyfin-favorites");
+    let wire = Arc::new(Fake::default());
+    wire.answer(AUTH);
+    let saved = block(Kinds::builtin().check_profile(wire.clone(), profile())).unwrap();
+    let open = || {
+        let core = Core::new(dir.join("nori.db").display().to_string(), saved.id.clone(), Default::default()).unwrap();
+        core.configure_profile(saved.clone()).unwrap();
+        let client = Client::new(core, wire.clone(), Default::default());
+        client.set_profile(NetProfile { url: BASE.into(), ..Default::default() });
+        client
+    };
+    wire.route("/UserViews?", r#"{"Items":[{"Id":"main","Name":"Music","Type":"CollectionFolder","CollectionType":"music"}],"TotalRecordCount":1}"#);
+    wire.route("/Artists?", EMPTY);
+    wire.route("includeItemTypes=MusicAlbum", EMPTY);
+    wire.route("includeItemTypes=Playlist", EMPTY);
+    let server_lists = |on| {
+        wire.unroute("includeItemTypes=Audio");
+        wire.route("includeItemTypes=Audio", if on { FAVORITE } else { EMPTY });
+    };
+    let listed = |client: &Client| {
+        let mut shown = None;
+        block(client.read_each(Read::StarredItems, |page| shown = Some(page.songs().iter().any(|song| song.id == "a")))).unwrap();
+        shown.unwrap()
+    };
+    let mut client = open();
+    server_lists(true);
+    assert!(listed(&client));
+    for (on, method) in [(false, HttpMethod::Delete), (true, HttpMethod::Post)] {
+        wire.fail(FailureKind::Connect);
+        block(client.star(Starrable::Song, "a".into(), on, Arc::new(crate::providers::harness::Marked))).unwrap();
+        assert_eq!(client.unsent().unwrap().waiting, 1);
+        assert_eq!(listed(&client), on, "the session mark hides the old server answer");
+
+        wire.answer("{}");
+        block(client.flush_pending()).unwrap();
+        assert_eq!(client.unsent().unwrap(), crate::client::Unsent { waiting: 0, dropped: 0 });
+        assert_eq!(wire.sent.lock().last().unwrap().method, Some(method));
+        server_lists(on);
+        drop(client);
+        client = open();
+        assert_eq!(listed(&client), on, "the old answer must be refreshed after restart");
+    }
+}
+
+#[test]
 fn password_is_exchanged_once_and_the_session_is_bound_to_the_server() {
     let (c, fake) = client(Default::default());
     let kinds = Kinds::builtin();

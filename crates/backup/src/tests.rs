@@ -117,6 +117,10 @@ impl Device {
         nori_db::favorites::keep(&c, &Favorite { kind: Starrable::Song, id: id.into(), record, sealed_ms }).unwrap();
     }
 
+    fn keep_sound_profile(&self, name: &str, output: &str) {
+        self.settings.app_db().unwrap().lock().execute("INSERT INTO profiles(name, json, outputs) VALUES(?1, '{}', ?2)", [name, output]).unwrap();
+    }
+
     fn restore(&self, file: &[u8], password: &str) -> Result<Restored, BackupError> {
         nori_tasks::block_on(restore(&self.settings, &self.plugins, file, password))
     }
@@ -139,7 +143,7 @@ fn set_up() -> Device {
     a.plugins.place(SECOND.into(), 0);
     let server = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), password: "hunter2".into(), ..SavedServer::default() };
     a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), crossfade_sec: 4, ..StoredPrefs::default() });
-    a.settings.restore_sound_profiles(&[SoundProfile { name: "Desk".into(), json: "{}".into(), outputs: vec!["usb:dac".into()] }]).unwrap();
+    a.keep_sound_profile("Desk", "usb:dac");
     a
 }
 
@@ -244,6 +248,45 @@ fn a_restore_keeps_the_repo_failure() {
         let restored = device.restore(&file, "pw").unwrap();
         assert_eq!(restored.plugins[0].outcome, PluginReturn::Unavailable { reason: problem.to_string() });
     }
+}
+
+#[test]
+fn a_failed_settings_write_rolls_back_the_restored_sound_profiles() {
+    use nori_settings::settings_store::{LOOSE_SOUND, PLAYING_PROFILE};
+
+    let a = set_up();
+    a.keep_favorite("s1", "song", 1);
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+    let b = Device::new("backup-settings-failure");
+    b.keep_sound_profile("Desk", "usb:old");
+    b.settings.put(StoredPrefs { crossfade_sec: 9, profile_per_output: true, ..StoredPrefs::default() });
+    b.settings.writer.flush();
+    let before = b.settings.current().unwrap();
+    let reopen = || Settings::new().open(&b._dir.join("nori.db").display().to_string()).unwrap();
+    let db = b.settings.app_db().unwrap();
+    db.lock().execute_batch(
+        "INSERT INTO app_kv(key, value) VALUES('playingProfile', 'Desk'), ('looseSound', '{}');
+         CREATE TRIGGER reject_setting BEFORE INSERT ON settings WHEN NEW.key = 'crossfadeSec'
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END"
+    ).unwrap();
+    let profiles = b.settings.sound_profiles().unwrap();
+    assert_eq!(b.restore(&file, "pw"), Err(BackupError::Database));
+    assert_eq!(b.settings.current().unwrap(), before);
+    assert_eq!(b.settings.sound_profiles().unwrap(), profiles);
+    assert_eq!(b.settings.app_value(PLAYING_PROFILE).as_deref(), Some("Desk"));
+    assert_eq!(b.settings.app_value(LOOSE_SOUND).as_deref(), Some("{}"));
+    assert!(b.favorites("s1").is_empty());
+    assert!(b.web.gets.lock().unwrap().is_empty());
+
+    db.lock().execute_batch("DROP TRIGGER reject_setting").unwrap();
+    assert_eq!(reopen(), before);
+    b.serve(&[]);
+    b.restore(&file, "pw").unwrap();
+    assert_eq!(reopen(), a.settings.current().unwrap());
+    assert_eq!(b.settings.sound_profiles().unwrap(), a.settings.sound_profiles().unwrap());
+    assert_eq!(b.settings.app_value(PLAYING_PROFILE), None);
+    assert_eq!(b.settings.app_value(LOOSE_SOUND), None);
+    assert_eq!(b.favorites("s1"), ["song"]);
 }
 
 #[test]
@@ -382,8 +425,8 @@ fn a_backup_that_cant_be_opened_changes_nothing() {
     let b = Device::new("backup-refused");
     b.serve(&[(FIXTURE, "", &["0.1.0"]), (SECOND, "second", &["0.1.0"])]);
     b.settings.put(StoredPrefs { crossfade_sec: 9, ..StoredPrefs::default() });
-    let profiles = [SoundProfile { name: "Car".into(), json: "{}".into(), outputs: vec!["bt:car".into()] }];
-    b.settings.restore_sound_profiles(&profiles).unwrap();
+    b.keep_sound_profile("Car", "bt:car");
+    let profiles = b.settings.sound_profiles().unwrap();
     let before = b.settings.current().unwrap();
     let mut tampered = file.clone();
     let at = tampered.len() / 2;

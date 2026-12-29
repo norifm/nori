@@ -606,7 +606,8 @@ impl Compiler {
                 let yes = r.op == Op::IsTrue;
                 match r.field {
                     IsDownloaded => format!("{}EXISTS(SELECT 1 FROM downloads d WHERE d.server=i.server AND d.id=i.id AND d.done=1)", if yes { "" } else { "NOT " }),
-                    ExcludedFromMixes => format!("i.id {}IN (SELECT song_id FROM mix_excluded WHERE server=i.server)", if yes { "" } else { "NOT " }),
+                    // A correlated IN would rebuild the source's exclusion list for every candidate.
+                    ExcludedFromMixes => format!("{}EXISTS(SELECT 1 FROM mix_excluded WHERE server=i.server AND song_id=i.id)", if yes { "" } else { "NOT " }),
                     // Written exactly like the partial index on starred songs.
                     _ if yes => format!("{x}=1"),
                     _ => format!("coalesce({x},0)<>1"),
