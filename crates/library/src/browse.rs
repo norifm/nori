@@ -199,10 +199,10 @@ pub fn next_album_page(sort: AlbumSort, favorites: bool, offset: u32, asked: u32
     (got >= asked && sort != AlbumSort::Random && !favorites).then_some(offset + got)
 }
 
-/// Whether `page`, read after `listed`, starts with an album already listed: the server ignored the
-/// offset, and reading on would bring the same page without end.
+/// Whether `page` starts with an album already listed from the same source. A server that ignores
+/// the offset would otherwise bring the same page without end.
 pub fn album_page_repeats(listed: &[Album], page: &[Album]) -> bool {
-    page.first().is_some_and(|first| listed.iter().any(|a| a.id == first.id))
+    page.first().is_some_and(|first| listed.iter().any(|a| a.id == first.id && a.source == first.source))
 }
 
 /// Whether `page`, read after `listed`, brings no song that is not listed already: reading on would bring

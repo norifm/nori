@@ -67,18 +67,7 @@ impl SearchSession {
     /// (a copy of its library) found something did not search it (Navidrome skips one letter): the index's
     /// answer stands as the server's.
     pub fn server(&self, query: String, result: SearchResult) -> Option<SearchView> {
-        let raw = PAGED_KINDS.map(|k| count_of(&result, k));
-        let found = search_ranked(result, &query);
-        let mut s = self.session.lock();
-        if s.query() != query {
-            return None;
-        }
-        let found = match &s.answer {
-            Answer::Asking(Some(index)) if found_nothing(&found) && !found_nothing(index) => index.clone(),
-            _ => found,
-        };
-        s.answered(found, raw);
-        Some(s.view())
+        self.server_answer(&query, result, None)
     }
 
     /// Asks the server and applies the answer ([`SearchSession::server`]); an error when the request fails.
@@ -167,6 +156,24 @@ fn added_below(mut shown: SearchResult, found: SearchResult) -> SearchResult {
 }
 
 impl SearchSession {
+    /// Keep the query that returned the first page with its offsets. The typed query still governs
+    /// ranking and whether the answer is current.
+    fn server_answer(&self, query: &str, result: SearchResult, page_query: Option<String>) -> Option<SearchView> {
+        let raw = PAGED_KINDS.map(|k| count_of(&result, k));
+        let found = search_ranked(result, query);
+        let mut s = self.session.lock();
+        if s.query() != query {
+            return None;
+        }
+        let found = match &s.answer {
+            Answer::Asking(Some(index)) if found_nothing(&found) && !found_nothing(index) => index.clone(),
+            _ => found,
+        };
+        s.answered(found, raw);
+        s.page_query = page_query;
+        Some(s.view())
+    }
+
     /// A page reusing the same query needs fresh playlist matches after a write.
     pub fn playlists_changed(&self) {
         let mut s = self.session.lock();
@@ -250,12 +257,14 @@ impl SearchSession {
                 }
             };
             let Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
+            let mut page_query = None;
             if let Some(plainer) = plainer(&query).filter(|_| found_nothing(&v)) {
-                let read = Read::Search { query: plainer, songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
+                let read = Read::Search { query: plainer.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
                 let others = client.others_for(&read);
                 // It answered once already: a failure now leaves that answer.
                 if let Ok(Page::Found { v: again }) = client.read_now_merged(read, others, None::<(fn(Page), fn(Page))>).await {
                     v = again;
+                    page_query = Some(plainer);
                 }
             }
             let more = match ready {
@@ -273,13 +282,13 @@ impl SearchSession {
                 }
             };
             v.playlists.extend(more);
-            Ok(Some(v))
+            Ok(Some((v, page_query)))
         };
         // The answers still on their way. What the last one makes is the view returned, not shown before it.
         let left = AtomicUsize::new(groups.len() + 1);
         let last = || left.fetch_sub(1, Relaxed) == 1;
         let answer = async {
-            let answer = fetch.await.map(|found| found.and_then(|v| self.server(query.clone(), v)));
+            let answer = fetch.await.map(|found| found.and_then(|(v, page_query)| self.server_answer(&query, v, page_query)));
             if !last() {
                 let view = match &answer {
                     Ok(view) => view.clone(),
@@ -324,13 +333,13 @@ impl SearchSession {
     /// after a wait (`sleep`, for [`Session::more_wait`]).
     pub async fn more_each(&self, client: Arc<Client>, kind: SearchKind, sleep: impl FnOnce(std::time::Duration) -> nori_tasks::Sleep, mut show: impl FnMut(SearchView)) -> Option<SearchView> {
         use futures_util::future::{select, Either};
-        let (query, (offset, count)) = {
+        let (query, page_query, (offset, count)) = {
             let mut s = self.session.lock();
             let asked = s.more_to_ask(kind)?;
             show(s.view());
-            (s.query().to_string(), asked)
+            (s.query().to_string(), s.page_query.clone(), asked)
         };
-        let read = Read::SearchMore { query: query.clone(), kind, offset, count };
+        let read = Read::SearchMore { query: page_query.as_ref().unwrap_or(&query).clone(), kind, offset, count };
         let others = client.others_for(&read);
         let fetch = std::pin::pin!(client.read_now_merged(read, others, None::<(fn(Page), fn(Page))>));
         let page = match select(self.typed_over(&query), fetch).await {
@@ -345,7 +354,7 @@ impl SearchSession {
             }
         }
         let mut s = self.session.lock();
-        if s.query() != query {
+        if s.query() != query || s.page_query != page_query {
             return None;
         }
         match page {
@@ -665,6 +674,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn forgetting_a_recent_search_after_a_profile_merge_does_not_reveal_an_older_one() {
+        let dir = nori_testdir::TempDir::new("merged-searches");
+        let path = dir.join("nori.db").display().to_string();
+        let open = |id: &str| Core::new(path.clone(), id.into(), Default::default()).unwrap();
+        let home = open("home");
+        for i in 0..SEARCHES_KEPT {
+            home.db.lock().execute("INSERT INTO searches(server, query, ts) VALUES(sid(), ?1, ?2)", rusqlite::params![format!("query {i}"), i]).unwrap();
+        }
+        open("old").search_remember("blue".into()).unwrap();
+        open("separate").search_remember("blue".into()).unwrap();
+        crate::db::merge_server(&mut home.db.lock(), "old", "home").unwrap();
+
+        let shown = home.search_history().unwrap();
+        assert_eq!(shown.len(), SEARCHES_KEPT as usize);
+        assert_eq!(shown[0], "blue");
+        home.search_forget_one("blue".into()).unwrap();
+        drop(home);
+        assert_eq!(open("home").search_history().unwrap(), &shown[1..]);
+        assert_eq!(open("separate").search_history().unwrap(), ["blue"]);
+    }
+
+    #[test]
     fn stock_octo_previews_never_delay_or_replace_the_real_query() {
         use futures_util::FutureExt;
         for slow in ["query=Maphra", "query=nori-preview"] {
@@ -781,5 +812,28 @@ pub(crate) mod tests {
         assert_eq!(found("Bohemian Rhapsody by Queen (Official Video)"), (1, 2));
         assert_eq!(found("Bohemian Rhapsody Queen"), (1, 1));
         assert_eq!(found("nothing like it"), (0, 1), "no plainer way to ask");
+    }
+
+    #[test]
+    fn a_search_pages_the_query_that_found_the_songs() {
+        use crate::client::tests::block;
+        use serde_json::json;
+
+        let (c, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+        let size = page_size(SearchKind::Songs);
+        let songs: Vec<_> = (0..size).map(|i| json!({"id":format!("s{i}"),"title":format!("Track {i}"),"artist":"Queen"})).collect();
+        net.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{}}}"#);
+        net.route("query=songs%20by%20Queen&", r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#);
+        net.answer(&json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}}).to_string());
+        net.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"next","title":"Under Pressure","artist":"Queen"}]}}}"#);
+
+        let s = SearchSession::new();
+        let query = s.typed("songs by Queen".into()).query;
+        let first = block(s.ask(c.clone(), query.clone())).unwrap().unwrap();
+        assert!(first.has_more(SearchKind::Songs));
+        let next = block(s.more_each(c, SearchKind::Songs, |_| panic!("page failed"), |_| {})).unwrap();
+        assert_eq!(next.query, query);
+        assert_eq!(next.answer.result().unwrap().songs.last().unwrap().id, "next");
+        assert!(net.asked().iter().any(|url| url.contains("query=Queen&") && url.contains(&format!("songOffset={size}"))));
     }
 }

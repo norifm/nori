@@ -65,7 +65,7 @@ impl Client {
     }
 
     /// What a picked row plays: a song of a folder plays the folder from it, Play and Shuffle the whole
-    /// of it. None for an id that is not one of the tree's rows.
+    /// of it. A saved row whose song is gone gives an empty queue. None for an unknown row format.
     pub async fn car_queue(&self, row: String) -> Option<CarQueue> {
         let mut row = car_row(row)?;
         // A song of a run plays its whole folder from it.
@@ -621,6 +621,14 @@ pub(crate) mod tests {
         let q = block(c.car_queue(car_action_row("playlist:p1".into(), CarAction::Play))).unwrap();
         assert_eq!((q.songs.len(), q.index), (520, 0));
         assert_eq!(fake.asked().len(), 1);
+
+        // The car kept the rows across a reconnect. The playlist was trimmed to two songs.
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Long","entry":[{"id":"s0"},{"id":"s400"}]}}}"#);
+        let q = block(c.car_queue(page.song_rows[0].clone())).unwrap();
+        assert_eq!(q.songs[q.index as usize].id, "s400", "the song moved before its old run");
+        let q = block(c.car_queue(page.song_rows[1].clone())).unwrap();
+        assert!(q.songs.is_empty(), "a removed song must not start the first track");
     }
 
     #[test]

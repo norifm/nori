@@ -147,8 +147,9 @@ For HTTP, `server` covers the active profile's server hosts (`Library::server_ur
 `*` requires user approval (`any_host`) and all resolved addresses must be public.
 Private addresses require the corresponding LAN permission. See the [manifest](plugin-reference.md#manifest).
 
-`http.start` runs up to 16 concurrent requests on separate threads. Collect responses with
-`wait` and `take` before returning. The host cancels unclaimed requests at the end of the call.
+The plugin worker starts each `http.start` request immediately through the platform transport.
+Up to 16 requests can be in flight at once. Collect responses with `wait` and `take` before
+returning. The host cancels unclaimed requests at the end of the call.
 
 The [profile proxy](writing-a-client.md#the-profiles-proxy) applies to nonlocal HTTP requests.
 Without a profile proxy, Android uses the system proxy. Desktop and terminal use

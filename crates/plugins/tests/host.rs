@@ -43,12 +43,12 @@ fn allocations(f: impl FnOnce()) -> u64 {
 }
 
 /// Answers each URL it serves with its body, any other with 200 "ok", noting each URL. A `/together/`
-/// URL is answered only once two are asked at the same time (else 504 once the test is stuck).
+/// URL is answered only once both requests are in flight. Yield like the platform HTTP clients.
 #[derive(Default)]
 struct Web {
     asked: Mutex<Vec<String>>,
     serves: Mutex<Vec<(String, Vec<u8>)>>,
-    together: (Mutex<u32>, std::sync::Condvar),
+    together: (Mutex<Vec<std::thread::ThreadId>>, nori_tasks::Notify),
     panic_on_get: bool,
     /// The requests sent with a method and body of their own.
     sent: Mutex<Vec<Exchange>>,
@@ -67,13 +67,10 @@ impl Transport for Web {
         }
         if let Some(name) = url.split("/together/").nth(1) {
             let (waiting, both) = &self.together;
-            let mut n = waiting.lock().unwrap();
-            *n += 1;
-            both.notify_all();
-            let (n, timeout) = both.wait_timeout_while(n, nori_testdir::STUCK, |n| *n < 2).unwrap();
-            drop(n);
-            let status = if timeout.timed_out() { 504 } else { 200 };
-            return Ok(TransportResponse { status, body: name.as_bytes().to_vec(), headers: Vec::new() });
+            waiting.lock().unwrap().push(std::thread::current().id());
+            both.notify();
+            both.until(|| waiting.lock().unwrap().len() >= 2).await;
+            return Ok(TransportResponse { status: 200, body: name.as_bytes().to_vec(), headers: Vec::new() });
         }
         let body = self.serves.lock().unwrap().iter().find(|(u, _)| *u == url).map_or(b"ok".to_vec(), |(_, b)| b.clone());
         Ok(TransportResponse { status: 200, body, headers: Vec::new() })
@@ -333,7 +330,12 @@ fn requests_started_together_are_on_their_way_at_once() {
     plugins.turn(ID.into(), true);
     plugins.act(ID.into(), "together".into());
     let w = plugins.worker(ID).unwrap();
-    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
+    let mut worker = None;
+    assert!(nori_tasks::block_within(nori_testdir::STUCK, async {
+        worker = w.call(|_, _| Ok(std::thread::current().id())).await;
+    }));
+    let worker = worker.unwrap();
+    assert_eq!(*session.web.together.0.lock().unwrap(), [worker, worker]);
     let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "together").map(|(_, a)| a.clone());
     assert_eq!(said, Some(vec!["200 one|200 two".to_string()]), "each answered, in order, neither waiting on the other");
 }
@@ -1469,6 +1471,26 @@ impl Transport for Held {
     fn network(&self) -> Network {
         Network::Unmetered
     }
+}
+
+/// A hook or action has no waiting caller to cancel its unfinished requests.
+#[test]
+fn an_action_drops_unclaimed_requests_before_the_next_call() {
+    let dir = nori_testdir::TempDir::new("plugins-drop-unclaimed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.turn(ID.into(), true);
+    let worker = plugins.worker(ID).unwrap();
+    let barrier = || assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(()))), Some(()));
+    barrier();
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    plugins.act(ID.into(), "unclaimed".into());
+    barrier();
+    let ways = held.until(|w| w.asked == 1);
+    assert_eq!((ways.asked, ways.dropped), (1, 1));
 }
 
 #[test]

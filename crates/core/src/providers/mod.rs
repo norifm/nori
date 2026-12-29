@@ -308,7 +308,7 @@ enum Scan {
 /// How long an index stays as it is when only its server's scan moved: retagged files change neither the
 /// count nor the newest album, and a server that scans every hour would have its whole library read each time.
 const RESCANNED_KEPT_MS: i64 = 24 * 3_600_000;
-/// When the index was last filled whole, in Unix ms.
+/// When the index was last filled whole, in Unix ms. Cleared while a new walk writes its pages.
 const SYNCED_AT: &str = "index.synced_at";
 
 /// The [`LibraryState`] read before the index's last sync. One that read only what changed
@@ -1569,7 +1569,23 @@ impl Client {
     /// [`Provider::sync`] of this client's own source; the library's state read before it is kept once it
     /// succeeds, for [`Client::sync_due`] to compare with. Reads only what changed where the source can
     /// tell, unless `whole`.
-    async fn sync_source(&self, whole: bool) -> NetResult<crate::IngestStats> {
+    async fn sync_source(&self, mut whole: bool) -> NetResult<crate::IngestStats> {
+        // sync_due skips a running sync. If the selection changed meanwhile, finish the job
+        // here, even if the user switched back to the original folders between pages.
+        loop {
+            let revision = self.folder_revision.load(std::sync::atomic::Ordering::Acquire);
+            let result = self.sync_selection(whole, revision).await;
+            if revision == self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
+                return result;
+            }
+            // Pages already written may belong to another selection. If the retry is
+            // interrupted, even a return to the original folders needs a fresh walk.
+            crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
+            whole = true;
+        }
+    }
+
+    async fn sync_selection(&self, whole: bool, revision: u32) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
         let folders = self.folders_named();
@@ -1585,6 +1601,10 @@ impl Client {
             self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
             return Ok(self.core.index_size()?);
         }
+        // A change during the playlist or incremental read already calls for a restart.
+        if revision != self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(self.core.index_size()?);
+        }
         let synced = match provider.sync(self).await {
             Ok(stats) => stats,
             Err(error) => {
@@ -1594,6 +1614,9 @@ impl Client {
                 return Err(error);
             }
         };
+        if revision != self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(synced);
+        }
         if let Some(state) = before.as_ref().and_then(LibraryState::text) {
             self.core.kv_put(SYNCED_STATE, &state);
             self.core.kv_put(SYNCED_FOLDERS, &folders);
@@ -1708,18 +1731,18 @@ impl Client {
     /// first sync the app was closed in).
     async fn library_changed(&self, now: bool) -> bool {
         let at = |key: &str| self.core.kv_get(key).and_then(|t| t.parse::<i64>().ok());
-        // Of other music folders, what was synced says nothing of these.
-        let synced = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current());
+        // A summary from other folders or from before an interrupted walk cannot rule out changes.
+        let synced = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current()).zip(at(SYNCED_AT));
         if !now && synced.is_some() && at(STATE_CHECKED).is_some_and(|t| crate::db::now_ms() - t < STATE_CHECK_EVERY_MS) {
             return false;
         }
         let Ok(Some(state @ LibraryState::At { .. })) = self.core.provider().library_state(self).await else { return false };
         self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
         let (Some(text), LibraryState::At { holds, .. }) = (state.text(), &state) else { return false };
-        let changed = match &synced {
-            Some(synced) if *synced == text => false,
+        let changed = match synced {
+            Some((synced, _)) if synced == text => false,
             // Only its scan moved: read again once a day, or when a song would not play.
-            Some(synced) if !now && synced.split('\n').next() == Some(holds.as_str()) => at(SYNCED_AT).is_none_or(|t| crate::db::now_ms() - t >= RESCANNED_KEPT_MS),
+            Some((synced, at)) if !now && synced.split('\n').next() == Some(holds.as_str()) => crate::db::now_ms() - at >= RESCANNED_KEPT_MS,
             _ => true,
         };
         if changed {

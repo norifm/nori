@@ -3,12 +3,11 @@
 use md5::{Digest, Md5};
 
 pub const CLIENT: &str = "nori";
-pub(crate) const API_VERSION: &str = "1.16.1";
 
 #[derive(Debug, Clone, Default)]
 pub struct Server {
     pub base: String,
-    /// Pre-encoded `u=..&t=..&s=..&v=..&c=..&f=json`
+    /// The credentials including the trailing separator, so one login cannot match a longer key.
     auth: String,
 }
 
@@ -99,7 +98,7 @@ impl Server {
                 encode(&mut q, key);
             }
         }
-        q.push_str(&format!("&v={API_VERSION}&c={CLIENT}&f=json"));
+        q.push('&');
         Server { base, auth: q }
     }
 
@@ -115,6 +114,15 @@ impl Server {
         u.push_str(endpoint);
         u.push('?');
         u.push_str(&self.auth);
+        // Airsonic-Advanced refuses even ping and stream with error 30 above 1.15.
+        // Radio edits were added in 1.16. Keep that version for OpenSubsonic extensions too.
+        u.push_str(match endpoint {
+            "createInternetRadioStation" | "deleteInternetRadioStation" | "getLyricsBySongId" | "getOpenSubsonicExtensions" | "tokenInfo" => "v=1.16.1",
+            _ => "v=1.15.0",
+        });
+        u.push_str("&c=");
+        u.push_str(CLIENT);
+        u.push_str("&f=json");
         if !params.is_empty() {
             u.push('&');
             u.push_str(&form(params));
@@ -140,6 +148,17 @@ pub fn form(params: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_declare_the_version_the_endpoint_needs() {
+        let s = Server::new("example.org", "user", "password");
+        for endpoint in ["ping", "getMusicFolders", "search3", "getCoverArt", "stream", "getInternetRadioStations"] {
+            assert!(s.url(endpoint, &[]).contains("&v=1.15.0&"), "{endpoint}");
+        }
+        for endpoint in ["createInternetRadioStation", "deleteInternetRadioStation", "getLyricsBySongId", "getOpenSubsonicExtensions", "tokenInfo"] {
+            assert!(s.url(endpoint, &[]).contains("&v=1.16.1&"), "{endpoint}");
+        }
+    }
 
     #[test]
     fn urls_are_signed_and_encoded() {

@@ -2346,12 +2346,18 @@ pub(crate) mod tests {
         ).unwrap();
         let page = |reverse, offset| {
             let sql = albums_sql("i.server IN ('a','b')", AlbumSort::Recent, reverse);
-            c.prepare(&sql).unwrap().query_map(params![offset, 2], |r| r.get::<_, String>(1)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+            c.prepare(&sql).unwrap().query_map(params![offset, 2], |r| db::items::album(r, 0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
         };
-        assert_eq!(page(false, 0), ["First", "Last"]);
-        assert_eq!(page(false, 2), ["Other", "Silent"]);
-        assert_eq!(page(true, 0), ["Last", "Other"]);
-        assert_eq!(page(true, 2), ["First", "Silent"]);
+        let names = |albums: Vec<crate::Album>| albums.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        for (reverse, first, second) in [
+            (false, ["First", "Last"], ["Other", "Silent"]),
+            (true, ["Last", "Other"], ["First", "Silent"]),
+        ] {
+            let (listed, next) = (page(reverse, 0), page(reverse, 2));
+            assert!(!album_page_repeats(&listed, &next), "First and Other share an ID across sources");
+            assert_eq!(names(listed), first);
+            assert_eq!(names(next), second);
+        }
     }
 
     #[test]
