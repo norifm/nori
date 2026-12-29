@@ -51,10 +51,11 @@ pub(crate) fn connect(s: &mut (impl Read + Write), host: &str, port: u16, login:
     let bound = match bound {
         IPV4 => 4,
         IPV6 => 16,
-        NAME => read::<1>(s)?[0] as u64,
+        NAME => read::<1>(s)?[0] as usize,
         _ => return Err(not_socks5()),
     };
-    io::copy(&mut Read::by_ref(s).take(bound + 2), &mut io::sink())?;
+    let mut rest = [0; 257];
+    s.read_exact(&mut rest[..bound + 2])?;
     Ok(())
 }
 
@@ -108,4 +109,53 @@ impl std::error::Error for Failed {}
 
 pub(crate) fn failed(kind: FailureKind, detail: impl fmt::Display) -> io::Error {
     io::Error::other(Failed { kind, detail: detail.to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    struct Pipe {
+        read: Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.read.read(buf)
+        }
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn truncated_connect_reply_fails() {
+        let mut s = Pipe {
+            // Greeting OK (no login), CONNECT OK with IPv4 bound address, but cut short before the port.
+            read: Cursor::new(vec![VERSION, NO_LOGIN, VERSION, 0, 0, IPV4, 127, 0, 0, 1]),
+            written: Vec::new(),
+        };
+        let err = connect(&mut s, "example.com", 443, None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn complete_connect_reply_succeeds() {
+        let mut s = Pipe {
+            read: Cursor::new(vec![VERSION, NO_LOGIN, VERSION, 0, 0, IPV4, 127, 0, 0, 1, 0x04, 0x38]),
+            written: Vec::new(),
+        };
+        connect(&mut s, "example.com", 443, None).unwrap();
+    }
 }
