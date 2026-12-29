@@ -774,6 +774,9 @@ pub struct SavedServer {
     /// ([`group_members`]). Empty for a profile of its own.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub members: Vec<String>,
+    /// Members that can supply matching recordings without contributing to the library.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub playback_only: Vec<String>,
     /// A group's items show no mark of the member each comes from ([`source_marks_shown`]).
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub hides_sources: bool,
@@ -1759,6 +1762,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
+        playback_only: o.get("playbackOnly").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
         sync_off: opt_bool(o, "syncOff"),
         own_address: opt_bool(o, "ownAddress"),
@@ -1786,10 +1790,10 @@ fn proxy_json(p: &SavedProxy) -> Value {
 }
 
 /// Every key [`server_from`] reads.
-pub const SERVER_KEYS: [&str; 29] = [
+pub const SERVER_KEYS: [&str; 30] = [
     "id", "kind", "name", "url", "altUrl", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
     "wifiOnly", "musicFolderIds", "musicFolderId", "altMaxBitRate", "icon", "picture", "ownPicture", "scrobbleOff", "scrobblers", "proxy", "folders",
-    "members", "hidesSources", "syncOff", "ownAddress", "providerName",
+    "members", "playbackOnly", "hidesSources", "syncOff", "ownAddress", "providerName",
 ];
 
 /// How the letter is stored for local files without a name, chosen over their folder.
@@ -1856,6 +1860,9 @@ pub fn server_json(s: &SavedServer) -> Value {
     }
     if s.is_group() {
         v["members"] = s.members.clone().into();
+        if !s.playback_only.is_empty() {
+            v["playbackOnly"] = s.playback_only.clone().into();
+        }
     }
     if s.is_group() && s.hides_sources {
         v["hidesSources"] = true.into();
@@ -2722,7 +2729,9 @@ pub fn servers_removed(list: ServerList, id: String) -> ServerList {
 pub fn in_use_remade(before: ServerList, after: ServerList) -> bool {
     let members = |list: &ServerList| {
         let in_use = list.servers.iter().find(|s| s.id == list.active_server_id)?;
-        Some(group_members(list.servers.clone(), in_use.clone()).into_iter().map(|m| m.id).collect::<Vec<_>>())
+        let members = group_members(list.servers.clone(), in_use.clone());
+        let hidden = playback_members(&members, in_use);
+        Some(members.into_iter().map(|m| (hidden.contains(&m.id), m.id)).collect::<Vec<_>>())
     };
     before.active_server_id != after.active_server_id || members(&before) != members(&after)
 }
@@ -2738,6 +2747,56 @@ pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<Saved
         }
     }
     found
+}
+
+/// A group must always have a library, even when a member was deleted or has not synced here yet.
+pub fn playback_members(members: &[SavedServer], group: &SavedServer) -> Vec<String> {
+    let mut ids = members.iter().filter(|m| matches!(m.kind, ServerKind::Local | ServerKind::Subsonic | ServerKind::Jellyfin)
+        && group.playback_only.contains(&m.id)).map(|m| m.id.clone()).collect::<Vec<_>>();
+    if !ids.is_empty() && ids.len() == members.len() {
+        ids.remove(0);
+    }
+    ids
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PlaybackChoice {
+    pub id: String,
+    /// Empty for unnamed local files. The client supplies the translated name.
+    pub label: String,
+    pub kind: ServerKind,
+    pub on: bool,
+    pub enabled: bool,
+}
+
+/// Only indexed music sources can supply recordings. A service stays in the library.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> Vec<PlaybackChoice> {
+    let members = group_members(servers, group.clone());
+    if members.len() < 2 { return Vec::new() }
+    let ids = playback_members(&members, &group);
+    members.iter().filter(|m| matches!(m.kind, ServerKind::Local | ServerKind::Subsonic | ServerKind::Jellyfin)).map(|m| {
+        let on = ids.contains(&m.id);
+        PlaybackChoice {
+            id: m.id.clone(), label: member_label_in(&members, m), kind: m.kind.clone(), on,
+            enabled: on || members.len() > ids.len() + 1,
+        }
+    }).collect()
+}
+
+/// Apply to the latest profiles so a stale switch cannot hide the last library.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn servers_playback_only(mut list: ServerList, group: String, member: String, on: bool) -> Option<ServerList> {
+    let saved = list.servers.iter().find(|p| p.id == group && p.is_group())?;
+    let choices = group_playback_choices(list.servers.clone(), saved.clone());
+    let choice = choices.iter().find(|c| c.id == member && c.enabled && c.on != on)?;
+    let mut hidden = saved.playback_only.clone();
+    // Normalize any recovered last library, but retain not-yet-synced members.
+    hidden.retain(|id| !choices.iter().any(|c| c.id == *id && !c.on) && id != &choice.id);
+    if on { hidden.push(member); }
+    list.servers.iter_mut().find(|p| p.id == group)?.playback_only = hidden;
+    Some(list)
 }
 
 /// The addresses profile `open` reaches its servers at, a group's members' among them (each's own and its
@@ -2845,6 +2904,7 @@ pub fn in_use_after(before: ServerList, after: ServerList, id: String, gone: Vec
 /// `group` without member `id`; anything else as it is.
 pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
     group.members.retain(|s| *s != id);
+    group.playback_only.retain(|s| *s != id);
     group
 }
 
@@ -2908,6 +2968,9 @@ fn profile_moved(list: &ServerList, id: &str, to: &ProfilePlace) -> Option<Serve
             let into = servers.iter_mut().find(|g| g.id == *group && g.is_group()).filter(|_| !held.is_group())?;
             let at = before.as_ref().and_then(|b| into.members.iter().position(|m| m == b)).unwrap_or(into.members.len());
             into.members.insert(at, id.to_string());
+            if let Some(old) = list.servers.iter().find(|g| g.id == *group && g.members.iter().any(|m| m == id)) {
+                into.playback_only.clone_from(&old.playback_only);
+            }
         }
         ProfilePlace::Alone { before } => {
             let moved = servers.remove(servers.iter().position(|s| s.id == id)?);
@@ -2985,7 +3048,10 @@ pub fn servers_restored(mut here: ServerList, mut backed: ServerList) -> ServerL
         .servers
         .iter()
         .filter(|b| !here.servers.iter().any(|h| same_profile(h, b)))
-        .map(|b| SavedServer { members: b.members.iter().map(|m| restored_profile(&here.servers, &backed.servers, m)).collect(), ..b.clone() })
+        .map(|b| {
+            let remap = |m: &String| restored_profile(&here.servers, &backed.servers, m);
+            SavedServer { members: b.members.iter().map(remap).collect(), playback_only: b.playback_only.iter().map(remap).collect(), ..b.clone() }
+        })
         .collect();
     let restored = servers.len();
     // One here without a picture of its own takes the backup's.
@@ -3009,6 +3075,7 @@ pub fn servers_restored(mut here: ServerList, mut backed: ServerList) -> ServerL
                 kept.push(m);
             }
         }
+        servers[at].playback_only.retain(|m| kept.contains(m));
         servers[at].members = kept;
     }
     let active_server_id = if servers.iter().any(|s| s.id == active_server_id) { active_server_id } else { profiles_listed(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() };
@@ -3363,9 +3430,9 @@ mod tests {
             client_cert: "c".into(), client_cert_password: "d".into(), wifi_only: true, music_folder_ids: vec!["1".into()], alt_max_bit_rate: 96,
             proxy: Some(crate::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(crate::proxy::ProxyLogin { user: "me".into(), password: "pw".into() }) }),
             icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],
-            folders: vec!["/music".into()], members: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()),
+            folders: vec!["/music".into()], members: Vec::new(), playback_only: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()),
         };
-        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into()], hides_sources: true, ..SavedServer::default() };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into(), "b".into()], playback_only: vec!["b".into()], hides_sources: true, ..SavedServer::default() };
         let mut written: Vec<String> = Vec::new();
         for profile in [full, group] {
             let json = server_json(&profile);
@@ -3937,6 +4004,27 @@ mod tests {
 
     fn ids(servers: &[SavedServer]) -> Vec<&str> {
         servers.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn playback_only_is_scoped_to_the_group_and_always_leaves_a_library() {
+        let local = SavedServer { kind: ServerKind::Local, ..profile("files") };
+        let list = ServerList { active_server_id: "g".into(), servers: vec![group("g", &["n", "files"]), profile("n"), local] };
+        let changed = servers_playback_only(list.clone(), "g".into(), "files".into(), true).unwrap();
+        assert!(in_use_remade(list.clone(), changed.clone()));
+        let g = changed.servers[0].clone();
+        assert_eq!(server_from(&server_json(&g)).unwrap().playback_only, ["files"]);
+        let choices = group_playback_choices(changed.servers.clone(), g);
+        assert!(choices[1].on && choices[1].enabled && !choices[0].enabled);
+        assert!(servers_playback_only(changed.clone(), "g".into(), "n".into(), true).is_none());
+        let reorder = ProfilePlace::Group { group: "g".into(), before: Some("n".into()) };
+        let moved = servers_profile_placed(changed.clone(), "files".into(), reorder, vec![]).unwrap();
+        assert_eq!(moved.servers[0].playback_only, ["files"]);
+        let moved = servers_profile_placed(moved, "files".into(), ProfilePlace::Alone { before: None }, vec![]).unwrap();
+        assert!(moved.servers[0].playback_only.is_empty());
+        assert_eq!(servers_playback_only(changed.clone(), "g".into(), "files".into(), false), Some(list));
+        let one = servers_removed(changed, "n".into());
+        assert!(playback_members(&one.servers[1..], &one.servers[0]).is_empty());
     }
 
     /// `server` reaches the open profile's addresses, and for a group its members', none left empty.

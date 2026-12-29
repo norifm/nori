@@ -556,6 +556,8 @@
     <string name="add_scrobbler_title">Dodaj scrobbler</string>
     <string name="scrobbler_built_in">Wbudowany</string>
     <string name="show_sources">Pokaż źródła</string>
+    <string name="playback_only">Tylko odtwarzanie</string>
+    <string name="playback_only_detail">Odtwarzaj pasujące utwory z tych źródeł, nie pokazując ich na ekranie głównym, w bibliotece ani w wynikach wyszukiwania.</string>
     <string name="edit_picture">Edytuj zdjęcie</string>
     <string name="lastfm_cost">Wymaga Last.fm Pro</string>
     <string name="lastfm_help">Uzyskaj klucz API</string>

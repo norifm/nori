@@ -141,6 +141,9 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             let group = r.group.as_deref().and_then(find);
             let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
             let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id(), nori_core::settings::plugin_called(m.clone())])).collect::<Vec<_>>());
+            let playback = s.is_group().then(|| nori_core::settings::group_playback_choices(prefs.servers.clone(), s.clone())
+                .into_iter().map(|m| serde_json::json!({ "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled }))
+                .collect::<Vec<_>>());
             let (called, url) = match &members {
                 Some(members) => {
                     let under = match nori_core::settings::member_under(members.clone(), s.clone()) {
@@ -158,7 +161,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "server": nori_core::settings::server_called(s.clone()), "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
                 "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
+                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "playback": playback, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
         })
         .collect())
 }
@@ -177,6 +180,13 @@ pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String
     nori_host::sources_shown(&settings, id, on);
     settings.writer.flush();
     Ok(())
+}
+
+/// Whether the active group needs to reopen after changing this member's role.
+fn playback_only(dir: &Path, group: &str, member: &str, on: bool) -> Result<bool, String> {
+    let settings = settings(dir)?;
+    let reopen = nori_host::group_playback_only(&settings, group, member, on).map_err(|e| e.to_string())?;
+    Ok(reopen == Some(true))
 }
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
@@ -891,6 +901,23 @@ pub unsafe extern "C" fn nori_ios_sources_shown(data_dir: *const c_char, id: *co
     })
 }
 
+/// Changes a group member's playback role. Returns 1 to reopen, -1 if saving failed.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_group_playback_only(data_dir: *const c_char, group: *const c_char, member: *const c_char, on: bool) -> i32 {
+    nori_core::door::door(|| {
+        match playback_only(Path::new(&text(data_dir)), &text(group), &text(member), on) {
+            Ok(reopen) => i32::from(reopen),
+            Err(e) => {
+                nori_core::alog::info(&format!("changing a group member's playback role: {e}"));
+                -1
+            }
+        }
+    })
+}
+
 /// Renames saved server `id`; blank, it is called after its provider again.
 ///
 /// # Safety
@@ -1336,6 +1363,28 @@ mod tests {
         let mut members: Vec<_> = rows.iter().filter(|r| r["group"] == pair["id"]).map(|m| m["id"].as_str().unwrap().to_string()).collect();
         members.sort();
         assert_eq!((rows.len(), members), (5, vec!["one".to_string(), "two".to_string()]));
+    }
+
+    #[test]
+    fn playback_roles_follow_the_active_group_and_leave_one_library() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-playback-only");
+        keep(dir.path(), profile("one", "ada")).unwrap();
+        keep(dir.path(), profile("two", "bob")).unwrap();
+        let group = group_made(dir.path(), "Home").unwrap();
+        let choices = || servers(dir.path()).unwrap().into_iter().find(|r| r["id"] == group).unwrap()["playback"].clone();
+        place(dir.path(), "one", &group, "", &[]).unwrap();
+        assert_eq!(choices(), serde_json::json!([]));
+        place(dir.path(), "two", &group, "", &[]).unwrap();
+        pick(dir.path(), &group).unwrap();
+        assert!(playback_only(dir.path(), &group, "two", true).unwrap());
+        let shown = choices();
+        assert_eq!(shown[0]["enabled"], false);
+        assert_eq!(shown[1]["on"], true);
+        assert!(!playback_only(dir.path(), &group, "one", true).unwrap());
+        assert_eq!(choices(), shown);
+        assert!(playback_only(dir.path(), &group, "two", false).unwrap());
+        assert_eq!(choices()[0]["enabled"], true);
     }
 
     /// A member is listed under its group; Move to group offers the groups a profile is not in, and No group

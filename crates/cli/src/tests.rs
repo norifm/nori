@@ -5715,18 +5715,34 @@ fn two_profiles_make_a_group_from_move_to_group() {
 #[test]
 fn a_group_menu_switches_its_sources() {
     use nori_core::settings::{SavedServer, ServerKind};
-    let g = SavedServer { id: "g".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: true, ..Default::default() };
-    let a1 = SavedServer { id: "a".into(), name: "A".into(), url: "http://a".into(), ..Default::default() };
-    let mut a = app_over(StoredPrefs { servers: vec![g, a1], active_server_id: "a".into(), ..StoredPrefs::default() });
+    let g = SavedServer { id: "g".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], hides_sources: true, ..Default::default() };
+    let a1 = SavedServer { id: "a".into(), name: "Navidrome".into(), url: "http://a".into(), ..Default::default() };
+    let b = SavedServer { id: "b".into(), name: "Local Music".into(), kind: ServerKind::Local, ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![g, a1, b], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
     key(&mut a, KeyCode::Char('m'));
     let s = draw(&mut a, 140, 40);
+    dump("group", &s);
     assert!(s.contains("Show sources · off"), "{s}");
     a.cmds.clear();
     pick(&mut a, "on");
     assert_eq!(a.cmds.pop(), Some(Cmd::SourcesShown("g".into(), true)));
+    key(&mut a, KeyCode::Char('m'));
+    pick(&mut a, "playback");
+    let s = draw(&mut a, 140, 40);
+    dump("playback-only", &s);
+    assert!(s.contains("Local Music · off") && s.contains("Playback only"), "{s}");
+    pick(&mut a, "on:b");
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaybackOnly { group: "g".into(), member: "b".into(), on: true }));
+    a.prefs.servers[0].playback_only.push("b".into());
+    key(&mut a, KeyCode::Char('m'));
+    pick(&mut a, "playback");
+    pick(&mut a, "");
+    assert!(a.cmds.is_empty(), "the last visible member stays visible");
+    pick(&mut a, "off:b");
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaybackOnly { group: "g".into(), member: "b".into(), on: false }));
 }
 
 /// J move a profile a row, into a folder or out of it; a offers the groups and No group to any profile.

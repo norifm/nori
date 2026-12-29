@@ -337,6 +337,10 @@ impl Library for CoreLibrary {
         self.locate_song(id, true)
     }
 
+    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+        self.client.playback_copy(id)
+    }
+
     fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
         if !self.client.can_stream_copy(id) { return None; }
         self.locate_song(id, false).ok()

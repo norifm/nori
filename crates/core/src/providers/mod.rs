@@ -1577,7 +1577,7 @@ impl Client {
         }
         let metered = !asked && network == crate::transport::Network::Metered;
         let now = self.core.session.index_doubted() || asked;
-        let others = self.core.others();
+        let others = self.core.all_sources();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
         let mut indexed = Vec::new();
         for c in own.chain(others.iter().map(|(_, c)| &**c)) {
@@ -1627,11 +1627,12 @@ impl Client {
         }
         self.syncing.store(true, std::sync::atomic::Ordering::Release);
         let _syncing = Syncing(self);
-        let others = self.core.others();
+        let others = self.core.all_sources();
         if others.is_empty() {
             return self.sync_source(scan == Scan::All).await;
         }
-        let _import = if self.core.is_group() { crate::copies::capture(&others) } else { None };
+        let visible = self.core.others();
+        let _import = if self.core.is_group() { crate::copies::capture(&visible) } else { None };
         let mut total = crate::IngestStats::default();
         let mut synced = false;
         let mut err = None;
@@ -1948,7 +1949,7 @@ impl Client {
     /// How far the library's sync running is ([`Client::sync_library`]); None when none runs, or it
     /// cannot say.
     pub fn sync_progress(&self) -> Option<local::SyncProgress> {
-        self.core.provider().sync_progress().or_else(|| self.core.others().into_iter().find_map(|(_, c)| c.sync_progress()))
+        self.core.provider().sync_progress().or_else(|| self.core.all_sources().into_iter().find_map(|(_, c)| c.sync_progress()))
     }
 
     /// Signs the profile's account in with `answer` (a sign-in page's cookies, or what was pasted, a whole
@@ -2024,7 +2025,7 @@ impl Client {
     pub async fn rules_settled(&self) -> bool {
         let before = self.core.rules();
         self.core.provider().rules_settled(self).await;
-        let members = self.core.others();
+        let members = self.core.all_sources();
         for (_, source) in &members {
             source.core.provider().rules_settled(source).await;
         }

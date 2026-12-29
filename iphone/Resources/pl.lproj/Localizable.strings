@@ -896,11 +896,13 @@
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
 "Play from search" = "Znajdź i odtwórz";
+"Play matching songs from these sources without showing them in Home, Library or Search." = "Odtwarzaj pasujące utwory z tych źródeł, nie pokazując ich na ekranie głównym, w bibliotece ani w wynikach wyszukiwania.";
 "Play music as a music source" = "Udostępnianie muzyki do odtwarzania";
 "Play next" = "Odtwórz następny";
 "Play on" = "Odtwarzaj na";
 "Play or pause" = "Odtwórz lub wstrzymaj";
 "Playback" = "Odtwarzanie";
+"Playback only" = "Tylko odtwarzanie";
 "Played" = "Odtwarzane";
 "Player" = "Odtwarzacz";
 "Playing %@" = "Gra %@";

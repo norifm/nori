@@ -7,6 +7,7 @@
   // its row in the list; its circle heads the page, a click picking what it shows. A group's page holds
   // its circle and whether its items show the member each comes from.
   import { ask } from "../rpc";
+  import { folder } from "../state/folder.svelte";
   import { reading } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
   import { sync } from "../state/sync.svelte";
@@ -19,6 +20,8 @@
   import Page from "./Page.svelte";
   import ProfileMark from "./ProfileMark.svelte";
 
+  type PlaybackChoice = Pick<Profile, "id" | "label" | "kind"> & { on: boolean; enabled: boolean };
+
   let { id, pick }: { id: string; pick: (p: Profile) => void } = $props();
   void sync.read();
   let rev = $state(0);
@@ -28,7 +31,7 @@
     // Fails for a profile that is not saved.
     const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;
     const kinds = JSON.parse(await ask<string>("scrobbler_kinds")) as ScrobblerKindForm[];
-    const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
+    const profile = JSON.parse(await ask<string>("profile", id)) as Profile & { playback?: PlaybackChoice[] };
     return { profile, scrobbling, kinds };
   });
 
@@ -80,7 +83,28 @@
     rev++;
   }
 
-  const sourceLabel = (p: Profile) => p.label || W.provider(p.kind);
+  async function playbackOnly(member: PlaybackChoice, input: HTMLInputElement) {
+    const on = input.checked;
+    input.checked = member.on;
+    if (busy) return;
+    busy = true;
+    try {
+      await ui.opening(async () => {
+        if (await ask<boolean>("group_playback_only", id, member.id, on)) {
+          remote.switched();
+          void folder.opened();
+        }
+      });
+      ui.profilesRev++;
+    } catch {
+      ui.say(W.profilesUnsaved);
+      rev++;
+    } finally {
+      busy = false;
+    }
+  }
+
+  const sourceLabel = (p: Pick<Profile, "label" | "kind">) => p.label || W.provider(p.kind);
 
   /** A scrobbling account being added. */
   let adding = $state(false);
@@ -115,6 +139,18 @@
         <input type="checkbox" class="switch" aria-label={W.showSources} checked={!page.data.profile.hidesSources} onchange={(e) => void change("sources_show", e.currentTarget.checked).then(() => ui.profilesRev++)} />
       </label>
     </div>
+    {#if page.data.profile.playback?.length}
+      <div class="group-label">{W.playbackOnly}</div>
+      <div class="group">
+        {#each page.data.profile.playback as member (member.id)}
+          <label class="group-row">
+            <span class="words">{sourceLabel(member)}</span>
+            <input type="checkbox" class="switch" checked={member.on} disabled={busy || !member.enabled} aria-describedby="playback-detail" onchange={(e) => void playbackOnly(member, e.currentTarget)} />
+          </label>
+        {/each}
+      </div>
+      <p class="note" id="playback-detail">{W.playbackOnlyDetail}</p>
+    {/if}
   {:else if quick && page.data}
     <QuickConnect url={form.url} edit={id} done={saved} back={() => (quick = false)} />
   {:else if page.data && page.data.profile.kind !== "local"}

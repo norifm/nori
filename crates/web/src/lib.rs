@@ -512,7 +512,28 @@ impl Nori {
 
     /// Saved profile `id`'s row.
     pub fn profile(&self, id: String) -> Result<String, JsValue> {
-        Ok(profile_row(&self.saved(&id)?, "").to_string())
+        let profile = self.saved(&id)?;
+        let mut row = profile_row(&profile, "");
+        if profile.kind == nori_core::settings::ServerKind::Group {
+            let choices = self.app.settings.prefs(|p| nori_core::settings::group_playback_choices(p.servers.clone(), profile));
+            row["playback"] = Value::Array(choices.into_iter().map(|m| json!({
+                "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled
+            })).collect());
+        }
+        Ok(row.to_string())
+    }
+
+    /// Reopen only when changing the group in use.
+    pub fn group_playback_only(&self, id: String, member: String, on: bool) -> Result<bool, JsValue> {
+        self.may_change()?;
+        let changed = self.app.settings.profiles_change(|list| nori_core::settings::servers_playback_only(list, id.clone(), member, on))
+            .map_err(error)?.ok_or_else(|| error("group membership changed"))?;
+        let prefs = changed.change.prefs;
+        if let Some(active) = prefs.active_server().filter(|p| p.id == id) {
+            self.enter(active.clone())?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// A new group called `name`, an empty folder after the profiles.
