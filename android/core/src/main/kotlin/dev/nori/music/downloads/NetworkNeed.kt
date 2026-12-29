@@ -10,6 +10,9 @@ import androidx.media3.exoplayer.offline.Download
 internal class NetworkNeed {
     private val unsaid = HashSet<String>()
 
+    /** Request names handed to media3 but not yet acknowledged on the main thread. */
+    val adding: Set<String> get() = unsaid
+
     /** Download [id] is being added. */
     fun added(id: String) {
         unsaid += id

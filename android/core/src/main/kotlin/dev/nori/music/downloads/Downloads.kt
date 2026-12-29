@@ -227,26 +227,27 @@ class Downloads(
         }
     }
 
-    /** The songs still to be handed to media3. Main thread. */
-    private val waiting = Feed<ItemKey>()
-    /** How many taken out of [waiting] have their requests being made. Main thread. */
-    private var making = 0
+    /** The songs still to be handed to media3, and the opening they belong to. Main thread. */
+    private var waitingFor: DownloadOpening<Core>? = null
+    private val waiting = Feed<ItemKey>(needs, active = ::activeNames)
 
-    /** The next songs of [waiting] to hand over now, their requests to be made off the main thread. Main thread. */
-    private fun due(): List<ItemKey> =
-        waiting.next(making + manager.currentDownloads.count { it.stopReason == Download.STOP_REASON_NONE }).also { making += it.size }
+    private fun activeNames(): Sequence<String> =
+        manager.currentDownloads.asSequence().filter { it.stopReason == Download.STOP_REASON_NONE }.map { it.request.id }
+
+    // A stop can arrive between switching away and the next opening resetting the waiting songs.
+    private fun currentFeed() = waitingFor?.takeIf { it === DownloadsJni.opening && it.core === coreNow() }
 
     /** Hands media3 the next of [waiting] once it runs low. Main thread. */
     private fun feed() {
-        val next = due()
+        val h = currentFeed()?.handle ?: return
+        val next = waiting.next()
         if (next.isEmpty()) return
-        val h = DownloadsJni.h
         io.execute {
             // Made here: their addresses are the client's, which the main thread does not ask.
             val made = runCatching { requests(next) }.onFailure { Log.w(TAG, "could not ask for ${next.size} songs", it); resumed = false }.getOrDefault(emptyList())
             main.post {
-                making -= next.size
-                if (h != DownloadsJni.h) return@post
+                if (h != currentFeed()?.handle) return@post
+                waiting.made(next)
                 runCatching {
                     if (manager.isIdle) DownloadService.start(context, DownloadWorker::class.java)
                     hand(made)
@@ -333,16 +334,16 @@ class Downloads(
                     claim(m)
                     for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
                     followWhileBusy(m)
+                    feed()
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
-                    needs.said(d.request.id)
+                    waiting.changed(d.request.id, d.isTerminalState, d.stopReason, ::feed)
                     followWhileBusy(m)
                     val h = DownloadsJni.h
                     val id = d.request.keyIn(h) ?: return
                     follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(h, id, true)
-                    if (d.isTerminalState) feed()
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
@@ -424,8 +425,14 @@ class Downloads(
      */
     fun use(core: Core) {
         DownloadsJni.use(core)
+        val opening = DownloadsJni.opening
         // What still waited is found again as its profile opens ([reconcile]).
-        main.post { progress.clear(); _marks.value = emptyMap(); waiting.clear() }
+        main.post {
+            progress.clear()
+            _marks.value = emptyMap()
+            waiting.reset()
+            waitingFor = opening
+        }
     }
 
     /**
@@ -716,26 +723,29 @@ class Downloads(
     private fun reconcile() {
         val pending = _state.value.pendingIds
         if (pending.isEmpty()) { resumed = true; return }
+        val opening = DownloadsJni.opening ?: return
         val known = runCatching {
             val table = DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) add(c.download) } }
-            table.mapNotNull { d -> d.request.key?.takeIf { it in pending }?.let { DownloadKnown(it, d.state, d.contentLength, d.bytesDownloaded) } }
+            table.mapNotNull { d -> d.request.keyIn(opening.handle)?.takeIf { it in pending }?.let { DownloadKnown(it, d.state, d.contentLength, d.bytesDownloaded) } }
         }.getOrDefault(emptyList())
-        val (owner, r) = runCatching { core.let { it to it.downloadRecover(known) } }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
+        if (opening !== DownloadsJni.opening) return
+        val owner = opening.core
+        val r = runCatching { owner.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
+        if (opening !== DownloadsJni.opening) return
         for (id in r.finished) sources.dropStreamCopies(owner.streamCacheItem(id))
         if (r.finished.isNotEmpty()) { probeFinished(r.finished); publish(); readBack(r.finished) }
         for (f in r.failed) progress.getOrPut(f.id) { MutableStateFlow(f.progress) }
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }
         Log.i(TAG, "resuming: ${pending.size} pending, ${r.lost.size} asked for again, ${r.failed.size} failed")
-        // Made here: their addresses are the client's, which the main thread does not ask.
-        val first = runCatching { requests(r.lost.take(waiting.most)) }
-        counted(r.lost)
+        counted(r.lost, opening.handle)
         main.post {
+            if (opening !== currentFeed()) return@post
             resumed = runCatching {
-                // Starting the service brings the manager and its restored queue up; the lost go straight to it.
                 DownloadService.start(context, DownloadWorker::class.java)
-                hand(first.getOrThrow())
-                waiting.add(r.lost.drop(waiting.most))
+                // Include restored downloads in the limit. A new manager calls feed from onInitialized.
+                waiting.add(r.lost)
+                if (manager.isInitialized) feed()
             }.onFailure { Log.w(TAG, "could not start the download service yet", it) }.isSuccess
         }
     }
@@ -906,19 +916,22 @@ class Downloads(
         val gone = asked.distinctBy { it.source }.filter { requests(listOf(it)).isEmpty() }.mapTo(HashSet()) { it.source }
         val again = q.again.associateWith(::name)
         val (taken, next) = withContext(Dispatchers.Main.immediate) {
-            if (h != DownloadsJni.h) return@withContext null
+            if (h != currentFeed()?.handle) return@withContext null
             // Asked for again, one that media3 still works on or that waits its turn is left as it is.
             val working = if (again.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
-            val taken = asked.filter { it.source !in gone && it !in waiting && (it !in again || again[it] !in working) }
+            val taken = asked.filter { id ->
+                val name = again[id]
+                id.source !in gone && id !in waiting && (name == null || name !in working && name !in needs.adding)
+            }
             waiting.add(taken)
-            taken to due()
+            taken to waiting.next()
         } ?: return DownloadSubmission(0)
         // Its requests first: the service stops by itself while nothing is asked of it.
         val made = runCatching { requests(next) }
         counted(taken, h)
         return withContext(Dispatchers.Main.immediate) {
-            making -= next.size
-            if (h != DownloadsJni.h) return@withContext DownloadSubmission(0)
+            if (h != currentFeed()?.handle) return@withContext DownloadSubmission(0)
+            waiting.made(next)
             try {
                 if (next.isNotEmpty()) {
                     val service = Intent(context, DownloadWorker::class.java)
@@ -932,6 +945,8 @@ class Downloads(
                 io.execute { uncounted(taken, h) }
                 resumed = false
                 DownloadSubmission(0, e)
+            } finally {
+                if (next.isNotEmpty()) feed()
             }
         }.also { if (it.accepted > 0) keepCovers() }
     }
