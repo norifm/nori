@@ -783,12 +783,17 @@ mod tests {
         assert_eq!(c.heard(), [Heard::Refused { room: room.clone(), asked: Asked::Join, reason: Refusal::Limit }]);
         b.send(&room, To::Everyone, b"hi".to_vec());
         assert_eq!(a.heard(), [Heard::Message { room: room.clone(), from: Member(1), alone: false, payload: b"hi".to_vec() }]);
-        hub.advance(MEETING_MS);
+        hub.advance(5 * 60 * 1000 - 1);
+        assert_eq!(hub.members(&room), 2);
+        hub.advance(1);
         assert_eq!(a.heard(), [Heard::Closed { room: room.clone() }]);
         assert_eq!(hub.members(&room), 0);
         c.join(&room, RoomKind::Meeting);
         assert_eq!(c.heard(), [Heard::Closed { room: room.clone() }], "a closed meeting room refuses for an hour");
-        hub.advance(MEETING_CLOSED_MS);
+        hub.advance(60 * 60 * 1000 - 1);
+        c.join(&room, RoomKind::Meeting);
+        assert_eq!(c.heard(), [Heard::Closed { room: room.clone() }]);
+        hub.advance(1);
         c.join(&room, RoomKind::Meeting);
         assert!(matches!(c.heard()[..], [Heard::Joined { .. }]), "then its name is free again");
     }

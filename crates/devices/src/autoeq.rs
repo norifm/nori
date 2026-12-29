@@ -320,8 +320,9 @@ mod tests {
         let mut c = nori_db::open("", "t").unwrap();
         store(&mut c, MD, 1).unwrap();
         c.execute("UPDATE autoeq SET target=x'00' WHERE name='Sennheiser HD 600'", []).unwrap();
-        assert_eq!(search(&c, "hd 600", 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>(), ["Sennheiser HD 600 balanced"]);
-        assert!(matching(&c, "Sennheiser HD 600", 10).unwrap().iter().all(|e| e.name != "Sennheiser HD 600"));
+        let hits = search(&c, "hd 600", 10).unwrap();
+        assert_eq!(hits.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Sennheiser HD 600 balanced"]);
+        assert_eq!(matching(&c, "Sennheiser HD 600", 10).unwrap(), hits);
     }
 
     #[test]
@@ -427,12 +428,18 @@ mod tests {
         assert_eq!(fetched_ms(&c).unwrap(), None);
         assert_eq!(store(&mut c, REAL, 10).unwrap(), 5);
         assert_eq!(fetched_ms(&c).unwrap(), Some(10));
-        mark_missing(&c, "Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)").unwrap();
-        mark_missing(&c, "Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)").unwrap();
+        let model = "WH-1000XM6 (analog cable)";
+        let original = matching(&c, model, 5).unwrap();
+        assert_eq!(original.len(), 3);
+        let path = "Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)";
+        mark_missing(&c, path).unwrap();
+        mark_missing(&c, path).unwrap();
         assert_eq!(count(&c).unwrap(), 4);
         assert!(search(&c, "analog cable", 10).unwrap().is_empty());
         assert_eq!(search(&c, "WH-1000XM6", 10).unwrap().len(), 2);
-        assert!(matching(&c, "WH-1000XM6 (analog cable)", 5).unwrap().iter().all(|e| !e.name.contains("analog")));
+        let available = matching(&c, model, 5).unwrap();
+        assert_eq!(available.len(), 2);
+        assert!(available.iter().all(|e| !e.name.contains("analog")));
         // The same index again only moves its time on; the mark stays.
         assert_eq!(store(&mut c, REAL, 20).unwrap(), 4);
         assert_eq!(fetched_ms(&c).unwrap(), Some(20));
@@ -443,13 +450,13 @@ mod tests {
         assert_eq!(fetched_ms(&c).unwrap(), Some(30));
         let fewer: String = REAL.lines().filter(|l| !l.contains("analog")).map(|l| format!("{l}\n")).collect();
         assert_eq!(store(&mut c, &fewer, 40).unwrap(), 4);
-        let left: u32 = c.query_row("SELECT count(*) FROM autoeq_missing", [], |r| r.get(0)).unwrap();
-        assert_eq!(left, 0);
+        assert_eq!(store(&mut c, REAL, 50).unwrap(), 5);
+        assert_eq!(matching(&c, model, 5).unwrap(), original, "a relisted model can be tried again");
     }
 
     mod fetching {
         use super::*;
-        use nori_net::transport::{block_on, Exchange, FailureKind, Transport, TransportError, TransportResponse};
+        use nori_net::transport::{block_on, Exchange, FailureKind, NetError, Transport, TransportError, TransportResponse};
         use std::sync::Mutex;
 
         const PARAMETRIC: &str = "Preamp: -6.3 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.70\nFilter 2: ON PK Fc 125 Hz Gain -2.7 dB Q 0.55\n";
@@ -480,7 +487,7 @@ mod tests {
             }
         }
 
-        fn curve_first(graphic: bool, pages: Vec<(&'static str, u16, &'static str)>) -> (Result<Curve, nori_net::transport::NetError>, usize) {
+        fn curve_first(graphic: bool, pages: Vec<(&'static str, u16, &'static str)>) -> (Result<Curve, NetError>, usize) {
             let web = Web { pages, asked: Mutex::new(Vec::new()) };
             let e = entry(REAL.lines().nth(2).unwrap()).unwrap();
             let got = block_on(fetch_curve(&web, &e, graphic, || true));
@@ -488,15 +495,16 @@ mod tests {
             (got, asked)
         }
 
-        fn curve(pages: Vec<(&'static str, u16, &'static str)>) -> (Result<Curve, nori_net::transport::NetError>, usize) {
+        fn curve(pages: Vec<(&'static str, u16, &'static str)>) -> (Result<Curve, NetError>, usize) {
             curve_first(false, pages)
         }
 
         #[test]
         fn graphic_first_order() {
-            assert_eq!(curve_first(true, vec![("ParametricEQ.txt", 200, PARAMETRIC), ("GraphicEQ.txt", 200, GRAPHIC)]).0.unwrap(), Curve::Found(GRAPHIC.into()));
-            let (got, _) = curve_first(true, vec![("ParametricEQ.txt", 200, PARAMETRIC), ("GraphicEQ.txt", 404, "")]);
-            assert_eq!(got.unwrap(), Curve::Found(PARAMETRIC.into()), "and the filters where there is none");
+            let (got, asked) = curve_first(true, vec![("ParametricEQ.txt", 200, PARAMETRIC), ("GraphicEQ.txt", 200, GRAPHIC)]);
+            assert_eq!((got.unwrap(), asked), (Curve::Found(GRAPHIC.into()), 1));
+            let (got, asked) = curve_first(true, vec![("ParametricEQ.txt", 200, PARAMETRIC), ("GraphicEQ.txt", 404, "")]);
+            assert_eq!((got.unwrap(), asked), (Curve::Found(PARAMETRIC.into()), 2), "and the filters where there is none");
         }
 
         #[test]
@@ -520,14 +528,26 @@ mod tests {
         }
 
         #[test]
+        fn a_change_of_output_stops_the_fallback_request() {
+            let web = Web { pages: vec![("ParametricEQ.txt", 410, ""), ("GraphicEQ.txt", 200, GRAPHIC)], asked: Mutex::default() };
+            let e = entry(REAL.lines().nth(2).unwrap()).unwrap();
+            let got = block_on(fetch_curve(&web, &e, false, || web.asked.lock().unwrap().is_empty()));
+            assert_eq!(got.unwrap(), Curve::Cancelled);
+            let asked = web.asked.lock().unwrap();
+            assert!(matches!(asked.as_slice(), [url] if url.ends_with("ParametricEQ.txt")), "{asked:?}");
+        }
+
+        #[test]
         fn missing_vs_error() {
             let (got, _) = curve(vec![("ParametricEQ.txt", 404, "404: Not Found"), ("GraphicEQ.txt", 404, "404: Not Found")]);
             assert_eq!(got.unwrap(), Curve::Missing);
             let (got, _) = curve(vec![("ParametricEQ.txt", 200, "nothing"), ("GraphicEQ.txt", 200, "GraphicEQ: 20 1")]);
             assert_eq!(got.unwrap(), Curve::Missing, "files with nothing usable in them");
-            assert!(curve(vec![]).0.is_err(), "no connection");
-            assert!(curve(vec![("ParametricEQ.txt", 503, "busy")]).0.is_err(), "a server error");
-            assert!(curve(vec![("ParametricEQ.txt", 404, "404: Not Found")]).0.is_err(), "the graphic curve could not be asked");
+            assert!(matches!(curve(vec![]), (Err(NetError::Transport { kind: FailureKind::Connect, .. }), 1)));
+            let busy = curve(vec![("ParametricEQ.txt", 503, "busy"), ("GraphicEQ.txt", 200, GRAPHIC)]);
+            assert!(matches!(busy, (Err(NetError::Http { status: 503 }), 1)), "a server error ends the lookup: {busy:?}");
+            let offline = curve(vec![("ParametricEQ.txt", 404, "404: Not Found")]);
+            assert!(matches!(offline, (Err(NetError::Transport { kind: FailureKind::Connect, .. }), 2)), "the graphic curve could not be asked: {offline:?}");
         }
     }
 }

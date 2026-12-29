@@ -1,7 +1,6 @@
 //! The host over a real plugin (fixture/, built to wasm by nori_plugins::testing): installing, its sound stage and
 //! the state nori keeps of it, its lifecycle's overrides and HTTP, and refusing what it can't link.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
@@ -10,37 +9,7 @@ use nori_net::transport::{Exchange, HttpHeader, HttpMethod, Network, Transport, 
 use nori_plugins::testing::{fixture, FIXTURE, SECOND};
 use nori_plugins::{LastExit, Looked, Plugins, Refusal, SafeStart, Side, Stopped, Value};
 
-/// Counts this thread's allocations while `COUNTING` is on.
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if COUNTING.try_with(Cell::get).unwrap_or(false) {
-            ALLOCATIONS.with(|a| a.set(a.get() + 1));
-        }
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-/// Allocations `f` makes on this thread.
-fn allocations(f: impl FnOnce()) -> u64 {
-    ALLOCATIONS.with(|a| a.set(0));
-    COUNTING.with(|c| c.set(true));
-    f();
-    COUNTING.with(|c| c.set(false));
-    ALLOCATIONS.with(Cell::get)
-}
+nori_testdir::count_allocations!();
 
 /// Answers each URL it serves with its body, any other with 200 "ok", noting each URL. A `/together/`
 /// URL is answered only once two are asked at the same time (else 504 once the test is stuck).
@@ -159,7 +128,7 @@ fn a_new_install_turns_on_and_an_update_keeps_its_switch() {
     assert_eq!(enabled(), vec![(ID.to_string(), true)]);
     assert_eq!(plugins.stages().len(), 1, "its stage is in at once");
     assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
-    assert!(session.web.asked.lock().unwrap().contains(&"https://allowed.example/a".to_string()), "its lifecycle started");
+    assert!(session.web.asked.lock().unwrap().iter().any(|url| url == "https://allowed.example/a"), "its lifecycle started");
 
     plugins.install(&package).unwrap();
     assert_eq!(enabled(), vec![(ID.to_string(), true)], "an update of one on");
@@ -224,6 +193,8 @@ fn a_provider_that_could_not_start_is_asked_its_info_again() {
     plugins.turn(ID.into(), true);
     let worker = plugins.worker(ID).unwrap();
     assert!(worker.provider_info().is_none(), "its start fails writing its store");
+    // The info wait alone can expire while the plugin is still starting.
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(()))), None);
     std::fs::remove_file(&store).unwrap();
     assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1), "it starts now");
 
@@ -255,8 +226,13 @@ fn a_provider_still_starting_answers_its_info_later() {
     let worker = plugins.worker(ID).unwrap();
     assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its start is on the network");
     let (reply, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || reply.send(worker.provider_info().is_none()));
+    let reading = worker.clone();
+    std::thread::spawn(move || reply.send(reading.provider_info().is_none()));
     assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true));
+    held.release.notify();
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(()))), Some(()));
+    let info = worker.provider_info().expect("started").expect("the provider answered");
+    assert!(matches!(info.identities, Some(nori_plugins::wit::provider::IdentityKind::Channel)));
 }
 
 #[test]
@@ -268,7 +244,11 @@ fn provider_info_returns_after_a_host_panic() {
     plugins.install(&fixture("")).unwrap();
     let worker = plugins.worker(ID).unwrap();
     let (reply, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || reply.send(worker.provider_info().is_none()));
+    std::thread::spawn(move || {
+        let empty = worker.provider_info().is_none();
+        let stopped = nori_tasks::block_on(worker.call(|_, _| Ok(()))).is_none();
+        reply.send(empty && stopped)
+    });
     assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true));
     assert_eq!(*web.asked.lock().unwrap(), ["https://allowed.example/a"]);
 }
@@ -589,7 +569,7 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     assert!(now[0].runs_here() && now[0].held && now[0].enabled, "still held, still on");
     let devices = plugins.device_cards("en".into());
     assert!(devices[0].stopped.is_none() && !devices[0].rows.is_empty(), "the update restores its controls");
-    assert_eq!(std::fs::read_dir(dir.path().join(ID).join("store")).unwrap().count(), 1, "its store kept");
+    assert_eq!(plugins.kept().plugins[0].store["kept"], b"yes", "its store kept");
     assert_eq!(plugins.running().len(), 1);
     let w = plugins.worker(ID).expect("it runs");
     let page = nori_tasks::block_on(w.call(|s, x| x.nori_plugin_provider().call_read(s, &nori_plugins::wit::provider::Request::Artists)));
@@ -676,7 +656,7 @@ fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
     let done = nori_tasks::block_on(plugins.update(3 * day)).updated;
     assert_eq!(done.iter().map(|u| (u.from.as_str(), u.to.as_str())).collect::<Vec<_>>(), vec![("0.1.0", "0.3.0")]);
     let asked = session.web.asked.lock().unwrap().clone();
-    assert!(asked.contains(&"https://own.example/t-0.3.0.noriplugin".to_string()) && !asked.iter().any(|u| u.contains("other.example/t-")), "{asked:?}");
+    assert!(asked.iter().any(|url| url == "https://own.example/t-0.3.0.noriplugin") && !asked.iter().any(|u| u.contains("other.example/t-")), "{asked:?}");
 }
 
 /// A build a store installed downloads no plugin code the user didn't choose: an update, even one a
@@ -867,7 +847,6 @@ fn an_update_signed_by_the_pinned_key_keeps_its_pipes() {
 #[cfg(unix)]
 #[test]
 fn an_uninstall_that_leaves_files_behind_forgets_the_allowed_pipes() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = nori_testdir::TempDir::new("plugins-pipes-left");
     let session = Arc::new(Session::default());
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
@@ -880,12 +859,18 @@ fn an_uninstall_that_leaves_files_behind_forgets_the_allowed_pipes() {
     let offered = || nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap().versions.remove(0);
     plugins.install_preview(nori_tasks::block_on(plugins.preview_version(offered(), "en".into())).unwrap()).unwrap();
     assert_ne!(plugins.cards("en".into())[0].pipes, vec![], "its sheet allowed them");
-    let stuck = dir.path().join(ID).join("held");
-    std::fs::create_dir_all(stuck.join("open")).unwrap();
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(()))), Some(()));
+    // Removing the link leaves the package files behind even as root. The explicit
+    // removal of the grants must still reach the record before the link goes.
+    let folder = dir.join(ID);
+    let held = dir.join("held");
+    std::fs::rename(&folder, &held).unwrap();
+    std::os::unix::fs::symlink("held", &folder).unwrap();
 
     plugins.uninstall(ID.into());
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(held.join("plugin.wasm").is_file());
+    assert!(!held.join("package.json").exists(), "uninstall left the grants behind");
+    std::fs::rename(held, folder).unwrap();
     nori_tasks::block_on(plugins.install_version(offered())).unwrap();
     assert_eq!(plugins.cards("en".into())[0].pipes, vec![], "installed again without its sheet, it opens none");
 }
@@ -1423,6 +1408,7 @@ fn the_switch_turns_every_plugin_off_and_reports_say_so() {
 struct Held {
     ways: Mutex<Ways>,
     changed: std::sync::Condvar,
+    release: nori_tasks::Notify,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1444,20 +1430,25 @@ impl Held {
 }
 
 /// Counts its request as dropped unless it was answered.
-struct OnItsWay<'a>(&'a Held);
+struct OnItsWay<'a>(Option<&'a Held>);
 
 impl Drop for OnItsWay<'_> {
     fn drop(&mut self) {
-        self.0.count(|w| w.dropped += 1);
+        if let Some(held) = self.0 {
+            held.count(|w| w.dropped += 1);
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl Transport for Held {
     async fn get(&self, _: String, _: u32) -> Result<TransportResponse, TransportError> {
-        let _way = OnItsWay(self);
+        let mut way = OnItsWay(Some(self));
+        let released = self.release.notified();
         self.count(|w| w.asked += 1);
-        std::future::pending().await
+        released.await;
+        way.0 = None;
+        Ok(TransportResponse { status: 200, body: b"ok".to_vec(), headers: Vec::new() })
     }
 
     async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {

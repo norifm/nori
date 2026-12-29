@@ -265,8 +265,8 @@ mod tests {
         // Read through the mapping: Windows lets no other handle read the file this run has locked.
         let stopped_in = || last(&(0..SLOT * SLOTS).map(|at| marks.byte(at).unwrap().load(Ordering::Relaxed)).collect::<Vec<u8>>()).calling;
         c.calling(|| {
-            assert!(stopped_in().contains(&"c.waits".to_string()));
-            c.waiting(|| assert!(!stopped_in().contains(&"c.waits".to_string()), "a wait for an answer is no call"));
+            assert!(stopped_in().iter().any(|call| call == "c.waits"));
+            c.waiting(|| assert!(!stopped_in().iter().any(|call| call == "c.waits"), "a wait for an answer is no call"));
         });
         marks.starting(true);
         let (_, held) = Marks::open(path.clone(), true);

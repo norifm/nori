@@ -552,6 +552,8 @@ mod tests {
             let root = nori_testdir::TempDir::new("plugins-install-stopped");
             let folder = installed(root.path());
             let mut staged = stage(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
+            fs::write(folder.join("README.md"), "old").unwrap();
+            fs::write(staged.staging.join("README.md"), "new").unwrap();
             for step in &STEPS[..stop] {
                 staged.take(*step).unwrap();
             }
@@ -560,6 +562,8 @@ mod tests {
             std::mem::forget(staged);
             drop(open(root.path()));
             kept(&folder);
+            let expected = if STEPS[..stop].iter().any(|s| matches!(s, Step::PutIn)) { "new" } else { "old" };
+            assert_eq!(fs::read_to_string(folder.join("README.md")).unwrap(), expected, "stopped after {:?}", STEPS[..stop].last());
             assert_eq!(left(root.path()), [FIXTURE], "stopped after {:?}", STEPS[..stop].last());
         }
     }
@@ -622,19 +626,25 @@ mod tests {
         assert!(folder.join(MANIFEST).exists());
         drop(open(root.path()));
         assert_eq!(left(root.path()), [format!(".{FIXTURE}.old"), FIXTURE.to_string()], "its data waits beside it");
+        fs::remove_file(folder.join("store")).unwrap();
+        drop(open(root.path()));
+        kept(&folder);
+        assert_eq!(left(root.path()), [FIXTURE], "recovery finished once the store could move");
     }
 
     #[test]
     fn data_the_new_version_already_has_keeps_the_old_versions_too() {
         let root = nori_testdir::TempDir::new("plugins-put-back");
         let (holder, folder) = (root.path().join(".p.old"), root.path().join("p"));
-        for (dir, name) in [(&holder, "old-only"), (&holder, "both"), (&folder, "both")] {
+        for (dir, name, value) in [(&holder, "old-only", "kept"), (&holder, "both", "old"), (&folder, "both", "new")] {
             fs::create_dir_all(dir.join("store")).unwrap();
-            fs::write(dir.join("store").join(name), name).unwrap();
+            fs::write(dir.join("store").join(name), value).unwrap();
         }
         put_back(&holder, &folder).unwrap();
-        assert_eq!(fs::read(folder.join("store/old-only")).unwrap(), b"old-only", "moved in");
-        assert!(holder.join("store/both").exists(), "what the folder has too is kept where it was");
+        assert_eq!(fs::read(folder.join("store/old-only")).unwrap(), b"kept", "moved in");
+        assert!(!holder.join("store/old-only").exists());
+        assert_eq!(fs::read(folder.join("store/both")).unwrap(), b"new");
+        assert_eq!(fs::read(holder.join("store/both")).unwrap(), b"old", "the conflicting value stays recoverable");
     }
 
     /// A `.noriplugin` of `entries` under `dir`.

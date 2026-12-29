@@ -741,8 +741,7 @@ fn a_dead_device_hides_no_renderer() {
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     nori_plugins::testing::dlna_search_at(&rig.plugins, udp.local_addr().unwrap());
     let real = renderer.search;
-    std::thread::spawn(move || {
-        let _held = dead;
+    let responses = std::thread::spawn(move || {
         let mut b = [0; 1024];
         let (n, from) = udp.recv_from(&mut b).unwrap();
         let answer = format!("HTTP/1.1 200 OK\r\nLOCATION: http://{dead_at}/desc.xml\r\n\r\n");
@@ -751,11 +750,12 @@ fn a_dead_device_hides_no_renderer() {
         relay.send_to(&b[..n], real).unwrap();
         let n = relay.recv(&mut b).unwrap();
         udp.send_to(&b[..n], from).unwrap();
-        // The dead device's connection stays open, unanswered, while the test runs.
-        std::thread::sleep(STUCK);
     });
     rig.plugins.output_picker(true);
     until("the renderer is offered", || rig.plugins.cast_targets().iter().any(|t| t.name == "Test renderer"));
+    // Keep the first device's port open and unanswered until the other one is offered.
+    drop(dead);
+    responses.join().unwrap();
 }
 
 #[test]
@@ -808,8 +808,10 @@ fn a_cast_that_fails_says_so_in_the_clients_words() {
     let rig = Rig::new("casters-failed");
     assert_eq!(rig.plugins.word("nori.dlna".into(), "failed".into(), "pl".into()).as_deref(), Some("Nie udało się odtworzyć na {0}."));
     assert_eq!(rig.plugins.word("nori.chromecast".into(), "failed".into(), "fr".into()).as_deref(), Some("Couldn't play on {0}."));
-    // A Chromecast that isn't there.
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Reserve the port without listening, so another test can't take it.
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    let gone = socket.local_addr().unwrap().as_socket().unwrap().port();
     rig.plugins.output_picker(true);
     until("mDNS browses", || !rig.session.browsed.lock().unwrap().is_empty());
     rig.plugins.discovered("_googlecast._tcp".into(), Service { name: "Gone".into(), host: "127.0.0.1".into(), port: gone, txt: Vec::new() });
