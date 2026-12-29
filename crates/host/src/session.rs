@@ -1964,6 +1964,9 @@ impl Handle {
         let (before, remote_before) = (self.core.session.settings.prefs(|p| p.auto_mix), self.core.session.settings.in_effect(remote));
         let change = self.core.session.settings.edit_by_name(name, value)?;
         self.took(&change);
+        if name == "musicFolders" && change.server {
+            self.sync_when_due();
+        }
         if self.core.session.settings.in_effect(remote) != remote_before {
             self.follow_remote();
         }
@@ -4007,10 +4010,10 @@ mod tests {
         s.close();
     }
 
-    /// A profile saved with another address has its emptied index filled at once, not as the app next comes
-    /// into sight, though the pages open have left a few songs in it before the server answers.
+    /// Changing the address or music folders refreshes the index while the profile stays open,
+    /// even if a page left a song in the empty index before the server answered.
     #[test]
-    fn a_profile_saved_with_another_address_has_its_index_filled() {
+    fn changing_a_profiles_address_or_music_folders_refreshes_its_index() {
         /// Its first answer comes after a page's song, put into the index at the path.
         struct Server(Arc<parking_lot::Mutex<Option<String>>>);
         #[async_trait::async_trait]
@@ -4024,7 +4027,13 @@ mod tests {
                     r#","scanStatus":{"scanning":false,"count":3,"lastScan":"monday"}"#
                 } else if url.contains("getAlbumList2") {
                     r#","albumList2":{"album":[{"id":"al","name":"N"}]}"#
-                } else if url.contains("search3") && url.contains("songOffset=0") {
+                } else if url.contains("getPlaylists") {
+                    r#","playlists":{}"#
+                } else if url.contains("search3") && !url.contains("songOffset=0") {
+                    r#","searchResult3":{}"#
+                } else if url.contains("search3") && url.contains("musicFolderId=2") {
+                    r#","searchResult3":{"song":[{"id":"c","title":"C"}]}"#
+                } else if url.contains("search3") {
                     r#","searchResult3":{"song":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}]}"#
                 } else {
                     ""
@@ -4070,11 +4079,20 @@ mod tests {
         settings.put(prefs);
         *asked.lock() = Some(db_path(dir));
         assert!(s.profile_saved("own"));
-        // A sync says it starts and that it ended.
-        for _ in 0..2 {
-            syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
-        }
-        assert_eq!(s.core.index_size().unwrap().songs, 3);
+        let indexed = || {
+            // A sync says it starts and that it ended.
+            for _ in 0..2 {
+                syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
+            }
+            s.core.index_size().unwrap().songs
+        };
+        assert_eq!(indexed(), 3);
+
+        // The server's scan did not change. The profile now asks for a different library.
+        s.setting("musicFolders", "2").unwrap();
+        assert_eq!(indexed(), 1);
+        s.setting("musicFolders", "").unwrap();
+        assert_eq!(indexed(), 3);
         s.close();
     }
 

@@ -13,7 +13,7 @@
   // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
   import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { reading, syncIndex } from "../state/library.svelte";
   import { folder } from "../state/folder.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
@@ -114,6 +114,7 @@
     }
     if (setting === "season" || setting === "theme" || setting === "motion" || setting === "playlistNotes") await refreshTheme();
     if (setting === "language") await refreshLanguage();
+    if (setting === "musicFolders") void syncIndex();
     rev++;
     ui.settingsRev++;
   }
