@@ -24,6 +24,18 @@ import SwiftUI
     private(set) var note: String?
     private(set) var set: [String: Bool] = [:]
     /// The profile's server has providers' songs that guests may be let ask for.
+    private(set) var route = ""
+    var delivery: String {
+        switch route {
+        case "Dedicated": return L("If sharing fails, guests can use the dedicated guest account.")
+        case "Playlist": return L("Guests can use a shared playlist if sharing is enabled.")
+        case "Track": return L("Guests can use individual song links if sharing is enabled.")
+        case "Account": return L("Guests can use their own account on this server.")
+        case "Device": return L("Guests on your network can stream from this device.")
+        case "Plugin": return L("This plugin determines how guests listen.")
+        default: return L("nori checks for share links when a listener needs one.")
+        }
+    }
     private(set) var remoteSongs = false
 
     var joined: Int { people.count { $0.role != "host" } }
@@ -44,6 +56,7 @@ import SwiftUI
             }
             call = (jam?["call"] as? [String: Any]).map { Say.jamCall(JamCall($0)) }
             calls = (jam?["calls"] as? [[String: Any]] ?? []).map(JamCall.init)
+            route = d["route"] as? String ?? ""
             remoteSongs = d["remoteSongsOffered"] as? Bool ?? false
             note = (jam?["note"] as? String).flatMap(HostedJam.said)
             set = (jam ?? [:]).compactMapValues { $0 as? Bool }
@@ -285,7 +298,9 @@ private struct JamStartPage: View {
                 await HostedJam.shared.read()
             }
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("Guests stream from your server")).type(15).foregroundStyle(look.soft)
+                if choice["along"] == true {
+                    Text(HostedJam.shared.delivery).type(15).foregroundStyle(look.soft)
+                }
                 if let address = HostedJam.shared.homeOnly { HomeOnly(address: address) }
                 if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong) }
                 Pill(title: busy ? Say.connecting : Say.startJam, glyph: Iconoir.community, wide: true) {

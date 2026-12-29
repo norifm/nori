@@ -54,7 +54,7 @@ pub(super) fn hosted() -> Answer {
         });
         let call = v.call().map(|c| called(&c));
         json!({
-            "device": v.device, "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
+            "peerPrompt": v.peer_prompt, "device": v.device, "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
             "remoteSongs": v.remote_songs, "remoteSongsOffered": v.remote_songs_offered, "note": note, "call": call,
             "calls": v.asked.iter().map(called).collect::<Vec<_>>(),
             "members": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": role(m.role), "you": m.id == v.you })).collect::<Vec<_>>(),
@@ -64,7 +64,7 @@ pub(super) fn hosted() -> Answer {
     });
     // An address only the home network knows, for the invite to say so.
     let home_only = open(|s| s.core.session.settings.current().and_then(|p| p.active_server().map(|a| a.url.clone())))?.filter(|url| nori_core::remote::is_home_only(url));
-    Ok(json!({ "start": format!("{start:?}"), "jam": jam, "homeOnly": home_only, "remoteSongsOffered": offered }))
+    Ok(json!({ "start": format!("{start:?}"), "route": r.jam_route(), "jam": jam, "homeOnly": home_only, "remoteSongsOffered": offered }))
 }
 
 /// The settings picked before a jam starts.
@@ -80,10 +80,8 @@ pub(super) struct Choice {
 /// Starts hosting; nobody has the invite before it is shown, so `choice` is in place before anyone can join.
 pub(super) fn start(choice: Choice) -> Answer {
     let r = remote()?;
-    let link = block_on(r.clone().jam_open()).map_err(refused)?;
+    let link = block_on(r.clone().jam_open_with(choice.along, choice.ask_first)).map_err(refused)?;
     if link.is_some() {
-        r.clone().jam_ask_first(choice.ask_first);
-        r.clone().jam_along(choice.along);
         r.clone().jam_remote_songs(choice.remote_songs);
         r.jam_nearby(choice.nearby);
     }
@@ -99,6 +97,7 @@ pub(super) fn set(what: &str, on: bool) -> Answer {
     let r = remote()?;
     match what {
         "along" => r.jam_along(on),
+        "peerAnswer" => r.jam_peer_answer(on),
         "askFirst" => r.jam_ask_first(on),
         "autoAccept" => r.jam_auto_accept(on),
         "nearby" => r.jam_nearby(on),

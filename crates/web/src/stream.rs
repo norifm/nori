@@ -43,10 +43,25 @@ struct Open {
 /// Runs one loader's fetching until its song is let go or a seek interrupts it.
 async fn run(fill: &mut Filling, from: u64, wake: impl Fn()) {
     let mut body: Option<Open> = None;
+    let mut peer = None;
     let mut next = Next::Open(from);
     loop {
         let rest = match next {
             Next::Open(from) => match fill.at() {
+                Ok(url) if url.starts_with("nori-peer:") => {
+                    peer = fill.peer_song(&url);
+                    match &peer {
+                        Some(song) => match song.read(from).await {
+                            Ok((bytes, total)) => {
+                                let rest = fill.opened(from, Ok((from, total)));
+                                if fill.open() { fill.took(from, Ok(&bytes)) } else { rest }
+                            }
+                            Err(nori_core::remote::PeerFailure::Denied) => fill.opened(from, Err(OpenError::Refused("Jam range denied".into()))),
+                            Err(_) => fill.opened(from, Err(OpenError::Failed("Jam peer unavailable".into()))),
+                        },
+                        None => fill.opened(from, Err(OpenError::Failed("Jam peer gone".into()))),
+                    }
+                }
                 Ok(url) => match ask(&url, from).await {
                     Ok((open, start, len)) => {
                         body = Some(open);
@@ -59,6 +74,13 @@ async fn run(fill: &mut Filling, from: u64, wake: impl Fn()) {
                 },
                 Err(e) => fill.opened(from, Err(e)),
             },
+            Next::Read(from) if peer.is_some() => {
+                let Some(song) = &peer else { return };
+                match song.read(from).await {
+                    Ok((bytes, _)) => fill.took(from, Ok(&bytes)),
+                    Err(_) => fill.took(from, Err("Jam peer disconnected".into())),
+                }
+            }
             Next::Read(from) => match &body {
                 Some(open) => match read(&open.reader).await {
                     Ok(Some(bytes)) => fill.took(from, Ok(&bytes)),
@@ -70,6 +92,7 @@ async fn run(fill: &mut Filling, from: u64, wake: impl Fn()) {
             Next::Wait | Next::Stop => return,
         };
         if !fill.open() {
+            peer = None;
             body = None;
         }
         wake();
@@ -78,7 +101,8 @@ async fn run(fill: &mut Filling, from: u64, wake: impl Fn()) {
         }
         next = poll_fn(|cx| {
             let next = fill.poll_next(cx);
-            if !fill.open() {
+            if !fill.open() || matches!(next, std::task::Poll::Ready(Next::Open(_))) {
+                peer = None;
                 body = None;
             }
             next

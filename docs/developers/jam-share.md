@@ -1,4 +1,43 @@
-# A jam's share on Navidrome
+# How a Jam delivers audio
+
+Each listener automatically uses the first working route when they choose to listen along.
+If other routes fail, the app asks the listener **Use P2P for this Jam?** Accepting asks the host for permission.
+The host’s answer applies to all listeners who need P2P in this Jam. Each listener decides separately.
+Both devices wait for permission before discovering addresses. Joining and requesting songs work without P2P.
+
+- A matching saved profile plays from the listener’s own server account. The provider and server base must
+  match, including any reverse proxy path. The listener signs requests with the saved profile’s own address.
+- A listener without access can request a share. Navidrome can share a playlist or individual tracks.
+  Airsonic-Advanced can expose a signed stream in a track’s public player. A public web page alone is
+  insufficient. Older listeners still get a share without requesting it.
+- The local network can carry audio when both devices can reach each other.
+- A [private sync server](https://github.com/norifm/nori-sync#relay-jam-audio) can serve audio.
+  The host checks membership and the queue sequence before authorizing a range. With a matching
+  Subsonic or Jellyfin login, the relay fetches the original audio itself. It sees the profile
+  addresses, song ID and audio. Otherwise the host uploads encrypted bytes and includes the key
+  in each listener’s private reply. Both routes use short-lived tickets. Listeners asking for the
+  same range within 30 seconds can reuse one transfer.
+- For Subsonic or Jellyfin, edit the host’s profile and open **Advanced** to provide a separate Jam guest
+  username and password. Leave both blank to disable this fallback. Use a restricted account with its own
+  password and an HTTPS server address. The credentials stay on this hosting device during profile sync.
+  An admitted listener can request a reusable Subsonic token or Jellyfin session. Removing someone from
+  a Jam cannot revoke access they already received. Disable the guest account and revoke its sessions on
+  the server to cut off access.
+- With WebRTC, each listener requests byte ranges from the host over a separate data channel.
+  Each active listener costs host upload. The two devices can see each other’s IP addresses.
+
+Opening a link or scanning a QR code uses the host’s sync server for that Jam, even with device sync
+off. It leaves the listener’s pairing and server settings alone. The public sync service carries
+encrypted messages for playback timing and connection setup. It has no audio endpoint.
+
+WebRTC uses STUN for address discovery. Set `NORI_JAM_STUN` at build time to a self-hosted STUN URI or
+an empty string for host candidates only. The default is `stun:stun.cloudflare.com:3478`. There is no TURN
+relay. Some networks will allow requests only. Plugin playback still follows the plugin’s declared policy.
+
+The resolver and its connection lifetime live in `crates/core/src/remote/room.rs` and its submodules.
+Range requests use queue sequences. All routes feed the same playback clock, including after a seek.
+
+## Navidrome playlist shares
 
 A jam's guests on a Navidrome profile get the music straight from the host's server, with no account. The
 host's app keeps one hidden playlist and one public share of it for the jam, and tells the guests each
@@ -6,14 +45,14 @@ song's public address. This page is for the people who wire jams to it. The shar
 `crates/core/src/jam_share.rs`, and the Subsonic calls it makes are in
 `crates/core/src/providers/subsonic/sharing.rs`.
 
-## The moments of a jam
+### The moments of a jam
 
 The jam drives one `JamShare` from the host's `Client`. Each moment is one call:
 
 | Moment | Call | What the server gets |
 |---|---|---|
 | Remote control starts on the profile | `Client::clean_jam_leftovers` | Delete this device's unfinished shares and playlists |
-| The jam starts | `Client::start_jam_share` | A ping, a playlist named `nori-jam-<8 hex>`, and one share of it |
+| A listener needs a share | `Client::start_jam_share` | A ping, a playlist named `nori-jam-<8 hex>`, and one share of it |
 | A song becomes current or next | `JamShare::add` | The song added to the end of the playlist |
 | A song leaves those two slots | `JamShare::remove` | One copy of the song taken out of the playlist |
 | The host's audio wakes | `JamShare::woke` | The share's expiry extended, at most once per 10 minutes |

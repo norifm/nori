@@ -120,6 +120,15 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
     let status = answer.status();
     let body_failed = || failed(FailureKind::Io, "The browser could not read the server response");
     let most = x.most.unwrap_or(MAX_ANSWER).min(MAX_ANSWER) as usize;
+    // A Jam host asks for a bounded byte range. If the origin ignores Range, discard the
+    // prefix as it streams past. Keeping the prefix in WASM would allocate up to the seek offset.
+    let range = (matches!(status, 200 | 206) && x.most.is_some()).then(|| {
+        let (start, end) = x.headers.get("Range")?.strip_prefix("bytes=")?.split_once('-')?;
+        let (start, end) = (start.parse::<u64>().ok()?, end.parse::<u64>().ok()?);
+        (end.checked_sub(start)?.checked_add(1)? == most as u64).then_some(start)
+    }).flatten();
+    let slice = range.filter(|&start| status == 200 && start > 0);
+    let mut skip = slice.unwrap_or(0);
     let mut body = Vec::new();
     if let Some(stream) = answer.body() {
         let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
@@ -128,7 +137,13 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
             if got.get_done().unwrap_or(false) {
                 break;
             }
-            let chunk = js_sys::Uint8Array::new(&got.get_value());
+            let mut chunk = js_sys::Uint8Array::new(&got.get_value());
+            if skip > 0 {
+                let discard = skip.min(u64::from(chunk.length())) as u32;
+                skip -= u64::from(discard);
+                if discard == chunk.length() { continue }
+                chunk = chunk.subarray(discard, chunk.length());
+            }
             let at = body.len();
             if at + chunk.length() as usize > most {
                 // Dropped with the rest unread, `abort` ends the download.
@@ -153,6 +168,25 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
                 headers.push(HttpHeader { name, value });
             }
         }
+    }
+    // CORS may hide Content-Range on a successful single-range response. Content-Length
+    // describes only this chunk. Keep the file size unknown and validate any visible range as usual.
+    if let Some(start) = range.filter(|_| status == 206 && !body.is_empty() && !headers.iter().any(|h| h.name == "content-range")) {
+        let end = start + (body.len() as u64 - 1);
+        headers.push(HttpHeader { name: "content-range".into(), value: format!("bytes {start}-{end}/*") });
+    }
+    if let Some(start) = slice {
+        let len = body.len() as u64;
+        let total = headers.iter().find(|h| h.name == "content-length").and_then(|h| h.value.parse::<u64>().ok());
+        if total.is_some_and(|size| start.saturating_add(len) < size && len < most as u64) {
+            return Err(body_failed());
+        }
+        if body.is_empty() { return Ok(TransportResponse { status: 416, body, headers }) }
+        let end = start + (len - 1);
+        let size = total.map_or_else(|| "*".to_string(), |n| n.to_string());
+        headers.retain(|h| h.name != "content-length" && h.name != "content-range");
+        headers.push(HttpHeader { name: "content-range".into(), value: format!("bytes {start}-{end}/{size}") });
+        return Ok(TransportResponse { status: 206, body, headers });
     }
     Ok(TransportResponse { status, body, headers })
 }

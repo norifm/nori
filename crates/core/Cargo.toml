@@ -78,10 +78,19 @@ url = "2"
 miniz_oxide = "0.9"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Direct Jam data channels. Browsers supply RTCPeerConnection on the page.
+webrtc = "0.17.5"
+tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
 # This device's networks: its door is named at each, and another's tried on a shared one first.
 if-addrs = "0.15"
 # Re-encode indexed artwork before it leaves the device, stripping metadata.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The player's worker transfers a port to the page for a Jam's data channel.
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "MessageChannel", "MessagePort", "MessageEvent"] }
 
 [dev-dependencies]
 # A queue whose undo is timed by the test.

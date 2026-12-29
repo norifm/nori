@@ -59,10 +59,10 @@ profile sync between them.
 | Who controls a jam | The host, whose key is in the invite; guests trust only what it signs |
 | Jam music | Each guest gets it from the first way that works (see the order below), never through the sync server |
 | Jam on Navidrome | One playlist and one share per jam, with guests getting the original file |
-| Guest who cannot get the music | Requests only, with the reason; the host is told why |
+| Guest who cannot get the music | Ask about P2P if available, then keep requests open even if playback fails |
 | Finding a jam | Its link or QR code, or the nearby list when the host turned **Show to people nearby** on |
 | Web client | A full paired member, trusted like any other; profiles a browser cannot play show as Unavailable |
-| After the first stable release | Streaming from the host's device to a remote guest (P2P), and **Continue where you left off** for plugin profiles |
+| After the first stable release | **Continue where you left off** for plugin profiles |
 
 ## The sync server
 
@@ -342,11 +342,15 @@ Only standard servers, nothing fork-only. For each song a guest takes the first 
 
 | Order | Way | Works when |
 |---|---|---|
-| 1 | The host's device streams it (`HostedProvider`) | The guest is on the host's network. Any source, local files included |
-| 2 | The guest's own account | The guest has an account on the host's server |
-| 3 | A public address from the jam's share | Navidrome, also behind octo-fiesta: sharing on, the server reachable by the guest |
-| 4 | The address the host sends, or the song's id looked up with the guest's plugin | A plugin's song, as the plugin declares (table below) |
-| 5 | Nothing: requests only, with the reason | Always |
+| 1 | The listener’s saved profile | A Subsonic or Jellyfin account on this server can play this song |
+| 2 | Shared playlist or individual track | The server provides a playable, expiring share |
+| 3 | Local network or plugin | The host is reachable locally or the plugin supports guest playback |
+| 4 | Encrypted audio relay | The host uses a private sync server with Jam audio enabled |
+| 5 | Dedicated guest account | The host configured one in Advanced and the server is reachable over HTTPS |
+| 6 | Direct WebRTC | Both sides allow P2P and a connection succeeds |
+| 7 | Requests only | The guest has no way to play the song |
+
+See [How a Jam delivers audio](../developers/jam-share.md) for privacy, account access and network limits.
 
 A guest can reach the sync server and still have no route to the music server. For example, if
 the host uses a Tailscale address, the guest needs access to that address to use a Navidrome
@@ -356,16 +360,14 @@ Keep the direct connection to the host on the local network. It lets a visitor l
 only the host has VPN access. Away from the host, a guest who cannot reach a stream can still
 join the jam and request songs. The same rules apply to a self-hosted sync server.
 
-- The first guest who cannot play tells the host's device, and the host sees "Guests can't reach your
-  server" with the likely cause (a home-only address, sharing off).
+- When other routes fail, the listener can ask to use P2P. The host can allow it for the Jam.
+  One listener’s failure leaves other listeners’ routes unchanged.
 - When the host's server address is a home-only one, the start sheet says so.
 - A song that fails for a listening guest is skipped quietly for that guest, who stays in step; the
   queue marks it unavailable for them.
 - In a profile group, songs guests cannot get are grayed out in their search and queue.
-- After the first stable release, streaming from the host's device to a remote guest (P2P) comes in
-  before requests only. See [After the first stable release](#after-the-first-stable-release).
 
-A plugin states which of the two plugin rows it is. A guest installs a plugin only from the default
+A plugin declares how its guests can get music. A guest installs a plugin only from the default
 repo or one they added, never from an address the host names. Joining says that the plugin is installed
 for the jam, and it stays installed afterwards. A guest who cannot get the music still joins, sees
 the queue and asks for songs. A sheet says why they cannot listen when they try.
@@ -467,12 +469,6 @@ control each other.
 
 Planned, not built for the first stable release:
 
-- **Streaming from the host's device to a remote guest (P2P).** WebRTC, with the sync server only
-  introducing the two devices and no relay for audio. It comes in before requests only, for a host
-  whose server a guest cannot reach (home-only, a VPN, gonic or LMS, local files). Guests fetch whole
-  songs ahead, so the host wakes once per song. It needs a STUN server (a public one, or the Docker
-  shell's own), it shows each side's network address to the other, and it fails behind some carriers'
-  NAT, where requests only stays.
 - **Continue where you left off on a plugin's profile.** Subsonic profiles already save their queue to
   the server and offer it on the next device. A plugin has no server to keep it, so its last queue (the
   500 songs around the current one) would travel with the profile through sync. The most recent player

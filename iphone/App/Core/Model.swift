@@ -253,6 +253,7 @@ struct Jam {
     /// The songs it asked for that wait for the host, by id.
     let asked: Set<String>
     let asks: [Item]
+    let peerPrompt: Bool
     /// 0 only shown, 1 playing here, 2 asked but the host lets no one, 3 asked but the server lets no guest.
     let listening: Int
     /// What its play, skip and seek controls reach by its role: 0 offered not, 1 this iPhone's own
@@ -298,6 +299,7 @@ struct Jam {
         listsPeople = d["listsPeople"] as? Bool ?? false
         asked = Set(d["asked"] as? [String] ?? [])
         asks = (d["asks"] as? [[String: Any]] ?? []).map { Item($0.merging(["k": "song"]) { a, _ in a }) }
+        peerPrompt = d["peerPrompt"] as? Bool ?? false
         listening = d["listening"] as? Int ?? 0
         play = d["play"] as? Int ?? 0
         skip = d["skip"] as? Int ?? 0

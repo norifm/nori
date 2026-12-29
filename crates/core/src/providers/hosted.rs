@@ -986,13 +986,19 @@ pub(crate) fn answer_source(client: &Arc<Client>, key: ItemKey, kbps: u32, anew:
 }
 
 /// The most bytes of a song one guest's ask of the host's device carries.
-#[cfg(not(target_arch = "wasm32"))]
 const AUDIO_PART: u64 = 1 << 20;
 
 /// Song `key`'s bytes from `from` to `to` (inclusive; its end, or [`AUDIO_PART`] past `from`, when
 /// sooner), as the host's device has them: read from its file here, or fetched with its own account.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>) -> NetResult<nori_remote::lan::Audio> {
+    answer_range(client, key, from, to, false).await
+}
+
+pub(crate) async fn answer_original(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>) -> NetResult<nori_remote::lan::Audio> {
+    answer_range(client, key, from, to, true).await
+}
+
+async fn answer_range(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>, original: bool) -> NetResult<nori_remote::lan::Audio> {
     let client = client.in_source(&key.source)?;
     let last = to.unwrap_or(u64::MAX).min(from.saturating_add(AUDIO_PART - 1));
     if last < from {
@@ -1010,12 +1016,17 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
         let content_type = format!("audio/{}", file.extension());
         return Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type });
     }
+    // A private relay may already have served part of the original file. Never
+    // continue it with a player-specific transcode, even from the whole-file cache.
+    let raw = original && client.core.kind() == ServerKind::Subsonic && !key.id.starts_with("ext-");
+    let quality = if raw { StreamQuality { bit_rate: 0, format: "raw".into() } } else { StreamQuality::default() };
+    #[cfg(not(target_arch = "wasm32"))]
     let id = key.id.clone();
-    if from > 0 && client.guests_songs.lock().iter().any(|s| s.id == id) {
-        let url = provider.stream(&client, key.id, StreamQuality::default()).url;
-        return part_of_whole(&client, &id, url, from, last).await;
+    let url = provider.stream(&client, key.id, quality).url;
+    #[cfg(not(target_arch = "wasm32"))]
+    if from > 0 && client.guests_songs.lock().iter().any(|s| s.id == id && s.raw == raw) {
+        return part_of_whole(&client, &id, raw, url, from, last).await;
     }
-    let url = provider.stream(&client, key.id, StreamQuality::default()).url;
     let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
     // A server that ignores ranges is read no further than a part is long.
     let r = client.transport.send(Exchange { url: url.clone(), headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last - from + 1), ..Default::default() }).await?;
@@ -1046,13 +1057,13 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
             let total = header("content-length").and_then(|l| l.parse().ok()).or((got <= last).then_some(got));
             Ok(nori_remote::lan::Audio { bytes: r.body, start: 0, total, content_type })
         }
-        200..=299 => part_of_whole(&client, &id, url, from, last).await,
+        #[cfg(not(target_arch = "wasm32"))]
+        200..=299 => part_of_whole(&client, &id, raw, url, from, last).await,
         status => Err(NetError::Http { status }),
     }
 }
 
 /// A partial response must identify its bytes even when the full length is unknown.
-#[cfg(not(target_arch = "wasm32"))]
 fn audio_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
     fn number(s: &str) -> Option<u64> {
         if !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -1075,7 +1086,6 @@ fn audio_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
 }
 
 /// Whether an answer of `content_type` can be a song.
-#[cfg(not(target_arch = "wasm32"))]
 fn song_type(content_type: &str) -> bool {
     let kind = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     !kind.starts_with("text/") && !kind.ends_with("json") && !kind.ends_with("xml")
@@ -1085,6 +1095,7 @@ fn song_type(content_type: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct GuestsSong {
     id: String,
+    raw: bool,
     song: Arc<futures_util::lock::Mutex<Option<nori_net::whole::Whole>>>,
 }
 
@@ -1094,11 +1105,11 @@ const GUESTS_SONGS: usize = 2;
 
 /// The part from `from` to `last` of song `id` held whole, fetched from `url` where it is not yet.
 #[cfg(not(target_arch = "wasm32"))]
-async fn part_of_whole(client: &Arc<Client>, id: &str, url: String, from: u64, last: u64) -> NetResult<nori_remote::lan::Audio> {
+async fn part_of_whole(client: &Arc<Client>, id: &str, raw: bool, url: String, from: u64, last: u64) -> NetResult<nori_remote::lan::Audio> {
     let slot = {
         let mut songs = client.guests_songs.lock();
-        let held = songs.iter().position(|s| s.id == id).map(|at| songs.remove(at));
-        let held = held.unwrap_or_else(|| GuestsSong { id: id.into(), song: Default::default() });
+        let held = songs.iter().position(|s| s.id == id && s.raw == raw).map(|at| songs.remove(at));
+        let held = held.unwrap_or_else(|| GuestsSong { id: id.into(), raw, song: Default::default() });
         let slot = held.song.clone();
         if songs.len() >= GUESTS_SONGS {
             songs.remove(0);

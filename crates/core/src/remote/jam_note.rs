@@ -149,6 +149,7 @@ mod tests {
     fn view(hosting: bool) -> JamView {
         let member = |id: &str, role| JamMember { id: id.into(), name: id.to_uppercase(), role };
         JamView {
+            peer_prompt: false,
             hosting,
             device: None,
             remote_songs_offered: false,

@@ -3076,6 +3076,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             a.join_jam(j.link.clone());
         }
     });
+    on!(jam.on_peer_answer, h, |a, allow| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_peer_answer(allow);
+            a.jam_shown();
+        }
+    });
     on!(jam.on_set_along, h, |a, on| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
             r.jam_along(on);
@@ -11499,6 +11505,9 @@ impl App {
         let remote = self.session.as_ref().and_then(|s| s.remote()).filter(|_| jams);
         let unsupported = remote.as_ref().is_some_and(|r| r.jam_start() == nori_core::remote::JamStart::Unsupported);
         let view = remote.as_ref().and_then(|r| r.jam_view());
+        g.set_route_label(remote.as_ref().map_or("", |r| words::jam_route(r.jam_route())).into());
+        g.set_peer_prompt(view.as_ref().is_some_and(|v| v.peer_prompt));
+        g.set_peer_notice(if guest { words::jam_peer_guest() } else { words::jam_peer_host() }.into());
         g.set_on(remote.is_some() && !unsupported && !guest);
         g.set_guest(guest);
         g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });

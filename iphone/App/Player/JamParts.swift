@@ -153,6 +153,34 @@ struct JamNotes: View {
 /// admins) to answer. A tap opens the jam, which lists them all.
 struct JamCalls: View {
     @State private var opens: JamSheet.Way?
+    @State private var peerQuestion: UUID?
+    @State private var peerAnswered = false
+
+    private enum PeerPrompt: Equatable { case host, guest }
+
+    private var peerPrompt: PeerPrompt? {
+        if Nori.shared.now.jam { return Nori.shared.jam?.peerPrompt == true ? .guest : nil }
+        return HostedJam.shared.set["peerPrompt"] == true ? .host : nil
+    }
+
+    /// Wait for any other question to close. Keep the ID until the core consumes the answer.
+    private func askPeer() {
+        guard let prompt = peerPrompt, peerQuestion == nil, Nori.shared.question == nil else { return }
+        let text = prompt == .host
+            ? L("A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.")
+            : L("Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.")
+        let question = Question(title: L("Use P2P for this Jam?"), text: text, yes: L("Use P2P"), no: Say.cancel,
+                                declined: { answerPeer(false) }) { answerPeer(true) }
+        peerAnswered = false
+        peerQuestion = question.id
+        Nori.shared.question = question
+    }
+
+    private func answerPeer(_ allow: Bool) {
+        guard peerQuestion != nil, !peerAnswered, peerPrompt != nil else { return }
+        peerAnswered = true
+        HostedJam.shared.does(.jamSet("peerAnswer", allow))
+    }
 
     var body: some View {
         let calls = JamCall.waiting
@@ -165,6 +193,16 @@ struct JamCalls: View {
             }
         }
         .animation(Theme.shared.motion, value: calls)
+        .onChange(of: peerPrompt, initial: true) { _, _ in
+            if let peerQuestion, Nori.shared.question?.id == peerQuestion { Nori.shared.question = nil }
+            peerQuestion = nil
+            askPeer()
+        }
+        .onChange(of: Nori.shared.question?.id) { old, id in
+            // A dismissal without an explicit answer also declines the connection.
+            if let peerQuestion, old == peerQuestion { answerPeer(false) }
+            if id == nil { askPeer() }
+        }
         .onChange(of: calls.first) { _, call in if let call { UIAccessibility.post(notification: .announcement, argument: Say.jamCall(call)) } }
         .sheet(item: $opens) { JamSheet(way: $0).environment(\.look, Theme.shared.look) }
         // It opens in the jam it is of, and goes with it.

@@ -4,7 +4,7 @@
 //! Not octo-fiesta's provider items (`ext-` ids), which are a Subsonic server's.
 
 pub(crate) mod subsonic;
-mod jellyfin;
+pub(crate) mod jellyfin;
 #[cfg(feature = "plugins")]
 mod plugin;
 #[cfg(feature = "plugins")]
@@ -600,6 +600,8 @@ pub enum FormField {
     ApiKey,
     Headers,
     LegacyAuth,
+    JamUser,
+    JamPassword,
     SelfSigned,
     WifiOnly,
     ClientCert,
@@ -637,7 +639,7 @@ impl FormField {
         match self {
             FormField::Name => FieldGroup::Profile,
             FormField::Address | FormField::SecondAddress | FormField::Folders => FieldGroup::Server,
-            FormField::User | FormField::Password | FormField::ApiKey | FormField::LegacyAuth => FieldGroup::Account,
+            FormField::User | FormField::Password | FormField::ApiKey | FormField::LegacyAuth | FormField::JamUser | FormField::JamPassword => FieldGroup::Account,
             FormField::SelfSigned | FormField::ClientCert => FieldGroup::Security,
             FormField::WifiOnly | FormField::Headers | FormField::Proxy => FieldGroup::Network,
         }
@@ -646,7 +648,7 @@ impl FormField {
     /// Whether a form adding a profile shows it: a local profile starts from the platform's own folders,
     /// and its saved form changes them.
     fn asked_adding(self) -> bool {
-        self != FormField::Folders
+        !matches!(self, FormField::Folders | FormField::JamUser | FormField::JamPassword)
     }
 }
 
@@ -665,6 +667,8 @@ fn field_set(what: FormField, profile: &SavedServer) -> bool {
         FormField::ApiKey => !profile.api_key.trim().is_empty(),
         FormField::Headers => !profile.headers.is_empty(),
         FormField::LegacyAuth => profile.legacy_auth,
+        FormField::JamUser => !profile.jam_user.trim().is_empty(),
+        FormField::JamPassword => !profile.jam_password.is_empty(),
         FormField::SelfSigned => profile.allow_self_signed,
         FormField::WifiOnly => profile.wifi_only,
         FormField::ClientCert => !profile.client_cert.is_empty(),
@@ -742,6 +746,8 @@ pub fn form_taken(base: SavedServer, typed: &SavedServer, fields: &[FieldSpec]) 
             FormField::ApiKey => p.api_key = typed.api_key.clone(),
             FormField::Headers => p.headers = typed.headers.clone(),
             FormField::LegacyAuth => p.legacy_auth = typed.legacy_auth,
+            FormField::JamUser => p.jam_user = typed.jam_user.trim().into(),
+            FormField::JamPassword => p.jam_password = typed.jam_password.clone(),
             FormField::SelfSigned => p.allow_self_signed = typed.allow_self_signed,
             FormField::WifiOnly => p.wifi_only = typed.wifi_only,
             FormField::ClientCert => (p.client_cert, p.client_cert_password) = (typed.client_cert.clone(), typed.client_cert_password.clone()),
@@ -1180,6 +1186,12 @@ fn address(url: &str) -> String {
 /// the form gives it another one.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
+    // A changed server must not silently receive the previous server's guest credentials.
+    let mut form = form;
+    if moved && form.jam_password == saved.jam_password {
+        form.jam_user.clear();
+        form.jam_password.clear();
+    }
     let api_key = if form.kind == ServerKind::Jellyfin && form.api_key.is_empty() && form.password.is_empty()
         && !moved && form.user == saved.user {
         saved.api_key.clone()
@@ -2266,7 +2278,11 @@ mod tests {
             (Platform::Phone, SavedServer::default(), false, without(&[Name])),
         ] {
             let mut shown: Vec<FormField> = form_fields(&server, platform, &profile, adding).iter().map(|f| f.what).collect();
-            if !adding { assert_eq!(shown.remove(0), Name); }
+            if !adding {
+                assert_eq!(shown.remove(0), Name);
+                assert!(shown.windows(2).any(|w| w == [JamUser, JamPassword]));
+                shown.retain(|f| !matches!(f, JamUser | JamPassword));
+            }
             assert_eq!(shown, want, "{platform:?}, adding {adding}");
         }
         let unasked = info(vec![FieldSpec { what: User, advanced: false }], Vec::new());

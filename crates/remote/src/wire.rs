@@ -813,6 +813,21 @@ pub struct JamDesk {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct JamMusic {
+    /// A separate guest login is available on request. Its access never travels in state.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub account: bool,
+    /// A guest may ask this host for P2P. Neither side starts ICE until both agree.
+    #[serde(skip_serializing_if = "unset")]
+    pub ask_peer: bool,
+    /// The host's private sync server accepts encrypted ranges.
+    #[serde(skip_serializing_if = "unset")]
+    pub relay: bool,
+    /// Public lock of a host accepting private WebRTC offers from listening guests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    /// Jellyfin accounts are matched separately from Subsonic accounts, even on the same origin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jellyfin: Option<String>,
     /// The host's server, where a guest with an account of its own on it plays the songs itself; None
     /// for a profile without one.
     #[serde(skip_serializing_if = "unset")]
@@ -826,7 +841,7 @@ pub struct JamMusic {
     /// A shared song is fetched whole from its start: its server answers a part as the whole file.
     #[serde(skip_serializing_if = "unset")]
     pub whole_from_start: bool,
-    /// Why guests can't reach the host's server, as the first of them that could not told the host.
+    /// Why the host could not offer a public share. A listener's own failure is local.
     #[serde(skip_serializing_if = "unset")]
     pub unreachable: Option<Unreachable>,
     /// The host's door on its network: a guest there streams every song through the host's device first.
@@ -930,7 +945,16 @@ pub enum JamSaid {
     /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
     /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
     /// `GuestLock`).
-    Hello { member: Box<Member>, lock: String },
+    Hello { member: Box<Member>, lock: String, #[serde(default)] requests_share: bool },
+    /// The listener has no usable account. Only now does the host need to publish music.
+    NeedShare,
+    NeedAccount,
+    NeedAudio { id: u64, seq: u64, start: u64, stale: Option<u64>, #[serde(default)] direct: bool },
+    /// A sealed read ticket and, for host uploads, a range key for one listener.
+    Audio { to: String, id: u64 },
+    NeedPeer { on: bool },
+    /// The private tail contains access for this listener or is empty if unavailable.
+    Account { to: String },
     /// A guest's command, said at `at` (Unix ms by its clock), or a guest's request of the host's
     /// provider; `id` is the guest's own sequence.
     Command {
@@ -942,6 +966,10 @@ pub enum JamSaid {
     Read { id: u64, read: HostRead },
     /// A guest could not get the songs from the host's server.
     Unreachable { why: Unreachable },
+    /// A signed offer, with the candidate addresses sealed to the host in the tail.
+    PeerOffer { id: u64 },
+    /// Sent only under the requesting guest's lock.
+    PeerAnswer { to: String, id: u64, sdp: String },
     /// A guest leaves the jam.
     Bye,
     /// A guest heard nothing when it should have: the host acknowledges `id` if it is there.
@@ -974,7 +1002,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::Audio { .. } | JamSaid::Account { .. } | JamSaid::PeerAnswer { .. } | JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 
@@ -1363,6 +1391,8 @@ mod tests {
         let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }), at: None };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
+        let old = r#"{"t":"needAudio","id":9,"seq":1,"start":0}"#;
+        assert!(matches!(serde_json::from_str::<JamSaid>(old).unwrap(), JamSaid::NeedAudio { direct: false, .. }));
         let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();

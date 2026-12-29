@@ -25,12 +25,6 @@ impl Choice {
 
     /// Sets what differs from [`Choice::STARTED`] on the jam `r` just opened.
     pub fn apply(self, r: &std::sync::Arc<nori_core::remote::Remote>) {
-        if self.ask_first != Self::STARTED.ask_first {
-            r.clone().jam_ask_first(self.ask_first);
-        }
-        if self.along != Self::STARTED.along {
-            r.clone().jam_along(self.along);
-        }
         if self.remote_songs != Self::STARTED.remote_songs {
             r.clone().jam_remote_songs(self.remote_songs);
         }
@@ -152,6 +146,7 @@ mod tests {
             provider,
         };
         let v = JamView {
+            peer_prompt: false,
             device: None,
             hosting: true,
             remote_songs_offered: false,
@@ -199,6 +194,7 @@ mod tests {
             provider: true,
         };
         let v = JamView {
+            peer_prompt: false,
             device: None,
             hosting: false,
             remote_songs_offered: false,

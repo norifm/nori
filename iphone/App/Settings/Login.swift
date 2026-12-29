@@ -210,6 +210,8 @@ struct LoginPage: View {
             .animation(Theme.shared.motion, value: schemes)
         case "user": typed(Say.user, "", what, "")
         case "password": typed(Say.password, "", what, "")
+        case "jamUser": typed(L("Jam guest username"), L("Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access."), what, "")
+        case "jamPassword": typed(L("Jam guest password"), "", what, "")
         case "name": typed(L("Name (optional)"), "", what, "")
         case "alt": typed(Say.secondAddress, Say.secondAddressHint, what, Say.secondAddressPlaceholder)
         case "key": typed(Say.apiKey, Say.apiKeyHint, what, "")
@@ -229,7 +231,7 @@ struct LoginPage: View {
 
     private func typed(_ title: String, _ detail: String, _ what: String, _ hint: String) -> some View {
         GroupField(title: title, text: $form[what], hint: hint, detail: detail, keyboard: what == "alt" || what == "url" ? .URL : .default, capitals: what == "name" ? .words : .never,
-                   secret: what == "password", content: what == "user" ? .username : what == "password" ? .password : nil, submit: .next)
+                   secret: what == "password" || what == "jamPassword", content: what == "user" ? .username : what == "password" ? .password : nil, submit: .next)
     }
 
     private func toggle(_ title: String, _ detail: String, _ what: String) -> some View {

@@ -14,9 +14,9 @@ use slint::{Model, ModelRc, VecModel};
 use crate::{words, AppWindow, FolderLine, FormLine, FormPart};
 
 /// The form's fields by their `FormLine::field`.
-const FIELDS: [FormField; 13] = {
+const FIELDS: [FormField; 15] = {
     use FormField::*;
-    [Name, Address, User, Password, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, WifiOnly, ClientCert, Proxy, Folders]
+    [Name, Address, User, Password, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, WifiOnly, ClientCert, Proxy, Folders, JamUser, JamPassword]
 };
 
 fn field_number(what: FormField) -> i32 {
@@ -106,6 +106,8 @@ impl Form {
             Address => (0, p.url.clone(), false),
             User => (0, p.user.clone(), false),
             Password => (0, p.password.clone(), false),
+            JamUser => (0, p.jam_user.clone(), false),
+            JamPassword => (0, p.jam_password.clone(), false),
             SecondAddress => (0, p.alt_url.clone(), false),
             ApiKey => (0, p.api_key.clone(), false),
             Headers => (1, self.headers.clone(), false),
@@ -116,7 +118,8 @@ impl Form {
             ClientCert => (3, set(!p.client_cert.is_empty(), words::cert_set().into()), false),
             Proxy => (3, set(p.proxy.is_some(), nori_core::proxy::proxy_address(p.proxy.clone())), false),
         };
-        FormLine { field: field_number(what), kind, title: title.into(), hint: hint.into(), text: text.into(), placeholder: placeholder.into(), on }
+        let secret = matches!(what, Password | JamPassword);
+        FormLine { field: field_number(what), kind, secret, title: title.into(), hint: hint.into(), text: text.into(), placeholder: placeholder.into(), on }
     }
 
     /// Field `what`'s line drawn anew with its value, wherever it shows.
@@ -139,6 +142,8 @@ impl Form {
             FormField::Address => p.url = text,
             FormField::User => p.user = text,
             FormField::Password => p.password = text,
+            FormField::JamUser => p.jam_user = text,
+            FormField::JamPassword => p.jam_password = text,
             FormField::SecondAddress => p.alt_url = text,
             FormField::ApiKey => p.api_key = text,
             FormField::Headers => self.headers = text,
@@ -623,13 +628,28 @@ mod tests {
             ..Default::default()
         };
         let s = Shown::new(subsonic(), saved.clone(), false, data.path());
-        assert_eq!(s.lines(), SUBSONIC_ADVANCED[1..], "the name is in the main form");
+        let mut edited = SUBSONIC_ADVANCED[1..].to_vec();
+        edited.splice(3..3, ["Jam guest username", "Jam guest password"]);
+        assert_eq!(s.lines(), edited, "the name is in the main form");
+        assert_eq!(s.input(&s.line("Jam guest password")).accessible_label().as_deref(), Some("Jam guest password"));
+        assert!(s.form.borrow().line(FormField::JamPassword).secret);
+        assert!(s.said(words::form_option(FormField::JamUser)[1]));
         assert_eq!((s.text("Second address"), s.value("Proxy")), ("http://10.0.0.2".to_string(), "proxy.lan:1080".to_string()));
         s.ui.set_login_name(saved.name.as_str().into());
         s.ui.set_login_url(saved.url.as_str().into());
         s.ui.set_login_user(saved.user.as_str().into());
         s.toggle("Legacy authentication");
         assert_eq!(s.draft(Some(saved.clone())), SavedServer { legacy_auth: true, ..saved.clone() }, "only the switch turned changed");
+        s.type_into("Jam guest username", "visitor");
+        s.type_into("Jam guest password", "restricted");
+        s.click("Advanced settings");
+        s.click("Advanced settings");
+        let draft = s.draft(Some(saved.clone()));
+        assert_eq!((draft.jam_user.as_str(), draft.jam_password.as_str(), draft.password.as_str()), ("visitor", "restricted", "secret"));
+        s.type_into("Jam guest username", "");
+        s.type_into("Jam guest password", "");
+        let cleared = s.draft(Some(draft));
+        assert!(cleared.jam_user.is_empty() && cleared.jam_password.is_empty());
         let plain = Shown::new(subsonic(), SavedServer { alt_url: String::new(), allow_self_signed: false, proxy: None, ..saved }, false, data.path());
         assert!(plain.lines().is_empty(), "nothing advanced set: folded");
     }

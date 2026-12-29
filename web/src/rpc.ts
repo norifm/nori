@@ -4,6 +4,7 @@
 // databases. Only one worker may hold them, so only one tab runs nori at a time (a Web Lock), and a
 // worker that crashed is started again over the saved session.
 
+import { connectPeer, stopWorker } from "./jamPeer";
 import { RpcError } from "./errors";
 import type { CardClock } from "./worker";
 
@@ -142,6 +143,7 @@ function start(b: Build): Promise<void> {
     };
     w.onmessage = (e: MessageEvent) => {
       const m = e.data;
+      if (m.jamPeer) return void connectPeer(w, m.jamPeer, m.offer, m.stun);
       if (m.ready) {
         facts[`${b.kind}Ms`] = m.ready.ms;
         facts.stored = m.ready.stored;
@@ -273,11 +275,11 @@ async function replace(b: Build, answered: boolean) {
   enter(answered ? "switching" : "restarting");
   if (!answered) dropWaiting(() => new Error("the worker stopped"));
   const left = [...waiting];
-  worker.terminate();
+  stopWorker(worker);
   try {
     await bring(b, left);
   } catch (e) {
-    worker.terminate();
+    stopWorker(worker);
     player = false;
     // The next Play loads the player anew.
     switching = undefined;
@@ -292,7 +294,7 @@ async function replace(b: Build, answered: boolean) {
         throw e;
       } catch (e2) {
         if (e2 === e) throw e;
-        worker.terminate();
+        stopWorker(worker);
       }
     }
     // Said once one is up again.
@@ -351,7 +353,7 @@ function revive(): Promise<void> {
       enter("core");
       restarted.forEach((f) => f(crash));
     } catch (e) {
-      worker.terminate();
+      stopWorker(worker);
       failed(e);
     }
   })().finally(() => (reviving = undefined)));
@@ -466,7 +468,7 @@ function hold(): Promise<boolean> {
 }
 
 function releaseDatabases() {
-  worker?.terminate();
+  stopWorker(worker);
   player = false;
   release?.();
   release = undefined;
@@ -518,7 +520,7 @@ export function endWhenLeft(connected: () => boolean) {
   addEventListener("pagehide", (e) => {
     if (!e.persisted || !connected()) return;
     ended = true;
-    worker.terminate();
+    stopWorker(worker);
   });
   addEventListener("pageshow", () => ended && location.reload());
 }

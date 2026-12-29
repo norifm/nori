@@ -1276,6 +1276,7 @@ impl Runner {
             d.on = remote.is_some() && !guest;
             d.linked = !self.sync.devices().is_empty();
             d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
+            d.jam_route = remote.as_ref().map(|r| r.jam_route());
             d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
                 JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
                 start => start,
@@ -2012,6 +2013,9 @@ impl Runner {
             }
             Cmd::JamAutoAccept(on) => {
                 if let Some(r) = s.remote() { r.jam_auto_accept(on); }
+            }
+            Cmd::JamPeerAnswer(allow) => {
+                if let Some(r) = s.remote() { r.jam_peer_answer(allow); }
             }
             Cmd::Listen(on) => {
                 if let Some(r) = s.remote() {

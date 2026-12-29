@@ -94,6 +94,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
      */
     val jamPlaying: StateFlow<Mirror?> = _jamPlaying.asStateFlow()
 
+    private val _jamRoute = MutableStateFlow(dev.nori.music.ffi.JamRoute.UNKNOWN)
+    val jamRoute = _jamRoute.asStateFlow()
     private val _jamStart = MutableStateFlow(dev.nori.music.ffi.JamStart.UNAVAILABLE)
 
     /** Where starting a jam here stands (the core's `jam_start`): every screen that offers it reads this. */
@@ -232,9 +234,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
         if (notice.called && j?.let(::jamCall) == null) notice.cancel()
         val playing = if (j?.hosting == false) r.jamPlaying() else null
         val controls = if (j?.hosting == false) r.jamControls() else null
+        val route = r?.jamRoute() ?: dev.nori.music.ffi.JamRoute.UNKNOWN
         val start = r?.jamStart() ?: dev.nori.music.ffi.JamStart.UNAVAILABLE
         val remoteSongs = start != dev.nori.music.ffi.JamStart.UNAVAILABLE && r?.jamRemoteSongsOffered() == true
-        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _jamStart.value = start; _jamRemoteSongs.value = remoteSongs }
+        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _jamStart.value = start; _jamRoute.value = route; _jamRemoteSongs.value = remoteSongs }
         if (j?.listening == dev.nori.music.ffi.Listening.PLAYING) {
             // The queue as the follower set it in the session, not as last saved.
             val rev = PlaylistJni.rev(nori.sessionHandle)
@@ -448,6 +451,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Lets this jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
+    fun jamPeerAnswer(allow: Boolean) = work { current()?.jamPeerAnswer(allow) }
 
     /** Shows the hosted jam to people nearby, or stops. */
     fun jamNearby(on: Boolean) = work { current()?.jamNearby(on) }
@@ -530,9 +534,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
     fun peek(): Remote? = remote
 
     /** Opens a jam; its invite link, or null when one is open or being opened already, or it was ended first. */
-    suspend fun jamOpen(): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun jamOpen(along: Boolean = true, askFirst: Boolean = false): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val r = synchronized(this@Remotes) { current() } ?: error("jams are off")
-        dev.nori.music.net.lifted { r.jamOpen() }
+        dev.nori.music.net.lifted { r.jamOpenWith(along, askFirst) }
     }
 
     /** Leaves the jam this guest profile is in; its music stops here at once (the core's `jam_leave`). */

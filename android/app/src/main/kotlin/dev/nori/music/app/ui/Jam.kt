@@ -258,6 +258,14 @@ internal fun JamCalls(look: Look, modifier: Modifier = Modifier) {
     val open = LocalJam.current
     val jam by vm.jam.collectAsStateWithLifecycle()
     val asked = jam?.asked.orEmpty()
+    NoriDialog(jam?.takeIf { it.peerPrompt }, { vm.jamPeerAnswer(false) }) { j ->
+        AlertCard(
+            title = { Text(words(R.string.jam_peer_title)) },
+            text = { Text(words(if (j.hosting) R.string.jam_peer_host else R.string.jam_peer_guest)) },
+            confirmButton = { TextAction(words(R.string.jam_peer_yes), { vm.jamPeerAnswer(true) }, Modifier.testTag("jam-peer-yes")) },
+            dismissButton = { TextAction(say.cancel, { vm.jamPeerAnswer(false) }) },
+        )
+    }
     CompositionLocalProvider(LocalLook provides look) {
         AnimatedContent(
             asked.firstOrNull(), modifier, contentAlignment = Alignment.TopCenter,

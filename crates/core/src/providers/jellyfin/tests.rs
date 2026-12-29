@@ -6,6 +6,24 @@ use crate::providers::{flow::SignInEvent, AfterAdding, Kinds, SignInResult};
 const BASE: &str = "https://music.test/jellyfin";
 const AUTH: &str = r#"{"ServerId":"server","AccessToken":"test-token","User":{"Name":"Demo","Id":"uid","Policy":{"IsAdministrator":true,"EnableContentDownloading":true,"EnableAudioPlaybackTranscoding":true,"EnableMediaPlayback":true}}}"#;
 
+#[test]
+fn jam_playback_uses_only_the_matching_profiles_playback_session() {
+    let fake = Arc::new(Fake::default());
+    fake.answer(AUTH);
+    let mut saved = profile();
+    saved.alt_url = "https://away.example/music".into();
+    let mut profile = block(Kinds::builtin().check_profile(fake, saved)).unwrap();
+    assert_eq!(own_stream_at(&profile, "track", 0, true).unwrap(), "https://away.example/music/Audio/track/stream?static=true&apiKey=test-token");
+    let url = own_stream_url(&profile, "track", 0).unwrap();
+    assert_eq!(url, format!("{BASE}/Audio/track/stream?static=true&apiKey=test-token"));
+    assert!(own_stream_url(&profile, "track", 160).unwrap().contains("audioBitRate=160000"));
+    profile.url = "https://other.invalid".into();
+    assert!(own_stream_url(&profile, "track", 0).is_none());
+    profile.url = BASE.into();
+    profile.api_key.clear();
+    assert!(own_stream_url(&profile, "track", 0).is_none());
+}
+
 fn profile() -> SavedServer {
     SavedServer { id: "t".into(), kind: ServerKind::Jellyfin, url: BASE.into(), user: "Demo".into(), password: "pass".into(), ..Default::default() }
 }

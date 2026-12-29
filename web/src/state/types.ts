@@ -164,6 +164,8 @@ export type LyricsNow = { song: string | null; state: "looking" | "failed" | "no
 export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number };
 
 export type Jam = {
+  peerPrompt: boolean;
+  route: "Dedicated" | "Playlist" | "Track" | "Account" | "Device" | "Plugin" | "Unknown" | null;
   start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;

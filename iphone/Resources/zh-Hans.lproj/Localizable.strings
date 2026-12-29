@@ -79,6 +79,7 @@
 "A few albums from your library, shuffled when you want." = "音乐库中的几张专辑，可随时打乱。";
 "A guest needs this library’s plugin to listen" = "客人需要此音乐库的插件才能收听";
 "A jam on your own network can’t move to another device." = "本地网络上的 Jam 无法移到其他设备。";
+"A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address." = "有听众需要换一种方式播放音频。你的设备会向每位使用 P2P 的听众上传音频。你们可以看到彼此的 IP 地址。";
 "A month" = "一个月";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "新密钥会替换已保存的密钥。留空保存即可删除密钥并关闭其服务。";
 "A new key replaces the saved one. Save it empty to remove it." = "新密钥会替换已保存的密钥。留空保存即可删除。";
@@ -502,7 +503,10 @@
 "Guests can only listen on your network" = "客人只能在你的网络中收听";
 "Guests can request songs from external providers" = "访客可请求外部来源的歌曲";
 "Guests can request songs, but not listen" = "客人可以点歌，但无法收听";
-"Guests stream from your server" = "客人从你的服务器收听";
+"Guests can use a shared playlist if sharing is enabled." = "如果服务器已启用分享，来宾可以使用分享的播放列表。";
+"Guests can use individual song links if sharing is enabled." = "如果服务器已启用分享，来宾可以使用单曲分享链接。";
+"Guests can use their own account on this server." = "来宾可以使用自己在此服务器上的账号。";
+"Guests on your network can stream from this device." = "同一网络中的来宾可以从此设备串流音乐。";
 "Guide with screenshots" = "图文指南";
 "HTTP headers" = "HTTP 标头";
 "Has %1$lld of %2$lld" = "已有 %1$lld/%2$lld";
@@ -529,6 +533,7 @@
 "How much streamed music to keep on this device" = "在此设备上保留多少在线播放的音乐";
 "Icon" = "图标";
 "Id" = "ID";
+"If sharing fails, guests can use the dedicated guest account." = "如果分享失败，来宾可以使用专用来宾账号。";
 "If the server drops, keep playing from downloads" = "服务器断开时，从下载继续播放";
 "If your server has one" = "如果你的服务器设有密钥";
 "Import" = "导入";
@@ -568,6 +573,8 @@
 "Its settings replace these. Your profiles stay." = "其设置会替换当前设置。档案会保留。";
 "It’s removed from all your devices." = "将从你的所有设备上移除。";
 "Jam" = "Jam";
+"Jam guest password" = "Jam 来宾密码";
+"Jam guest username" = "Jam 来宾用户名";
 "Jam · %@ · %@" = "Jam · %@ · %@";
 "Japanese Yen" = "日元";
 "Join" = "加入";
@@ -869,6 +876,7 @@
 "Other albums" = "其他专辑";
 "Other devices" = "其他设备";
 "Other output" = "其他输出";
+"Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address." = "其他播放方式均未成功。P2P 会让你与主持人直接连接，你们可以看到彼此的 IP 地址。";
 "Others" = "其他";
 "Otherwise they keep their own." = "否则它们会保留各自的地址。";
 "Output" = "输出";
@@ -1332,6 +1340,7 @@
 "This playlist changed. Reopen it and try again." = "歌单已更改。请重新打开歌单后再试。";
 "This playlist has rules within rules, which this editor can’t show." = "此歌单含有嵌套规则，此编辑器无法显示。";
 "This playlist is read-only for your account." = "此歌单对你的账户只读。";
+"This plugin determines how guests listen." = "此插件决定来宾的收听方式。";
 "This plugin needs what this nori lacks: %1$@." = "此插件需要此 nori 缺少的功能：%1$@。";
 "This plugin was made for another version of nori." = "此插件适用于其他版本的 nori。";
 "This profile" = "此档案";
@@ -1412,6 +1421,9 @@
 "Updating…" = "正在更新…";
 "Upright" = "竖屏时";
 "Use %@ with" = "将 %@ 与以下音乐库搭配使用";
+"Use P2P" = "使用 P2P";
+"Use P2P for this Jam?" = "在本次 Jam 中使用 P2P？";
+"Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access." = "请使用权限受限的独立账号。需要 HTTPS。获准加入 Jam 的人退出后仍可使用此账号。要撤销访问权限，请在服务器上停用来宾账号。";
 "Use a sync server" = "使用同步服务器";
 "Use floating point when supported." = "在支持的设备上使用浮点音频。";
 "Use for playback only" = "仅用于播放";
@@ -1547,6 +1559,7 @@
 "nori %@ is out, but has no download for this phone" = "nori %@ 已发布，但没有适用于此手机的下载";
 "nori can't save its data on this device; changes last until it closes." = "nori 无法在此设备上保存数据；更改在关闭前有效。";
 "nori can’t read that picture" = "nori 无法读取该图片";
+"nori checks for share links when a listener needs one." = "当听众需要分享链接时，nori 会检查服务器是否支持。";
 "nori closed unexpectedly" = "nori 意外关闭";
 "nori didn’t finish starting last time. Plugins are off until it starts again." = "nori 上次未完成启动。插件在下次启动前保持关闭。";
 "nori found its data damaged and repaired it." = "nori 发现数据损坏并已修复。";

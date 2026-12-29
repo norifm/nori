@@ -200,6 +200,10 @@ fn second(alt: &mut String, first: &str, others: [&str; 2]) {
 /// Only carry device-local secrets over to a profile that can still use them.
 fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -> Option<SavedServer> {
     let mut made = profile.server(Some(local), &local.id)?;
+    if local.url != made.url || local.alt_url != made.alt_url || local.user != made.user || local.kind != made.kind {
+        made.jam_user.clear();
+        made.jam_password.clear();
+    }
     if !made.client_cert.is_empty() && (address(&local.url) != address(&made.url) || address(&local.alt_url) != address(&made.alt_url)) {
         (made.client_cert, made.client_cert_password) = (String::new(), String::new());
         notices.push(Notice::CertificateDropped { name: made.name.clone() });

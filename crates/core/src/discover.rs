@@ -139,11 +139,11 @@ mod tests {
         block(c.index_playlists()).unwrap();
         block(c.learn_for_discover());
         let known = c.core.discover_known(&["shown".into()]);
-        assert_eq!(known.playlisted, [ItemKey::own("mine")].into());
+        assert_eq!(known.playlisted, std::collections::HashSet::from([ItemKey::own("mine")]));
         // Alike scores 1 from the server and 0.5 from ListenBrainz. Other scores 1 from ListenBrainz.
         assert_eq!(known.near.get("ar-Alike"), Some(&1.0));
         assert_eq!(known.near.get("ar-Other"), Some(&(2.0 / 3.0)));
-        assert_eq!(known.shown, [ItemKey::own("shown")].into());
+        assert_eq!(known.shown, std::collections::HashSet::from([ItemKey::own("shown")]));
         let asked = fake.asked();
         let calls = |part: &str| asked.iter().filter(|url| url.contains(part)).count();
         assert_eq!((calls("getArtistInfo2"), calls("acr-lookup"), calls("similar-artists")), (1, 1, 1));

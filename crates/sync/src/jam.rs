@@ -139,6 +139,15 @@ impl JamSeal {
         self.lock.key().text()
     }
 
+    /// Even a room member with the invite must not be able to read another guest's ICE addresses.
+    pub fn private_offer(&self, host: &GuestLock, sdp: &[u8]) -> Option<Vec<u8>> {
+        host.0.seal(sdp, &self.private_info(), None)
+    }
+
+    pub fn open_offer(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.lock.open(bytes, &self.private_info(), None)
+    }
+
     /// The host's session now.
     pub fn session(&self) -> JamSession {
         self.session

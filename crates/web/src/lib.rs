@@ -760,19 +760,22 @@ impl Nori {
     /// What saved profile `id`'s form shows to edit: `{ name, url, user, password }`.
     pub fn profile_form(&self, id: String) -> Result<String, JsValue> {
         let p = self.saved(&id)?;
-        Ok(json!({ "name": p.name, "url": p.url, "user": p.user, "password": p.password }).to_string())
+        Ok(json!({ "name": p.name, "url": p.url, "user": p.user, "password": p.password, "jamUser": p.jam_user, "jamPassword": p.jam_password }).to_string())
     }
 
     /// Signs in to saved profile `id` with its address, user and password changed and keeps it
     /// (`providers::log_in`): what is in use stays in use, taking the change where it reaches it.
     /// An address the other devices do not have (`sync_asks_address`) is only this browser's with `own_address`.
-    pub async fn profile_edit(&self, id: String, name: String, url: String, user: String, password: String, own_address: bool) -> Result<(), JsValue> {
+    #[allow(clippy::too_many_arguments, reason = "the profile form fields passed by the web client")]
+    pub async fn profile_edit(&self, id: String, name: String, url: String, user: String, password: String, own_address: bool, jam_user: Option<String>, jam_password: Option<String>) -> Result<(), JsValue> {
         self.may_change()?;
         let saved = self.saved(&id)?;
-        if saved.url == url && saved.user == user && saved.password == password && saved.name != name {
+        let jam_user = jam_user.unwrap_or_else(|| saved.jam_user.clone());
+        let jam_password = jam_password.unwrap_or_else(|| saved.jam_password.clone());
+        if saved.jam_user == jam_user && saved.jam_password == jam_password && saved.url == url && saved.user == user && saved.password == password && saved.name != name {
             return self.profile_rename(id, name);
         }
-        let form = SavedServer { name, url, user, password, own_address, ..saved };
+        let form = SavedServer { name, url, user, password, own_address, jam_user, jam_password, ..saved };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Edited).await.map_err(net_error)?;
         self.profile_saved(&profile.id)
     }

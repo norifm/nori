@@ -1855,6 +1855,24 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
 pub fn nearby_jam(host: &str) -> String {
     tr("{host}’s Jam").replace("{host}", host)
 }
+pub fn jam_route(route: nori_core::remote::JamRoute) -> &'static str {
+    use nori_core::remote::JamRoute;
+    match route {
+        JamRoute::Playlist => tr("Guests can use a shared playlist if sharing is enabled."),
+        JamRoute::Track => tr("Guests can use individual song links if sharing is enabled."),
+        JamRoute::Dedicated => tr("If sharing fails, guests can use the dedicated guest account."),
+        JamRoute::Account => tr("Guests can use their own account on this server."),
+        JamRoute::Device => tr("Guests on your network can stream from this device."),
+        JamRoute::Plugin => tr("This plugin determines how guests listen."),
+        JamRoute::Unknown => tr("nori checks for share links when a listener needs one."),
+    }
+}
+pub fn jam_peer_guest() -> &'static str {
+    tr("Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.")
+}
+pub fn jam_peer_host() -> &'static str {
+    tr("A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.")
+}
 pub fn jam_unsupported() -> &'static str {
     tr("This library can’t play for guests")
 }
@@ -1973,6 +1991,8 @@ pub fn form_option(what: nori_core::providers::FormField) -> [&'static str; 3] {
         Address => [tr("Server address"), "", ""],
         User => [tr("User name"), "", ""],
         Password => [tr("Password"), "", ""],
+        JamUser => [tr("Jam guest username"), tr("Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access."), ""],
+        JamPassword => [tr("Jam guest password"), "", ""],
         SecondAddress => [tr("Second address"), tr("Used when the first one doesn’t respond."), "https://music.example.com"],
         ApiKey => [tr("API key"), tr("Replaces user and password. OpenSubsonic servers only."), ""],
         Headers => [tr("HTTP headers"), tr("One per line, as Name: value."), "X-Token: abc"],

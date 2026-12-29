@@ -593,6 +593,7 @@ export struct LoginKind {
 export struct FormLine {
     field: int,
     kind: int,
+    secret: bool,
     title: string,
     hint: string,
     text: string,
@@ -983,6 +984,10 @@ export global Jam {
     // The start dialog is open, and what it sets before the jam starts.
     in-out property <bool> starting;
     in-out property <bool> start-ask-first;
+    in property <string> route-label;
+    in property <string> peer-notice;
+    in property <bool> peer-prompt;
+    callback peer-answer(bool);
     in-out property <bool> start-along: true;
     in-out property <bool> start-remote-songs;
     in-out property <bool> start-nearby;
@@ -7421,6 +7426,8 @@ component RoundButton inherits Rectangle {
 // What an option line's text is typed into: the line's own ink, its placeholder faint, and an accent rule
 // under it while it has the keys. `end` sets it at the line's end; `lines` takes more than one.
 component OptionInput inherits Rectangle {
+    in property <string> field-label;
+    in property <bool> secret;
     in property <string> placeholder;
     in property <bool> end;
     in property <bool> lines;
@@ -7437,6 +7444,8 @@ component OptionInput inherits Rectangle {
         color: Theme.text;
         font-size: 13px;
         horizontal-alignment: root.end ? right : left;
+        field-label: root.field-label;
+        input-type: root.secret ? InputType.password : InputType.text;
         single-line: !root.lines;
         wrap: root.lines ? word-wrap : no-wrap;
         edited => { root.typed(self.text); }
@@ -7505,6 +7514,8 @@ component OptionLine inherits Rectangle {
             }
             if root.line.kind == 0: OptionInput {
                 horizontal-stretch: 1;
+                field-label: root.line.title;
+                secret: root.line.secret;
                 text: root.line.text;
                 placeholder: root.line.placeholder;
                 end: true;
@@ -7534,6 +7545,7 @@ component OptionLine inherits Rectangle {
             }
         }
         if root.line.kind == 1: OptionInput {
+            field-label: root.line.title;
             text: root.line.text;
             placeholder: root.line.placeholder;
             lines: true;
@@ -8168,9 +8180,10 @@ component JamStart inherits Dialog {
         set-remote-songs(v) => { Jam.start-remote-songs = v; }
         set-nearby(v) => { Jam.start-nearby = v; }
     }
-    Wrapped {
-        text: Jam.reach != "" ? Jam.reach : L10n.t("Guests stream from your server");
-        color: Jam.reach != "" ? Theme.danger : Theme.dim;
+    if Jam.start-along: Wrapped { text: Jam.route-label; color: Theme.dim; font-size: 12px; }
+    if Jam.reach != "": Wrapped {
+        text: Jam.reach;
+        color: Theme.danger;
         font-size: 12px;
         horizontal-alignment: center;
     }
@@ -14166,9 +14179,10 @@ export component AppWindow inherits Window {
     }
     // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
     // `Dialog` below is named here.
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.group-id != "" || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.group-id != "" || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || Jam.peer-prompt || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
+        if Jam.peer-prompt { Jam.peer-answer(false); return; }
         root.eq-picker = EqPanel.bands;
         root.eq-profile-note = "";
         root.eq-paste-open = false;
@@ -22465,6 +22479,18 @@ export component AppWindow inherits Window {
             art(a, s, r) => { return root.art(a, s, r); }
         }
         if root.jam-start-open || root.jam-start-in > 0: JamStart { arrived: root.jam-start-in; }
+        if Jam.peer-prompt: Dialog {
+            title: L10n.t("Use P2P for this Jam?");
+            sheet-width: 380px;
+            dismissed => { Jam.peer-answer(false); }
+            Wrapped { text: Jam.peer-notice; color: Theme.text; font-size: 14px; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton { text: L10n.t("Cancel"); clicked => { Jam.peer-answer(false); } }
+                Capsule { size: 32px; text: L10n.t("Use P2P"); clicked => { Jam.peer-answer(true); } }
+            }
+        }
 
         if root.join-open: Dialog {
             sheet-width: 420px;

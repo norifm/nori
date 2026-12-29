@@ -363,7 +363,7 @@ fn a_plugin_profiles_jam_meets_on_the_sync_server() {
     let (host_settings, host_sync) = synced(&hub, &sim, &host_dir, Some(profile.clone()));
     let host_client = client(nori_host::db_path(host_dir.path()), profile, host_settings);
     let (ops, _received) = mpsc::channel();
-    let (changes, host_changed) = mpsc::channel();
+    let (changes, _host_changed) = mpsc::channel();
     let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(host_sync));
     let link = block_on(host.clone().jam_open()).unwrap().unwrap();
     assert!(matches!(nori_remote::parse_invite(&link), Some(nori_remote::Invite::Sync { .. })), "not a LAN jam: {link}");
@@ -405,7 +405,8 @@ fn a_plugin_profiles_jam_meets_on_the_sync_server() {
         let url = resolver.resolve(&target.url).and_then(Result::ok);
         assert_eq!(url.as_deref(), streams, "where {name} streams from");
         if streams.is_none() {
-            wait(&host_changed, || host.jam_view().is_some_and(|v| v.guests == nori_core::remote::JamGuests::Unreachable { why: nori_remote::wire::Unreachable::NoPlugin }));
+            assert_eq!(remote.jam_view().unwrap().unplayable, std::slice::from_ref(&song.id));
+            assert_eq!(host.jam_view().unwrap().guests, nori_core::remote::JamGuests::Listen, "a missing guest plugin affects only that listener");
         }
         remote.stop();
     }

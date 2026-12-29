@@ -742,6 +742,11 @@ pub struct SavedServer {
     pub name: String,
     pub url: String,
     pub alt_url: String,
+    /// Optional, dedicated listener account. Kept on the hosting device.
+    #[cfg_attr(feature = "ffi", uniffi(default = ""))]
+    pub jam_user: String,
+    #[cfg_attr(feature = "ffi", uniffi(default = ""))]
+    pub jam_password: String,
     pub user: String,
     pub password: String,
     pub api_key: String,
@@ -1746,6 +1751,8 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         name: opt_string(o, "name"),
         url: opt_string(o, "url"),
         alt_url: opt_string(o, "altUrl"),
+        jam_user: opt_string(o, "jamUser"),
+        jam_password: opt_string(o, "jamPassword"),
         // The built-in YouTube Music's account stayed with it: the plugin signs in again.
         user: if kind == Some(BUILT_IN_YOUTUBE_MUSIC) { String::new() } else { opt_string(o, "user") },
         password: opt_string(o, "password"),
@@ -1795,8 +1802,8 @@ fn proxy_json(p: &SavedProxy) -> Value {
 }
 
 /// Every key [`server_from`] reads.
-pub const SERVER_KEYS: [&str; 31] = [
-    "id", "kind", "name", "url", "altUrl", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
+pub const SERVER_KEYS: [&str; 33] = [
+    "id", "kind", "name", "url", "altUrl", "jamUser", "jamPassword", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
     "wifiOnly", "musicFolderIds", "musicFolderId", "altMaxBitRate", "icon", "picture", "ownPicture", "scrobbleOff", "scrobblers", "proxy", "folders",
     "members", "playbackOnly", "hidesSources", "syncOff", "ownAddress", "providerName", "playbackProvider",
 ];
@@ -1842,6 +1849,8 @@ pub fn server_json(s: &SavedServer) -> Value {
     if s.kind == ServerKind::Local && s.name.trim().is_empty() && s.icon == ProfileIcon::Letter {
         v["icon"] = CHOSEN_LETTER.into();
     }
+    if !s.jam_user.is_empty() { v["jamUser"] = s.jam_user.as_str().into(); }
+    if !s.jam_password.is_empty() { v["jamPassword"] = s.jam_password.as_str().into(); }
     if s.playback_provider { v["playbackProvider"] = true.into(); }
     if let Some(n) = &s.provider_name {
         v["providerName"] = n.as_str().into();
@@ -3478,7 +3487,7 @@ mod tests {
     fn a_profile_is_stored_with_every_key_it_is_read_from() {
         let full = SavedServer {
             id: "a".into(), kind: ServerKind::Plugin { id: "fm.nori.example".into() }, name: "n".into(), url: "u".into(), alt_url: "v".into(), user: "w".into(),
-            password: "x".into(), api_key: "y".into(), legacy_auth: true, headers: [("h".to_string(), "1".to_string())].into(), allow_self_signed: true,
+            jam_user: "guest".into(), jam_password: "guest-password".into(), password: "x".into(), api_key: "y".into(), legacy_auth: true, headers: [("h".to_string(), "1".to_string())].into(), allow_self_signed: true,
             client_cert: "c".into(), client_cert_password: "d".into(), wifi_only: true, music_folder_ids: vec!["1".into()], alt_max_bit_rate: 96,
             proxy: Some(crate::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(crate::proxy::ProxyLogin { user: "me".into(), password: "pw".into() }) }),
             icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],

@@ -387,6 +387,8 @@ pub(crate) struct Form {
     pub url: String,
     pub user: String,
     pub password: String,
+    pub jam_user: String,
+    pub jam_password: String,
     pub name: String,
     pub alt: String,
     pub key: String,
@@ -406,7 +408,7 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    /// The app's JSON `{id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
+    /// The app's JSON `{id, kind, url, user, password, jamUser, jamPassword, name, alt, key, headers, legacyAuth, selfSigned,
     /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress, syncOff, saved}`, the switches booleans;
     /// a missing field is empty or off, and an unknown `kind` a server's.
     fn parse(json: &str) -> Form {
@@ -424,6 +426,8 @@ impl Form {
             url: field("url"),
             user: field("user"),
             password: field("password"),
+            jam_user: field("jamUser"),
+            jam_password: field("jamPassword"),
             name: field("name"),
             alt: field("alt"),
             key: field("key"),
@@ -444,6 +448,7 @@ fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String>
     let login = p.proxy.as_ref().and_then(|x| x.login.clone()).unwrap_or_default();
     Ok(Some(serde_json::json!({
         "id": p.id, "kind": p.kind.id(), "url": p.url, "user": p.user, "password": p.password, "name": p.name,
+        "jamUser": p.jam_user, "jamPassword": p.jam_password,
         "alt": p.alt_url, "key": if p.kind == ServerKind::Jellyfin { "" } else { &p.api_key }, "headers": nori_core::settings::server_headers_text(p.headers.clone()),
         "legacyAuth": p.legacy_auth, "selfSigned": p.allow_self_signed, "wifiOnly": p.wifi_only, "clientCert": p.client_cert,
         "clientCertPassword": p.client_cert_password, "proxy": proxy_address(p.proxy.clone()),
@@ -475,6 +480,8 @@ fn typed(form: &Form) -> Result<SavedServer, ProxyError> {
         alt_url: address(&form.alt),
         user: form.user.trim().to_string(),
         password: form.password.clone(),
+        jam_user: form.jam_user.clone(),
+        jam_password: form.jam_password.clone(),
         api_key: form.key.trim().to_string(),
         legacy_auth: form.legacy_auth,
         allow_self_signed: form.self_signed,
@@ -495,7 +502,7 @@ fn draft(form: &Form) -> Result<SavedServer, i32> {
     let typed = typed(form).map_err(|_| LOGIN_PROXY)?;
     let id = if form.id.is_empty() { nori_core::settings::new_server_id() } else { form.id.clone() };
     let base = SavedServer { id, kind: form.kind.clone(), own_address: form.own_address, sync_off: form.sync_off, ..SavedServer::default() };
-    let profile = form_taken(base, &typed, &form_fields(&info, PLATFORM, &typed, true));
+    let profile = form_taken(base, &typed, &form_fields(&info, PLATFORM, &typed, !form.saved));
     crate::kinds().server_ready(profile.clone()).then_some(profile).ok_or(LOGIN_INCOMPLETE)
 }
 
@@ -517,6 +524,8 @@ fn field_key(what: FormField) -> &'static str {
         FormField::Address => "url",
         FormField::User => "user",
         FormField::Password => "password",
+        FormField::JamUser => "jamUser",
+        FormField::JamPassword => "jamPassword",
         FormField::SecondAddress => "alt",
         FormField::ApiKey => "key",
         FormField::Headers => "headers",
@@ -1638,6 +1647,12 @@ mod tests {
         let read = [&parsed.user, &parsed.alt, &parsed.key, &parsed.proxy, &parsed.proxy_user, &parsed.proxy_password, &parsed.headers].map(String::as_str);
         assert_eq!(read, ["ada", "a", "", "p", "pu", "pp", "X-A: b"]);
         assert!(parsed.self_signed && !parsed.legacy_auth);
+        let mut edited = Form::parse(r#"{"saved":true,"url":"music.example","user":"ada","jamUser":" guest ","jamPassword":" pw"}"#);
+        let p = draft(&edited).unwrap();
+        assert_eq!((p.jam_user.as_str(), p.jam_password.as_str()), ("guest", " pw"));
+        edited.saved = false;
+        let p = draft(&edited).unwrap();
+        assert!(p.jam_user.is_empty() && p.jam_password.is_empty());
     }
 
     /// Headers, the switches and the certificate kept reach the profile, under the form's id.
@@ -1665,6 +1680,12 @@ mod tests {
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
         assert_eq!(shown(r#"{"kind":"jellyfin"}"#), all.iter().filter(|w| !["key", "legacyAuth"].contains(w)).copied().collect::<Vec<_>>());
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
+        for kind in ["subsonic", "jellyfin"] {
+            let edit = fields(&format!(r#"{{"kind":"{kind}","saved":true}}"#));
+            let guest: Vec<_> = edit.iter().filter(|f| f["advanced"] == true && f["group"] == "account")
+                .filter_map(|f| f["what"].as_str()).filter(|k| k.starts_with("jam")).collect();
+            assert_eq!(guest, ["jamUser", "jamPassword"]);
+        }
         let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();
         assert_eq!(folded, ["profile", "server", "account", "account", "security", "security", "network", "network"], "Advanced in its parts");
     }

@@ -98,7 +98,7 @@ const BASES: usize = 32;
 /// What stays on each device: its own id for the profile, its client certificate and folders (files there), how
 /// it reaches the network (its proxy, Wi-Fi only), and its answers to Sync this profile and to which
 /// devices use its address.
-const LOCAL: [&str; 8] = ["id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"];
+const LOCAL: [&str; 10] = ["jamUser", "jamPassword", "id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"];
 /// Where the server is. It travels, unless this device has addresses of its own
 /// ([`SavedServer::own_address`]).
 const ADDRESS: [&str; 2] = ["url", "altUrl"];
@@ -394,13 +394,14 @@ pub(crate) mod tests {
     #[test]
     fn what_travels_leaves_the_device_s_own_parts_and_a_sign_in_that_may_not_go() {
         let server = SavedServer {
+            jam_user: "visitors".into(), jam_password: "Jam password".into(),
             client_cert_password: "certificate password".into(),
             proxy: Some(nori_settings::proxy::SavedProxy { host: "proxy.local".into(), port: 1080, login: None }),
             wifi_only: true, sync_off: true, own_address: true, folders: vec!["/music".into()],
             ..navidrome("a1", "https://music.example")
         };
         let nav = shared(&server, &phone());
-        for key in ["id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"] {
+        for key in ["jamUser", "jamPassword", "id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"] {
             assert!(!nav.profile.contains_key(key), "{key} must stay on the device");
         }
         assert_eq!(nav.profile["password"], "pw", "a server's sign-in is copied");

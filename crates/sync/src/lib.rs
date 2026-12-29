@@ -57,6 +57,24 @@ pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
     wire::server_url(&server).map(|_| server)
 }
 
+/// Only private, self-hosted deployments can provide the optional audio endpoint.
+/// Resolve the host from the invite, including its proxy path. Public domains stay off
+/// even if an invite uses a nonstandard port, mixed case or a path prefix.
+pub fn jam_audio_url(server: &str) -> Option<String> {
+    let url = wire::server_url(server)?;
+    let host = url.host_str()?.trim_end_matches('.');
+    if matches!(host, "sync.nori.fm" | "sync.norifm.com") { return None }
+    if url.scheme() != "https" && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") { return None }
+    Some(format!("{}/jam-audio", url.as_str().trim_end_matches('/')))
+}
+
+/// The access value for the exact server the device owner configured. Never put it in a Jam message.
+pub fn jam_audio_access(settings: &nori_settings::settings_store::Settings, server: &str) -> Option<String> {
+    jam_audio_url(server)?;
+    let configured = settings.with_prefs(|p| p.sync_server.clone()).flatten()?;
+    auth::same_server(server, &configured).then(|| auth::key(settings, server).map(|key| key.access()))?
+}
+
 /// Whether `text` is a pairing link, as a link opened from outside the app may be. One this nori cannot
 /// pair with counts too (another version's, or cut short): [`Syncing::pair_take`] says why.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -74,6 +92,14 @@ pub fn is_short_code(text: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_self_hosted_origin_can_carry_jam_audio() {
+        for public in [NORI_SERVER, "https://SYNC.NORI.FM.:444/path", "https://sync.norifm.com/old", "http://192.168.1.1"] {
+            assert!(jam_audio_url(public).is_none());
+        }
+        assert_eq!(jam_audio_url("https://sync.example/private/").as_deref(), Some("https://sync.example/private/jam-audio"));
+    }
 
     #[test]
     fn both_public_domains_reach_the_same_relay() {
