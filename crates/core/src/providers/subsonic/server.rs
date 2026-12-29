@@ -8,7 +8,7 @@ use rusqlite::{params, OptionalExtension};
 
 use super::lockout::{self, Known, Login, Meant, LOCK, LOCK_ASKED};
 use super::{rows, wire};
-use crate::db::items::{compared, Kept};
+use crate::db::items::{album_changes, compared, AlbumChange, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
@@ -712,19 +712,13 @@ impl Client {
             artists.extend(others.into_iter().zip(kept).filter(|(_, kept)| *kept != Kept::Same).map(|(a, _)| a));
             let albums: Vec<_> = found.albums.into_iter().filter(|a| !a.is_provider()).collect();
             listed[1].extend(albums.iter().map(|a| a.id.clone()));
-            let kept = compared(&db, &albums)?;
-            // A list of albums read meanwhile, as Home's, keeps a new record without the songs it came with.
-            let short = {
-                let mut held = db.prepare_cached("SELECT count(*) FROM items WHERE server=sid() AND kind=2 AND album_id=?1")?;
-                albums.iter().map(|a| Ok(held.query_row([&a.id], |r| r.get::<_, u32>(0))? < a.song_count)).collect::<rusqlite::Result<Vec<bool>>>()?
-            };
+            let changes = album_changes(&db, &albums)?;
             drop(db);
-            for ((a, kept), short) in albums.into_iter().zip(kept).zip(short) {
-                let unplayed = |had: crate::Album| compared(&self.core.db.lock(), &[crate::Album { play_count: had.play_count, ..a.clone() }]);
-                match kept {
-                    Kept::Same if !short => {}
-                    Kept::Other if !short && self.core.indexed_album(&a.id).map(unplayed).transpose()?.is_some_and(|k| k == [Kept::Same]) => played.push(a.id),
-                    _ => drop(changed.insert(a.id)),
+            for (a, change) in albums.into_iter().zip(changes) {
+                match change {
+                    AlbumChange::Same => {}
+                    AlbumChange::Plays => played.push(a.id),
+                    AlbumChange::Refresh => drop(changed.insert(a.id)),
                 }
             }
             if changed.len() > most {
@@ -2801,6 +2795,35 @@ mod tests {
         }
 
         const NOTHING: Change = |_| ();
+
+        #[test]
+        fn unchanged_albums_on_a_page_add_no_sql_statements() {
+            use rusqlite::trace::{TraceEvent, TraceEventCodes};
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+            let statements = |had: Change| {
+                let (c, server) = synced(&[], had);
+                changes(&server, |l| l.albums.push(album("next", 6, "ann", 4)));
+                STATEMENTS.store(0, Ordering::Relaxed);
+                c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event| {
+                    if matches!(event, TraceEvent::Stmt(_, sql) if sql.starts_with("SELECT") && sql.contains("FROM items")) {
+                        STATEMENTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }));
+                assert_eq!(look(&c, &server, false), Some(false));
+                c.core.db.lock().trace_v2(TraceEventCodes::empty(), None);
+                let count = STATEMENTS.load(Ordering::Relaxed);
+                let refreshed = rows(&c);
+                block(c.sync_library()).unwrap();
+                assert_eq!(refreshed, rows(&c));
+                count
+            };
+            let few = statements(NOTHING);
+            assert!(few > 0);
+            let many = statements(|l| l.albums.extend("a b c d e f g h i j".split(' ').map(|id| album(id, 3, "ann", 10))));
+            assert_eq!(many, few);
+        }
 
         /// After each change the index is what a full read makes of it, and only what adds up is read by itself.
         #[test]
