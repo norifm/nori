@@ -25,7 +25,6 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -41,10 +40,8 @@ import java.util.concurrent.TimeUnit
 class PluginBluetooth(private val context: Context, private val plugins: () -> Plugins) : Bluetooth {
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val links = ConcurrentHashMap<ULong, Link>()
-    private var receiver: BroadcastReceiver? = null
-    private val proxies = ConcurrentHashMap<Int, BluetoothProfile>()
-    // Made at the first device event: a receiver's work leaves the main thread here.
-    private val events: ExecutorService by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "nori-bluetooth") } }
+    private val deliveryLock = Any()
+    @Volatile private var receiver: Watch? = null
 
     private sealed interface Link
     private class Rfcomm(val socket: BluetoothSocket) : Link
@@ -61,31 +58,99 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         null, null,
     )
 
+    internal class Watch(
+        private val deliveryLock: Any,
+        private val metadata: (BluetoothDevice) -> BtDevice,
+        private val connected: (BtDevice) -> Unit,
+        private val disconnected: (String) -> Unit,
+        private val release: (Int, BluetoothProfile) -> Unit,
+    ) : BroadcastReceiver(), BluetoothProfile.ServiceListener, AutoCloseable {
+        private class Profile(val proxy: BluetoothProfile, var available: Boolean = true)
+        private val profiles = mutableMapOf<Int, Profile>()
+        private val events = Executors.newSingleThreadExecutor { task -> Thread(task, "nori-bluetooth") }
+
+        @Synchronized private fun post(work: () -> Unit) {
+            if (!events.isShutdown) events.execute { if (!events.isShutdown) work() }
+        }
+
+        override fun onReceive(context: Context, intent: Intent) {
+            val device: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
+            when (val action = intent.action ?: return) {
+                BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> postConnected(action) { metadata(device) }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> postDisconnected { device.address }
+            }
+        }
+
+        // Only workers take this lock. A callback already entering Rust must finish before
+        // the next watch delivers anything, but slow Android reads need not delay it.
+        private fun deliver(callback: () -> Unit) = synchronized(deliveryLock) {
+            if (!events.isShutdown) callback()
+        }
+
+        fun postConnected(action: String, read: () -> BtDevice) = post {
+            dev.nori.music.logged("plugins: bluetooth $action") {
+                val info = read()
+                deliver { connected(info) }
+            }
+        }
+
+        fun postDisconnected(read: () -> String) = post {
+            dev.nori.music.logged("plugins: bluetooth ${BluetoothDevice.ACTION_ACL_DISCONNECTED}") {
+                val address = read()
+                deliver { disconnected(address) }
+            }
+        }
+
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            val toClose = synchronized(this) {
+                if (events.isShutdown) proxy else profiles.put(profile, Profile(proxy))?.proxy?.takeUnless { it === proxy }
+            }
+            toClose?.let { release(profile, it) }
+            post {
+                dev.nori.music.logged("plugins: bluetooth profile $profile") {
+                    val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
+                    for (entry in devices) {
+                        if (events.isShutdown) break
+                        val info = metadata(entry)
+                        deliver { connected(info) }
+                    }
+                }
+            }
+        }
+
+        @Synchronized override fun onServiceDisconnected(profile: Int) {
+            profiles[profile]?.available = false
+        }
+
+        @Synchronized fun available(): List<BluetoothProfile> = profiles.values.mapNotNull { if (it.available) it.proxy else null }
+
+        override fun close() {
+            val held = synchronized(this) {
+                events.shutdown()
+                profiles.toMap().also { profiles.clear() }
+            }
+            held.forEach { (profile, heldProxy) -> release(profile, heldProxy.proxy) }
+        }
+    }
+
     @Synchronized
     override fun watch(on: Boolean) {
         if (!on) {
-            receiver?.let { runCatching { context.unregisterReceiver(it) } }
+            val stopped = receiver ?: return
             receiver = null
-            proxies.forEach { (profile, proxy) -> manager?.adapter?.closeProfileProxy(profile, proxy) }
-            proxies.clear()
+            runCatching { context.unregisterReceiver(stopped) }
+            stopped.close()
             return
         }
         val adapter = manager?.adapter ?: return
         if (receiver != null || !granted()) return
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
-                val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
-                val action = intent.action
-                events.execute {
-                    dev.nori.music.logged("plugins: bluetooth $action") {
-                        when (action) {
-                            BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> plugins().bluetoothConnected(device(d))
-                            BluetoothDevice.ACTION_ACL_DISCONNECTED -> plugins().bluetoothDisconnected(d.address)
-                        }
-                    }
-                }
-            }
+        val listening = Watch(
+            deliveryLock, ::device,
+            { plugins().bluetoothConnected(it) },
+            { plugins().bluetoothDisconnected(it) },
+        ) { profile, proxy ->
+            dev.nori.music.logged("plugins: close bluetooth profile $profile") { adapter.closeProfileProxy(profile, proxy) }
         }
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
@@ -93,20 +158,12 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
             addAction(BluetoothDevice.ACTION_UUID)
         }
         // Exported: these come from the Bluetooth stack's own process, and only it can send them.
-        ContextCompat.registerReceiver(context, r, filter, ContextCompat.RECEIVER_EXPORTED)
-        receiver = r
+        ContextCompat.registerReceiver(context, listening, filter, ContextCompat.RECEIVER_EXPORTED)
+        receiver = listening
         // Classic headphones are listed by the audio profiles' proxies, which come on the main thread, later:
         // each tells its devices then. Never waited for: the main thread may itself be waiting for the plugins.
         listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET).forEach { profile ->
-            adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
-                override fun onServiceConnected(p: Int, proxy: BluetoothProfile) {
-                    proxies[p] = proxy
-                    events.execute {
-                        dev.nori.music.logged("plugins: bluetooth profile $p") { runCatching { proxy.connectedDevices }.getOrDefault(emptyList()).forEach { plugins().bluetoothConnected(device(it)) } }
-                    }
-                }
-                override fun onServiceDisconnected(p: Int) { proxies.remove(p) }
-            }, profile)
+            adapter.getProfileProxy(context, listening, profile)
         }
     }
 
@@ -115,7 +172,7 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         if (!granted()) return emptyList()
         val seen = LinkedHashMap<String, BluetoothDevice>()
         runCatching { manager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty() }.getOrDefault(emptyList()).forEach { seen[it.address] = it }
-        proxies.values.forEach { p -> runCatching { p.connectedDevices }.getOrDefault(emptyList()).forEach { seen[it.address] = it } }
+        receiver?.available()?.forEach { proxy -> runCatching { proxy.connectedDevices }.getOrDefault(emptyList()).forEach { seen[it.address] = it } }
         return try { seen.values.map(::device) } catch (e: SecurityException) { emptyList() }
     }
 
