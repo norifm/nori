@@ -1476,6 +1476,23 @@ fn local_songs_are_measured_ahead_from_their_files() {
     assert!(!core.session.window());
     measurer.ask(core.session.measure());
     assert!(!measurer.busy());
+
+    // Metadata for the other song arrives first. Trying the old file must not suppress the new one.
+    let two = ids.iter().find(|id| **id != one).unwrap();
+    let mut shorter = core.session.song(two).unwrap();
+    shorter.duration = 32;
+    core.session.register(vec![shorter]);
+    measurer.ask(vec![two.clone()]);
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 4);
+    std::fs::copy(music.join("one.wav"), music.join("two.wav")).unwrap();
+    measurer.arrived();
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 5, "the newer whole file can be smaller");
+    assert!(core.analysis_get(two.clone()).unwrap().unwrap().duration_ms.abs_diff(32_000) < 100);
+    measurer.arrived();
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 5, "no repeat decode for unchanged bytes");
 }
 
 /// A downloaded song transcoded by the server records the saved file's actual format, bitrate,

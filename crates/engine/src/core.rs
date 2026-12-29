@@ -1447,9 +1447,10 @@ impl Schedule {
         Some(self.songs.clone())
     }
 
-    /// A replacement can be smaller. Retry the same recording only with more bytes or a new model read.
+    /// Only whole files reach this point. A smaller one can replace stale bytes after
+    /// the queue has already announced the new duration.
     fn worth(&self, song: &(ItemKey, i64), bytes: u64, listen: bool) -> bool {
-        self.songs.contains(song) && self.tried.get(&song.0).is_none_or(|&(ms, had, heard)| ms != song.1 || bytes > had || (listen && !heard))
+        self.songs.contains(song) && self.tried.get(&song.0).is_none_or(|&(ms, had, heard)| ms != song.1 || bytes != had || (listen && !heard))
     }
 
     fn tried(&mut self, song: &(ItemKey, i64), bytes: u64, heard: bool) {
@@ -2455,7 +2456,7 @@ mod tests {
     }
 
     #[test]
-    fn song_retried_only_with_more_bytes() {
+    fn song_retried_when_the_file_size_changes() {
         let mut s = Schedule::default();
         let a = (ItemKey::own("a"), 0);
         s.ask(ids(&["a", "b"]));

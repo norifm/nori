@@ -28,6 +28,9 @@ const NOTES_KEPT: usize = 4;
 /// Reads the user's transition settings; None before they are open.
 pub type ReadSettings = Box<dyn Fn() -> Option<TransitionPrefs> + Send + Sync>;
 
+/// Current length in milliseconds, including songs that have left the play window. Zero if unknown.
+pub type ReadDuration = Box<dyn Fn(&ItemKey) -> i64 + Send + Sync>;
+
 struct Made {
     /// A transition handed over by another device has no local queue entries yet.
     pair: Option<(u64, u64)>,
@@ -134,6 +137,7 @@ pub struct Planner {
     state: Mutex<State>,
     db: Arc<nori_db::Profile>,
     read_settings: ReadSettings,
+    read_duration: ReadDuration,
     /// The thread measurements are finished and stored on, never the audio thread. Started on first use.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: OnceLock<Mutex<Sender<Finished>>>,
@@ -160,7 +164,11 @@ pub type Planned = Box<dyn Fn() + Send + Sync>;
 
 impl Planner {
     pub fn new(db: Arc<nori_db::Profile>, read_settings: ReadSettings) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
+        Self::with_durations(db, read_settings, Box::new(|_| 0))
+    }
+
+    pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -503,7 +511,9 @@ impl Planner {
         let stored = {
             let c = db.lock();
             // The queue may have replaced this recording while the measurement was finishing.
-            let current_ms = self.state.lock().duration_of(&f.song_id);
+            // The song may have left the play window before the worker got to it.
+            let registered_ms = (self.read_duration)(&f.song_id);
+            let current_ms = if registered_ms > 0 { registered_ms } else { self.state.lock().duration_of(&f.song_id) };
             if !matches_duration(track.duration_ms, current_ms) {
                 return;
             }
@@ -609,6 +619,29 @@ mod tests {
         let kept = get(&db.lock(), "s").unwrap().unwrap();
         assert_eq!((kept.intro_grid_source, kept.intro_bpm), (GRID_NEURAL, 90.0));
         assert!(super::super::store::get_voice(&db.lock(), "s").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_late_playback_measurement_cannot_replace_a_song_outside_the_window() {
+        use nori_player::automix::synth::Synth;
+        let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
+        let profile = Arc::new(nori_db::Profile::default());
+        profile.set(&db);
+        let planner = Planner::with_durations(profile, Box::new(|| None), Box::new(|id| if *id == k("s") { 32_000 } else { 0 }));
+        let s = Synth { secs: 60.0, ..Synth::new(120.0) };
+        let pcm = s.render();
+        let finished = |secs: u32| {
+            let frames = secs * s.rate;
+            let mut analyzer = Analyzer::new(s.rate, u64::from(secs) * 1000);
+            analyzer.feed(&pcm[..frames as usize]);
+            Finished { song_id: k("s"), analyzer, frames: frames as u64, rate: s.rate }
+        };
+        let late = finished(60);
+        planner.finish(finished(32));
+        planner.finish(late);
+        let c = db.lock();
+        assert!(get(&c, "s").unwrap().unwrap().duration_ms.abs_diff(32_000) < 100);
+        assert!((super::super::store::get_voice(&c, "s").unwrap().unwrap().seconds() - 32.0).abs() < 0.5);
     }
 
     #[test]
