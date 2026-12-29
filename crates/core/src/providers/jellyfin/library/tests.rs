@@ -221,3 +221,24 @@ fn search_more_combines_music_libraries_before_applying_the_offset() {
     assert_eq!(calls.len(), 3);
     assert!(calls[1..].iter().all(|u| u.contains("searchTerm=ab%20%26%20cd") && u.contains("startIndex=0") && u.contains("limit=2")));
 }
+
+#[test]
+fn paging_frequent_albums_keeps_jellyfins_order_within_ties() {
+    let (c, wire) = logged_in();
+    wire.route("/UserViews?", VIEWS);
+    wire.route("parentId=other", r#"{"Items":[{"Id":"b","Type":"MusicAlbum","Name":"Blue","UserData":{"PlayCount":2}}],"TotalRecordCount":1}"#);
+    // The server sorts by play count alone. The tied albums arrive in reverse title order.
+    let first = r#"{"Id":"z","Type":"MusicAlbum","Name":"Zen","UserData":{"PlayCount":5}}"#;
+    let second = r#"{"Id":"a","Type":"MusicAlbum","Name":"Amber","UserData":{"PlayCount":5}}"#;
+    let order = crate::browse::AlbumOrder { sort: AlbumSort::Frequent, reversed: false };
+    let mut ids = Vec::new();
+    for offset in 0..3 {
+        let albums = if offset == 0 { first.to_string() } else { format!("{first},{second}") };
+        wire.answer(&format!(r#"{{"Items":[{albums}],"TotalRecordCount":2,"StartIndex":0}}"#));
+        let mut shown = Vec::new();
+        block(c.read_album_grid(order, false, Default::default(), offset, 1, |page| shown = page.albums())).unwrap();
+        ids.extend(shown.into_iter().map(|a| a.id));
+    }
+    assert_eq!(ids, ["z", "a", "b"]);
+    assert_eq!(wire.asked().len(), 7);
+}
