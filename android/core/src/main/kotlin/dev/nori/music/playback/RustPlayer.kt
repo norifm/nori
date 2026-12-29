@@ -244,6 +244,10 @@ class RustBody internal constructor(
     }
 }
 
+// A pending jump or seek holds the engine clock at zero. Media3 requires a positive speed.
+internal fun controllerPlaybackParameters(pace: Float): PlaybackParameters =
+    if (pace.isFinite() && pace > 0f && pace != 1f) PlaybackParameters(pace) else PlaybackParameters.DEFAULT
+
 /**
  * The Rust player as media3 sees it, so the session, the notification, the lock screen, headset buttons,
  * Android Auto and the widget follow it as they would any media3 player, through [PlaybackService]'s `Controls`.
@@ -621,7 +625,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             .setCurrentMediaItemIndex(if (items.isEmpty()) C.INDEX_UNSET else current.coerceIn(0, items.size - 1))
             .setContentPositionMs(position(loops))
             // Controllers run the place on at this pace; the engine says the place again when it leaves theirs.
-            .setPlaybackParameters(pace.let { if (it == 1f) PlaybackParameters.DEFAULT else PlaybackParameters(it) })
+            .setPlaybackParameters(controllerPlaybackParameters(pace))
         error?.let { b.setPlayerError(it) }
         when (discontinuity) {
             Discontinuity.NONE -> {}
