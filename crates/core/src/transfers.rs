@@ -16,6 +16,10 @@ pub use nori_transfers::transfers::*;
 
 const LIBRARY_SNAPSHOT: &str = "downloads.library";
 
+fn library_snapshot(keys: &[String]) -> String {
+    serde_json::to_string(keys).unwrap()
+}
+
 /// One read, kept while the client confirms space and mobile data.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct AccountDownloads {
@@ -39,9 +43,8 @@ impl AccountDownloads {
         let core = &self.client.core;
         let _commit = core.library_commit.lock();
         self.client.require_library(self.revision)?;
-        let queued = core.download_queue(self.songs.clone())?;
+        let queued = core.queue_downloads(self.songs.clone(), automatic.then_some(self.keys.as_slice()))?;
         if automatic {
-            core.save_library_snapshot(&self.keys)?;
             core.keep_library(true);
         }
         Ok(queued)
@@ -64,11 +67,6 @@ impl Core {
                 crate::alog::info(&format!("forgetting the download snapshot: {e}"));
             }
         }
-    }
-
-    fn save_library_snapshot(&self, keys: &[String]) -> crate::Result<()> {
-        crate::db::kv_put(&self.db.lock(), LIBRARY_SNAPSHOT, &serde_json::to_string(keys).unwrap())?;
-        Ok(())
     }
 
     fn library_index(&self) -> crate::Result<Vec<crate::Song>> {
@@ -209,17 +207,18 @@ impl Client {
         }
         let previous = crate::db::kv_get(&core.db.lock(), LIBRARY_SNAPSHOT)?
             .and_then(|v| serde_json::from_str::<HashSet<String>>(&v).ok());
-        let mut queued = DownloadQueued::default();
         if let Some(previous) = previous {
             songs.retain(|s| !previous.contains(s.key().text().as_ref()));
             if !songs.is_empty() {
-                queued = core.download_queue(songs)?;
-            } else if previous.len() == keys.len() && keys.iter().all(|k| previous.contains(k)) {
-                return Ok(queued);
+                return Ok(core.queue_downloads(songs, Some(&keys))?);
+            }
+            if previous.len() == keys.len() && keys.iter().all(|k| previous.contains(k)) {
+                return Ok(DownloadQueued::default());
             }
         }
-        core.save_library_snapshot(&keys)?;
-        Ok(queued)
+        let snapshot = library_snapshot(&keys);
+        crate::db::kv_put(&core.db.lock(), LIBRARY_SNAPSHOT, &snapshot)?;
+        Ok(DownloadQueued::default())
     }
 }
 
@@ -437,12 +436,7 @@ impl Core {
     /// Queues `songs` for download, each in the rows of its source; see [`DownloadQueued`]. A song whose
     /// source's rules keep no downloads is left out.
     pub fn download_queue(&self, songs: Vec<crate::Song>) -> crate::Result<DownloadQueued> {
-        let songs: Vec<crate::Song> = songs.into_iter().filter(|s| self.rules_of(&s.source).is_some_and(|r| r.downloads)).collect();
-        self.downloads.with(|t| {
-            t.follow_quality(self.download_kbps());
-            t.know(&songs);
-        });
-        self.queue_downloads(songs)
+        self.queue_downloads(songs, None)
     }
 
     /// Downloads playlist `id`'s `songs` and keeps it downloaded: songs added to it later are downloaded
@@ -791,11 +785,27 @@ impl Core {
             .flatten()
     }
 
-    fn queue_downloads(&self, rows: Vec<crate::Song>) -> crate::Result<DownloadQueued> {
+    fn queue_downloads(&self, songs: Vec<crate::Song>, library: Option<&[String]>) -> crate::Result<DownloadQueued> {
+        let songs: Vec<crate::Song> = songs.into_iter().filter(|s| self.rules_of(&s.source).is_some_and(|r| r.downloads)).collect();
+        self.downloads.with(|t| {
+            t.follow_quality(self.download_kbps());
+            t.know(&songs);
+        });
         let (kbps, fmt) = self.session.settings.in_effect(|p| (p.download.bit_rate.max(0) as u32, p.download.format.clone()));
         let stored = DownloadQuality::format_stored(kbps, &fmt);
         let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
-        let q = queue_rows(&mut self.db.lock(), rows, Some(&stored))?;
+        let snapshot = library.map(library_snapshot);
+        // A failed snapshot returns no work to the downloader. Pending rows would hide those songs on retry.
+        let q = {
+            let mut db = self.db.lock();
+            let tx = db.transaction()?;
+            let queued = queue_rows_in(&tx, songs, Some(&stored))?;
+            if let Some(snapshot) = snapshot {
+                crate::db::kv_put(&tx, LIBRARY_SNAPSHOT, &snapshot)?;
+            }
+            tx.commit()?;
+            queued
+        };
         let mut held = self.downloads.held();
         q.fresh.iter().for_each(|id| held.queued_with_quality(id, quality.clone()));
         drop(held);
@@ -1314,6 +1324,41 @@ mod tests {
             assert_eq!((q.fresh, q.again), (keys(&["x", "z"]), keys(&["y"])));
             assert_eq!(core.downloads(false).unwrap().len(), 3);
         }
+    }
+
+    #[test]
+    fn library_downloads_retry_after_a_failed_snapshot() {
+        use crate::client::tests::{block, Fake};
+
+        let core = core();
+        core.session.settings.open("").unwrap();
+        let client = Client::new(core.clone(), Arc::new(Fake::default()), Default::default());
+        let prepare = || block(client.clone().prepare_account_downloads()).unwrap();
+        let sync = || block(client.sync_library_downloads());
+        let fail = || core.db.lock().execute_batch(
+            "CREATE TEMP TRIGGER fail_snapshot BEFORE INSERT ON kv WHEN new.key='downloads.library'
+             BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END;",
+        ).unwrap();
+        let recover = || {
+            core.db.lock().execute_batch("DROP TRIGGER fail_snapshot").unwrap();
+            assert!(core.downloads(false).unwrap().is_empty());
+            assert_eq!(core.download_counts().pending, 0);
+        };
+
+        crate::db::index(&mut core.db.lock(), &[], &[], &[song("first")]).unwrap();
+        fail();
+        assert!(prepare().queue(true).is_err());
+        assert!(!core.auto_download_library());
+        recover();
+        assert_eq!(prepare().queue(true).unwrap().fresh, keys(&["first"]));
+
+        core.download_remove(ItemKey::own("first")).unwrap();
+        crate::db::index(&mut core.db.lock(), &[], &[], &[song("new")]).unwrap();
+        fail();
+        assert!(sync().is_err());
+        recover();
+        assert_eq!(sync().unwrap().fresh, keys(&["new"]), "the earlier removal still sticks");
+        assert_eq!(sync().unwrap(), DownloadQueued::default());
     }
 
     #[test]
