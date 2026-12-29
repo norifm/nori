@@ -844,7 +844,9 @@ impl Client {
             let now = self.read_stored(read.clone())?;
             // A page with a provider's items is never fresh, but it came this moment.
             let came = matches!(t.heard(), Asked::Came(at) if *at == self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed));
-            if now.fresh || came && now.page.is_some() {
+            // A shifted album page may still have its old offline copy after the request finishes.
+            let paged = matches!(read, Read::AlbumList { offset, .. } | Read::AlbumsByYear { offset, .. } if offset > 0);
+            if now.fresh || came && now.page.is_some() && (!paged || self.kept_lately(&read)?) {
                 return Ok(now.page.filter(|_| now.digest != stored_digest));
             }
         }
@@ -916,6 +918,13 @@ impl Client {
         let stored = self.screen_stored(&read)?;
         let digest = stored.digest;
         let shown = stored.page.is_some();
+        let old_albums = match (&read, &stored.page) {
+            (Read::AlbumList { offset, size, .. } | Read::AlbumsByYear { offset, size, .. }, Some(Page::Albums { v }))
+                if !stored.fresh && self.core.provider().subsonic_api() => {
+                Some((offset.saturating_add(*size) as u32, v.iter().map(|a| a.id.clone()).collect::<Vec<_>>()))
+            }
+            _ => None,
+        };
         if let Some(p) = stored.page {
             each(p);
         }
@@ -956,6 +965,11 @@ impl Client {
             answer => answer,
         };
         if let Some(mut p) = answer? {
+            if let (Some((next, old)), Page::Albums { v }) = (old_albums, &p) {
+                if old.iter().ne(v.iter().map(|a| &a.id)) {
+                    self.stale_album_page(&read, next)?;
+                }
+            }
             self.preview_edits(&mut p);
             each(p);
         }

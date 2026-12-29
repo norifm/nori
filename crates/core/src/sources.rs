@@ -476,10 +476,13 @@ impl Client {
         }
     }
 
-    /// Revalidate expired pages before consuming their offsets. If a
-    /// source moved an album across the page boundary, even a fresh next
-    /// page may now skip an album. Mark it stale on disk and in memory so
-    /// closing and reopening the grid cannot restore the old boundary.
+    /// An album moving across a page boundary can make even a fresh next page skip it.
+    /// Mark that page stale on disk and in memory so reopening the grid cannot restore it.
+    pub(crate) fn stale_album_page(&self, read: &Read, offset: u32) -> NetResult<()> {
+        self.invalidate_album_page(&from_offset(read, offset))
+    }
+
+    /// Revalidate expired pages before consuming their offsets.
     async fn album_list_page(&self, first: &Read, from: u32, size: u32) -> NetResult<Option<Page>> {
         let read = from_offset(first, from);
         if let Some(page) = self.listed_by_index(&read)? {
@@ -496,9 +499,7 @@ impl Client {
         };
         if let (Some(Page::Albums { v: old }), Some(Page::Albums { v: new })) = (&stored.page, &answer) {
             if old.iter().map(|a| &a.id).ne(new.iter().map(|a| &a.id)) {
-                if let Some((key, _)) = kept_as(&from_offset(first, from.saturating_add(size))) {
-                    self.core.cache_stale(&key)?;
-                }
+                self.stale_album_page(first, from.saturating_add(size))?;
             }
         }
         Ok(answer.or(stored.page))
@@ -1815,13 +1816,21 @@ pub(crate) mod tests {
 
     #[test]
     fn album_grid_refreshes_a_stale_page_before_using_its_offset() {
+        check_album_grid_refresh(merged());
+    }
+
+    #[test]
+    fn a_single_subsonic_server_refreshes_the_shifted_album_page() {
+        check_album_grid_refresh(client(NetProfile { url: "http://nd".into(), ..Default::default() }));
+    }
+
+    fn album_grid<'a>(c: &'a Client, wire: &'a Fake) -> (impl Fn(&[&str]) + 'a, impl Fn(u32) -> Vec<String> + 'a) {
         use crate::browse::{AlbumOrder, AlbumSort, LibraryFilter};
-        let (c, wire) = merged();
-        let reply = |names: &[&str]| {
+        let reply = move |names: &[&str]| {
             let albums: Vec<_> = names.iter().map(|name| serde_json::json!({"id":name,"name":name,"artist":"Ann"})).collect();
             wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","albumList2":{"album":albums}}}).to_string());
         };
-        let page = |offset| {
+        let page = move |offset| {
             let mut shown = Vec::new();
             let order = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
             block(c.read_album_grid(order, false, LibraryFilter::default(), offset, 2, |p| {
@@ -1830,6 +1839,84 @@ pub(crate) mod tests {
             })).unwrap();
             shown
         };
+        (reply, page)
+    }
+
+    #[test]
+    fn a_single_server_discards_late_album_pages_after_a_shift() {
+        for expired in [false, true] {
+            check_late_album_page(client(NetProfile { url: "http://nd".into(), ..Default::default() }), expired);
+        }
+    }
+
+    #[test]
+    fn a_group_discards_late_album_pages_after_a_shift() {
+        for expired in [false, true] {
+            check_late_album_page(merged(), expired);
+        }
+    }
+
+    fn check_late_album_page((c, wire): (Arc<Client>, Arc<Fake>), expired: bool) {
+        use std::{future::Future, task::{Context, Waker}};
+        use crate::browse::{AlbumOrder, AlbumSort, LibraryFilter};
+        let (reply, page) = album_grid(&c, &wire);
+        reply(&["Abel", "Acorn"]);
+        assert_eq!(page(0), ["Abel", "Acorn"]);
+        if expired {
+            reply(&["Alder", "Ash"]);
+            assert_eq!(page(2), ["Alder", "Ash"]);
+            assert_eq!(page(0), ["Abel", "Acorn"]);
+        }
+        c.core.cache_stale("page:albums/").unwrap();
+
+        // Start the old grid's second page before the first page sees the insertion.
+        *wire.held_route.lock() = Some("offset=2".into());
+        let order = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
+        let mut late = std::pin::pin!(c.read_album_grid(order, false, LibraryFilter::default(), 2, 2, |_| {}));
+        assert!(late.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(wire.asked().last().unwrap().contains("offset=2"));
+        reply(&["Aardvark", "Abel"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        reply(&["Alder", "Ash"]);
+        wire.release();
+        block(late).unwrap();
+
+        // Reopening must ask again even if the late answer matched the expired digest.
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        reply(&["Acorn", "Alder"]);
+        assert_eq!(page(2), ["Acorn", "Alder"]);
+    }
+
+    #[test]
+    fn a_shift_leaves_other_offsets_and_an_unrelated_home_request_alone() {
+        use std::{future::Future, task::{Context, Waker}};
+        use crate::browse::AlbumSort;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let (reply, page) = album_grid(&c, &wire);
+        reply(&["Abel", "Acorn"]);
+        assert_eq!(page(0), ["Abel", "Acorn"]);
+        c.core.cache_stale("page:albums/").unwrap();
+        reply(&["Alder", "Ash"]);
+        assert_eq!(page(2), ["Alder", "Ash"]);
+        reply(&["Yew", "Zinnia"]);
+        assert_eq!(page(20), ["Yew", "Zinnia"]);
+
+        let shelf = Read::AlbumList { kind: AlbumSort::Newest, size: 5, offset: 0, genre: None };
+        *wire.held_route.lock() = Some("type=newest".into());
+        let mut home = std::pin::pin!(c.read_each(shelf.clone(), |_| {}));
+        assert!(home.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        reply(&["Aardvark", "Abel"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        reply(&["Aardvark"]);
+        wire.release();
+        block(home).unwrap();
+        assert!(c.read_stored(shelf).unwrap().fresh);
+        assert!(c.read_stored(Read::AlbumList { kind: AlbumSort::ByName, size: 2, offset: 20, genre: None }).unwrap().fresh);
+    }
+
+    fn check_album_grid_refresh((c, wire): (Arc<Client>, Arc<Fake>)) {
+        use crate::browse::AlbumSort;
+        let (reply, page) = album_grid(&c, &wire);
         reply(&["Aardvark", "Abel"]);
         assert_eq!(page(0), ["Aardvark", "Abel"]);
         assert_eq!(page(0), ["Aardvark", "Abel"]);
