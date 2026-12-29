@@ -310,6 +310,26 @@ fn a_hung_provider_song_gives_way_to_the_next() {
     }
 }
 
+#[test]
+fn changing_what_follows_calls_off_the_provider_while_paused() {
+    for repeat in [false, true] {
+        let r = rig(Virtual::default(), Hang::Headers, 1, 1, true);
+        r.queue.0.lock().set(vec![ItemKey::own("n0"), ItemKey::own("ext-0")], Some(0), false, 0);
+        r.engine.queue_changed();
+        r.engine.play_at(0, 0);
+        assert!(r.time.until(Duration::from_secs(3), || r.card.secs() >= 1.0 && r.server.hung.load(Ordering::Relaxed) == 1), "{}", r.state());
+        r.engine.pause();
+        assert!(r.time.until(Duration::from_secs(1), || r.engine.status().state == nori_engine::State::Paused));
+        if repeat {
+            r.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+        } else {
+            r.queue.0.lock().clear_upcoming();
+            r.engine.queue_changed();
+        }
+        r.album_let_go();
+    }
+}
+
 /// A hung request the player calls off is let go before the clock moves on, however late its server's
 /// thread runs.
 #[test]

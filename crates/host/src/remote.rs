@@ -128,6 +128,7 @@ impl RemotePlayer for HostPlayer {
                 h.engine.previous();
             }
             Op::Jump { index, .. } => {
+                h.picked();
                 h.engine.play_at(index as usize, 0);
             }
             Op::Remove { index, .. } => h.remove_here(index as usize),

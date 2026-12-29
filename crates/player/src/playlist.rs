@@ -222,7 +222,7 @@ impl Playlist {
     }
 
     /// The list indexes in the order they play.
-    pub fn play_order(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn play_order(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let n = self.order.as_ref().map_or(self.ids.len(), Vec::len);
         (0..n).map(move |k| self.order.as_ref().map_or(k, |o| o[k]))
     }
@@ -267,12 +267,16 @@ impl Playlist {
         }
     }
 
-    /// Next/previous button targets: repeat-one skips like repeat-all.
+    /// Manual skips and neighboring entries wrap even when this song repeats.
+    pub fn walk_repeat(&self) -> u8 {
+        if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat }
+    }
+
     pub fn next(&self) -> Option<usize> {
-        self.next_of(self.cur?, if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat })
+        self.next_of(self.cur?, self.walk_repeat())
     }
     pub fn previous(&self) -> Option<usize> {
-        self.previous_of(self.cur?, if self.repeat == REPEAT_ONE { REPEAT_ALL } else { self.repeat })
+        self.previous_of(self.cur?, self.walk_repeat())
     }
 
     /// Songs after the current one in play order, ignoring repeat.
@@ -997,7 +1001,7 @@ mod tests {
             p.set(ids(&["a", "b", "c", "d", "e", "f"]), Some(2), shuffling, 7);
             let was = p.clone();
             let gone = p.clear_upcoming();
-            assert_eq!(p.play_order().last(), p.current(), "the song playing ends the queue");
+            assert_eq!(p.play_order().next_back(), p.current(), "the song playing ends the queue");
             assert_eq!(p.current().map(|c| &p.ids()[c]), was.current().map(|c| &was.ids()[c]));
             assert_eq!(p.undoable().count(), gone.len());
             let back = p.restore_all_taken();

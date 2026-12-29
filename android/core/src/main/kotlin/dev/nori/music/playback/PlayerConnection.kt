@@ -36,6 +36,7 @@ import dev.nori.music.ffi.remote.Reach
 import dev.nori.music.remote.bare
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -136,6 +137,48 @@ private class QueueSongs(private val songs: List<Song>) : AbstractList<Song>(), 
     override fun get(index: Int) = songs[index]
     override fun equals(other: Any?) = this === other
     override fun hashCode() = System.identityHashCode(this)
+}
+
+/** Preparations run in parallel, but reach the controller in request order. Main thread only. */
+internal class QueuePreparations(private val scope: CoroutineScope) {
+    private var queue: Job? = null
+    private var last: Job? = null
+    private var replacing = false
+    val busy get() = last?.isActive == true
+
+    fun drop() {
+        // The last append may itself be waiting on an earlier play. Cancel both.
+        queue?.cancel()
+        queue = null
+        last = null
+        replacing = false
+    }
+
+    /** A tap in the current queue supersedes a pending Play, but keeps additions to this queue. */
+    fun jump() {
+        if (replacing) drop()
+    }
+
+    fun <T : Any> make(pick: Boolean, prepare: suspend () -> T?, ready: (T, () -> Boolean) -> Unit) {
+        if (pick) replacing = true
+        val group = queue ?: SupervisorJob(scope.coroutineContext[Job]).also { queue = it }
+        val before = last
+        last = CoroutineScope(scope.coroutineContext + group).launch {
+            // Even a rejected append must keep the next one behind the earlier play.
+            var made: T? = null
+            try {
+                made = prepare()
+            } finally {
+                if (pick && made == null && group.isActive) replacing = false
+                before?.join()
+            }
+            // The controller may reconnect after another queue has been picked.
+            if (made != null) ready(made) {
+                if (pick && group.isActive) replacing = false
+                group.isActive
+            }
+        }
+    }
 }
 
 @UnstableApi
@@ -631,16 +674,15 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * being made for the last.
      */
     private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, owner: Client? = null, then: (MediaController, List<MediaItem>) -> Unit) {
-        if (pick) dropMaking()
-        val before = making?.takeIf { it.isActive }
-        if (owner == null && before == null && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
-        making = scope.launch {
-            val made = kotlinx.coroutines.withContext(Dispatchers.Default) {
+        if (pick) making.drop()
+        if (owner == null && !making.busy && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
+        making.make(pick, {
+            kotlinx.coroutines.withContext(Dispatchers.Default) {
                 val prepared = with(items(songs, register = owner == null))
                 if (owner == null || nori.registerQueued(owner, songs)) prepared else null
-            } ?: return@launch
-            before?.join()
-            with(edit = !pick) { c -> then(c, made) }
+            }
+        }) { made, accept ->
+            with(edit = !pick) { c -> if (accept()) then(c, made) }
         }
     }
 
@@ -651,14 +693,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** Counts what was picked to play here: a Play still reading its songs gives way to it. */
     val picks: StateFlow<Int> = _picks
 
-    /** The last list being made, which ends after those before it; main thread. */
-    private var making: kotlinx.coroutines.Job? = null
-
-    /** The queue is another from here on: nothing asked for the last one lands in it. */
-    private fun dropMaking() {
-        making?.cancel()
-        making = null
-    }
+    private val making = QueuePreparations(scope)
 
     // ---- queue ----
 
@@ -792,6 +827,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun skipTo(index: Int) = with { c ->
         _picks.value++
         mirror?.let { m -> remoteIndex(m, index)?.let { press(m, Press.Jump(it)) }; return@with }
+        making.jump()
         c.seekToDefaultPosition(index); if (c.playbackState == Player.STATE_IDLE) c.prepare(); c.play()
     }
     fun remove(index: Int) = with(edit = true) { c ->
@@ -820,7 +856,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         session.moveMediaItem(from, to)
         publish(c, queueChanged = true)
     }
-    fun clear() = with { dropMaking(); it.clearMediaItems() }
+    fun clear() = with { making.drop(); it.clearMediaItems() }
 
     // ---- transport ----
 
