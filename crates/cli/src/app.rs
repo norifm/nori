@@ -4951,12 +4951,13 @@ impl App {
             self.dirty = false;
             return;
         }
+        // A paste intended for sign-in must never reach the search field behind it.
+        if matches!(self.overlay, Some(Overlay::Account { pasting: false, .. })) {
+            return;
+        }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
             t.push_str(&text);
-        } else if matches!(self.overlay, Some(Overlay::Account { .. })) {
-            // A paste intended for sign-in must never reach the search field behind it.
-            return;
         } else if let Some(Overlay::PlaylistEditor { name, picture, choosing, .. }) = &mut self.overlay {
             picture.as_mut().filter(|_| *choosing).unwrap_or(name).push_str(&text);
         } else if let Some(Overlay::Proxy(d)) = &mut self.overlay {
