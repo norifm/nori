@@ -97,6 +97,16 @@ def bundle_versions(version):
     }
 
 
+def verify_widget_icon(host, catalog):
+    """The gallery uses the background helper's icon, even when the Dock icon is current."""
+    info = plistlib.loads((host / "Contents/Info.plist").read_bytes())
+    if info.get("CFBundleIconName") != "Nori" or info.get("CFBundleIconFile") != "nori":
+        raise ValueError("widget host icon keys do not match nori")
+    data = (host / "Contents/Resources/Assets.car").read_bytes()
+    if not data or data != catalog.read_bytes():
+        raise ValueError("widget host icon catalog does not match nori")
+
+
 def bundle(binary, directory, version, arch=None):
     app = directory / "nori.app"
     if app.exists():
@@ -144,7 +154,13 @@ def bundle(binary, directory, version, arch=None):
         frameworks = app / "Contents/Frameworks"
         helpers.mkdir(exist_ok=True)
         frameworks.mkdir(exist_ok=True)
-        shutil.copytree(wout / "NoriWidgetHost.app", helpers / "nori.app")
+        host = helpers / "nori.app"
+        shutil.copytree(wout / "NoriWidgetHost.app", host)
+        verify_widget_icon(host, resources / "Assets.car")
+        # copytree preserves the artifact's directory dates. At the same install path
+        # macOS can reuse both cached icons even after registering a newer version.
+        os.utime(host / "Contents/PlugIns/NoriWidgets.appex", None)
+        os.utime(host, None)
         shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     elif platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
         widget_builder = ROOT / "macos/Widgets/build.py"

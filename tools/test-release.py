@@ -835,6 +835,30 @@ class NixPackaging(unittest.TestCase):
 
 
 class MacosWidgetPackaging(unittest.TestCase):
+    def test_prebuilt_widget_icon_must_match_the_packaged_app(self):
+        app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
+        with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \
+                patch("subprocess.run"), patch.dict(os.environ, NORI_PREBUILT_WIDGETS=temporary):
+            directory = Path(temporary)
+            host = directory / "NoriWidgetHost.app/Contents"
+            (host / "Resources").mkdir(parents=True)
+            extension = host / "PlugIns/NoriWidgets.appex"
+            extension.mkdir(parents=True)
+            shutil.copy2(ROOT / "macos/Widgets/Host/Info.plist", host / "Info.plist")
+            (directory / "libNoriWidgetBridge.dylib").touch()
+            catalog = host / "Resources/Assets.car"
+            catalog.write_bytes(b"old icon")
+            with self.assertRaisesRegex(ValueError, "widget host icon"):
+                app["bundle"](Path(sys.executable), directory, VERSION, "arm64")
+            shutil.copy2(ROOT / "macos/Assets.car", catalog)
+            old = 1_700_000_000
+            for path in (host.parent, extension):
+                os.utime(path, (old, old))
+            bundle = app["bundle"](Path(sys.executable), directory, VERSION, "arm64")
+            embedded = bundle / "Contents/Helpers/nori.app"
+            for path in (embedded, embedded / "Contents/PlugIns/NoriWidgets.appex"):
+                self.assertGreater(path.stat().st_mtime, old)
+
     def test_bundle_ships_the_layered_icon_and_widget_gallery_helper(self):
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
 

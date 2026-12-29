@@ -71,7 +71,8 @@ private final class WidgetHostDelegate: NSObject, NSApplicationDelegate {
         if registerOnly {
             // Launched once by nori.app via NSWorkspace to clear LaunchServices' launch-disabled
             // flag and register PlugIns/NoriWidgets.appex with PlugInKit.
-            WidgetCenter.shared.reloadAllTimelines()
+            // Startup can precede profile selection. The snapshot writer requests a reload
+            // when fresh data is ready, so registration must not redraw the previous profile.
             WidgetCenter.shared.getCurrentConfigurations { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self, !self.receivedURL, self.activeCommands == 0 else { return }

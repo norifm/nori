@@ -195,6 +195,8 @@ fn run() -> Result<(), String> {
     watch::phase(watch::Phase::Window);
     let ui = AppWindow::new().inspect_err(|_| alog::crash(CrashEvent::WindowStartFailed)).map_err(|e| e.to_string())?;
     watch::phase(watch::Phase::App);
+    #[cfg(target_os = "macos")]
+    macos_widgets::register_host();
     // Held for the whole run: the exit hook only has a weak handle.
     let _app = app::start(&ui, root, compositor, crashed, output);
     if let Some(held) = &held {

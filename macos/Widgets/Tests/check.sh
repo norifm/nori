@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/nori-widgets.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 if [ "$(uname)" = Darwin ]; then
-  xcrun swiftc macos/Widgets/{Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$work/links"
+  xcrun swiftc macos/Widgets/{Bridge/WidgetBridge,Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$work/links"
   "$work/links"
 else
   # The test runs here, so for Linux, where CryptoKit's code is the package swift-crypto.

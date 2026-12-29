@@ -16,6 +16,7 @@ binaries = {host: host / "Contents/MacOS/NoriWidgetHost", extension: extension /
 for bundle, binary in binaries.items():
     assert app.macho_arch(binary) == arch, f"{binary.name} is not {arch}"
     app.verify_signature(binary, bundle if bundle.is_dir() else None)
+app.verify_widget_icon(host, app.ROOT / "macos/Assets.car")
 resources = extension / "Contents/Resources"
 for path in (resources / "Fonts/literata.ttf", resources / "Fonts/inter.ttf",
              resources / "Metadata.appintents/extract.actionsdata", host / "Contents/Resources/nori.icns"):

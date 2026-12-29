@@ -820,11 +820,12 @@ fn write_snapshot(dir: &Path, snap: &WidgetSnapshot) -> io::Result<()> {
 
 // Optional dynamic bridge to WidgetKit (`libNoriWidgetBridge.dylib` in `nori.app/Contents/Frameworks`).
 // Keeps `crates/desktop` pure Rust so Linux cross-compilation and `cargo test` need no Swift toolchain.
-type ReloadAllFn = unsafe extern "C" fn();
+type WidgetFn = unsafe extern "C" fn();
 type ReloadKindFn = unsafe extern "C" fn(*const c_char);
 
 struct ReloadBridge {
-    reload_all: Option<ReloadAllFn>,
+    register_host: Option<WidgetFn>,
+    reload_all: Option<WidgetFn>,
     reload_kind: Option<ReloadKindFn>,
 }
 
@@ -856,15 +857,30 @@ fn reload_bridge() -> &'static ReloadBridge {
             if handle.is_null() {
                 continue;
             }
+            let register = unsafe { dlsym(handle, c"nori_widgets_register_host".as_ptr()) };
             let all = unsafe { dlsym(handle, c"nori_widgets_reload_all".as_ptr()) };
             let kind = unsafe { dlsym(handle, c"nori_widgets_reload_kind".as_ptr()) };
             return ReloadBridge {
-                reload_all: (!all.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, ReloadAllFn>(all) }),
+                register_host: (!register.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, WidgetFn>(register) }),
+                reload_all: (!all.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, WidgetFn>(all) }),
                 reload_kind: (!kind.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, ReloadKindFn>(kind) }),
             };
         }
-        ReloadBridge { reload_all: None, reload_kind: None }
+        ReloadBridge { register_host: None, reload_all: None, reload_kind: None }
     })
+}
+
+/// The gallery needs the current app's helper even before someone chooses a profile.
+pub fn register_host() {
+    if cfg!(test) || std::env::var_os("NORI_DISABLE_WIDGETS").is_some() {
+        return;
+    }
+    nori_host::spawn("nori-widget-register", || {
+        if let Some(register) = reload_bridge().register_host {
+            // SAFETY: the bundled Swift bridge exports this no-argument C function.
+            unsafe { register() }
+        }
+    });
 }
 
 fn reload_widgets(kind: Option<&str>) {

@@ -4,34 +4,55 @@ import CryptoKit
 import Foundation
 import WidgetKit
 
-// The Rust host loads this bridge when it first publishes the widget snapshot.
+enum WidgetHost {
+    static let app = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nori.app")
+    static let executable: URL? = {
+        let url = app.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }()
+
+    static func registrationConfiguration() -> NSWorkspace.OpenConfiguration {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        // Only a new instance receives arguments. Reopening a warm link handler opens nori.
+        config.createsNewApplicationInstance = true
+        config.arguments = ["--register"]
+        return config
+    }
+}
+
+// Called at desktop startup, even when there is no profile to publish a snapshot.
+@_cdecl("nori_widgets_register_host")
+public func noriWidgetsRegisterHost() {
+    guard WidgetHost.executable != nil else { return }
+    let status = LSRegisterURL(WidgetHost.app as CFURL, true)
+    if status != noErr {
+        NSLog("nori: cannot register widget host: %d", status)
+    }
+    // Launch through AppKit so PlugInKit can discover the host's nested extension.
+    NSWorkspace.shared.openApplication(at: WidgetHost.app, configuration: WidgetHost.registrationConfiguration()) { _, error in
+        if let error {
+            NSLog("nori: cannot launch widget host: %@", error.localizedDescription)
+        }
+    }
+}
+
+// Publish a command key only once the first snapshot is available.
 private final class WidgetBridge: NSObject {
     static let shared = WidgetBridge()
     private let key = SymmetricKey(size: .bits256)
-    private let hostAppURL: URL?
-    private let hostExecutableURL: URL?
     private let commands = DispatchQueue(label: "dev.nori.widget-commands", qos: .userInitiated)
     private let reloads = DispatchQueue(label: "dev.nori.widget-reloads", qos: .utility)
 
     private override init() {
-        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nori.app")
-        let exe = candidate.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
-        if FileManager.default.isExecutableFile(atPath: exe.path) {
-            self.hostAppURL = candidate
-            self.hostExecutableURL = exe
-        } else {
-            self.hostAppURL = nil
-            self.hostExecutableURL = nil
-        }
         super.init()
 
         if !WidgetCommand.publish(key) {
             NSLog("nori: cannot prepare widget links")
         }
 
-        if let hostAppURL {
-            registerHostApp(hostAppURL)
-        } else {
+        if WidgetHost.executable == nil {
             // Fallback for unpacked/legacy layouts where NoriWidgets.appex lives directly in nori.app.
             DispatchQueue.main.async {
                 NSAppleEventManager.shared().setEventHandler(
@@ -42,22 +63,8 @@ private final class WidgetBridge: NSObject {
         }
     }
 
-    private func registerHostApp(_ url: URL) {
-        // Ensure LaunchServices knows the embedded background widget host and clears
-        // launch-disabled so PlugInKit registers its nested NoriWidgets.appex.
-        _ = LSRegisterURL(url as CFURL, true)
-        let bundleID = Bundle(url: url)?.bundleIdentifier ?? "dev.nori.desktop.widget-host"
-        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = false
-            config.addsToRecentItems = false
-            config.arguments = ["--register"]
-            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
-        }
-    }
-
     func reload(kind: String?) {
-        guard let hostExecutableURL else {
+        guard let hostExecutableURL = WidgetHost.executable else {
             if let kind {
                 WidgetCenter.shared.reloadTimelines(ofKind: kind)
             } else {
