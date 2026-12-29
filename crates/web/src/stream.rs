@@ -4,8 +4,9 @@
 
 use std::future::poll_fn;
 
+use futures_util::future::{AbortHandle, AbortRegistration, Abortable};
 use js_sys::Uint8Array;
-use nori_engine::{answer_span, Filling, Next, OpenError, Tuning};
+use nori_engine::{answer_span, Cancel, Filling, Next, OpenError, Tuning};
 use nori_tasks::{Local, Tasks};
 
 use crate::fetch::{within, Abort};
@@ -13,9 +14,24 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Headers, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
 
+/// Dropping the pending fetch or open body aborts its browser request, even mid-read.
+fn stopped(cancel: &Cancel) -> AbortRegistration {
+    let (stop, stopped) = AbortHandle::new_pair();
+    cancel.on_cancel(move || stop.abort());
+    stopped
+}
+
 /// Runs a loader's fetching as a task of the worker's; `wake` is called whenever bytes arrived.
-pub fn push(fill: Filling, wake: impl Fn() + 'static) {
-    wasm_bindgen_futures::spawn_local(run(fill, wake));
+pub fn push(mut fill: Filling, wake: impl Fn() + 'static) {
+    wasm_bindgen_futures::spawn_local(async move {
+        // A far seek calls off the old read but keeps the loader for the new range.
+        while let Next::Open(from) = poll_fn(|cx| fill.poll_next(cx)).await {
+            let stop = stopped(fill.cancel());
+            if Abortable::new(run(&mut fill, from, &wake), stop).await.is_ok() {
+                break;
+            }
+        }
+    });
 }
 
 /// A response body being read, and its request, called off when this goes.
@@ -24,18 +40,11 @@ struct Open {
     _abort: Abort,
 }
 
-/// Runs one loader's fetching until its song is let go.
-async fn run(mut fill: Filling, wake: impl Fn()) {
+/// Runs one loader's fetching until its song is let go or a seek interrupts it.
+async fn run(fill: &mut Filling, from: u64, wake: impl Fn()) {
     let mut body: Option<Open> = None;
+    let mut next = Next::Open(from);
     loop {
-        let next = poll_fn(|cx| {
-            let next = fill.poll_next(cx);
-            if !fill.open() {
-                body = None;
-            }
-            next
-        })
-        .await;
         let rest = match next {
             Next::Open(from) => match fill.at() {
                 Ok(url) => match ask(&url, from).await {
@@ -67,12 +76,23 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
         if let Some(d) = rest {
             Local.sleep(d).await;
         }
+        next = poll_fn(|cx| {
+            let next = fill.poll_next(cx);
+            if !fill.open() {
+                body = None;
+            }
+            next
+        })
+        .await;
     }
 }
 
 /// Runs a radio station's connection as a task of the worker's, as [`push`] does a song's.
 pub fn push_live(tuning: Tuning, wake: impl Fn() + 'static) {
-    wasm_bindgen_futures::spawn_local(run_live(tuning, wake));
+    let stop = stopped(tuning.cancel());
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = Abortable::new(run_live(tuning, wake), stop).await;
+    });
 }
 
 async fn run_live(mut tuning: Tuning, wake: impl Fn()) {

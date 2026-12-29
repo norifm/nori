@@ -377,7 +377,7 @@ impl Library for Songs {
         let url = self.server.moved.lock().iter().find(|(i, _)| i == id).map_or(id.to_string(), |m| m.1.clone());
         let source = match (&self.store, &self.pieces) {
             (_, Some(dir)) => Source::File((0..PIECES).map(|k| dir.join(format!("{id}.{k}"))).collect()),
-            (Some(store), None) => Source::Cached { url, bytes, store: store.clone(), key: format!("{id}:0") },
+            (Some(store), None) => Source::Cached { key: format!("{url}:0"), url, bytes, store: store.clone() },
             (None, None) => Source::Url { url, bytes },
         };
         let from_second = self.server.transcodes.lock().iter().any(|t| t == id).then(|| nori_engine::FromSecond { url: id.to_string(), bytes: self.server.clone() });
@@ -827,6 +827,26 @@ fn paused_jump_fetches_nothing() {
     assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
     rig.engine.next();
     assert!(rig.wait_for(5, |r| { let s = r.engine.status(); s.state == State::Playing && s.index == Some(2) }), "{:?}", rig.engine.status());
+}
+
+#[test]
+fn paused_skips_wrap_under_repeat_one() {
+    let (a, b) = (music(20.0, 91), music(20.0, 92));
+    for next in [true, false] {
+        let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+        rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+        rig.engine.park_at(usize::from(next), 0);
+        let (want, song) = if next {
+            rig.engine.next();
+            (0, &a)
+        } else {
+            rig.engine.previous();
+            (1, &b)
+        };
+        assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize));
+        assert_eq!(rig.engine.status().index, Some(want));
+        assert!(rig.heard.lock().starts_with(&song[..RATE as usize]));
+    }
 }
 
 /// Well into a song, previous restarts it, or goes to the song before with "previous always skips";
@@ -1454,6 +1474,26 @@ fn a_seek_after_the_stream_moved_reads_the_new_one() {
     assert!(heard_in(&rig, &Placed::new(&low)).is_some(), "the new stream plays: {:?}", rig.server.requests.lock());
 }
 
+#[test]
+fn a_seek_after_a_quality_change_uses_the_cached_copy() {
+    let (a, low) = (music(20.0, 91), music(20.0, 92));
+    let dir = nori_testdir::TempDir::new("cached-quality");
+    let store = Store::open(dir.path(), 64 << 20).unwrap();
+    let file = wav(&low);
+    let mut entry = store.writer("a-low:0").unwrap();
+    assert!(entry.write(0, &file) && entry.finish(file.len() as u64));
+    let extra = Extra { store: Some(store), ..Extra::default() };
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.server.moved.lock().push(("a".into(), "a-low".into()));
+    rig.engine.seek(8_000);
+    let heard = rig.heard.lock().len();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + 3 * RATE as usize * 2), "{:?}", rig.server.requests.lock());
+    assert!(heard_in(&rig, &Placed::new(&low)).is_some());
+    assert_eq!(&*rig.server.requests.lock(), &[("a".into(), 0)]);
+}
+
 /// A seek's place is the status's at once, and through the switch's dip.
 /// A jump to another song says the song before it says it landed, however it is asked: Android counts the
 /// landing as the jump's arrival, so a song said after it would read as the jumped song played to its end.
@@ -1798,6 +1838,14 @@ fn replacement_queue_waits_while_paused_and_cancels_the_old_disk_plan() {
     assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
     rig.engine.pause();
     assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+    assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("b")));
+    rig.queue.lock().clear_upcoming();
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(*rig.server.ahead.lock(), None, "cleared all entries after a");
+    rig.queue.lock().restore_all_taken();
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
     assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("b")));
     rig.queue.lock().set(vec![ItemKey::own("c")], Some(0), false, 0);
     rig.engine.queue_changed();
@@ -2476,6 +2524,17 @@ fn skipped_explicit_song_never_heard() {
     assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
     assert!(*rig.heard.lock() == [a.clone(), b.clone()].concat(), "a joined straight to b");
     assert!(!server.requests.lock().iter().any(|(u, _)| u == "x"), "x not even fetched");
+
+    // When every song is explicit, Repeat One stays on the selected song.
+    let extra = Extra { skip: vec!["a".into(), "x".into()], ..Extra::default() };
+    let rig = Rig::build(files(&songs[..2]), sim::App::new(), Settings::default(), extra);
+    rig.queue.lock().set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(15, |r| r.heard.lock().len() >= 2 * a.len()));
+    assert!(rig.heard.lock().starts_with(&a.repeat(2)), "a plays twice");
+    assert!(!rig.server.requests.lock().iter().any(|(u, _)| u == "x"), "x never fetched on repeat");
+    assert_eq!(*rig.server.ahead.lock(), None);
 }
 
 #[test]

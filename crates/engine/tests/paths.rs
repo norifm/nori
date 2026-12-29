@@ -1032,6 +1032,69 @@ fn next_reader_rechecks_the_download_before_output() {
 
 // ---- offload ----
 
+/// Probing a song for the chip and prefetching while it plays both open real streams.
+#[cfg(feature = "core")]
+#[test]
+fn offload_never_requests_a_skipped_provider_song() {
+    let Some(d) = encoder() else { return };
+    let (core, _client) = common::own_core(&d, |p| p.skip_explicit = true);
+    let ids = ["a", "ext-skip", "b"];
+    core.session.register(vec![nori_core::Song { id: ids[1].into(), explicit_status: nori_core::ExplicitStatus::Explicit, ..Default::default() }]);
+    let b = mp3(&d, "b", 10, 660);
+    // The short FLAC fits in one CPU burst. The edit needs a longer song so the
+    // engine can arm the handover before we remove the preceding entry.
+    for (on_cpu, edit, seconds) in [(false, false, 10), (true, false, 2), (true, false, 10), (true, true, 12)] {
+        let mut queue = ids.map(ItemKey::own).to_vec();
+        if edit {
+            queue.insert(0, ItemKey::own("x"));
+        }
+        core.session.set(queue, Some(u32::from(edit)), false, None);
+        let server = Arc::new(Server::default());
+        let a = if on_cpu { flac(&d, "a", seconds, 440) } else { mp3(&d, "a", seconds, 440) };
+        serve(&server, &[("a", &a), ("ext-skip", &b), ("b", &b)]);
+        let songs = ids.map(|id| {
+            let suffix = if on_cpu && id == "a" { "flac" } else { "mp3" };
+            let ms = if id == "a" { i64::from(seconds) * 1_000 } else { 10_000 };
+            (id.into(), suffix.into(), ms)
+        }).to_vec();
+        let (clock, card, chip) = (Virtual::default(), Card::new(), Fake::new(MP3_ONLY));
+        chip.phone(true, false);
+        chip.0.lock().clock = Some(clock.clone());
+        card.pull.lock().chip = Some(chip.clone());
+        *server.clock.lock() = Some(clock.clone());
+        let config = Config { settings: offload(), ..Config::default() };
+        let app = Logged::new();
+        let engine = Engine::start_on(Songs(server.clone(), songs, vec![]), app.clone(), nori_engine::core::CoreQueue(core.session.clone()), Box::new(card.clone()), Some(Box::new(chip.clone())), config, clock.clone(), |_| {});
+        let time = Stepper::new(clock, card.pull.clone());
+        engine.queue_changed();
+        engine.play_at(usize::from(edit), 0);
+        if edit {
+            // Moving a while the CPU is waiting to hand b to the chip must not turn that stop into a sleep timer.
+            assert!(time.until(Duration::from_secs(5), || app.log().iter().any(|s| s.contains("offload takes over at the next song"))), "{:?}", app.log());
+            core.session.remove(0, 1);
+            engine.queue_changed();
+        }
+        assert!(time.until(Duration::from_secs(25), || {
+            engine.status_with(|s| s.index == Some(2) && s.position_ms > 1_000 && s.offloaded())
+        }), "cpu {on_cpu}, edit {edit}, {seconds} s: {:?}, {:?}", engine.status(), app.log());
+        assert!(chip.0.lock().played > 0);
+        if on_cpu {
+            // Allow the switch fade, but not a whole extra second waiting for a timer.
+            let frames = card.heard.lock().len() / 2;
+            assert!(frames.abs_diff(seconds as usize * 44_100) < 44_100 / 2, "{seconds} s FLAC, {frames} frames on CPU, {:?}", app.log());
+        }
+        // A paused button press walks past the explicit entry even when one song repeats.
+        engine.pause();
+        assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Paused));
+        engine.go_to(0, 0);
+        engine.set_repeat(REPEAT_ONE);
+        engine.next();
+        engine.play();
+        assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Playing && engine.status().index == Some(2)));
+        assert_eq!(server.asked("ext-skip"), 0, "started on CPU: {on_cpu}, {:?}", server.asked.lock());
+    }
+}
+
 #[cfg(feature = "core")]
 #[test]
 fn offload_scrobble_waits_for_the_first_frame() {
@@ -1186,12 +1249,24 @@ fn offload_joins_songs_on_one_track() {
 
 #[test]
 fn torn_down_track_hands_to_cpu() {
+    check_torn_down_track(REPEAT_ALL);
+}
+
+#[test]
+fn repeat_one_retries_offload_after_tear_down() {
+    check_torn_down_track(REPEAT_ONE);
+}
+
+fn check_torn_down_track(repeat: u8) {
     let Some(d) = encoder() else { return };
     let a = mp3(&d, "a", 20, 440);
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a)]);
     let fake = Fake::new(MP3_ONLY);
     let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 20_000)], app(), Some(fake.clone()), offload());
+    if repeat == REPEAT_ONE {
+        rig.engine.set_repeat(repeat);
+    }
     rig.engine.play_at(0, 0);
     assert!(rig.wait(10, |_| fake.written() > 0));
     fake.advance(5 * 44_100);
@@ -1201,6 +1276,15 @@ fn torn_down_track_hands_to_cpu() {
     assert!(fake.calls().contains(&Call::Close), "the torn track was let go");
     let s = rig.engine.status();
     assert!(!s.offloaded() && s.position_ms >= 5_000, "{s:?}");
+
+    // One tear-down still allows offload when this single-song queue wraps.
+    if repeat == REPEAT_ALL {
+        rig.engine.set_repeat(repeat);
+    }
+    assert!(rig.time.until(Duration::from_secs(20), || rig.engine.status().offloaded() && fake.written() > 0), "{:?}", rig.engine.status());
+    let heard = rig.card.heard.lock().len() / 2;
+    assert!(heard.abs_diff(15 * 44_100) < 44_100 / 2, "the CPU finished the interrupted pass: {heard} frames");
+    assert_eq!(opens(&fake), 2, "the chip takes the next pass");
     rig.engine.stop();
 }
 

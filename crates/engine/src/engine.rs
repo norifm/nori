@@ -1027,17 +1027,17 @@ struct Handover {
     takeover: Option<Takeover>,
 }
 
-/// Queue index `next` and whether the output decodes it.
+/// The playable successor of queue index `after`. Queue edits invalidate this choice.
 enum Probe {
     /// Opened as packets, for the output to judge once ready.
-    Opening(usize, OpenResult),
-    Judged { next: usize, decodes: bool },
+    Opening { after: usize, next: usize, opened: OpenResult },
+    Judged { after: usize, next: usize, decodes: bool },
 }
 
 impl Probe {
-    fn index(&self) -> usize {
+    fn after(&self) -> usize {
         match self {
-            Probe::Opening(i, _) | Probe::Judged { next: i, .. } => *i,
+            Probe::Opening { after, .. } | Probe::Judged { after, .. } => *after,
         }
     }
 }
@@ -1523,7 +1523,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Some song's bytes are awaited (a test's clock stands still meanwhile).
     fn waiting_for_bytes(&self) -> bool {
         let h = &self.h;
-        self.p.waiting_for_bytes() || h.entering.is_some() || h.takeover.as_ref().is_some_and(|m| !m.ready) || matches!(h.probe, Some(Probe::Opening(..))) || self.off.as_ref().is_some_and(Offload::waiting_for_bytes)
+        self.p.waiting_for_bytes() || h.entering.is_some() || h.takeover.as_ref().is_some_and(|m| !m.ready) || matches!(h.probe, Some(Probe::Opening { .. })) || self.off.as_ref().is_some_and(Offload::waiting_for_bytes)
     }
 
     // ---- the CPU and offload paths as one player ----
@@ -1722,24 +1722,31 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some(cur) = self.p.current() else { return };
         // The song now playing was found decodable by the output while the CPU had already read past
         // the one before (a whole song read in one burst): the output takes it over where the ear is.
-        if matches!(self.h.probe, Some(Probe::Judged { next, decodes: true }) if next == cur) {
+        if matches!(self.h.probe, Some(Probe::Judged { next, decodes: true, .. }) if next == cur) {
             self.h.probe = None;
             self.h.entering = Some((cur, self.p.tracks.open_packets(&self.p.id_at(cur), 0, true, Patience::Full)));
-            return;
+            // A cached reader may already be ready. Otherwise register for its wake
+            // now so the CPU needn't keep playing until the fallback timer.
+            return self.follow_offload_now();
         }
-        let Some(next) = self.p.queue.read(|q| q.next_of(cur, q.repeat())) else { return };
-        if self.h.probe.as_ref().is_none_or(|p| p.index() != next) {
-            self.h.probe = Some(Probe::Opening(next, self.p.tracks.open_packets(&self.p.id_at(next), 0, true, Patience::Full)));
+        // Choosing the next playable song can consult settings and scan the shuffle order.
+        // Do it once for this song instead of on every turn.
+        if self.h.probe.as_ref().is_none_or(|p| p.after() != cur) {
+            // The chip can take the next pass of this entry even when there is nothing to prefetch.
+            self.h.probe = self.p.queue.next_playable(cur, self.p.stopping_after()).map(|next| {
+                let opened = self.p.tracks.open_packets(&self.p.id_at(next), 0, true, Patience::Full);
+                Probe::Opening { after: cur, next, opened }
+            });
         }
-        if let Some(Probe::Opening(_, Ok(r))) = self.h.probe.as_mut() {
+        if let Some(Probe::Opening { opened: Ok(r), .. }) = self.h.probe.as_mut() {
             if !r.ready() {
                 return;
             }
         }
         // The offload path opens the song anew.
-        if let Some(Probe::Opening(_, opened)) = self.h.probe.take_if(|p| matches!(p, Probe::Opening(..))) {
+        if let Some(Probe::Opening { after, next, opened }) = self.h.probe.take_if(|p| matches!(p, Probe::Opening { .. })) {
             let decodes = self.judge(next, opened).is_none();
-            self.h.probe = Some(Probe::Judged { next, decodes });
+            self.h.probe = Some(Probe::Judged { after, next, decodes });
         }
         // Only while the current song is still being read; past it, the handover waits a song.
         if matches!(self.h.probe, Some(Probe::Judged { decodes: true, .. })) && self.p.reading_index() == Some(cur) && self.p.stopping_after().is_none() {
@@ -1958,7 +1965,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             return o.waiting_for_bytes();
         }
         let Some(r) = self.p.reading_index().filter(|_| self.p.waiting_for_bytes()) else { return false };
-        let next = self.p.queue.read(|q| q.next_of(r, q.repeat()));
+        let next = self.p.queue.next_playable(r, self.p.stopping_after());
         [Some(r), next].into_iter().flatten().any(|i| self.loading_at(i).is_some_and(|l| l.fetching()))
     }
 
@@ -2188,11 +2195,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 // Only remake the ending if the audible entry survived. Its old index
                 // can now name an unrelated song while we wait for the client's jump.
                 let current = self.current().and_then(|i| self.seqs.get(i)).copied();
+                self.keep_prefetch(self.current().filter(|_| heard.is_some() && heard == current));
                 if heard == current {
                     self.replan();
-                } else {
-                    // A replacement may stay paused indefinitely before it submits another disk plan.
-                    self.p.tracks.library.cancel_ahead();
                 }
             }
             Command::Refilled(entry) => {
@@ -2209,6 +2214,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Repeat(m) => {
                 self.p.set_repeat(m);
                 self.follow_queue();
+                self.keep_prefetch(self.current());
             }
             Command::Gain => self.gain_changed = true,
             Command::Shallow(on) => self.p.sink.track.shallow(on),
@@ -2745,6 +2751,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
+    /// Keep a prefetch only while the same queue entry is playing and a different entry follows.
+    fn keep_prefetch(&mut self, heard: Option<usize>) {
+        let next = heard.and_then(|i| self.p.queue.prefetch_after(i, None));
+        self.p.queue.read(|q| self.p.tracks.keep_queued(q.current_id(), next.map(|n| &q.ids()[n])));
+    }
+
     /// The queue changed: the song heard follows its entry, and the offload path finds its songs again,
     /// restarting where the ear is when a song it already wrote no longer follows.
     fn follow_queue(&mut self) {
@@ -2752,6 +2764,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().clone()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
+        }
+        // The player has already followed the stop to its new index by entry sequence.
+        if self.h.at_end.is_some() {
+            self.h.at_end = self.p.stopping_after();
         }
         self.h.probe = None;
         let Worker { p, off, seqs, .. } = self;
@@ -3088,17 +3104,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (i, ms) = match s {
             Switched::To(i, ms) => (i.min(len - 1), ms.max(0)),
             Switched::Seek(ms) => (at, ms.max(0)),
-            Switched::Next => match self.p.queue.read(|q| q.next_of(stopped.unwrap_or(at), q.repeat())) {
+            Switched::Next => match self.p.queue.read(|q| q.next_of(stopped.unwrap_or(at), q.walk_repeat())) {
                 Some(n) => (n, 0),
                 None => return,
             },
             Switched::Previous => {
-                let before = self.p.queue.read(|q| q.previous_of(at, q.repeat()));
+                let before = self.p.queue.read(|q| q.previous_of(at, q.walk_repeat()));
                 (if previous_restarts(ms, before.is_some(), self.settings.previous_always_skips) { at } else { before.unwrap_or(at) }, 0)
             }
             // Paused, the music is made again on play.
             Switched::ToChip | Switched::ToCpu => return,
         };
+        let i = if matches!(s, Switched::Next | Switched::Previous) { self.p.queue.playable(i) } else { i };
         self.parked = Some(Parked::chosen(i, ms, self.p.id_at(i)));
         self.told.seek_landed |= matches!(s, Switched::Seek(_));
         // The queue moves now, so a queue saved while paused restores this song.
@@ -3772,7 +3789,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if other {
             self.told.heard = Some((i, self.p.id_at(i)));
             self.p.queue.moved_to(i);
-            if let Some(n) = self.p.queue.read(|q| q.next_of(i, q.repeat())) {
+            if let Some(n) = self.p.queue.prefetch_after(i, self.chip().and_then(|o| o.stop_after)) {
                 let next = self.p.id_at(n);
                 self.p.tracks.upcoming(&next);
             }
@@ -4039,7 +4056,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         for u in [self.p.until_next_song_us().map(|u| (u, 5)), self.p.until_heard_changes_us(!positions).map(|u| (u, 1))].into_iter().flatten() {
             at((u.0 as f64 / speed / 1000.0) as i64 + u.1);
         }
-        if matches!(self.h.probe, Some(Probe::Opening(..))) {
+        if matches!(self.h.probe, Some(Probe::Opening { .. })) {
             at(1_000);
         }
         if positions {
