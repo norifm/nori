@@ -270,7 +270,8 @@ impl<'a> Bars<'a> {
         if bars == 0 { last } else { self.near(last - (bars * self.meter) as f64 * self.beat) }
     }
 
-    /// The bar start nearest `t`, the later of two as near.
+    /// Round to a beat before choosing the nearest bar. A cue up to
+    /// half a beat before the midpoint can still take the later bar.
     fn near(&self, t: f64) -> f64 {
         let n = ((t - self.offset) / self.beat).round() as i64;
         let ahead = (self.local_phase(t) - n).rem_euclid(self.meter);
@@ -1609,8 +1610,9 @@ impl Alternatives<'_> {
     }
 }
 
-/// Check the same cues and corrections in the same order as playback.
-/// Shuffle can try one alternative per song, only on measured trouble.
+/// Shuffle can try one alternative per song. Once the pair is chosen,
+/// playback can also trade whole phrases without losing the song's
+/// place in the queue just because the new cue has no shared pulse.
 fn planned(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, search: Search) -> (TransitionPlan, Option<Found>) {
     let first = arrange(out, inc, out_duration_ms, in_duration_ms, s);
     if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first; }
@@ -3711,7 +3713,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     windows
 }
 
-pub(super) fn tempo_limit(s: &AutoMixSettings) -> f64 {
+/// Maximum change from a song's own tempo as a fraction, capped at 2% for varispeed.
+pub fn tempo_limit(s: &AutoMixSettings) -> f64 {
     let pct = f64::from(s.max_tempo_change_pct);
     if !pct.is_finite() {
         return 0.0;

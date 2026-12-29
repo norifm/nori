@@ -10,6 +10,7 @@ use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
 use nori_player::automix::flow;
+use nori_player::automix::plan::tempo_limit;
 #[cfg(test)]
 use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
@@ -280,8 +281,13 @@ impl Planner {
         let (mut t, mut parted) = plans(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings, parting);
         let theirs = mixing.as_ref().and_then(|m| m.plan(&o.id, &n.id, a.as_ref(), b.as_ref(), &t));
         if let Some(p) = theirs {
-            match adopt(&t, p, o.duration_ms, n.duration_ms, prefs.max_tempo_change_pct) {
-                Some(adopted) => (t, parted) = (adopted, None),
+            let max_tempo_pct = (tempo_limit(&chosen.settings) * 100.0) as f32;
+            match adopt(&t, p, o.duration_ms, n.duration_ms, max_tempo_pct) {
+                Some(mut adopted) => {
+                    // A plugin can change tempo even when nori only planned a fade.
+                    adopted.keep_pitch = chosen.settings.keep_pitch;
+                    (t, parted) = (adopted, None);
+                }
                 None => alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title)),
             }
         }
@@ -634,6 +640,36 @@ mod tests {
 
     fn song(id: &str, duration_ms: i64) -> WindowSong {
         WindowSong { id: k(id), duration_ms, ..WindowSong::default() }
+    }
+
+    #[test]
+    fn a_plugin_beat_match_obeys_the_pitch_setting_and_tempo_limit() {
+        use crate::mixing::{Proposal, Proposed, Refined};
+
+        struct BeatMatch(f64);
+        impl Mixing for BeatMatch {
+            fn mixes(&self, _: &ItemKey, _: &ItemKey, _: bool) -> Option<bool> { None }
+            fn refine(&self, _: &ItemKey, _: &TrackAnalysis) -> Option<Refined> { None }
+            fn plan(&self, _: &ItemKey, _: &ItemKey, _: Option<&TrackAnalysis>, _: Option<&TrackAnalysis>, _: &TransitionPlan) -> Option<Proposal> {
+                Some(Proposal { kind: Proposed::BeatMatched, out_start_ms: 192_000, duration_ms: 8_000, in_start_ms: 0, tempo_ratio: self.0, bass_swap: false, filter: false })
+            }
+        }
+
+        // Without analyses nori offers a fade. Only the plugin asks to change tempo.
+        let plan = |keep_pitch, max_tempo_change_pct, ratio| {
+            let prefs = TransitionPrefs { auto_mix: true, keep_pitch, max_tempo_change_pct, ..nori_player::sim::prefs_off() };
+            let planner = Planner::new(Arc::default(), Box::new(move || Some(prefs)));
+            planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![1, 2], false);
+            planner.set_mixing(Some(Arc::new(BeatMatch(ratio))));
+            planner.plan_for(&k("a"), 1).unwrap().mixer
+        };
+        let over = plan(false, 6.0, 1.04);
+        assert_eq!((over.kind, over.tempo_ratio), (TransitionKind::EqualPowerFade, 1.0));
+        assert_eq!(plan(false, 1.0, 0.98).kind, TransitionKind::EqualPowerFade, "a tighter setting wins");
+        let at_limit = plan(false, 6.0, 0.98);
+        assert_eq!((at_limit.tempo_ratio, at_limit.keep_pitch), (0.98, false));
+        let stretched = plan(true, 6.0, 1.04);
+        assert_eq!((stretched.tempo_ratio, stretched.keep_pitch), (1.04, true));
     }
 
     /// A planner over an empty database whose crossfade length the test sets (0: off).
