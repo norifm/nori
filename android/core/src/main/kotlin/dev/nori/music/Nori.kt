@@ -548,12 +548,12 @@ class Nori private constructor(private val context: Context) {
      * profile opens, and after a song would not play. Only files new or changed are read; nothing polls.
      */
     fun syncWhenDue() {
-        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncDue()) library.sync(automatic = true) } }
+        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { library.syncIfDue(asked = false) } }
     }
 
     /** [syncWhenDue] as the user asks for what is new: the servers are asked now, on any network. */
     fun syncAsked() {
-        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncAsked()) library.sync(automatic = true) } }
+        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { library.syncIfDue(asked = true) } }
     }
 
     /**
