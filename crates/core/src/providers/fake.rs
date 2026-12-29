@@ -17,6 +17,7 @@ use crate::{Album, AlbumDetail, Core, SearchResult, Song};
 #[derive(Default)]
 struct Fake {
     recording_queries: Mutex<Vec<String>>,
+    on_search_reply: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     signed_in: Mutex<Option<String>>,
     hearts: Mutex<Vec<String>>,
     /// Home feeds read; each answers with another shelf, as a service's feed does.
@@ -41,8 +42,7 @@ struct Fake {
     saved: Mutex<Vec<String>>,
     listed: Mutex<Vec<String>>,
     lists_late: Mutex<bool>,
-    /// What each address resolved waits on until the test lets it go.
-    resolves_held: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    opens: Arc<Opens>,
 }
 
 /// Signed out, its favorites are kept on this device.
@@ -128,8 +128,11 @@ impl Provider for Fake {
                 Some(Page::StarredPage { v: crate::Starred::new(Vec::new(), Vec::new(), album().songs.into_iter().filter(|s| hearts.contains(&s.id)).collect()).with_playlists(saved) })
             }
             Read::Search { query, songs: 8, albums: 0, artists: 0 } if query.ends_with(" fay") => {
-                let songs = album().songs.into_iter().filter(|s| format!("{} {}", s.title, s.artist).to_lowercase() == query).collect();
+                let mut songs = album().songs;
+                if *self.extra_song.lock() { songs.push(song("f-3", "Three")); }
+                songs.retain(|s| format!("{} {}", s.title, s.artist).to_lowercase() == query);
                 self.recording_queries.lock().push(query);
+                if let Some(reply) = self.on_search_reply.lock().take() { reply(); }
                 Some(Page::Found { v: SearchResult { songs, ..Default::default() } })
             }
             Read::Search { query, .. } => {
@@ -262,7 +265,7 @@ impl Provider for Fake {
     }
 
     fn resolver(&self, _: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
-        Some(Arc::new(Opens(self.resolves_held.clone())))
+        Some(self.opens.clone())
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
@@ -311,13 +314,14 @@ fn someones(id: &str, saved: bool) -> crate::Playlist {
     crate::Playlist { id: id.into(), name: id.into(), owner: Some("someone".into()), starred: Some(saved), ..Default::default() }
 }
 
-struct Opens(Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>);
+#[derive(Default)]
+struct Opens {
+    on_resolve: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
 
 impl ResolveStream for Opens {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
-        if let Some(held) = self.0.lock().as_ref() {
-            let _ = held.recv();
-        }
+        if let Some(open) = self.on_resolve.lock().as_ref() { open(); }
         address.strip_prefix("fake:").map(|id| Ok(format!("https://fake.example/{id}")))
     }
 
@@ -339,7 +343,7 @@ pub(crate) fn source(db: String, id: &str) -> Arc<Client> {
 pub(crate) fn resolving_held() -> (Arc<Client>, std::sync::mpsc::Sender<()>) {
     let (c, fake) = tests::fake_in(String::new(), "fake");
     let (release, held) = std::sync::mpsc::channel();
-    *fake.resolves_held.lock() = Some(held);
+    *fake.opens.on_resolve.lock() = Some(Box::new(move || { let _ = held.recv(); }));
     (c, release)
 }
 
@@ -376,30 +380,120 @@ mod tests {
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
     }
 
-    #[test]
-    fn playback_only_plugin_looks_up_one_song_at_open_and_can_be_bypassed() {
-        use crate::{Keyed, PlaybackSource, settings::{group_playback_choices, StoredPrefs}};
-        let dir = nori_testdir::TempDir::new("recording-lookup");
-        let db = dir.join("music.db").display().to_string();
-        let core = Core::new(db.clone(), "group".into(), Arc::default()).unwrap();
-        let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], playback_only: vec!["b".into()], ..Default::default() };
-        let service = |id: &str| SavedServer { id: id.into(), kind: ServerKind::Plugin { id: format!("fm.nori.{id}") }, ..Default::default() };
-        let profiles = vec![group.clone(), service("a"), service("b")];
+    fn service(id: &str) -> SavedServer {
+        SavedServer { id: id.into(), kind: ServerKind::Plugin { id: format!("fm.nori.{id}") }, ..Default::default() }
+    }
+
+    fn playback_group(db: &str, plugins: &[&str]) -> Arc<Client> {
+        use crate::settings::{group_playback_choices, StoredPrefs};
+        let core = Core::new(db.into(), "group".into(), Arc::default()).unwrap();
+        let members = std::iter::once("a").chain(plugins.iter().copied()).map(String::from).collect::<Vec<_>>();
+        let group = SavedServer { id: "group".into(), kind: ServerKind::Group, playback_only: members[1..].to_vec(), members, ..Default::default() };
+        let profiles = std::iter::once(group.clone()).chain(group.members.iter().map(|id| service(id))).collect::<Vec<_>>();
         let choices = group_playback_choices(profiles.clone(), group.clone());
         assert!(choices[1].on && !choices[0].enabled);
         assert_eq!(choices[1].label, "B");
-        core.session.settings.open(&db).unwrap();
+        core.session.settings.open(db).unwrap();
         core.session.settings.change(|p| StoredPrefs { active_server_id: "group".into(), servers: profiles, ..p.clone() }).unwrap();
         core.configure_profile(group).unwrap();
-        let (a, first) = fake_in(db.clone(), "a");
-        let (b, second) = fake_in(db, "b");
+        let (a, first) = fake_in(db.into(), "a");
         a.core.install(service("a").kind, first);
-        b.core.install(service("b").kind, second.clone());
         core.source_added("a".into(), a).unwrap();
-        core.source_added("b".into(), b.clone()).unwrap();
-        assert_eq!(core.scan_sources().len(), 1);
-        assert_eq!(core.others().len(), 1);
-        let g = Client::new(core, Arc::new(Wire::default()), Default::default());
+        Client::new(core, Arc::new(Wire::default()), Default::default())
+    }
+
+    fn playback_member(g: &Client, db: &str, id: &str) -> (Arc<Fake>, Arc<Wire>) {
+        let core = Core::new(db.into(), id.into(), Arc::new(nori_queue::Session::new(g.session().settings.clone()))).unwrap();
+        let wire = Arc::new(Wire::default());
+        let provider = Arc::new(Fake::default());
+        core.install(service(id).kind, provider.clone());
+        core.configure_profile(service(id)).unwrap();
+        g.core.source_added(id.into(), Client::new(core, wire.clone(), Default::default())).unwrap();
+        (provider, wire)
+    }
+
+    #[test]
+    fn playback_only_misses_apply_only_to_the_clients_that_answered() {
+        use crate::{Keyed, PlaybackSource};
+        let dir = nori_testdir::TempDir::new("recording-misses");
+        let db = dir.join("music.db").display().to_string();
+        let g = playback_group(&db, &["b", "c"]);
+        let (b, _) = playback_member(&g, &db, "b");
+        let (c, wire) = playback_member(&g, &db, "c");
+        let original = Song { source: Some("a".into()), ..song("chosen", "Three") };
+        let next = Song { source: Some("a".into()), ..song("next", "One") };
+        let (key, upcoming) = (original.key(), next.key());
+        g.session().register(vec![original, next]);
+        g.session().set(vec![key.clone(), upcoming.clone()], Some(0), false, None);
+        let lookup = || {
+            let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&key) else { panic!("no lookup") };
+            (address, resolver)
+        };
+        *c.extra_song.lock() = true;
+        *wire.offline.lock() = true;
+        let (address, resolver) = lookup();
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        assert!(resolver.resolve(&address).unwrap().is_err(), "a retry reuses the same miss");
+        assert!(c.recording_queries.lock().is_empty());
+        assert!(g.playback_source(&key).is_none());
+        *wire.offline.lock() = false;
+        let (address, resolver) = lookup();
+        assert_eq!(resolver.resolve(&address).unwrap().unwrap(), "https://fake.example/f-3");
+        assert_eq!(*c.recording_queries.lock(), ["three fay"]);
+        assert_eq!(*b.recording_queries.lock(), ["three fay"]);
+
+        *wire.offline.lock() = true;
+        let Some(PlaybackSource::Lookup { address: old, resolver: pending }) = g.playback_source(&upcoming) else { panic!("no lookup") };
+        let (reopened, _) = playback_member(&g, &db, "b");
+        *reopened.extra_song.lock() = true;
+        assert!(pending.resolve(&old).unwrap().is_err());
+        assert_eq!(*b.recording_queries.lock(), ["three fay"], "never ask a retired connection");
+        let (address, resolver) = lookup();
+        assert_eq!(resolver.resolve(&address).unwrap().unwrap(), "https://fake.example/f-3");
+        assert_eq!(*reopened.recording_queries.lock(), ["three fay"]);
+        assert_eq!(c.recording_queries.lock().len(), 1);
+    }
+
+    #[test]
+    fn playback_only_late_replies_cannot_start_another_request_after_a_skip() {
+        use crate::{Keyed, PlaybackSource};
+        let dir = nori_testdir::TempDir::new("recording-skip");
+        let db = dir.join("music.db").display().to_string();
+        let g = playback_group(&db, &["b", "c"]);
+        let (b, wire) = playback_member(&g, &db, "b");
+        let (c, _) = playback_member(&g, &db, "c");
+        let missing = Song { source: Some("a".into()), ..song("missing", "Missing") };
+        let found = Song { source: Some("a".into()), ..song("chosen", "One") };
+        let (first, next) = (missing.key(), found.key());
+        g.session().register(vec![missing, found]);
+        g.session().set(vec![first.clone(), next.clone(), next.clone()], Some(0), false, None);
+        let session = g.session().clone();
+        *b.on_search_reply.lock() = Some(Box::new(move || session.moved_to(1)));
+        let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&first) else { panic!("no lookup") };
+        assert!(resolver.resolve(&address).unwrap().is_err());
+        assert!(c.recording_queries.lock().is_empty(), "the first song is no longer requested");
+
+        let session = g.session().clone();
+        *b.opens.on_resolve.lock() = Some(Box::new(move || session.moved_to(2)));
+        let Some(PlaybackSource::Lookup { address, resolver }) = g.playback_source(&next) else { panic!("no lookup") };
+        assert!(resolver.resolve(&address).unwrap().is_err(), "same song, different entry");
+        b.opens.on_resolve.lock().take();
+        assert_eq!(resolver.resolve(&address).unwrap().unwrap(), "https://fake.example/f-1");
+        assert_eq!(*b.recording_queries.lock(), ["missing fay", "one fay", "one fay"], "a stale URL never confirmed the match");
+        *b.opens.on_resolve.lock() = Some(Box::new(move || *wire.offline.lock() = true));
+        assert!(resolver.resolve(&address).unwrap().is_err(), "the connection went offline during a range request");
+    }
+
+    #[test]
+    fn playback_only_plugin_looks_up_one_song_at_open_and_can_be_bypassed() {
+        use crate::{Keyed, PlaybackSource, settings::StoredPrefs};
+        let dir = nori_testdir::TempDir::new("recording-lookup");
+        let db = dir.join("music.db").display().to_string();
+        let g = playback_group(&db, &["b"]);
+        let (second, _) = playback_member(&g, &db, "b");
+        let b = g.core.source("b").unwrap();
+        assert_eq!(g.core.scan_sources().len(), 1);
+        assert_eq!(g.core.others().len(), 1);
         let mut original = song("chosen", "One");
         original.source = Some("a".into());
         let key = original.key();

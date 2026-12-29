@@ -98,6 +98,11 @@ pub trait Provider: Send + Sync {
     /// (cache_policy.rs).
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>>;
 
+    /// A playback lookup needs a catalog answer. A partial offline index cannot prove a miss.
+    async fn recording_search(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
+        self.read(client, read).await
+    }
+
     /// Recent account history, newest first, for services without precise play timestamps.
     /// None when the provider does not offer it.
     async fn recent_plays(&self, _client: &Client) -> NetResult<Option<Vec<crate::Song>>> {

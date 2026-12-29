@@ -17,7 +17,7 @@ pub(crate) struct Recordings {
     pub(super) originals: HashSet<ItemKey>,
     playing: VecDeque<ItemKey>,
     found: VecDeque<(Track, String)>,
-    // A definite miss belongs to the queue entry. Handoff and seeks can be minutes later.
+    // Like a hit, a miss belongs to the plugin client that answered. Keep it for this entry only.
     missed: VecDeque<(Track, u64)>,
 }
 
@@ -133,9 +133,10 @@ struct Selected {
 }
 
 impl Client {
-    pub(super) fn lookup_allowed(&self, member: &str, client: &Client) -> bool {
-        !self.offline() && !self.offline_mode() && !client.offline()
+    pub(super) fn lookup_allowed(&self, member: &str, client: &Arc<Client>) -> bool {
+        !self.offline() && !self.offline_mode() && !client.offline() && !client.offline_mode()
             && !(self.metered() && client.wifi_only()) && self.core.still_has(member)
+            && self.core.source(member).is_some_and(|open| Arc::ptr_eq(&open, client))
     }
 
     fn requested_entry(&self, id: &ItemKey) -> Option<u64> {
@@ -147,12 +148,16 @@ impl Client {
         })
     }
 
+    fn missed_recording(&self, track: &Track, seq: u64) -> bool {
+        self.recordings.lock().missed.iter().any(|(t, entry)| *entry == seq && t == track)
+    }
+
     pub(super) fn plugin_lookup(&self, song: Song, members: Members) -> Option<PlaybackSource> {
         if members.is_empty() { return None }
         let track = Track::new(&song);
         if track.title.is_empty() || track.artist.is_empty() || track.seconds == 0 { return None }
         if let Some(seq) = self.requested_entry(&track.id) {
-            if self.recordings.lock().missed.iter().any(|(t, entry)| *entry == seq && *t == track) { return None }
+            if members.iter().all(|(_, client)| client.missed_recording(&track, seq)) { return None }
         }
         let mut hasher = std::hash::DefaultHasher::new();
         track.hash(&mut hasher);
@@ -170,7 +175,7 @@ impl Client {
             return Ok(Some(id.clone()));
         }
         let read = Read::Search { query: format!("{} {}", track.title, track.artist), songs: 8, albums: 0, artists: 0 };
-        let Some(Answer::Page(page)) = self.core.provider().read(self, read).await? else { return Err(nowhere("recording search")) };
+        let Some(Answer::Page(page)) = self.core.provider().recording_search(self, read).await? else { return Err(nowhere("recording search")) };
         let Page::Found { v } = *page else { return Err(nowhere("recording search")) };
         Ok(track.unique(&v.songs))
     }
@@ -183,52 +188,55 @@ impl Lookup {
         (!group.recordings.lock().originals.contains(&self.track.id)).then_some(seq)
     }
 
-    async fn choose(&self, group: &Client) -> NetResult<Option<(String, Arc<Client>, String)>> {
-        let mut result = Ok(None);
+    async fn choose(&self, group: &Client, seq: u64) -> NetResult<(String, Arc<Client>, String)> {
+        let mut failure = None;
         for (member, client) in &self.members {
-            if !group.lookup_allowed(member, client) {
-                result = Err(nowhere("unavailable playback source"));
-                continue;
-            }
-            match client.lookup_song(&self.track).await {
-                Ok(Some(id)) => return Ok(Some((member.clone(), client.clone(), id))),
-                Ok(None) => {}
-                Err(error) => result = Err(error),
+            if !group.lookup_allowed(member, client) || client.missed_recording(&self.track, seq) { continue }
+            let answer = client.lookup_song(&self.track).await;
+            // A skip during one search must also stop the next member's request.
+            if self.requested(group) != Some(seq) { return Err(nowhere("unique recording")) }
+            if !group.lookup_allowed(member, client) { continue }
+            match answer {
+                Ok(Some(id)) => return Ok((member.clone(), client.clone(), id)),
+                Ok(None) => {
+                    let mut state = client.recordings.lock();
+                    if state.missed.len() >= 8 { state.missed.pop_front(); }
+                    state.missed.push_back((self.track.clone(), seq));
+                }
+                Err(error) => failure = Some(error),
             }
         }
-        result
+        Err(failure.unwrap_or_else(|| nowhere("unique recording")))
     }
 
     fn open(&self) -> NetResult<String> {
         let missing = || nowhere("unique recording");
         let group = self.group.upgrade().ok_or_else(missing)?;
         let seq = self.requested(&group).ok_or_else(missing)?;
+        // Resolving a stream URL can itself wait on the network, including for a range read.
+        let resolve = |selected: &Selected| {
+            let allowed = || group.lookup_allowed(&selected.member, &selected.client);
+            if !allowed() { return None }
+            let result = selected.resolver.resolve(&selected.address)?;
+            (self.requested(&group) == Some(seq) && allowed()).then_some(result)
+        };
         let selected = self.selected.lock().clone();
         if let Some(selected) = selected {
-            if !group.lookup_allowed(&selected.member, &selected.client) { return Err(missing()) }
-            return selected.resolver.resolve(&selected.address).ok_or_else(missing)?;
+            return resolve(&selected).ok_or_else(missing)?;
         }
         // One budget across all opted-in members, including stalled or unavailable plugins.
-        let search = Box::pin(self.choose(&group));
+        let search = Box::pin(self.choose(&group, seq));
         let deadline = Box::pin(crate::sources::after(nori_time::Duration::from_millis(850)));
         let futures_util::future::Either::Left((answer, _)) =
             crate::transport::block_on(futures_util::future::select(search, deadline)) else { return Err(missing()) };
-        if self.requested(&group) != Some(seq) { return Err(missing()) }
-        // Only a complete, successful search can rule out a match. A timeout or
-        // transport error leaves the entry eligible for another try.
-        let Some((member, client, id)) = answer? else {
-            let mut state = group.recordings.lock();
-            if state.missed.len() >= 8 { state.missed.pop_front(); }
-            state.missed.push_back((self.track.clone(), seq));
-            return Err(missing());
-        };
-        if !group.lookup_allowed(&member, &client) { return Err(missing()) }
+        let (member, client, id) = answer?;
         let provider = client.core.provider();
         let resolver = provider.resolver(&client).ok_or_else(missing)?;
         let address = provider.stream(&client, id.clone(), client.streaming_quality(group.metered())).url;
-        let result = resolver.resolve(&address).ok_or_else(missing)?;
+        let selected = Selected { member, client, address, resolver };
+        let result = resolve(&selected).ok_or_else(missing)?;
         {
-            let mut state = client.recordings.lock();
+            let mut state = selected.client.recordings.lock();
             state.found.retain(|(t, _)| *t != self.track);
             if result.is_ok() {
                 if state.found.len() >= 128 { state.found.pop_front(); }
@@ -236,7 +244,7 @@ impl Lookup {
             }
         }
         let url = result?;
-        *self.selected.lock() = Some(Selected { member, client, address, resolver });
+        *self.selected.lock() = Some(selected);
         Ok(url)
     }
 }
