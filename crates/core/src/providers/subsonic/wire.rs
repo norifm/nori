@@ -47,9 +47,9 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::AlbumList => Page::Albums { v: r.album_list2.unwrap_or_default().album },
         Parser::Artists => Page::Artists { v: r.artists.unwrap_or_default().artists() },
         Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().folders() },
-        Parser::Album => Page::AlbumPage { v: r.album.unwrap_or_default().into() },
-        Parser::AlbumSongs => Page::Songs { v: r.album.unwrap_or_default().song },
-        Parser::Artist => Page::ArtistPage { v: r.artist.unwrap_or_default().into() },
+        Parser::Album => Page::AlbumPage { v: r.album()?.into() },
+        Parser::AlbumSongs => Page::Songs { v: r.album()?.song },
+        Parser::Artist => Page::ArtistPage { v: listed(r.artist.filter(|a| !a.artist.id.is_empty()), "artist")?.into() },
         Parser::ArtistInfo => Page::About { v: r.artist_info2.unwrap_or_default().into() },
         Parser::Songs => Page::Songs { v: r.songs() },
         Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
@@ -522,6 +522,10 @@ pub(crate) fn key_owner(body: &[u8]) -> Result<Option<String>> {
 }
 
 impl Response {
+    fn album(self) -> Result<AlbumWire> {
+        listed(self.album.filter(|a| !a.album.id.is_empty()), "album")
+    }
+
     /// randomSongs, songsByGenre, similarSongs, similarSongs2, topSongs and getSong all land here.
     fn songs(self) -> Vec<Song> {
         let lists = self.random_songs.or(self.songs_by_genre).or(self.similar_songs).or(self.similar_songs2).or(self.top_songs);
@@ -699,7 +703,7 @@ mod tests {
     #[test]
     fn an_answer_without_its_list_is_an_error() {
         const BARE: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
-        for parser in [Parser::Search, Parser::Playlists, Parser::Playlist, Parser::PlaylistSongs] {
+        for parser in [Parser::Search, Parser::Playlists, Parser::Playlist, Parser::PlaylistSongs, Parser::Album, Parser::AlbumSongs, Parser::Artist] {
             assert!(page(parser, parse(BARE.as_bytes()).unwrap()).is_err());
         }
         assert!(found(BARE.as_bytes()).is_err());
