@@ -920,7 +920,7 @@ struct Hosted {
     link: String,
     /// Guests may listen along.
     along: bool,
-    /// Allow a separate WebRTC connection for listeners with no other route.
+    /// This host can offer WebRTC after both sides consent.
     peer: bool,
     /// Announced to people nearby while it runs.
     nearby: bool,
@@ -3799,8 +3799,8 @@ impl Remote {
     /// Starts hosting a jam; its invite link: on the sync server, or on this device's door for a profile
     /// without a server. None when a jam is hosted already, here or on the device shown here, or this is a guest's profile.
     pub async fn jam_open(self: Arc<Self>) -> Result<Option<String>, JamError> {
-        // Preserve the eager share for callers that predate the transport picker.
-        let opened = self.clone().jam_open_with(false, true, false).await?;
+        // Preserve the eager share for callers that predate on-demand sharing.
+        let opened = self.clone().jam_open_with(true, false).await?;
         if opened.is_some() {
             self.start_legacy_share();
         }
@@ -3808,12 +3808,12 @@ impl Remote {
     }
 
     /// Commit the host's choices before the first guest can join or ask for music.
-    pub async fn jam_open_with(self: Arc<Self>, peer: bool, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
+    pub async fn jam_open_with(self: Arc<Self>, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
         if self.inner.lock().hosted_there().is_some() {
             return Ok(None);
         }
         let lan_only = self.client.core.lan_only();
-        match self.clone().open_room_jam(peer, along, ask_first).await {
+        match self.clone().open_room_jam(along, ask_first).await {
             #[cfg(not(target_arch = "wasm32"))]
             Err(JamError::NoSyncServer) if lan_only => self.open_lan_jam(along, ask_first),
             #[cfg(target_arch = "wasm32")]
@@ -3998,10 +3998,6 @@ impl Remote {
     /// The answer applies only to the current Jam on this device.
     pub fn jam_peer_answer(self: Arc<Self>, allow: bool) {
         self.answer_peer_prompt(allow);
-    }
-
-    pub fn jam_peer_offered(&self) -> bool {
-        self.can_offer_peer()
     }
 
     /// What a start sheet can promise without making a public link or changing the library.

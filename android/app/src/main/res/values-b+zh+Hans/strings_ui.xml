@@ -1112,9 +1112,6 @@
     <string name="jam_who_joins">谁能加入</string>
     <string name="jam_anyone">任何有链接的人</string>
     <string name="jam_ask_first">先征得我同意</string>
-    <string name="jam_transport">音频传输</string>
-    <string name="jam_auto">自动</string>
-    <string name="jam_no_peer">禁用 P2P</string>
     <string name="jam_peer_title">在本次 Jam 中使用 P2P？</string>
     <string name="jam_peer_yes">使用 P2P</string>
     <string name="jam_peer_host">有听众需要换一种方式播放音频。你的设备会向每位使用 P2P 的听众上传音频。你们可以看到彼此的 IP 地址。</string>

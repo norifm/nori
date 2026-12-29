@@ -24,7 +24,6 @@ import SwiftUI
     private(set) var note: String?
     private(set) var set: [String: Bool] = [:]
     /// The profile's server has providers' songs that guests may be let ask for.
-    private(set) var peerAllowed = false
     private(set) var route = ""
     var delivery: String {
         switch route {
@@ -57,7 +56,6 @@ import SwiftUI
             }
             call = (jam?["call"] as? [String: Any]).map { Say.jamCall(JamCall($0)) }
             calls = (jam?["calls"] as? [[String: Any]] ?? []).map(JamCall.init)
-            peerAllowed = d["peer"] as? Bool ?? false
             route = d["route"] as? String ?? ""
             remoteSongs = d["remoteSongsOffered"] as? Bool ?? false
             note = (jam?["note"] as? String).flatMap(HostedJam.said)
@@ -276,13 +274,6 @@ private struct JamChoices: View {
             .padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
             row("along", L("Let guests listen along"), L("Music plays on their devices too"))
             if HostedJam.shared.remoteSongs || HostedJam.shared.set["remoteSongsOffered"] == true { row("remoteSongs", L("Allow remote songs"), L("Guests can request songs from external providers")) }
-            if start != nil && on("along") && HostedJam.shared.peerAllowed {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L("Audio delivery")).type(16).foregroundStyle(look.text)
-                    Choices(all: [true, false], words: { $0 ? L("Automatic") : L("No P2P") }, on: { $0 == on("peer") }) { turn("peer", $0) }
-                }
-                .padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-            }
             row("nearby", L("Show to people nearby"), L("Anyone on your network can join"))
             if start == nil { row("autoAccept", L("Auto-accept song requests"), L("New requests go straight to the queue")) }
         }
@@ -293,7 +284,7 @@ private struct JamChoices: View {
 
 /// A jam's settings before it starts, how guests get the music, and Start a Jam.
 private struct JamStartPage: View {
-    @State private var choice = ["peer": true, "askFirst": false, "along": true, "remoteSongs": false, "nearby": false]
+    @State private var choice = ["askFirst": false, "along": true, "remoteSongs": false, "nearby": false]
     @State private var busy = false
     @State private var failure = ""
     @Environment(\.dismiss) private var dismiss

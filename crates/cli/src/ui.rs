@@ -2461,7 +2461,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         // Its host is known once this guest is in.
         DeviceRow::Jam if guest => spread(vec![name(&if d.host().is_empty() { crate::text::jam_guest().into() } else { crate::text::nearby_jam(d.host()) }, true)], Span::styled(tr("Leave"), t.dim()), w),
         DeviceRow::Jam if d.jam.is_some() => spread(vec![name(tr("Your Jam"), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
-        DeviceRow::Transport => spread(vec![Span::raw("  "), Span::styled(tr("Audio delivery"), t.dim())], Span::raw(if d.no_peer { tr("No P2P") } else { tr("Automatic") }), w),
         DeviceRow::Jam => spread(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), if d.jam_start == Some(nori_core::remote::JamStart::Offered) { bold().fg(t.ink) } else { t.dim() })], Span::styled(format!("o  {}", tr("Join")), t.dim()), w),
         DeviceRow::Listeners => {
             let people: Vec<String> = d.listeners().iter().map(|m| crate::text::jam_member(&m.name, m.role)).collect();

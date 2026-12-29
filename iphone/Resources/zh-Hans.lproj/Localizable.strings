@@ -187,7 +187,6 @@
 "At most %@" = "最多 %@";
 "At most once a day, from GitHub" = "每天最多一次，来自 GitHub";
 "Audio channel" = "声道";
-"Audio delivery" = "音频传输";
 "Audio output" = "音频输出";
 "Australian Dollar" = "澳元";
 "Auth key" = "访问密钥";
@@ -749,7 +748,6 @@
 "Next" = "下一首";
 "Next song" = "下一首";
 "Night" = "夜间";
-"No P2P" = "禁用 P2P";
 "No albums yet" = "还没有专辑";
 "No artists yet" = "还没有艺人";
 "No camera access. Paste the link." = "无法使用摄像头，请粘贴链接。";

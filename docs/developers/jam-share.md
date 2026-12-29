@@ -1,6 +1,6 @@
 # How a Jam delivers audio
 
-Choose **Automatic** to let each listener use the first working route. **No P2P** disables WebRTC for that Jam.
+Each listener automatically uses the first working route when they choose to listen along.
 If other routes fail, the app asks the listener **Use P2P for this Jam?** Accepting asks the host for permission.
 The host’s answer applies to all listeners who need P2P in this Jam. Each listener decides separately.
 Both devices wait for permission before discovering addresses. Joining and requesting songs work without P2P.

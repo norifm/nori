@@ -29,9 +29,9 @@
   // The start sheet: the jam's settings before it starts.
   let starting = $state(remote.startingJam);
   remote.startingJam = false;
-  let choice = $state({ askFirst: false, along: true, remoteSongs: false, peer: true });
+  let choice = $state({ askFirst: false, along: true, remoteSongs: false });
   const start = act(async () => {
-    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs, choice.peer && !!j?.peer);
+    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs);
     starting = false;
   });
   // Joining a jam one of my other devices hosts, by its invite, from its row.
@@ -62,7 +62,7 @@
   {:else if starting && j}
     <div class="setup" in:come out:go>
       <h3>{W.jamStart}</h3>
-      <JamSettings {...choice} onPeer={j.peer ? (peer) => (choice.peer = peer) : undefined} remoteSongsOffered={j.remoteSongsOffered} set={(what, on) => (choice = { ...choice, [what]: on })} />
+      <JamSettings {...choice} remoteSongsOffered={j.remoteSongsOffered} set={(what, on) => (choice = { ...choice, [what]: on })} />
       {#if choice.along}
         <p class="sub">{W[`jam${j.route ?? "Unknown"}` as const]}</p>
       {/if}

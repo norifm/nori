@@ -1178,9 +1178,6 @@
     <string name="jam_who_joins">Kto może dołączyć</string>
     <string name="jam_anyone">Każdy z linkiem</string>
     <string name="jam_ask_first">Najpierw zapytaj mnie</string>
-    <string name="jam_transport">Przesyłanie dźwięku</string>
-    <string name="jam_auto">Automatycznie</string>
-    <string name="jam_no_peer">Bez P2P</string>
     <string name="jam_peer_title">Użyć P2P w tym Jamie?</string>
     <string name="jam_peer_yes">Użyj P2P</string>
     <string name="jam_peer_host">Jeden ze słuchaczy potrzebuje innego sposobu odtwarzania. Twoje urządzenie będzie wysyłało dźwięk do każdego słuchacza korzystającego z P2P. Będziecie widzieć nawzajem swoje adresy IP.</string>

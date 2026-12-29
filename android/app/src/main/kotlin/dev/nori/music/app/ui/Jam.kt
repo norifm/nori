@@ -485,7 +485,7 @@ private fun JamSettings(j: JamView) {
 internal fun JamChoices(
     choice: RemoteViewModel.JamChoice, remoteSongsOffered: Boolean,
     onAskFirst: (Boolean) -> Unit, onAlong: (Boolean) -> Unit, onRemoteSongs: (Boolean) -> Unit, onNearby: (Boolean) -> Unit,
-    autoAccept: Boolean = false, onAutoAccept: ((Boolean) -> Unit)? = null, onPeer: ((Boolean) -> Unit)? = null,
+    autoAccept: Boolean = false, onAutoAccept: ((Boolean) -> Unit)? = null,
 ) {
     val (askFirst, along, remoteSongs, nearby) = choice
     GroupCard {
@@ -495,13 +495,6 @@ internal fun JamChoices(
         }
         Hairline(startIndent = GROUP_INSET)
         JamSwitch(words(R.string.jam_let_listen), words(R.string.jam_let_listen_line), along, onChange = onAlong)
-        if (along && onPeer != null) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 12.dp)) {
-                Text(words(R.string.jam_transport), style = MaterialTheme.typography.bodyLarge)
-                ChipRow(listOf(words(R.string.jam_auto), words(R.string.jam_no_peer)), { i -> (i == 0) == choice.peer }) { i -> onPeer(i == 0) }
-            }
-            Hairline(startIndent = GROUP_INSET)
-        }
         if (remoteSongsOffered) JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onChange = onRemoteSongs)
         JamSwitch(words(R.string.jam_nearby), words(R.string.jam_nearby_line), nearby, divider = onAutoAccept != null, onChange = onNearby)
         if (onAutoAccept != null) JamSwitch(words(R.string.jam_auto_accept), words(R.string.jam_auto_accept_line), autoAccept, divider = false, onChange = onAutoAccept)

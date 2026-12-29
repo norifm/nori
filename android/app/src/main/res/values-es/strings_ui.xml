@@ -1134,9 +1134,6 @@
     <string name="jam_who_joins">Quién puede unirse</string>
     <string name="jam_anyone">Cualquiera con el enlace</string>
     <string name="jam_ask_first">Preguntarme antes</string>
-    <string name="jam_transport">Transmisión de audio</string>
-    <string name="jam_auto">Automático</string>
-    <string name="jam_no_peer">Sin P2P</string>
     <string name="jam_peer_title">¿Usar P2P en esta Jam?</string>
     <string name="jam_peer_yes">Usar P2P</string>
     <string name="jam_peer_host">Una persona necesita otra forma de escuchar el audio. Tu dispositivo enviará el audio a cada oyente que use P2P. Podrán ver sus respectivas direcciones IP.</string>

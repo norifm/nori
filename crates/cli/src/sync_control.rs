@@ -24,7 +24,7 @@ const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
-jam host [auto|no-peer], jam join <link> [share-server], jam listen on|off, jam peer yes|no, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
+jam host, jam join <link> [share-server], jam listen on|off, jam peer yes|no, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
 /// Prints a line at once, whichever thread says it.
@@ -528,7 +528,7 @@ fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
     use nori_core::remote::wire::{Op, Role};
     let guests = || r.jam_view().map(|v| v.members.into_iter().filter(|m| m.role != Role::Host).collect::<Vec<_>>()).unwrap_or_default();
     match words {
-        ["host"] | ["host", "auto" | "no-peer"] => match crate::backend::block_on(r.clone().jam_open_with(words.get(1) == Some(&"auto"), true, false)) {
+        ["host"] => match crate::backend::block_on(r.clone().jam_open_with(true, false)) {
             Ok(Some(link)) => format!("jam link {link}"),
             Ok(None) => "jam none".into(),
             Err(e) => format!("jam failed: {e:?}"),

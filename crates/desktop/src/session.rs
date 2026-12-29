@@ -543,7 +543,7 @@ impl Session {
     pub fn jam_open(&self, choice: crate::jam::Choice) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
         nori_host::spawn("nori-jam", move || {
-            let opened = block_on(r.clone().jam_open_with(choice.peer, choice.along, choice.ask_first));
+            let opened = block_on(r.clone().jam_open_with(choice.along, choice.ask_first));
             // Nobody has the invite before it shows: the settings are in place before anyone can join.
             if matches!(opened, Ok(Some(_))) {
                 choice.apply(&r);

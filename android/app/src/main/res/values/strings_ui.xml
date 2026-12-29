@@ -1194,9 +1194,6 @@
     <string name="jam_who_joins">Who can join</string>
     <string name="jam_anyone">Anyone with the link</string>
     <string name="jam_ask_first">Ask me first</string>
-    <string name="jam_transport">Audio delivery</string>
-    <string name="jam_auto">Automatic</string>
-    <string name="jam_no_peer">No P2P</string>
     <string name="jam_peer_title">Use P2P for this Jam?</string>
     <string name="jam_peer_yes">Use P2P</string>
     <string name="jam_peer_host">A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.</string>

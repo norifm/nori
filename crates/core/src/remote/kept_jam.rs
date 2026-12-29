@@ -28,8 +28,6 @@ struct Kept<J> {
     /// Its key and its host's private key ([`JamSeal::kept_text`]).
     seal: String,
     along: bool,
-    #[serde(default)]
-    peer: bool,
     nearby: bool,
     jam: J,
     /// Whose turn at hosting this is ([`first`]). None from a nori that numbered its words by its starts.
@@ -132,7 +130,7 @@ pub(super) fn keep(settings: &Settings, profile: &str, seal: &JamSeal, h: &mut H
     let said = if h.withdrawing { withdrawn(h) } else { seal.said() };
     let (generation, starts) = (Some(said >> 48), said >> 32 & STARTS_MOST);
     let Some(seal) = seal.kept_text() else { return };
-    let kept = Kept { link: h.link.clone(), profile: profile.to_string(), seal, along: h.along, peer: h.peer, nearby: h.nearby, jam: &h.jam, generation, starts, offered_as: h.offered_as };
+    let kept = Kept { link: h.link.clone(), profile: profile.to_string(), seal, along: h.along, nearby: h.nearby, jam: &h.jam, generation, starts, offered_as: h.offered_as };
     let jam = serde_json::to_string(&kept).expect("a jam serializes");
     if h.written.jam == jam && now_ms - h.written.at_ms < STAMP_MS {
         return;
@@ -164,7 +162,7 @@ pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option
         }
     }
     jam.each_waiting(out);
-    let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, peer: h.peer, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
+    let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
     let text = serde_json::to_string(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
     h.offered_as = next;
     Some((text, named(seal, next)))
@@ -188,7 +186,7 @@ impl Taken {
         // A resumed or transferred host still advertises this link to new guests.
         let link = if nori_remote::is_public_server(&server) { nori_remote::invite_link(&server, &key, &host) } else { kept.link };
         let seal = JamSeal::resuming(&kept.seal, first(generation, starts))?;
-        let hosted = Hosted { along: kept.along, peer: kept.peer, nearby: kept.nearby, offered_as: kept.offered_as, ..Hosted::new(kept.jam, link) };
+        let hosted = Hosted { along: kept.along, nearby: kept.nearby, offered_as: kept.offered_as, ..Hosted::new(kept.jam, link) };
         Some(Taken { server, seal, hosted })
     }
 }

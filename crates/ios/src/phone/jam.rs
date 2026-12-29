@@ -64,15 +64,13 @@ pub(super) fn hosted() -> Answer {
     });
     // An address only the home network knows, for the invite to say so.
     let home_only = open(|s| s.core.session.settings.current().and_then(|p| p.active_server().map(|a| a.url.clone())))?.filter(|url| nori_core::remote::is_home_only(url));
-    Ok(json!({ "start": format!("{start:?}"), "route": r.jam_route(), "peer": r.jam_peer_offered(), "jam": jam, "homeOnly": home_only, "remoteSongsOffered": offered }))
+    Ok(json!({ "start": format!("{start:?}"), "route": r.jam_route(), "jam": jam, "homeOnly": home_only, "remoteSongsOffered": offered }))
 }
 
 /// The settings picked before a jam starts.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Choice {
-    #[serde(default)]
-    peer: bool,
     ask_first: bool,
     along: bool,
     remote_songs: bool,
@@ -82,7 +80,7 @@ pub(super) struct Choice {
 /// Starts hosting; nobody has the invite before it is shown, so `choice` is in place before anyone can join.
 pub(super) fn start(choice: Choice) -> Answer {
     let r = remote()?;
-    let link = block_on(r.clone().jam_open_with(choice.peer, choice.along, choice.ask_first)).map_err(refused)?;
+    let link = block_on(r.clone().jam_open_with(choice.along, choice.ask_first)).map_err(refused)?;
     if link.is_some() {
         r.clone().jam_remote_songs(choice.remote_songs);
         r.jam_nearby(choice.nearby);

@@ -5,7 +5,7 @@
   import { choices } from "./choices";
 
   type What = "askFirst" | "along" | "remoteSongs" | "autoAccept";
-  let { askFirst, along, remoteSongs, remoteSongsOffered, autoAccept, peer, onPeer, set }: { peer?: boolean; onPeer?: (on: boolean) => void; askFirst: boolean; along: boolean; remoteSongs: boolean; remoteSongsOffered: boolean; autoAccept?: boolean; set: (what: What, on: boolean) => void } = $props();
+  let { askFirst, along, remoteSongs, remoteSongsOffered, autoAccept, set }: { askFirst: boolean; along: boolean; remoteSongs: boolean; remoteSongsOffered: boolean; autoAccept?: boolean; set: (what: What, on: boolean) => void } = $props();
 </script>
 
 {#snippet line(what: What, title: string, sub: string, on: boolean)}
@@ -24,15 +24,6 @@
     </div>
   </div>
   {@render line("along", W.jamAlong, "", along)}
-  {#if along && onPeer}
-    <div class="who-joins">
-      <span>{W.jamTransport}</span>
-      <div class="choices" use:choices={[W.jamAuto, W.jamNoPeer]} role="radiogroup" aria-label={W.jamTransport}>
-        <button class="chip" class:on={peer} role="radio" aria-checked={!!peer} onclick={() => onPeer?.(true)}><span>{W.jamAuto}</span></button>
-        <button class="chip" class:on={!peer} role="radio" aria-checked={!peer} onclick={() => onPeer?.(false)}><span>{W.jamNoPeer}</span></button>
-      </div>
-    </div>
-  {/if}
   {#if remoteSongsOffered}{@render line("remoteSongs", W.jamRemoteSongs, W.jamRemoteSongsLine, remoteSongs)}{/if}
   {#if autoAccept !== undefined}{@render line("autoAccept", W.jamAutoAccept, W.jamAutoAcceptLine, autoAccept)}{/if}
 </div>

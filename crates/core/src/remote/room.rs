@@ -504,7 +504,7 @@ enum DoorWay {
 
 impl Remote {
     /// Opens a jam in a new room on the sync server; its invite link.
-    pub(super) async fn open_room_jam(self: Arc<Self>, peer: bool, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
+    pub(super) async fn open_room_jam(self: Arc<Self>, along: bool, ask_first: bool) -> Result<Option<String>, JamError> {
         let group = self.group.clone().ok_or(JamError::NoSyncServer)?;
         let settings = &self.client.core.session.settings;
         let server = nori_sync::sync_server(true, settings.with_prefs(|p| p.sync_server.clone()).flatten()).ok_or(JamError::NoSyncServer)?;
@@ -522,7 +522,6 @@ impl Remote {
             super::remember_hosted(settings, &invite);
             let jam = nori_remote::jam::Jam::new(room.as_str().to_string(), invite, self.id.clone(), self.me.name.clone());
             let mut hosted = self.hosting(&mut i, Hosted::new(jam, link.clone()));
-            hosted.peer = peer && self.can_offer_peer();
             hosted.along = along;
             hosted.jam.ask_first(ask_first);
             i.host = HostJam::Hosting(Box::new(hosted));
@@ -551,7 +550,7 @@ impl Remote {
             }
             _ => None,
         };
-        Hosted { door: self.open_jam_door(i), plugin, ..hosted }
+        Hosted { door: self.open_jam_door(i), peer: self.can_offer_peer(), plugin, ..hosted }
     }
 
     /// Goes back to the room of the jam this device hosted when its app went without ending it. The jam runs

@@ -442,11 +442,9 @@ private fun JamStartPage(vm: RemoteViewModel) {
     val homeOnly = remember(vm) { vm.homeOnly() }
     val remoteSongsOffered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
     val route by vm.jamRoute.collectAsStateWithLifecycle()
-    val peer by vm.jamPeer.collectAsStateWithLifecycle()
     JamChoices(
         choice, remoteSongsOffered,
         { choice = choice.copy(askFirst = it) }, { choice = choice.copy(along = it) }, { choice = choice.copy(remoteSongs = it) }, { choice = choice.copy(nearby = it) },
-        onPeer = if (peer) ({ choice = choice.copy(peer = it) }) else null,
     )
     if (choice.along) Text(
         words(when (route) {

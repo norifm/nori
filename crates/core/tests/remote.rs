@@ -5167,6 +5167,10 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
     assert!(matches!(resolver.resolve("jam-song:0/s1"), Some(Err(_))));
+    gus.until("offer P2P before skipping", |r| r.jam_view().filter(|v| v.peer_prompt && v.unplayable.is_empty()));
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    gus.remote.clone().jam_peer_answer(false);
+    assert!(resolver.resolve("jam-song:0/s1").unwrap().is_err());
     let view = gus.until("the song skipped here", |r| r.jam_view().filter(|v| v.unplayable == ["s1"] && gus_leads.last() == Some(None)));
     assert_eq!((view.members.len(), view.listening), (3, Listening::Playing));
     assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen);
@@ -7459,8 +7463,12 @@ fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
     gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
     gus.until("the host's queue", |r| r.jam_view()?.queue);
     let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
-    let url = gus.until("the door's key", |_| resolver.resolve("jam-song:160/s1").expect("resolved").ok().filter(|u| u.contains("/rest/noriRemote.")));
-    assert!(url.contains("/rest/noriRemote.audio?id=s1") && !url.contains("u=gus") && !url.contains("ann"), "through the host's door, before its own account: {url}");
+    let song = "jam-song:160/s1";
+    assert!(resolver.resolve(song).unwrap().unwrap().contains("u=gus"));
+    assert!(resolver.refused(song));
+    let url = gus.until("the door's key", |_| resolver.resolve(song).expect("resolved").ok().filter(|u| u.contains("/rest/noriRemote.")));
+    assert!(url.contains("/rest/noriRemote.audio?id=s1") && !url.contains("u=gus") && !url.contains("ann"), "through the host's door after the saved account failed: {url}");
+    assert!(!gus.remote.jam_view().unwrap().peer_prompt);
     let ask = |url: String, range: &str| {
         let headers = HashMap::from([("Range".to_string(), format!("bytes={range}"))]);
         nori_tasks::block_on(relay.send(Exchange { url, headers, ..Default::default() })).unwrap()
@@ -7559,7 +7567,7 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
     syncing.settings_changed();
     assert!(syncing.set_auth_key(key.into(), "Host".into()));
     host.playing(&["s1"], 0);
-    let link = host.sim.run("private Jam", host.remote.clone().jam_open_with(false, true, false)).unwrap().unwrap();
+    let link = host.sim.run("private Jam", host.remote.clone().jam_open_with(true, false)).unwrap().unwrap();
     let other = Some("https://elsewhere.example".to_string());
     let gus = Device::guest(&relay, &link, "Gus");
     let dee = Device::guest_on(&relay, link, "Dee", other.clone());
@@ -7594,7 +7602,7 @@ fn private_relay_follows_the_invite_and_uploads_a_range_once() {
 }
 
 fn automatic(host: &Device) -> String {
-    host.sim.run("automatic Jam", host.remote.clone().jam_open_with(true, true, false)).unwrap().unwrap()
+    host.sim.run("automatic Jam", host.remote.clone().jam_open_with(true, false)).unwrap().unwrap()
 }
 
 #[test]
@@ -7628,7 +7636,7 @@ fn a_requests_only_jam_creates_no_links_and_turning_listening_off_revokes_them()
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     host.playing(&["s1"], 0);
-    let link = host.sim.run("requests only", host.remote.clone().jam_open_with(false, false, false)).unwrap().unwrap();
+    let link = host.sim.run("requests only", host.remote.clone().jam_open_with(false, false)).unwrap().unwrap();
     let gus = Device::guest(&relay, link, "Gus");
     gus.until("host queue", |r| r.jam_view()?.queue);
     assert!(!gus.remote.jam_view().unwrap().peer_prompt);
@@ -8197,7 +8205,13 @@ fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     assert!(url.contains("/share/"), "the share of the current entry");
     assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
     assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen, "no guest had trouble");
-    assert!(!resolver.refused(song), "no alternative after a real refusal");
+    assert!(!guest.remote.jam_view().unwrap().peer_prompt);
+    assert!(resolver.refused(song), "P2P is available after a real refusal");
+    assert!(resolver.resolve(song).unwrap().is_err());
+    assert!(guest.remote.jam_view().unwrap().peer_prompt);
+    assert!(!host.remote.jam_view().unwrap().peer_prompt);
+    guest.remote.clone().jam_peer_answer(false);
+    assert!(resolver.resolve(song).unwrap().is_err());
     host.remote.clone().volume_changed(Some(60));
     relay.sim.pass(Duration::from_secs(1));
     assert_eq!(leads.last(), Some(None), "a volume change cannot revive a refused address");
@@ -8222,9 +8236,9 @@ fn an_accountless_guest_tries_the_public_share_then_the_original_address() {
     assert!(resolver.unavailable(song), "the LAN route is still available");
     let direct = resolver.resolve(song).unwrap().unwrap();
     assert_eq!(direct, public.replace("https://music.example/navi", SERVER));
-    assert!(!resolver.unavailable(song), "the last route keeps normal loader retries");
-    assert_eq!(resolver.resolve(song).unwrap().unwrap(), direct);
-    assert!(!resolver.refused(song));
+    assert!(resolver.unavailable(song), "the host's local connection is still untried");
+    assert!(resolver.resolve(song).unwrap().is_err());
+    assert!(!guest.remote.jam_view().unwrap().peer_prompt, "watching without listening never prompts");
     assert_eq!(guest.remote.jam_view().unwrap().unplayable, ["s1"]);
     guest.remote.clone().network_back();
     assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
