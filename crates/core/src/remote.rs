@@ -6856,7 +6856,7 @@ impl Remote {
         // as the queue that arrives, without changing the original host's copy.
         let mut kept = None;
         let op = Op::Replace { songs, index, position_ms, play: playing, order, shuffle, repeat, transfer, listen: None, mix, marks: Some(marks), jam: None };
-        let mut op = fitted_with(op, self.songs_most(), |rows| {
+        let mut op = fitted_with(op, self.songs_most(), !hosts, |rows| {
             if hosts && rows.contains(&false) { kept = Some(rows.to_vec()); }
         });
         let Op::Replace { jam, listen, marks, songs, .. } = &mut op else { unreachable!() };
@@ -7779,14 +7779,17 @@ const SONGS_FIT: usize = 200;
 
 /// Only measure the part we can send. On a large shuffled library, serializing
 /// every song here can consume the jam's transfer window before it leaves.
-fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, mut left: usize, mut size: impl FnMut(&Song) -> usize) -> Vec<bool> {
+fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, wraps: bool, mut left: usize, mut size: impl FnMut(&Song) -> usize) -> Vec<bool> {
     let order = order.filter(|o| o.len() == songs.len());
     let at = match order {
         Some(o) => o.iter().position(|&i| i == index).unwrap_or(0),
         None => (index as usize).min(songs.len()),
     };
     let mut kept = vec![false; songs.len()];
-    for turn in (at..songs.len()).chain((0..at).rev()) {
+    // Keep Previous once the tail fits. When Next wraps (even under repeat-one),
+    // use the remaining space for the start of the play order.
+    let before = (0..at).map(|i| if wraps && i > 0 { i - 1 } else { at - 1 - i });
+    for turn in (at..songs.len()).chain(before) {
         let i = order.map_or(turn, |o| o[turn] as usize);
         let Some(song) = songs.get(i) else { break };
         let Some(rest) = left.checked_sub(size(song)) else { break };
@@ -7796,12 +7799,13 @@ fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, mut left: u
 }
 
 /// `op` with no more songs than fit in `most` bytes, or the other device never gets it: of a queue the song
-/// it starts at, those after it in play order, then those closest before it.
+/// it starts at, those after it in play order, then those closest before it. A repeating handoff
+/// keeps the preceding turn and continues from the start instead.
 fn fitted(op: Op, most: usize) -> Op {
-    fitted_with(op, most, |_| {})
+    fitted_with(op, most, false, |_| {})
 }
 
-fn fitted_with(op: Op, most: usize, on_queue: impl FnOnce(&[bool])) -> Op {
+fn fitted_with(op: Op, most: usize, own_handoff: bool, on_queue: impl FnOnce(&[bool])) -> Op {
     let mut buffer = Vec::new();
     let mut size = |s: &Song| {
         buffer.clear();
@@ -7809,7 +7813,8 @@ fn fitted_with(op: Op, most: usize, on_queue: impl FnOnce(&[bool])) -> Op {
     };
     match op {
         Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks, jam } if songs.len() > SONGS_FIT => {
-            let kept = songs_that_fit(&songs, index, order.as_deref(), most, size);
+            let wraps = own_handoff && repeat != nori_player::playlist::REPEAT_OFF;
+            let kept = songs_that_fit(&songs, index, order.as_deref(), wraps, most, size);
             on_queue(&kept);
             let marked = marks.is_some();
             let marks = marks.unwrap_or_default();
@@ -9242,7 +9247,7 @@ mod tests {
         // Shuffled: by turn, not by place.
         let order: Vec<u32> = (0..1_000).rev().collect();
         let mut measured = 0;
-        let kept = songs_that_fit(&songs, 500, Some(&order), 100, |_| { measured += 1; 1 });
+        let kept = songs_that_fit(&songs, 500, Some(&order), false, 100, |_| { measured += 1; 1 });
         assert_eq!(kept.iter().filter(|&&k| k).count(), 100);
         assert_eq!(measured, 101, "stop at the first song over budget");
         let Op::Replace { songs: sent, index, order: Some(order), .. } = fitted(replace(Some(order), 500), one * 100) else { panic!() };
@@ -9250,6 +9255,29 @@ mod tests {
         assert!(sent.iter().any(|s| s.id == "s405") && !sent.iter().any(|s| s.id == "s501"), "what plays after it, not what played before");
         let Op::Add { songs: sent, .. } = fitted(Op::Add { songs: songs.clone(), next: false }, one * 10) else { panic!() };
         assert!((10..=11).contains(&sent.len()) && sent[0].id == "s0");
+    }
+
+    #[test]
+    fn a_partial_handoff_keeps_the_next_song_across_the_repeat_boundary() {
+        use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+
+        let songs: Vec<Song> = (0..300).map(|n| Song { id: format!("s{n:03}"), ..Default::default() }).collect();
+        let most = 3 * (serde_json::to_vec(&songs[0]).unwrap().len() + 1);
+        for repeat in [REPEAT_ALL, REPEAT_ONE] {
+            let op = Op::Replace {
+                songs: songs.clone(), index: 0, position_ms: 7_000, play: true, order: Some((0..300).rev().collect()),
+                shuffle: true, repeat, transfer: Some(1), listen: None, mix: None, marks: None, jam: None,
+            };
+            let Op::Replace { songs, index, position_ms, order, shuffle, repeat, marks, .. } = fitted_with(op, most, true, |_| {}) else { panic!() };
+            assert_eq!((songs.len(), position_ms), (3, 7_000));
+            let receiver = nori_queue::Session::new(crate::settings_store::Settings::new());
+            receiver.handed(songs.into_iter().map(|s| nori_model::ItemKey::own(s.id)).collect(), index, order, shuffle, repeat, marks);
+            receiver.playlist(|p| {
+                assert_eq!(p.current_id().unwrap().id, "s000");
+                assert_eq!(p.ids()[p.next().unwrap()].id, "s299");
+                assert_eq!(p.ids()[p.previous().unwrap()].id, "s001");
+            });
+        }
     }
 
     #[test]
