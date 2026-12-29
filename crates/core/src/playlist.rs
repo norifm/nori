@@ -177,6 +177,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_queue_skips_the_station_and_resets_the_position() {
+        let ids = ["radio:1", "a", "b", "radio:2"];
+        let core = core(&ids, 0);
+        core.session.register(ids.map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
+        let saved = |ms| {
+            core.playlist_save(ms).unwrap();
+            let q = core.load_queue().unwrap();
+            assert_eq!(q.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+            (q.index, q.position_ms, q.order)
+        };
+        assert_eq!(saved(45_000), (0, 0, None));
+        // The next song in play order is b, past both stations.
+        core.session.set_shuffled(ids.map(ItemKey::own).to_vec(), vec![0, 3, 2, 1], Some(0), None);
+        assert_eq!(saved(60_000), (1, 0, Some(vec![1, 0])));
+        // Later saves update only the place, including when moving back to the station.
+        core.session.moved_to(2);
+        assert_eq!(saved(2300), (1, 2300, Some(vec![1, 0])));
+        core.session.moved_to(3);
+        assert_eq!(saved(91_000), (1, 0, Some(vec![1, 0])));
+    }
+
+    #[test]
     fn shuffle_repeat_and_marks_are_saved_with_the_queue() {
         let core = core(&["radio:1", "o1", "o2", "o3", "o4"], 2);
         core.session.register(["o1", "o2", "o3", "o4"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
