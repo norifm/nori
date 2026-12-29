@@ -1578,6 +1578,9 @@ impl Client {
             if revision == self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
                 return result;
             }
+            // Pages already written may belong to another selection. If the retry is
+            // interrupted, even a return to the original folders needs a fresh walk.
+            crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
             whole = true;
         }
     }
@@ -1596,6 +1599,10 @@ impl Client {
         }
         if !whole && self.sync_changed(before.as_ref()).await {
             self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(self.core.index_size()?);
+        }
+        // A change during the playlist or incremental read already calls for a restart.
+        if revision != self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(self.core.index_size()?);
         }
         let synced = match provider.sync(self).await {

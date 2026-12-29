@@ -2982,16 +2982,40 @@ mod tests {
         fake.route("getScanStatus", r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2}}}"#);
         fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{}}}"#);
         fake.route("songOffset=500", EMPTY_PAGE);
-        fake.route("musicFolderId=2", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"b","title":"B"}]}}}"#);
+        let selected = NetProfile { url: "h".into(), music_folder_ids: vec!["2".into()], ..Default::default() };
+        let page = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"b","title":"B"}]}}}"#;
+        fake.route("musicFolderId=2", page);
         fake.route("search3", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"A"},{"id":"b","title":"B"}]}}}"#);
         *fake.held_route.lock() = Some("search3".into());
         let mut sync = std::pin::pin!(c.sync_library());
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(sync.as_mut().poll(&mut cx).is_pending());
-        c.set_profile(NetProfile { url: "h".into(), music_folder_ids: vec!["2".into()], ..Default::default() });
+        c.set_profile(selected.clone());
         assert!(!block(c.sync_due()), "do not start a parallel sync");
         fake.release();
         assert_eq!(block(sync).unwrap().songs, 1);
+        assert_eq!(c.core.index_size().unwrap().songs, 1);
+        assert!(c.index_current());
+
+        // Switch to all folders while playlists are loading, then back before the last page.
+        // A failed retry must not leave the first page of another library in a current index.
+        *fake.held_route.lock() = Some("getPlaylists".into());
+        let mut sync = std::pin::pin!(c.sync_library());
+        assert!(sync.as_mut().poll(&mut cx).is_pending());
+        c.set_profile(NetProfile { url: "h".into(), ..Default::default() });
+        fake.release();
+        *fake.held_route.lock() = Some("songOffset=500".into());
+        assert!(sync.as_mut().poll(&mut cx).is_pending());
+        assert!(fake.asked().last().unwrap().contains("songOffset=500"));
+        c.set_profile(selected);
+        fake.unroute("musicFolderId=2");
+        fake.unroute("search3");
+        fake.release();
+        assert!(block(sync).is_err());
+        assert!(!c.index_current());
+        assert!(block(c.sync_due()), "retry the incomplete index even with an unchanged server scan");
+        fake.route("musicFolderId=2", page);
+        assert_eq!(block(c.sync_automatic(false)).unwrap().songs, 1);
         assert_eq!(c.core.index_size().unwrap().songs, 1);
         assert!(c.index_current());
     }
