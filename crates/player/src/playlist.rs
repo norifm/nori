@@ -423,11 +423,11 @@ impl Playlist {
         gone
     }
 
-    /// Songs from a controller, with a mark per song. Hand-added batches go where [`Playlist::add`]
-    /// puts them (the first mark decides). Other batches go at `at`, marked [`Hand::Auto`] if all are
-    /// the queue's own.
+    /// Songs from a controller, with a mark per song. In an empty queue the first hand-added batch
+    /// becomes the list so it can be shuffled. Later picks go where [`Playlist::add`] puts them
+    /// (the first mark decides). Other batches go at `at`, marked [`Hand::Auto`] if all are the queue's own.
     pub fn take(&mut self, at: usize, ids: Vec<ItemKey>, hands: &[Hand]) -> usize {
-        if !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
+        if !self.ids.is_empty() && !hands.is_empty() && hands.iter().all(|h| h.by_user()) {
             return self.add(ids, hands[0]);
         }
         let at = at.min(self.ids.len());
@@ -1219,11 +1219,28 @@ mod tests {
         assert_eq!(p.take(1, ids(&["m"]), &[Hand::Next, Hand::No]), 1, "not all by hand: the controller's own insert");
         assert_eq!(p.take(99, ids(&["e"]), &[Hand::No]), 8, "an insert past the end lands at the end");
 
-        // A batch queued from idle still comes before the next pick.
+        // Empty queue takes added songs.
         let mut p = Playlist::default();
-        assert_eq!(p.take(5, ids(&["a", "b"]), &[Hand::Last; 2]), 0);
+        assert_eq!(p.add(ids(&["a", "b"]), Hand::Last), 0);
         assert_eq!((list(&p), p.current()), (vec!["a", "b"], Some(0)));
-        assert_eq!(p.take(2, ids(&["c"]), &[Hand::Last]), 2);
+    }
+
+    #[test]
+    fn an_album_queued_from_idle_can_shuffle_around_later_picks() {
+        for hand in [Hand::Next, Hand::Last] {
+            let mut p = Playlist::default();
+            let album = ["a", "b", "c", "d", "e", "f"];
+            assert_eq!(p.take(5, ids(&album), &[hand; 6]), 0);
+            p.moved_to(0);
+            p.set_shuffle(true, 7);
+            assert_ne!(played(&p), album);
+            assert_eq!(p.hand(0), Hand::No);
+            p.take(6, ids(&["x"]), &[Hand::Last]);
+            p.take(7, ids(&["y"]), &[Hand::Last]);
+            assert_eq!(&played(&p)[..3], ["a", "x", "y"]);
+            p.set_shuffle(false, 0);
+            assert_eq!(played(&p), ["a", "x", "y", "b", "c", "d", "e", "f"]);
+        }
     }
 
     #[test]
