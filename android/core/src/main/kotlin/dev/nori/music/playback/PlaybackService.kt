@@ -1247,7 +1247,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch(saves + NonCancellable) {
             dev.nori.music.logged("queue save") { if (saved(h.key)) core.queueKeep(now, position.toULong()) }
             // What the server is handed (only with scrobbling on, radio left out) is the core's too, read there.
-            dev.nori.music.logged("queue push") { if (push && nori.rules.account) nori.library.pushQueue(current, position) }
+            dev.nori.music.logged("queue push") { if (push && nori.rules.subsonic) nori.library.pushQueue(current, position) }
         }
     }
 

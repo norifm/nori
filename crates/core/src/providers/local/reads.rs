@@ -40,12 +40,14 @@ const PLAYED: &str = "JOIN (SELECT so.album_id AS a, max(s.last_played_ms) AS la
 
 /// `read`'s page from the index of `core`, whose profile reads `folders`; None for a read it has nothing for.
 pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
-    let c = core.db.lock();
-    let c = &*c;
+    core.read_index(|c| page_in(c, read, folders))
+}
+
+fn page_in(c: &Connection, read: Read, folders: &[String]) -> Result<Option<Page>> {
     let page = match read {
         Read::AlbumList { kind, size, offset, genre } => {
             let v = match (kind, genre) {
-                (_, Some(g)) => albums(c, "AND genre = ?3 COLLATE NOCASE ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset, g])?,
+                (_, Some(g)) => albums(c, &format!("AND {} ORDER BY name_key LIMIT ?1 OFFSET ?2", crate::browse::album_has_genre("?3")), params![size, offset, g])?,
                 (AlbumSort::Recent, None) => played(c, "p.last", size, offset)?,
                 (AlbumSort::Frequent, None) => played(c, "p.plays", size, offset)?,
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
@@ -168,9 +170,10 @@ fn credited_artist(id: &str, own: &[Album], elsewhere: &[Song]) -> Option<Artist
 
 /// Artist `id`'s page without their songs on others' albums, which only a look at every song finds.
 pub(crate) fn artist_releases(core: &Core, id: &str) -> Result<Option<ArtistDetail>> {
-    let c = core.db.lock();
-    let Some(artist) = artist_by_id(&c, id)? else { return Ok(None) };
-    Ok(Some(ArtistDetail::new(artist, artist_albums(&c, id)?, Vec::new())))
+    core.read_index(|c| {
+        let Some(artist) = artist_by_id(c, id)? else { return Ok(None) };
+        Ok(Some(ArtistDetail::new(artist, artist_albums(c, id)?, Vec::new())))
+    })
 }
 
 pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {

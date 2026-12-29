@@ -44,7 +44,7 @@ struct Kept {
 impl Core {
     fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
         use crate::providers::subsonic::server::{delete_playlist_params, DELETE_PLAYLIST};
-        let pending = (!mixed && self.provider().subsonic_api()).then(|| delete_playlist_params(id));
+        let pending = (!mixed && self.provider().queues_writes()).then(|| delete_playlist_params(id));
         // Read both tables in one snapshot, even if another connection finishes replay.
         let row = self.db.lock()
             .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2

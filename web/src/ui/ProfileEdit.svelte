@@ -14,6 +14,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import AddScrobbler from "./AddScrobbler.svelte";
+  import QuickConnect from "./QuickConnect.svelte";
   import Icon from "./Icon.svelte";
   import Page from "./Page.svelte";
   import ProfileMark from "./ProfileMark.svelte";
@@ -33,10 +34,15 @@
 
   /** The form as it stands; filled from the saved profile once it is read. */
   let form = $state({ url: "", user: "", password: "" });
+  let savedUrl = $state("");
   $effect(() => {
-    void ask<string>("profile_form", id).then((j) => (form = JSON.parse(j)));
+    void ask<string>("profile_form", id).then((j) => {
+      form = JSON.parse(j);
+      savedUrl = form.url;
+    });
   });
   let busy = $state(false);
+  let quick = $state(false);
   let failed = $state("");
   const ready = $derived(!!form.url.trim() && !!form.user.trim());
 
@@ -55,13 +61,17 @@
         own = answer !== "yes";
       }
       await ask("profile_edit", id, url, form.user.trim(), form.password, own);
-      ui.signedOut = ui.signedOut.filter((p) => p !== id);
-      remote.switched();
-      history.back();
+      saved();
     } catch (err) {
       failed = W.signInFailed(err);
     }
     busy = false;
+  }
+
+  function saved() {
+    ui.signedOut = ui.signedOut.filter((p) => p !== id);
+    remote.switched();
+    history.back();
   }
 
   /** Something of the profile changed: the page reads it again. */
@@ -70,14 +80,14 @@
     rev++;
   }
 
-  const sourceLabel = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const sourceLabel = (p: Profile) => p.label || W.provider(p.kind);
 
   /** A scrobbling account being added. */
   let adding = $state(false);
 
   /** Sync this profile: turned off on a profile that syncs, the other devices keep it or remove it too. */
   async function syncSwitch(on: boolean, input: HTMLInputElement) {
-    const name = page.data?.profile.label || W.subsonic;
+    const name = page.data ? sourceLabel(page.data.profile) : "";
     let elsewhere = false;
     if (!on && sync.view?.paired && sync.view.synced.includes(id)) {
       const answer = await ui.either(W.syncProfileOffTitle(name), W.syncProfileOffText, W.syncProfileOffRemove, W.syncProfileOffKeep);
@@ -90,7 +100,7 @@
   }
 </script>
 
-<Page title={page.data?.profile ? sourceLabel(page.data.profile) : W.subsonic} back narrow ready={!!page.data} error={page.error} again={page.again}>
+<Page title={page.data?.profile ? sourceLabel(page.data.profile) : ""} back narrow ready={!!page.data} error={page.error} again={page.again}>
   {#if page.data}
     {@const p = page.data.profile}
     <div class="head">
@@ -105,6 +115,8 @@
         <input type="checkbox" class="switch" aria-label={W.showSources} checked={!page.data.profile.hidesSources} onchange={(e) => void change("sources_show", e.currentTarget.checked).then(() => ui.profilesRev++)} />
       </label>
     </div>
+  {:else if quick && page.data}
+    <QuickConnect url={form.url} edit={id} done={saved} back={() => (quick = false)} />
   {:else if page.data && page.data.profile.kind !== "local"}
     <form id="profile-form" onsubmit={save}>
       <div class="group-label">{W.formServer}</div>
@@ -115,6 +127,9 @@
       <div class="group">
         <label class="group-row"><span class="name">{W.user}</span><input class="plain" bind:value={form.user} autocomplete="username" data-field="user" /></label>
         <label class="group-row"><span class="name">{W.password}</span><input class="plain" type="password" bind:value={form.password} autocomplete="current-password" data-field="password" /></label>
+        {#if page.data.profile.kind === "jellyfin"}
+          <button type="button" class="group-row" disabled={busy || !savedUrl || form.url !== savedUrl} onclick={() => (quick = true)}>{W.quickConnect}<Icon name="nav-arrow-right" /></button>
+        {/if}
       </div>
     </form>
   {/if}
@@ -124,8 +139,8 @@
     <div class="group" id="scrobblers">
       {#if s.itself}
         <label class="group-row" id="scrobble-itself">
-          <span class="words"><span>{W.scrobblerServer}</span><span class="sub">{W.scrobblerBuiltIn}</span></span>
-          <input type="checkbox" class="switch" aria-label={W.scrobblerServer} checked={s.itself.on} onchange={(e) => void change("scrobble_itself_switch", e.currentTarget.checked)} />
+          <span class="words"><span>{W.provider(page.data.profile.kind)}</span><span class="sub">{W.scrobblerBuiltIn}</span></span>
+          <input type="checkbox" class="switch" aria-label={W.provider(page.data.profile.kind)} checked={s.itself.on} onchange={(e) => void change("scrobble_itself_switch", e.currentTarget.checked)} />
           <!-- In line with the accounts' switches, which have their menu after them. -->
           <span class="glyph" aria-hidden="true"></span>
         </label>
@@ -151,7 +166,7 @@
     </div>
     {#if adding}<AddScrobbler profile={id} kinds={page.data.kinds} close={() => (adding = false)} added={() => ((adding = false), rev++)} />{/if}
   {/if}
-  {#if page.data && page.data.profile.kind !== "group" && page.data.profile.kind !== "local"}
+  {#if !quick && page.data && page.data.profile.kind !== "group" && page.data.profile.kind !== "local"}
     <div class="foot">
       {#if failed}<p class="error" id="profile-failed">{failed}</p>{/if}
       <button class="pill" form="profile-form" id="profile-save" disabled={busy || !ready}>{busy ? W.connecting : W.save}</button>

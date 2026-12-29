@@ -215,25 +215,7 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         let name = album_name(first).into_owned();
         let folder_cover = covers.for_album(&songs).cloned();
         let cover = folder_cover.clone().or_else(|| songs.iter().find(|e| e.tags.picture).map(|e| e.path.clone())).or_else(|| found(&first.path));
-        let (by, by_id, compilation) = match &first.tags.album_artist {
-            Some(by) => (by.clone(), Some(credit(&mut artists, by).id), songs.iter().any(|e| e.tags.compilation)),
-            None => {
-                let mut credited: Vec<&str> = Vec::new();
-                let mut seen: HashSet<&str> = HashSet::new();
-                for e in &songs {
-                    for a in &e.tags.artists {
-                        if seen.insert(a.as_str()) {
-                            credited.push(a.as_str());
-                        }
-                    }
-                }
-                match credited.as_slice() {
-                    [] => (String::new(), None, songs.iter().any(|e| e.tags.compilation)),
-                    [one] => ((*one).to_string(), Some(credit(&mut artists, one).id), songs.iter().any(|e| e.tags.compilation)),
-                    many => (many.join(", "), None, true),
-                }
-            }
-        };
+        let album_artist = first.tags.album_artist.as_deref().map(|by| credit(&mut artists, by));
         let mut genres: HashMap<&str, usize> = HashMap::new();
         let mut groupings: HashMap<&str, usize> = HashMap::new();
         let mut moods: Vec<String> = Vec::new();
@@ -264,6 +246,7 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         };
         let release_date = earliest(|e| e.tags.release_date);
         let original_release_date = earliest(|e| e.tags.original_release_date);
+        let album_start = lib.songs.len();
         let mut seconds = 0;
         for e in &songs {
             let refs: Vec<ArtistRef> = e.tags.artists.iter().map(|a| credit(&mut artists, a)).collect();
@@ -279,6 +262,22 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
             seconds += song.duration;
             lib.songs.push(song);
         }
+        let flagged = songs.iter().any(|e| e.tags.compilation);
+        let (by, by_id, compilation) = match album_artist {
+            Some(by) => (by.name, Some(by.id), flagged),
+            None => {
+                // Reuse the songs' case-insensitive artist IDs and keep the first spelling in track order.
+                let mut seen = HashSet::new();
+                let mut names = Vec::new();
+                for artist in lib.songs[album_start..].iter().flat_map(|s| &s.artists) {
+                    if seen.insert(&artist.id) {
+                        names.push(artist.name.as_str());
+                    }
+                }
+                let by_id = if names.len() == 1 { seen.into_iter().next().cloned() } else { None };
+                (names.join(", "), by_id, flagged || names.len() > 1)
+            }
+        };
         if let Some(a) = by_id.as_ref().and_then(|id| artists.get_mut(id)) {
             a.album_count = Some(a.album_count.unwrap_or(0) + 1);
             a.cover_art = a.cover_art.take().or_else(|| cover.clone());
@@ -437,6 +436,23 @@ mod tests {
         assert_eq!(ann.album_count, Some(1));
         let comp = lib.albums.iter().find(|a| a.is_compilation && a.name == "Hits").unwrap();
         assert_eq!(comp.artist_id, None, "a compilation is no one artist's");
+    }
+
+    #[test]
+    fn artist_case_variants_do_not_make_a_compilation() {
+        let mut songs = [
+            entry(2, "/m/First/02.flac", "Two", &["ZOË"], Some("First"), None, 2),
+            entry(1, "/m/First/01.flac", "One", &["Zoë"], Some("First"), None, 1),
+        ];
+        for flagged in [false, true] {
+            songs[0].tags.compilation = flagged;
+            let lib = group(&songs, &[], "", &|_| None);
+            assert_eq!(albums(&lib), [("First".into(), "Zoë".into(), 2, flagged)]);
+            assert_eq!(lib.artists.len(), 1);
+            assert_eq!(lib.albums[0].artist_id.as_ref(), Some(&lib.artists[0].id));
+            assert_eq!(lib.artists[0].album_count, Some(1));
+            assert_eq!(lib.songs[1].artist, "ZOË");
+        }
     }
 
     #[test]

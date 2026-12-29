@@ -4,6 +4,7 @@
 //! Not octo-fiesta's provider items (`ext-` ids), which are a Subsonic server's.
 
 pub(crate) mod subsonic;
+mod jellyfin;
 #[cfg(feature = "plugins")]
 mod plugin;
 #[cfg(feature = "plugins")]
@@ -135,6 +136,40 @@ pub trait Provider: Send + Sync {
     /// Sends one change.
     async fn write(&self, client: &Client, w: Write) -> NetResult<()>;
 
+    /// Whether this source uses the server queue for offline writes and edits of playlist rows.
+    fn queues_writes(&self) -> bool {
+        self.subsonic_api()
+    }
+
+    /// Sends a queued change in this provider's format. Subsonic handles its own native requests.
+    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &[(String, String)]) -> NetResult<()> {
+        Err(nowhere("queued write"))
+    }
+
+    fn takes_playlist_covers(&self, _client: &Client) -> bool {
+        false
+    }
+
+    async fn upload_playlist_cover(&self, _client: &Client, _id: &str, _png: &[u8]) -> NetResult<()> {
+        Err(NetError::PlaylistReadOnly)
+    }
+
+    /// Some servers need to end every announced playback session, even on a short listen.
+    fn reports_skips(&self) -> bool {
+        false
+    }
+
+    async fn playback_started(&self, client: &Client, id: &str, _sequence: u64) -> NetResult<()> {
+        client.read_now(Read::NowPlaying { id: id.into() }).await.map(drop)
+    }
+
+    async fn playback_stopped(&self, client: &Client, id: &str, _sequence: u64, _heard_ms: u64, counted_at: Option<i64>) -> NetResult<()> {
+        if let Some(at) = counted_at {
+            client.write(Write::Scrobble { id: id.into(), submission: true, time_ms: Some(at) }).await?;
+        }
+        Ok(())
+    }
+
     /// A reserved favorite. A provider with its own worker can check the ticket
     /// again when the write reaches the account.
     async fn write_star(&self, client: &Client, w: Write, _ticket: Arc<()>) -> NetResult<()> {
@@ -175,10 +210,26 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Only a complete snapshot may write this index. Ordinary reads can include
+    /// a public catalog, and the snapshot commits its own state with the rows.
+    fn snapshot_index(&self) -> bool {
+        false
+    }
+
+    /// The server and account that own this snapshot, once the plugin has identified them.
+    fn snapshot_account(&self) -> Option<(String, String)> {
+        None
+    }
+
     /// Fills the offline index from the source: everything it lists, what it no longer lists dropped.
     /// What the index holds after.
     async fn sync(&self, _client: &Client) -> NetResult<crate::IngestStats> {
         Err(nowhere("library to sync"))
+    }
+
+    /// A successful sync walked the same complete list the album grid uses.
+    fn sync_lists_all_albums(&self) -> bool {
+        false
     }
 
     /// Brings the index up to a library that now `holds` this ([`LibraryState::At`]) by what changed alone,
@@ -315,6 +366,7 @@ const SYNCED_AT: &str = "index.synced_at";
 /// ([`Provider::sync_changed`]) leaves the scan as the last full sync found it: what that scan may have found
 /// in single songs (a new title, a rating) is still to be read.
 const SYNCED_STATE: &str = "index.synced_state";
+pub(crate) const PLUGIN_SCOPE: &str = "index.plugin_scope";
 /// The music folders the index's last full sync read, as the profile names them; none for all of them.
 const SYNCED_FOLDERS: &str = "index.synced_folders";
 /// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
@@ -862,6 +914,7 @@ impl Kinds {
     pub(crate) fn provider(&self, kind: &ServerKind) -> Option<Arc<dyn Provider>> {
         match kind {
             ServerKind::Subsonic => Some(Arc::new(subsonic::Subsonic::default())),
+            ServerKind::Jellyfin => Some(Arc::new(jellyfin::Jellyfin::default())),
             #[cfg(feature = "plugins")]
             ServerKind::Plugin { id } => Some(Arc::new(plugin::PluginProvider::new(id, self.plugins.clone()?)?)),
             #[cfg(not(feature = "plugins"))]
@@ -891,7 +944,7 @@ impl Kinds {
         #[cfg(not(feature = "plugins"))]
         let plugins = Vec::new();
         let local = self.files.read().is_some().then_some(ServerKind::Local);
-        std::iter::once(ServerKind::Subsonic).chain(local).chain(plugins).collect()
+        [ServerKind::Subsonic, ServerKind::Jellyfin].into_iter().chain(local).chain(plugins).collect()
     }
 }
 
@@ -1027,6 +1080,15 @@ impl Kinds {
         }
     }
 
+    /// Also validate the returned identity before a client saves a login to a synced profile.
+    pub async fn check_login(&self, transport: Arc<dyn Transport>, settings: Arc<crate::settings_store::Settings>, draft: SavedServer) -> NetResult<SavedServer> {
+        let profile = self.check_profile(transport, draft).await?;
+        if profile.kind == ServerKind::Jellyfin {
+            jellyfin::check_account(&settings, &profile)?;
+        }
+        Ok(profile)
+    }
+
     /// The profile a login saves ([`server_for_login`]).
     pub fn login_profile(&self, list: ServerList, profile: SavedServer) -> SavedServer {
         server_for_login(&self.or_subsonic(&profile.kind).info(), list, profile)
@@ -1049,7 +1111,10 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
         return over_saved(info, saved, profile);
     }
     let same = |s: &&SavedServer| {
-        s.kind == profile.kind && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
+        // A Quick Connect code has no username until approval. Several synced
+        // profiles at this address may be waiting for different accounts.
+        s.kind == profile.kind && !(profile.kind == ServerKind::Jellyfin && profile.user.trim().is_empty())
+            && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
     };
     match list.servers.iter().find(same) {
         Some(saved) => {
@@ -1057,6 +1122,17 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
             SavedServer { name, own_address: saved.own_address, ..over_saved(info, saved, profile) }
         }
         None => profile,
+    }
+}
+
+/// Key on a member's media requests, used to select its network policy when two
+/// accounts share an address. Jellyfin stores a whole session in the private field.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_media_key(profile: &SavedServer) -> String {
+    if profile.kind == ServerKind::Jellyfin {
+        jellyfin::media_key(profile)
+    } else {
+        profile.api_key.clone()
     }
 }
 
@@ -1072,7 +1148,14 @@ fn address(url: &str) -> String {
 /// the form gives it another one.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
+    let api_key = if form.kind == ServerKind::Jellyfin && form.api_key.is_empty() && form.password.is_empty()
+        && !moved && form.user == saved.user {
+        saved.api_key.clone()
+    } else {
+        form.api_key
+    };
     SavedServer {
+        api_key,
         id: saved.id.clone(),
         sync_off: saved.sync_off,
         own_address: if moved { form.own_address } else { saved.own_address },
@@ -1091,10 +1174,10 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 
 /// Logs `form` in and keeps it in `settings`, in use as `how` says ([`crate::settings::servers_signed_in`]):
 /// the profile saved already for it takes it in ([`server_for_login`]), and its provider checks it
-/// ([`Kinds::check_profile`]). The profile kept.
-pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
+/// ([`Kinds::check_login`]). The profile kept.
+pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &Arc<crate::settings_store::Settings>, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
-    let profile = kinds.check_profile(transport, draft).await?;
+    let profile = kinds.check_login(transport, settings.clone(), draft).await?;
     let kept = settings.update(|prefs| {
         let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
         save_login(prefs, checked.clone(), how);
@@ -1265,9 +1348,25 @@ impl Default for Installed {
 }
 
 impl Core {
+    /// Another client may have reopened the same profile. Check the owner and
+    /// read the rows in one SQLite snapshot, even for a multi-step FTS search.
+    pub(crate) fn read_index<T: Default>(&self, read: impl FnOnce(&rusqlite::Connection) -> crate::Result<T>) -> crate::Result<T> {
+        let provider = self.provider();
+        if !provider.snapshot_index() {
+            return read(&self.db.lock());
+        }
+        let Some((server, scope)) = provider.snapshot_account().filter(|_| self.rules.read().indexed) else { return Ok(T::default()) };
+        let mut c = self.db.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if crate::db::kv_get(&tx, "server")? != Some(server) || crate::db::kv_get(&tx, PLUGIN_SCOPE)? != Some(scope) {
+            return Ok(T::default());
+        }
+        read(&tx)
+    }
+
     /// Whether the offline index was filled whole from a source that says what state its library is in.
     pub(crate) fn index_synced(&self) -> bool {
-        self.kv_get(SYNCED_STATE).is_some()
+        self.read_index(|c| Ok(crate::db::kv_get(c, SYNCED_STATE)?.is_some())).unwrap_or(false)
     }
 
     /// Whether the offline index holds the whole library: every source's, filled once at least.
@@ -1360,6 +1459,7 @@ impl Core {
         };
         self.visitor.store(nori_remote::is_visitor_key(&profile.api_key), std::sync::atomic::Ordering::Release);
         provider.configure(self, &profile)?;
+        self.session.report_skips(provider.reports_skips());
         self.load_favorites_here()
     }
 
@@ -1403,7 +1503,11 @@ impl Client {
     /// One that is not open and has connections of its own (a proxy, Wi-Fi only) is asked once it is open.
     pub(crate) async fn name_accounts(&self, sync: &nori_sync::Syncing, profiles: Vec<SavedServer>) {
         for p in profiles {
-            let account = if p.id == self.core.id {
+            let account = if p.kind == ServerKind::Jellyfin {
+                // A password login may have replaced the saved session before the client reopens.
+                // Reading its identity locally works for Wi-Fi only and proxied profiles too.
+                jellyfin::profile_account(&p)
+            } else if p.id == self.core.id {
                 self.account_id().await
             } else if let Some(source) = self.core.source(&p.id) {
                 source.account_id().await
@@ -1470,11 +1574,28 @@ impl Client {
         let now = self.core.session.index_doubted() || asked;
         let others = self.core.others();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
-        let indexed: Vec<&Client> = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).collect();
+        let mut indexed = Vec::new();
+        for c in own.chain(others.iter().map(|(_, c)| &**c)) {
+            // A cold open or a canceled identity switch may still need fresh rules.
+            let provider = c.core.provider();
+            if provider.snapshot_index() {
+                provider.rules_settled(c).await;
+            }
+            if c.core.rules().indexed {
+                indexed.push(c);
+            }
+        }
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
-            let changed = c.library_changed(now).await;
+            // Pull-to-refresh can still read Jellyfin pages if the newest-song probe fails.
+            let changed = if asked && c.core.kind() == ServerKind::Jellyfin {
+                c.sync_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.sync_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            } else {
+                c.library_changed(now).await
+            };
             (changed, !changed || !metered || c.first_sync_is_small().await)
         });
         let answers = futures_util::future::join_all(asks).await;
@@ -1587,10 +1708,10 @@ impl Client {
 
     async fn sync_selection(&self, whole: bool, revision: u32) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
-        let before = provider.library_state(self).await.ok().flatten();
+        let before = if provider.snapshot_index() { None } else { provider.library_state(self).await.ok().flatten() };
         let folders = self.folders_named();
         // Its pages go into the index as they come: one of other folders is of neither until it is whole.
-        if self.core.index_synced() && !self.index_current() {
+        if !provider.snapshot_index() && self.core.index_synced() && !self.index_current() {
             crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
         }
         // First: a few requests, where the songs may take minutes.
@@ -1688,6 +1809,9 @@ impl Client {
         if albums == 0 || !self.core.rules().indexed {
             return Ok(false);
         }
+        if self.core.provider().sync_lists_all_albums() {
+            return Ok(true);
+        }
         let last = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: albums - 1, genre: None };
         Ok(self.read_now_parts(last, None).await?.albums().len() == 1)
     }
@@ -1740,7 +1864,9 @@ impl Client {
         self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
         let (Some(text), LibraryState::At { holds, .. }) = (state.text(), &state) else { return false };
         let changed = match synced {
-            Some((synced, _)) if synced == text => false,
+            // Jellyfin has no scan revision. Even an identical count and newest song can
+            // hide edits to older tracks. Use the daily or explicitly requested walk below.
+            Some((synced, _)) if synced == text && self.core.kind() != ServerKind::Jellyfin => false,
             // Only its scan moved: read again once a day, or when a song would not play.
             Some((synced, at)) if !now && synced.split('\n').next() == Some(holds.as_str()) => crate::db::now_ms() - at >= RESCANNED_KEPT_MS,
             _ => true,
@@ -2136,6 +2262,16 @@ mod tests {
         SavedServer { id: id.into(), kind, url: url.into(), user: user.into(), ..Default::default() }
     }
 
+    #[test]
+    fn a_new_quick_connect_code_does_not_take_over_a_synced_profile() {
+        let saved = saved("from-sync", ServerKind::Jellyfin, "https://music.example", "");
+        let list = ServerList { servers: vec![saved.clone()], active_server_id: saved.id.clone() };
+        let draft = SavedServer { id: "new".into(), ..saved.clone() };
+        let kinds = Kinds::builtin();
+        assert!(kinds.adds_profile(list.clone(), draft));
+        assert!(!kinds.adds_profile(list, saved));
+    }
+
     /// A login for a saved address and user takes over the saved profile; another address, user or a
     /// saved profile edited stays as it is.
     #[test]
@@ -2381,7 +2517,7 @@ mod tests {
     #[test]
     fn a_kind_without_its_plugin_has_no_provider() {
         let k = Kinds::builtin();
-        assert_eq!(k.providers().into_iter().map(|p| p.kind).collect::<Vec<_>>(), vec![ServerKind::Subsonic]);
+        assert_eq!(k.providers().into_iter().map(|p| p.kind).collect::<Vec<_>>(), vec![ServerKind::Subsonic, ServerKind::Jellyfin]);
         let missing = ServerKind::Plugin { id: "fm.nori.youtube-music".into() };
         let guest = SavedServer { api_key: nori_remote::guest_key("lan-secret"), ..saved("g", missing.clone(), "http://10.0.0.2:4000", "") };
         assert_eq!([k.waits(saved("p", missing.clone(), "", "")), k.waits(saved("s", ServerKind::Subsonic, "", "")), k.waits(guest)], [Some(ProfileWait::NoPlugins), None, None]);

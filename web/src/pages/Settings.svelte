@@ -120,7 +120,7 @@
   }
 
   const profiles = $derived(page.data?.profiles);
-  const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const named = (p: Profile) => p.label || W.provider(p.kind);
   /** Under its name: who signs in; a group's, its members. */
   const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.guest ? W.roles.Guest : p.user);
   // A group's member in use is listed in its group: the page names it all the same.

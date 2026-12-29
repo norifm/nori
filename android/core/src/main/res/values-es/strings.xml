@@ -85,7 +85,7 @@
     <string name="error_wrong_login">Usuario o contraseña incorrectos.</string>
     <string name="error_token_auth">Este servidor no admite autenticación con token.</string>
     <string name="error_not_allowed">Este usuario no tiene permiso para hacer eso.</string>
-    <string name="error_not_subsonic">Esa dirección respondió, pero no como un servidor Subsonic. Revisa la URL (y la ruta del proxy inverso).</string>
+    <string name="error_server_response">La respuesta no es la esperada. Comprueba la URL y la ruta del proxy inverso si lo usas.</string>
     <string name="error_bad_response">respuesta incorrecta: %1$s</string>
     <string name="error_database">base de datos: %1$s</string>
     <string name="error_smart_playlist">No se pueden leer las reglas de esta playlist inteligente.</string>

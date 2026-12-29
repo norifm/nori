@@ -964,7 +964,7 @@ impl Client {
                 crate::providers::local::reads::page(&self.core, read.clone(), &[])?
             }
             // As a server lists them: those with an album of their own, not each guest on a song.
-            Read::ArtistIndex => Some(Page::Artists { v: crate::providers::local::reads::artists(&self.core.db.lock(), "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? }),
+            Read::ArtistIndex => self.core.read_index(|c| Ok(Some(Page::Artists { v: crate::providers::local::reads::artists(c, "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? })))?,
             Read::PlaylistById { id } => self.indexed_playlist(id)?,
             Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
                 Page::PlaylistPage { v } => Page::Songs { v: v.songs },
@@ -1045,7 +1045,8 @@ impl Client {
     /// Whether a queue is offered at all: not while playing, nor with the offer off or no account's things,
     /// nor in offline mode, which asks the server nothing and whose queue would stream.
     fn offers(&self, playing: bool) -> bool {
-        !playing && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode) && self.core.rules().account
+        let rules = self.core.rules();
+        !playing && rules.account && rules.subsonic && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode)
     }
 
     /// The offer the server's queue `page` makes against the song shown here (else the queue's, else the one

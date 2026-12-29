@@ -171,7 +171,7 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, profile: Strin
     }
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
     val blocked = profile in reported?.second?.needsAccount.orEmpty()
-    Text(if (blocked) words.blockedRisk else words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (info.kind is ServerKind.Plugin) Text(if (blocked) words.blockedRisk else words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */
@@ -255,9 +255,10 @@ internal val KindOpen = androidx.compose.runtime.saveable.Saver<ServerKind?, Str
     restore = { dev.nori.music.ffi.settings.serverKindRestored(it) },
 )
 
-/** A kind as tests tag it: `subsonic`, or `plugin:<id>`. */
+/** A kind as tests tag it: its built-in id, or `plugin:<id>`. */
 fun kindTag(kind: dev.nori.music.ffi.settings.ServerKind): String = when (kind) {
     dev.nori.music.ffi.settings.ServerKind.Subsonic -> "subsonic"
+    dev.nori.music.ffi.settings.ServerKind.Jellyfin -> "jellyfin"
     dev.nori.music.ffi.settings.ServerKind.Local -> "local"
     dev.nori.music.ffi.settings.ServerKind.Group -> "group"
     is dev.nori.music.ffi.settings.ServerKind.Plugin -> "plugin:${kind.id}"
@@ -279,7 +280,11 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val add by vm.add.collectAsStateWithLifecycle()
     // What the form holds outlives the screen being made anew behind a picker or a permission (the core's
     // `server_form_kept`). The certificate sheet's password field does not: it comes back empty.
-    var p by rememberSaveable(stateSaver = ProfileForm) { mutableStateOf(initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }) }
+    var p by rememberSaveable(stateSaver = ProfileForm) {
+        val form = initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }
+        // Quick Connect can replace this session while Edit is open. The core takes the latest one on Save.
+        mutableStateOf(if (form.kind == ServerKind.Jellyfin) form.copy(apiKey = "") else form)
+    }
     val adding = remember { initial == null || vm.prefs.value.servers.none { it.id == initial.id } }
     val providers by vm.providers.collectAsStateWithLifecycle()
     val info = providers.firstOrNull { it.kind == p.kind }
@@ -324,7 +329,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 
     // Reading the form - the headers typed, the addresses trimmed, whether it can be sent, the schemes
     // offered for an address typed without one - is the core's (settings.rs, providers).
-    val ready by produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
+    val ready by produceState(false, p.kind, p.url, p.user, p.password.isEmpty(), p.apiKey) { value = vm.serverReady(p) }
     val schemes = remember(p.url) { dev.nori.music.ffi.settings.serverUrlSchemes(p.url) }
 
     /** One of the form's options, a row of its card: typed, a switch, or an entry opening its sheet. */
@@ -617,6 +622,7 @@ private fun ProviderChoice(vm: SettingsViewModel, onClose: (() -> Unit)?, choose
                     when (val kind = k.kind) {
                         is ServerKind.Plugin -> ProviderLine(plugins, kind.id, null, words.name, null, divider, tag) { choose(kind) }
                         ServerKind.Subsonic -> ProviderLine(Iconoir.Server, words.name, say.providerSubsonicAbout, divider, tag) { choose(kind) }
+                        ServerKind.Jellyfin -> ProviderLine(Iconoir.Jellyfin, words.name, say.providerJellyfinAbout, divider, tag) { choose(kind) }
                         ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag) { choose(kind) }
                         // A group is made of saved profiles, never added as one.
                         ServerKind.Group -> {}

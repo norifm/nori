@@ -16,7 +16,7 @@ use crate::providers::{LibraryState, SYNCED_AT};
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
 /// Ping timeout for the first address before falling back to the second.
-const ADDRESS_PROBE_MS: u32 = 2_500;
+pub(in crate::providers) const ADDRESS_PROBE_MS: u32 = 2_500;
 /// How much longer the first address has once the second answered.
 const ADDRESS_GRACE_MS: u32 = 400;
 
@@ -248,12 +248,18 @@ fn answers(said: &NetResult<()>) -> bool {
 /// Whether the `first` address answers. Both are asked: away from home a dead first one is not waited for
 /// once the `second` has answered, but for a moment more, as the first is the better one where both do.
 async fn first_answers(transport: &dyn Transport, first: &api::Server, second: &api::Server) -> bool {
+    prefer_first(|timeout| ping(transport, first, timeout), ping(transport, second, ADDRESS_PROBE_MS)).await
+}
+
+pub(in crate::providers) async fn prefer_first<F: std::future::Future<Output = NetResult<()>>>(
+    first: impl Fn(u32) -> F, second: impl std::future::Future<Output = NetResult<()>>,
+) -> bool {
     use futures_util::future::{select, Either};
-    let asked = std::pin::pin!(ping(transport, first, ADDRESS_PROBE_MS));
-    match select(asked, std::pin::pin!(ping(transport, second, ADDRESS_PROBE_MS))).await {
+    let asked = std::pin::pin!(first(ADDRESS_PROBE_MS));
+    match select(asked, std::pin::pin!(second)).await {
         Either::Left((said, _)) => answers(&said),
         Either::Right((said, asked)) if !answers(&said) => answers(&asked.await),
-        Either::Right((_, asked)) => match select(asked, std::pin::pin!(ping(transport, first, ADDRESS_GRACE_MS))).await {
+        Either::Right((_, asked)) => match select(asked, std::pin::pin!(first(ADDRESS_GRACE_MS))).await {
             Either::Left((said, _)) | Either::Right((said, _)) => answers(&said),
         },
     }
@@ -492,8 +498,11 @@ impl Core {
 
     /// Points requests at another address of the same server (LAN vs WAN) without touching the index.
     fn use_address(&self, url: String) {
-        let next = self.server.read().rebased(&url);
-        *self.server.write() = next;
+        self.server.write().base = if self.kind() == settings::ServerKind::Jellyfin {
+            crate::providers::jellyfin::base(&url)
+        } else {
+            crate::api::normalize(&url)
+        };
     }
 
     /// Validates any response; used for ping and for calls with no payload.
@@ -1090,6 +1099,9 @@ impl Client {
     /// What `e`, a write's failure, says of it ([`NetError::outcome`]). A refusal that does not speak Subsonic
     /// counts only from a server that is there: a proxy whose server is down answers 404 to everything.
     pub(super) async fn outcome_of(&self, e: &NetError) -> Outcome {
+        if !self.core.provider().subsonic_api() {
+            return e.outcome();
+        }
         match (e.outcome(), e) {
             // Too long whoever says so.
             (Outcome::Refused, NetError::Http { status: 413 | 414 }) => Outcome::Refused,
@@ -1104,7 +1116,7 @@ impl Client {
     }
 
     /// Queues a change behind those waiting and sends them all; how the server refused this one, if it did.
-    pub(super) async fn queue_behind(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
+    pub(crate) async fn queue_behind(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
         let row = {
             let _replaying = self.replaying.lock();
             self.core.pending_add(endpoint, params)?
@@ -1115,6 +1127,10 @@ impl Client {
     /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
     /// try got no answer.
     async fn send_queued(&self, p: &PendingCall, params: &[(String, String)], account: Option<&str>) -> NetResult<()> {
+        let provider = self.core.provider();
+        if !provider.subsonic_api() {
+            return provider.send_pending(self, &p.endpoint, params).await;
+        }
         if p.endpoint == rows::ROW {
             return self.row_sent(params).await;
         }
@@ -1166,9 +1182,13 @@ impl Client {
         if blank(&alt) {
             return false;
         }
-        let (first, second) = (self.core.server.read().rebased(&url), self.core.server.read().rebased(&alt));
         let nets = (self.nets.lock())();
-        let first_answers = first_answers(&*self.transport, &first, &second).await;
+        let first_answers = if self.core.kind() == settings::ServerKind::Jellyfin {
+            crate::providers::jellyfin::first_answers(&*self.transport, &url, &alt).await
+        } else {
+            let (first, second) = (self.core.server.read().rebased(&url), self.core.server.read().rebased(&alt));
+            first_answers(&*self.transport, &first, &second).await
+        };
         *self.chosen_on.lock() = Some(nets);
         self.core.use_address(if first_answers { url } else { alt });
         let changed = self.second.swap(!first_answers, Ordering::Relaxed) == first_answers;
@@ -1199,7 +1219,7 @@ impl Client {
     /// Chooses the address before the first request, and again once the device's networks changed: a home
     /// address asked from elsewhere answers nothing until its connecting times out, 10 s later. Requests
     /// made meanwhile wait for the one choice.
-    async fn address_chosen(&self) {
+    pub(in crate::providers) async fn address_chosen(&self) {
         if blank(&self.profile.read().alt_url) || self.chosen_on.lock().as_ref() == Some(&(self.nets.lock())()) {
             return;
         }

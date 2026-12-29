@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use crate::cache_policy::Read;
-use crate::client::{Client, NetResult, Write};
+use crate::client::{Client, NetResult};
 use crate::settings::{new_server_id, SavedScrobbler, ScrobblerKind};
 use crate::transport::{Exchange, NetError};
 use crate::{Core, Song};
@@ -224,6 +223,8 @@ enum Fate {
     Taken,
     /// Not taken now (offline, the service busy, the account's key refused): they wait.
     Kept,
+    /// Only these rows of the batch need another attempt.
+    SomeKept(Vec<i64>),
     /// Refused as they stand: sent again they are refused again.
     Refused,
 }
@@ -238,6 +239,31 @@ fn fate(answer: &NetResult<()>) -> Fate {
         // behind its proxy.
         Err(NetError::Http { status }) if (400..500).contains(status) && !matches!(status, 401 | 403 | 404 | 405 | 407 | 408 | 410 | 429) => Fate::Refused,
         Err(_) => Fate::Kept,
+    }
+}
+
+/// Last.fm reports each play in submission order, even on HTTP 200. A future timestamp (4)
+/// or the daily limit (5) can clear on retry. An ignored artist, track or old timestamp cannot.
+fn lastfm_fate(reply: &Value, rows: &[(i64, Track, i64)]) -> Fate {
+    let plays = &reply["scrobbles"]["scrobble"];
+    let plays = match plays {
+        Value::Array(plays) => plays.as_slice(),
+        _ => std::slice::from_ref(plays),
+    };
+    let mut kept = Vec::new();
+    for (i, play) in plays.iter().enumerate() {
+        let code = &play["ignoredMessage"]["code"];
+        if matches!(code.as_str(), Some("4" | "5")) || matches!(code.as_u64(), Some(4 | 5)) {
+            if plays.len() != rows.len() {
+                return Fate::Kept;
+            }
+            kept.push(rows[i].0);
+        }
+    }
+    match kept.len() {
+        0 => Fate::Taken,
+        n if n == rows.len() => Fate::Kept,
+        _ => Fate::SomeKept(kept),
     }
 }
 
@@ -405,10 +431,12 @@ impl Client {
     /// now waits in its queue of writes; one an account can't, in `scrobbles_waiting`.
     pub async fn scrobble(&self, send: ScrobbleSend) {
         if let Some(s) = &send.counted {
-            self.tell_source(s, Some(send.counted_at)).await;
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: Some(send.counted_at) }).await;
+        } else if let Some(s) = &send.skipped {
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: None }).await;
         }
         if let Some(s) = &send.playing {
-            self.tell_source(s, None).await;
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence, Listen::Playing).await;
         }
         self.scrobble_accounts(send).await;
     }
@@ -465,7 +493,7 @@ impl Client {
             "SELECT EXISTS(SELECT 1 FROM scrobbles_waiting WHERE server=sid())", [], |row| row.get(0),
         )?;
         if waiting {
-            self.scrobble_accounts(ScrobbleSend { counted: None, counted_at: 0, playing: None }).await;
+            self.scrobble_accounts(ScrobbleSend::default()).await;
         }
         Ok(())
     }
@@ -473,11 +501,15 @@ impl Client {
     /// Sends `account`'s waiting plays, a batch at a time, until one isn't taken.
     async fn send_waiting(&self, account: &SavedScrobbler) {
         loop {
-            let rows = match self.core.waiting(&account.id) {
+            let mut rows = match self.core.waiting(&account.id) {
                 Ok(rows) if !rows.is_empty() => rows,
                 _ => return,
             };
             let fate = self.send_plays(account, &rows).await;
+            // Finish just the other rows. This leaves fewer than BATCH, so the retry waits.
+            if let Fate::SomeKept(kept) = &fate {
+                rows.retain(|(row, ..)| !kept.contains(row));
+            }
             // One play a service takes no part of has all those sent with it refused: each goes alone.
             if fate == Fate::Refused && rows.len() > 1 {
                 for row in rows.chunks(1) {
@@ -496,7 +528,10 @@ impl Client {
 
     async fn send_plays(&self, account: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> Fate {
         let answer = match account.kind {
-            ScrobblerKind::LastFm | ScrobblerKind::LibreFm => self.lastfm_scrobble(account, rows).await,
+            ScrobblerKind::LastFm | ScrobblerKind::LibreFm => match self.lastfm_scrobble(account, rows).await {
+                Ok(reply) => return lastfm_fate(&reply, rows),
+                Err(e) => Err(e),
+            },
             ScrobblerKind::ListenBrainz => self.listenbrainz_listens(account, rows).await,
         };
         let fate = fate(&answer);
@@ -506,13 +541,13 @@ impl Client {
         fate
     }
 
-    async fn lastfm_scrobble(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<()> {
+    async fn lastfm_scrobble(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<Value> {
         let mut fields = vec![("method".to_string(), "track.scrobble".to_string()), ("api_key".into(), a.key.clone()), ("sk".into(), a.session.clone())];
         for (i, (_, t, at_ms)) in rows.iter().enumerate() {
             fields.extend(lastfm_track(t, Some(i)));
             fields.push((format!("timestamp[{i}]"), (at_ms / 1000).to_string()));
         }
-        self.lastfm(&base(a.kind, &a.url), fields, &a.secret).await.map(drop)
+        self.lastfm(&base(a.kind, &a.url), fields, &a.secret).await
     }
 
     async fn listenbrainz_listens(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<()> {
@@ -561,18 +596,20 @@ impl Client {
     }
 }
 
+enum Listen {
+    Playing,
+    Stopped { heard_ms: u64, counted_at: Option<i64> },
+}
+
 impl Client {
-    /// Tells the source `song` comes from that it was heard at `counted_at`, or plays now (None), when
-    /// that source's profile tells it what plays and its rules let it count plays. A song of a source the
-    /// profile no longer has is told nowhere.
-    async fn tell_source(&self, song: &Song, counted_at: Option<i64>) {
-        let source = song.source.as_deref();
+    /// Report a listen to its own source when its profile and rules allow it.
+    async fn tell_source(&self, source: Option<&str>, song: &str, sequence: u64, listen: Listen) {
         let matched = match source {
-            Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, &song.id),
+            Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, song),
             _ => None,
         };
         let target = matched.as_ref().and_then(|key| key.source.as_deref()).or(source);
-        let id = matched.as_ref().map_or(&song.id, |key| &key.id);
+        let id = matched.as_ref().map_or(song, |key| &key.id);
         let other = match target {
             None => None,
             Some(id) => match self.core.source(id) {
@@ -588,15 +625,15 @@ impl Client {
         if off || !client.core.rules().scrobbles {
             return;
         }
-        match counted_at {
-            Some(at) => {
-                if let Err(e) = client.write(Write::Scrobble { id: id.clone(), submission: true, time_ms: Some(at) }).await {
+        match listen {
+            Listen::Stopped { heard_ms, counted_at } => {
+                if let Err(e) = client.core.provider().playback_stopped(client, id, sequence, heard_ms, counted_at).await {
                     crate::alog::info(&format!("scrobble: {e}"));
                 }
             }
             // Asked, not queued: replayed later it would no longer be true.
-            None => {
-                match client.read_now(Read::NowPlaying { id: id.clone() }).await {
+            Listen::Playing => {
+                match client.core.provider().playback_started(client, id, sequence).await {
                     Err(e) => crate::alog::info(&format!("now playing: {e}")),
                     // The server is reachable again, even if the previous track was skipped.
                     Ok(_) => {
@@ -639,7 +676,7 @@ mod tests {
     }
 
     fn played(counted: Option<&str>, at: i64, playing: Option<&str>) -> ScrobbleSend {
-        ScrobbleSend { counted: counted.map(song), counted_at: at, playing: playing.map(song) }
+        ScrobbleSend { counted: counted.map(song), counted_at: at, playing: playing.map(song), ..Default::default() }
     }
 
     fn fields(e: &Exchange) -> Vec<(String, String)> {
@@ -844,6 +881,42 @@ mod tests {
         assert_eq!([http(400), http(401), http(404), http(429), http(502)], [Fate::Refused, Fate::Kept, Fate::Kept, Fate::Kept, Fate::Kept]);
     }
 
+    #[test]
+    fn lastfm_retries_only_the_play_over_the_daily_limit() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![lastfm()], false);
+        let at = crate::db::now_ms();
+        for (id, start) in [("a", at - 480_000), ("b", at - 240_000)] {
+            fake.fail(FailureKind::Connect);
+            block(c.scrobble(played(Some(id), start, None)));
+        }
+        fake.answer(r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":2},"scrobble":[
+            {"ignoredMessage":{"code":"0"}},{"ignoredMessage":{"code":"2"}},{"ignoredMessage":{"code":"5"}}
+        ]}}"#);
+        block(c.scrobble(played(Some("a"), at, None)));
+        assert_eq!(waiting(&c), 1);
+
+        fake.answer(r#"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":"0"}}}}"#);
+        block(c.flush_pending()).unwrap();
+        block(c.flush_pending()).unwrap();
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 4);
+        let retry = fields(&sent[3]);
+        assert_eq!(field(&retry, "track[0]"), Some("Ta"));
+        assert_eq!(field(&retry, "timestamp[0]"), Some((at / 1000).to_string().as_str()));
+        assert_eq!(field(&retry, "track[1]"), None);
+        assert_eq!(waiting(&c), 0);
+    }
+
+    #[test]
+    fn lastfm_keeps_a_play_with_a_timestamp_too_new() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![lastfm()], false);
+        fake.answer(r#"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":4}}}}"#);
+        block(c.scrobble(played(Some("a"), crate::db::now_ms() + 3_600_000, None)));
+        assert_eq!(waiting(&c), 1);
+    }
+
     /// One play a service refuses has the others sent with it refused too: each goes alone then, and only that
     /// one is lost.
     #[test]
@@ -874,7 +947,7 @@ mod tests {
         }
         block(c.scrobble(played(Some("a"), now - OLDEST_MS - 1, None)));
         block(c.scrobble(played(Some("b"), now, None)));
-        block(c.scrobble(ScrobbleSend { counted: Some(Song { artist: String::new(), ..song("radio") }), counted_at: now, playing: None }));
+        block(c.scrobble(ScrobbleSend { counted: Some(Song { artist: String::new(), ..song("radio") }), counted_at: now, ..Default::default() }));
         profile(&c, vec![lastfm()], false);
         block(c.scrobble(played(None, 0, None)));
         let left: Vec<(String, String)> = c.core.db.lock().prepare("SELECT account, title FROM scrobbles_waiting").unwrap()
@@ -973,7 +1046,7 @@ mod tests {
         let group = SavedServer { id: c.core.id.clone(), kind: crate::settings::ServerKind::Group, members: vec!["m1".into(), "m2".into()], ..Default::default() };
         c.core.session.settings.put(StoredPrefs { servers: vec![group, member("m1", lastfm()), member("m2", listenbrainz())], active_server_id: c.core.id.clone(), ..Default::default() });
         let theirs = Song { source: Some("m1".into()), ..song("1") };
-        block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, playing: None }));
+        block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, ..Default::default() }));
         let kept = |account: &str| c.core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE account=?1", [account], |r| r.get::<_, u32>(0)).unwrap();
         assert_eq!((kept("fm"), kept("lb")), (1, 0), "m1's account alone");
     }

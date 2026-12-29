@@ -21,6 +21,8 @@ usb = []
 equalizer = []
 # A Home feed selected by a choice on the plugin page.
 home = []
+# A provider with an optional, paginated account library.
+library = []
 # Shelves on Home and a group in Search.
 companion = []
 # Its stage in the song slot.

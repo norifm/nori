@@ -509,7 +509,9 @@ impl Core {
             found.playlists.truncate(limit as usize);
             return Ok(found);
         }
-        let mut found = db::search(&self.db.lock(), &query, limit)?;
+        let Some(mut found) = self.read_index(|c| Ok(Some(db::search(c, &query, limit)?)))? else {
+            return Ok(SearchResult::default());
+        };
         found.playlists = self.local_playlists(&query, limit);
         Ok(found)
     }
@@ -531,8 +533,7 @@ impl Core {
         if !self.rules().indexed {
             return Ok(IngestStats::default());
         }
-        let c = self.db.lock();
-        Ok(IngestStats { artists: db::count(&c, db::ItemKind::Artist)?, albums: db::count(&c, db::ItemKind::Album)?, songs: db::count(&c, db::ItemKind::Song)?, ..Default::default() })
+        self.read_index(|c| Ok(IngestStats { artists: db::count(c, db::ItemKind::Artist)?, albums: db::count(c, db::ItemKind::Album)?, songs: db::count(c, db::ItemKind::Song)?, ..Default::default() }))
     }
 
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {

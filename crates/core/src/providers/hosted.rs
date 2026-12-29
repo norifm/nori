@@ -68,7 +68,7 @@ impl Provider for HostedProvider {
             rules.playlists = true;
             rules.sections = vec![Albums, Favourites, Artists, Songs, Playlists, Genres];
         }
-        if !matches!(self.kind, ServerKind::Subsonic | ServerKind::Local) {
+        if !matches!(self.kind, ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Local) {
             rules.sections.clear();
         }
         rules
@@ -141,7 +141,7 @@ impl Provider for HostedProvider {
     }
 
     fn cover_address(&self, _: &Core, cover: &str, size: u32) -> String {
-        if matches!(self.kind, ServerKind::Subsonic | ServerKind::Local | ServerKind::Group) {
+        if matches!(self.kind, ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Local | ServerKind::Group) {
             // One thumbnail across all views. A reopened guest profile has a new cache namespace.
             format!("nori-jam://{}/{}", self.cover_scope, URL_SAFE_NO_PAD.encode(cover))
         } else {
@@ -450,7 +450,7 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
         Read::SongsByGenre { genre, offset, count } => HostRead::ByGenre { genre: genre.clone(), offset: n(*offset), count: n(*count) },
         Read::SimilarSongs { id, count } | Read::SimilarToArtist { id, count } => HostRead::Similar { id: id.clone(), count: n(*count), artist: matches!(read, Read::SimilarToArtist { .. }) },
         Read::ArtistAbout { id } | Read::SimilarArtists { id } => HostRead::About { id: id.clone(), similar: matches!(read, Read::SimilarArtists { .. }) },
-        Read::TopSongs { name, id } if *kind == ServerKind::Subsonic => HostRead::Top { name: name.clone(), id: id.clone() },
+        Read::TopSongs { name, id } if matches!(kind, ServerKind::Subsonic | ServerKind::Jellyfin) => HostRead::Top { name: name.clone(), id: id.clone() },
         Read::LyricsBySong { song_id } => HostRead::Lyrics { id: song_id.clone() },
         Read::Search { query, songs, albums, artists } => HostRead::Search { query: query.clone(), songs: n(*songs), albums: n(*albums), artists: n(*artists) },
         Read::AlbumById { id } | Read::AlbumSongs { id } => HostRead::Album { id: id.clone() },
@@ -807,6 +807,10 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bo
             let bytes = match owner.core.kind() {
                 #[cfg(not(target_arch = "wasm32"))]
                 ServerKind::Local if !owner.core.provider.read().hosted => local_thumbnail(&owner.core, &key.id).ok_or_else(|| nowhere("local artwork"))?,
+                ServerKind::Jellyfin => {
+                    let url = owner.core.provider().cover_address(&owner.core, &key.id, 320);
+                    crate::transport::get(&*owner.transport, url, SOURCE_TIMEOUT_MS).await?
+                }
                 ServerKind::Subsonic => {
                     let at = |size: &str| owner.fetch("getCoverArt", vec![("id".into(), key.id.clone()), ("size".into(), size.into())]);
                     match at("320").await? {

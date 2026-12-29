@@ -225,7 +225,14 @@ impl Client {
         if nori_model::is_shared(&id.id) {
             return None;
         }
-        let url = self.in_song_source(&id, |c| c.core.provider().stream(c, id.id.clone(), quality).url)?;
+        let url = self.in_song_source(&id, |c| {
+            // A group can allow downloads while this Jellyfin account forbids them.
+            if c.core.kind() == crate::settings::ServerKind::Jellyfin && !c.core.rules.read().downloads {
+                // A completed copy can still play offline, with no URL for a new transfer.
+                return (self.core.transfers().held().state(&id) == HeldState::Done).then(String::new);
+            }
+            Some(c.core.provider().stream(c, id.id.clone(), quality).url)
+        })??;
         Some(StreamTarget { url, key: self.core.download_key(&id) })
     }
 }

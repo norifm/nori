@@ -83,6 +83,7 @@ GLYPHS = {
     "CreditCard": ("credit-card", "regular", False),
     "Folder": ("folder", "regular", False),
     "Server": ("server", "regular", False),
+    "Jellyfin": ("jellyfin", "brand", False),
     "Play": ("play", "regular", False),
     "ControlSlider": ("control-slider", "regular", False),
     "Palette": ("palette", "regular", False),
@@ -500,7 +501,9 @@ enum Iconoir {
 
 
 def main(icons: Path):
-    shapes = {name: parts(icons / style / f"{icon}.svg") for name, (icon, style, _) in GLYPHS.items()}
+    # Brand marks are kept locally, with their sources and licenses in NOTICE.
+    shapes = {name: parts((ROOT / "tools/glyphs" if style == "brand" else icons / style) / f"{icon}.svg")
+              for name, (icon, style, _) in GLYPHS.items()}
     heights = {name: FRAME[3] - FRAME[1] for name in FITTED} | SHRUNK
     for name, height in heights.items():
         for p, d in zip(shapes[name], fitted([p["d"] for p in shapes[name]], height)):

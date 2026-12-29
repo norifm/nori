@@ -20,12 +20,14 @@ struct Parts {
     profile: String,
     /// Told when the profile's picture changed.
     pictured: Box<dyn Fn() + Send + Sync>,
+    /// An open session checks an indexed library after a code sign-in.
+    connected: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Account {
     /// `profile`'s account through `client`; `pictured` hears its picture change.
-    pub(crate) fn new(client: Arc<Client>, settings: Arc<Settings>, profile: String, pictured: Box<dyn Fn() + Send + Sync>) -> Account {
-        Account(Arc::new(Parts { client, settings, profile, pictured }))
+    pub(crate) fn new(client: Arc<Client>, settings: Arc<Settings>, profile: String, pictured: Box<dyn Fn() + Send + Sync>, connected: Box<dyn Fn() + Send + Sync>) -> Account {
+        Account(Arc::new(Parts { client, settings, profile, pictured, connected }))
     }
 
     /// `profile`'s account apart from any session open, with a core and client of its own over the
@@ -37,7 +39,7 @@ impl Account {
         core.configure_profile(profile.clone()).map_err(|e| format!("the server: {e}"))?;
         let client = Client::new(core, http.clone(), nori_core::covers::CoverNet::over(http));
         client.set_profile(crate::net(profile));
-        Ok(Account::new(client, app.settings.clone(), profile.id.clone(), pictured))
+        Ok(Account::new(client, app.settings.clone(), profile.id.clone(), pictured, Box::new(|| {})))
     }
 
     pub fn client(&self) -> &Arc<Client> {
@@ -57,6 +59,11 @@ impl Account {
         if let SignInResult::SignedIn { name } = r {
             self.keep(|s| std::mem::replace(&mut s.user, name.clone()) != *name);
             self.read_picture(true);
+            // The profile opened before the code was approved. Its first check
+            // could not populate the offline index.
+            if self.client().core().rules().indexed {
+                (self.0.connected)();
+            }
         }
     }
 
