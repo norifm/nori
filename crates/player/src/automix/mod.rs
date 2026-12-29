@@ -789,6 +789,7 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         vocal_end_ms: vocal.map_or(0, |v| (v.1 * 1000.0).round() as i64),
         vocals: Vec::new(),
         steady_intro_ms: steady_intro,
+        overview: f.overview.clone(),
         head: f.head.clone().map(|e| harmony(e, music.0, (music.0 + HARMONY_S).min(song.1))),
         tail: f.tail.clone().map(|e| harmony(e, (song.1 - HARMONY_S).max(music.0), song.1)),
         intro_grid_from_ms: intro_grid.span_ms.map_or(0, |s| s.0),
