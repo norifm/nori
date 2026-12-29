@@ -1140,13 +1140,25 @@ impl Client {
 
     /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
     /// try got no answer.
-    async fn send_queued(&self, p: &PendingCall, params: &[(String, String)], account: Option<&str>) -> NetResult<()> {
+    async fn send_queued(&self, p: &mut PendingCall, params: &[(String, String)], account: Option<&str>) -> NetResult<()> {
         let provider = self.core.provider();
         if !provider.subsonic_api() {
             return provider.send_pending(self, &p.endpoint, params).await;
         }
         if p.endpoint == rows::ROW {
-            return self.row_sent(params).await;
+            let mut queued = params.to_vec();
+            let sent = self.row_sent(&mut queued).await;
+            if queued != params {
+                let json = serde_json::to_string(&queued).expect("plain pairs");
+                self.core.apply_reply(account, |c| {
+                    if p.still_pending(c)? {
+                        c.execute("UPDATE pending SET params=?1 WHERE server=sid() AND rowid=?2", params![json, p.row_id])?;
+                        p.json = json;
+                    }
+                    Ok(())
+                })?;
+            }
+            return sent;
         }
         let twice = rows::made_twice(&p.endpoint, params);
         if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, params).await? {
@@ -1286,7 +1298,7 @@ impl Client {
                 }
                 queued
             };
-            for p in queued {
+            for mut p in queued {
                 if self.core.server_account()? != account {
                     return Ok(refused);
                 }
@@ -1311,7 +1323,7 @@ impl Client {
                 } else {
                     None
                 };
-                let sent = self.send_queued(&p, &params, account.as_deref()).await;
+                let sent = self.send_queued(&mut p, &params, account.as_deref()).await;
                 let refusal = match sent {
                     Ok(()) => None,
                     Err(e) => match self.outcome_of(&e).await {

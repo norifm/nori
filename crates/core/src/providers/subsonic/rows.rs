@@ -3,6 +3,7 @@
 //! on screen: changed elsewhere, or by an edit still on its way. So an edit is kept as what was meant, and
 //! worked out against the server's own list just before it is sent, also when it waited for the network.
 
+use nori_remote::wire::PlaylistRow;
 use serde::{Deserialize, Serialize};
 
 use super::server::request;
@@ -31,6 +32,10 @@ pub(crate) struct RowEdit {
 struct Place {
     after: Option<(String, u32)>,
     at: u32,
+    /// Order sent in a replacement whose reply was lost. Moving across another copy
+    /// changes which row the original occurrence number identifies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_order: Option<u64>,
 }
 
 /// Row `at` of `ids` as its song and which of that song's rows it is.
@@ -55,7 +60,7 @@ impl RowEdit {
         let to = to.map(|at| {
             let mut others = ids.to_vec();
             others.remove(from);
-            Place { after: (at as usize).checked_sub(1).map(|before| nth(&others, before)), at }
+            Place { after: (at as usize).checked_sub(1).map(|before| nth(&others, before)), at, sent_order: None }
         });
         Some(RowEdit { song, nth: n, of, to })
     }
@@ -68,6 +73,9 @@ impl RowEdit {
             let left = ids.iter().filter(|id| **id == self.song).count() as u32;
             return (left >= self.of).then_some((from as u32, None));
         };
+        if place.sent_order.is_some_and(|order| order == PlaylistRow::order(ids.iter().map(String::as_str))) {
+            return None;
+        }
         let mut others = ids.to_vec();
         others.remove(from);
         let to = match &place.after {
@@ -206,11 +214,11 @@ impl Client {
 
     /// Sends or queues one edit, with [`Client::row_edits`] held.
     async fn row_changed(&self, id: &str, edit: &RowEdit) -> NetResult<()> {
-        let params = kept_params(id, edit);
+        let mut params = kept_params(id, edit);
         if !self.core.provider().subsonic_api() || self.core.pending_any()? {
             return self.queue_behind(ROW, &params).await;
         }
-        match self.row_sent(&params).await {
+        match self.row_sent(&mut params).await {
             // Sent again, it finds out whether the first was taken.
             Err(e) if self.outcome_of(&e).await != Outcome::Refused => {
                 self.core.pending_add(ROW, &params)?;
@@ -228,20 +236,29 @@ impl Client {
     }
 
     /// Sends the edit of a queued [`ROW`], worked out against the server's list now; nothing when it has it.
-    pub(super) async fn row_sent(&self, params: &[(String, String)]) -> NetResult<()> {
-        let Some((id, edit)) = parsed(params) else { return Ok(()) };
+    /// If a replacement may have arrived, keep its order in `queued` for the next try.
+    pub(super) async fn row_sent(&self, queued: &mut Vec<(String, String)>) -> NetResult<()> {
+        let Some((id, mut edit)) = parsed(queued) else { return Ok(()) };
         let ids = self.server_rows(&id).await?;
         let write = match edit.within(&ids) {
             None => return Ok(()),
-            Some((index, None)) => Write::RemoveFromPlaylist { id, index: index as i32 },
-            Some((from, Some(to))) => match crate::menus::playlist_move_write(id, ids, from, to) {
+            Some((index, None)) => Write::RemoveFromPlaylist { id: id.clone(), index: index as i32 },
+            Some((from, Some(to))) => match crate::menus::playlist_move_write(id.clone(), ids, from, to) {
                 Some(w) => w,
                 None => return Ok(()),
             },
         };
         let repeatable = write.repeatable();
         let (endpoint, params) = request(write).expect("a playlist's change");
-        self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await)
+        let sent = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await);
+        if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+            if let Some(place) = &mut edit.to {
+                let songs = params.iter().filter(|(k, _)| k == "songId").map(|(_, v)| v.as_str());
+                place.sent_order = Some(PlaylistRow::order(songs));
+                *queued = kept_params(&id, &edit);
+            }
+        }
+        sent
     }
 
     /// The songs of playlist `id` as the server has them, without the edits still waiting here.
@@ -383,6 +400,34 @@ mod tests {
         fake.answer(OK);
         change(&c, PlaylistChange::Move { songs: ids("abcd"), from: 0, to: 2 });
         assert_eq!(wrote(&fake), ["songId=b&songId=c&songId=a&songId=d&songId=x&songId=y"]);
+    }
+
+    #[test]
+    fn a_lost_move_reply_does_not_move_the_other_copy() {
+        for offline in [false, true] {
+            for (now, writes) in [("xbacda", 1), ("xabacd", 2)] {
+                let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+                if offline {
+                    fake.fail(FailureKind::Connect);
+                }
+                // Another device added x before the first replacement reached the server.
+                fake.answer(&list("xabacd"));
+                fake.fail(FailureKind::Timeout);
+                change(&c, PlaylistChange::Move { songs: ids("abacd"), from: 0, to: 4 });
+                if offline {
+                    block(c.flush_pending()).unwrap();
+                }
+                assert_eq!(c.unsent().unwrap().waiting, 1);
+                let mut preview = ids(now);
+                assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+                assert_eq!(preview, ids("xbacda"));
+                fake.answer(&list(now));
+                fake.answer(OK);
+                block(c.flush_pending()).unwrap();
+                assert_eq!(wrote(&fake), vec!["songId=x&songId=b&songId=a&songId=c&songId=d&songId=a"; writes]);
+                assert!(!c.core.pending_any().unwrap());
+            }
+        }
     }
 
     #[test]
