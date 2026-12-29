@@ -6,15 +6,16 @@ COPY dist/ /
 
 # Pin the protocol v3 relay independently of releases of the web client.
 # Built by the computer's own compiler for either image: under emulation the arm64 one took far longer than
-# the rest of the release. The relay is all Rust, so Rust's own linker and musl are enough.
+# the rest of the release. Clang builds the TLS library for the target without a cross sysroot.
 FROM --platform=$BUILDPLATFORM rust:1-alpine AS relay-build
 ARG TARGETARCH
 # With --target below, only the relay gets this, not the macros that run during the build.
 ENV RUSTFLAGS="-C linker=rust-lld"
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev clang llvm
+ENV TARGET_CC=clang TARGET_AR=llvm-ar TARGET_CFLAGS="-ffreestanding"
 WORKDIR /src
-ADD --checksum=sha256:ce6ec311c5f4848ee575709c927342073b6995681ae99135e5727d2097d9a7ad \
-    https://codeload.github.com/norifm/nori-sync/tar.gz/4dc80b956f468641e99dba97e7acfdfb5e6f3fe0 /tmp/relay.tar.gz
+ADD --checksum=sha256:2887c0b247f0a09221be294dc30f32668dad29024b5be875d6d3cfcb8c7d17f6 \
+    https://codeload.github.com/norifm/nori-sync/tar.gz/c039403301acc3f870afab3b5039a685696dd9a5 /tmp/relay.tar.gz
 RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
     && case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "no relay for $TARGETARCH" >&2; exit 1 ;; esac \
     && rustup target add "$arch-unknown-linux-musl" \

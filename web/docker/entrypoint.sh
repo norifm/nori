@@ -290,8 +290,21 @@ stop() {
 export NORI_SYNC_BIND=127.0.0.1 NORI_SYNC_PORT="$relay_port" NORI_SYNC_TRUST_PROXY=1
 export NORI_SYNC_DATA=/var/lib/nori-sync
 [ -w "$NORI_SYNC_DATA" ] || fail "$NORI_SYNC_DATA must be writable by uid 1000"
+# The relay can use the same music server as the player. Its login stays out
+# of the browser config, including when a guest opens a Jam invite.
+if [ -n "${NORI_SYNC_MUSIC_USER:-}${NORI_SYNC_MUSIC_PASSWORD:-}" ]; then
+  export NORI_SYNC_MUSIC_KIND="${NORI_SYNC_MUSIC_KIND:-${NORI_SERVER_KIND:-subsonic}}"
+  if [ -z "${NORI_SYNC_MUSIC_URL:-}" ]; then
+    export NORI_SYNC_MUSIC_URL="${SERVER_URL:-$NAVIDROME_URL}"
+    if [ -z "$SERVER_URL" ] && [ -n "$SYNC_URL" ] && [ -z "${NORI_SYNC_MUSIC_PUBLIC_URL:-}" ]; then
+      export NORI_SYNC_MUSIC_PUBLIC_URL="$SYNC_URL"
+    fi
+  fi
+fi
+unset NORI_DANGEROUS_USER NORI_DANGEROUS_PASSWORD
 nori-sync-server &
 relay=$!
+unset NORI_SYNC_MUSIC_USER NORI_SYNC_MUSIC_PASSWORD
 caddy run --config "$CADDYFILE" --adapter caddyfile &
 caddy=$!
 trap 'stop' EXIT

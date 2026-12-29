@@ -485,6 +485,31 @@ with the Authorization header intact. Check that `curl -fsS https://music.exampl
 prints `nori-jam-audio-v1`. See [Relay Jam audio](https://github.com/norifm/nori-sync#relay-jam-audio)
 for bandwidth, cache limits and proxy settings. The public sync server has no audio route.
 
+To have the relay read audio itself, add the following settings to the web service. This example
+uses the built-in Navidrome proxy. Replace the public address with the one in the host’s profile.
+
+```yaml
+environment:
+  NORI_SYNC: "true"
+  NORI_SYNC_PUBLIC_URL: "https://music.example.com"
+  NORI_SYNC_AUTH_HASH: "${SYNC_AUTH_HASH:?set SYNC_AUTH_HASH}"
+  NORI_SYNC_JAM_AUDIO: "true"
+  NORI_NAVIDROME_URL: "http://navidrome:4533"
+  NORI_SYNC_MUSIC_USER: "${MUSIC_USER:?set MUSIC_USER}"
+  NORI_SYNC_MUSIC_PASSWORD: "${MUSIC_PASSWORD:?set MUSIC_PASSWORD}"
+```
+
+The relay uses `NORI_SERVER_URL` first, then `NORI_NAVIDROME_URL`. With the proxy it also
+matches `NORI_SYNC_PUBLIC_URL` as the browser’s music address. For Jellyfin, set
+`NORI_SERVER_URL` and `NORI_SERVER_KIND=jellyfin`. To override these defaults, use the
+[standalone relay settings](https://github.com/norifm/nori-sync#fetch-from-your-music-server).
+Check for `X-Nori-Jam-Source: fetch-v1` with `curl -si https://music.example.com/jam-audio`.
+
+The relay login stays on the server. You can reuse a music account, but anyone with the sync
+key can request tracks that account can read. Prefer a restricted account. A browser’s saved
+profile works only for that browser. Inviting a listener gives them neither login. To keep a
+personal auto-login site, run it privately and host the Jam player separately.
+
 When proxying Navidrome, open the player at the public address so the shared songs are reachable
 there too. With sync on, the proxy also passes the shared playlist, song and image routes without
 requiring the full Navidrome UI. Keep automatic sign-in off. The container rejects
