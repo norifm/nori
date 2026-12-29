@@ -2576,6 +2576,28 @@ fn active_discovery_resumes_while_the_app_stays_on_screen() {
 }
 
 #[test]
+fn active_discovery_waits_for_a_disconnected_player_to_return() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1"], 0);
+    desk.remote.clone().serve(true);
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let id = desk.remote.id();
+    let playing = |r: &Remote| r.devices().into_iter().find(|d| d.id == id).and_then(|d| d.state).filter(|s| s.playing);
+    phone.until("desk playing", playing);
+
+    let (sync, net) = phone.group.as_ref().unwrap();
+    net.drop_all();
+    relay.sim.settle();
+    assert_ne!(sync.state(), SyncState::Connected);
+    assert!(playing(&phone.remote).is_some(), "the picker still lists the desk as last heard");
+    phone.remote.clone().discover_active(true);
+    assert!(phone.remote.active().is_none(), "a cached playing state cannot take over the controls");
+    phone.until("the desk playing again after reconnect", |r| r.active().filter(|m| m.id == id && m.playing));
+    relay.close();
+}
+
+#[test]
 fn active_discovery_uses_lan_without_a_relay() {
     let relay = Relay::new();
     let announced = Arc::new(Announced::default());
