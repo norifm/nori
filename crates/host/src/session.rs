@@ -1453,14 +1453,7 @@ impl Handle {
             self.core.session.settings.clone().checkpoint();
         }
         if seen {
-            if !self.offline {
-                let client = self.client.clone();
-                self.run(async move {
-                    if let Err(e) = client.flush_pending().await {
-                        nori_core::alog::info(&format!("replaying pending writes: {e}"));
-                    }
-                });
-            }
+            self.retry_pending();
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
             if self.core.any_rescans() {
                 self.rescan();
@@ -1492,8 +1485,25 @@ impl Handle {
         }));
     }
 
-    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, the
-    /// downloads waiting for it go on, and the remote's connections are tried.
+    fn retry_pending(&self) {
+        if self.offline {
+            return;
+        }
+        let session = self.weak();
+        let client = self.client.clone();
+        self.run(async move {
+            // A network watcher can still reach a closed session while its last tasks finish.
+            if session.upgrade().is_none_or(|s| s.plays.lock().closed) {
+                return;
+            }
+            if let Err(e) = client.flush_pending().await {
+                nori_core::alog::info(&format!("replaying pending writes: {e}"));
+            }
+        });
+    }
+
+    /// Retry waiting playback, autofill, downloads, remote connections and queued writes
+    /// when the network returns, even if the app stayed in sight.
     pub fn network_back(&self) {
         self.engine.network_back();
         if self.downloader.as_ref().is_some_and(|d| d.network_back()) {
@@ -1505,6 +1515,7 @@ impl Handle {
         if let Some(r) = self.remote() {
             r.network_back();
         }
+        self.retry_pending();
         self.network_cost_changed();
         (self.out)(Said::NetworkBack);
     }
@@ -3775,6 +3786,7 @@ mod tests {
         urls: parking_lot::Mutex<Vec<String>>,
         slow_song: Option<nori_engine::testing::Virtual>,
         metered: std::sync::atomic::AtomicBool,
+        unreachable: std::sync::atomic::AtomicBool,
     }
 
     impl Asked {
@@ -3787,6 +3799,9 @@ mod tests {
     #[async_trait::async_trait]
     impl Transport for Asked {
         async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+            if self.unreachable.load(Ordering::Relaxed) {
+                return Err(offline());
+            }
             self.urls.lock().push(url);
             Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(), headers: Vec::new() })
         }
@@ -3813,6 +3828,51 @@ mod tests {
             let bytes = wav(44_100, &sine(44_100, 440.0, 10.0, 16_000.0));
             Ok(Body { start: 0, len: Some(bytes.len() as u64), reader: Box::new(std::io::Cursor::new(bytes)) })
         }
+    }
+
+    #[test]
+    fn reconnect_retries_each_members_writes_without_another_press() {
+        let dir = nori_testdir::TempDir::new("host-reconnect");
+        let (queue, group) = saved_group(dir.path());
+        let tasks = Arc::new(nori_tasks::Native::simulated("reconnect", 0).unwrap());
+        let away = || Arc::new(Asked { unreachable: true.into(), ..Default::default() });
+        let (own, other) = (away(), away());
+        let first = own.clone();
+        let s = Session::open(Open {
+            http: other.clone(),
+            member_net: Arc::new(move |id| if id == "nd1" { Some(first.clone()) } else { None }),
+            tasks: tasks.clone(),
+            ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new()))
+        }).unwrap();
+        for member in ["nd1", "nd2"] {
+            s.star(Some(member.into()), Starrable::Song, "1".into(), true);
+        }
+        tasks.settle();
+        assert_eq!(s.client.unsent().unwrap().waiting, 2);
+
+        other.unreachable.store(false, Ordering::Relaxed);
+        s.network_back();
+        tasks.settle();
+        assert_eq!(s.client.unsent().unwrap().waiting, 1, "only the first server is still away");
+        assert_eq!(other.of("http://other/rest/star?"), 1);
+
+        own.unreachable.store(false, Ordering::Relaxed);
+        s.network_back();
+        tasks.settle();
+        assert_eq!(s.client.unsent().unwrap().waiting, 0);
+        assert_eq!(own.of("http://own/rest/star?"), 1);
+        assert_eq!(other.of("http://other/rest/star?"), 1, "already accepted");
+
+        own.unreachable.store(true, Ordering::Relaxed);
+        s.star(Some("nd1".into()), Starrable::Song, "1".into(), false);
+        tasks.settle();
+        assert_eq!(s.client.unsent().unwrap().waiting, 1);
+        s.close();
+        own.unreachable.store(false, Ordering::Relaxed);
+        s.network_back();
+        tasks.settle();
+        assert_eq!(own.of("http://own/rest/unstar?"), 0, "a closed session leaves the write for the next open");
+        assert_eq!(s.client.unsent().unwrap().waiting, 1);
     }
 
     #[test]
