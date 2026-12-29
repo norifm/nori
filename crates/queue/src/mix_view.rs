@@ -138,12 +138,23 @@ pub struct MixView {
     pub beats_ms: Vec<i32>,
 }
 
+/// The default page when opening See mix or moving into a new transition.
+/// Within one phase the listener can inspect either page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum MixPage {
+    Analysis,
+    Preview,
+    Live,
+}
+
 /// The song under the playback cursor can change halfway through the same transition.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixScreen {
     pub song: MixSong,
     pub seq: u64,
+    pub page: MixPage,
     pub analysis: Option<MixAnalysis>,
     pub waveform: Vec<u8>,
     pub mix: Option<MixView>,
@@ -153,22 +164,30 @@ pub struct MixScreen {
 impl Session {
     /// Only read cached measurements. An unplanned song still has a seekable
     /// overview. A speculative or superseded plan must never appear as live.
-    pub fn mix_screen(&self, index: u32, song: ItemKey, planned: bool, live_from: Option<u32>) -> Option<MixScreen> {
+    /// Details is scoped to the selected song. Once open, See mix passes
+    /// `None` to follow the audible queue entry beyond the original pair.
+    pub fn mix_screen(&self, index: u32, selected: Option<ItemKey>, planned: bool, live_from: Option<u32>) -> Option<MixScreen> {
         let (id, seq) = self.playlist(|list| {
             let i = index as usize;
             Some((list.ids().get(i)?.clone(), list.seqs()[i]))
         })?;
-        if id != song && live_from.is_none() { return None; }
+        let song = selected.as_ref().unwrap_or(&id);
+        if &id != song && live_from.is_none() { return None; }
         let current = self.song(&id)?;
         let track = self.planner.analysis(&id);
         let mix = if planned || live_from.is_some() {
-            self.pair_view(live_from.unwrap_or(index), &song, live_from.is_some(), &id, track.as_ref())
+            self.pair_view(live_from.unwrap_or(index), song, live_from.is_some(), &id, track.as_ref())
                 .filter(|m| m.from_seq == seq || m.to_seq == seq)
         } else { None };
-        if mix.is_none() && id != song { return None; }
+        if mix.is_none() && &id != song { return None; }
+        let page = match &mix {
+            Some(_) if live_from.is_some() => MixPage::Live,
+            Some(_) if selected.is_some() => MixPage::Preview,
+            _ => MixPage::Analysis,
+        };
         let analysis = track.as_ref().and_then(|a| analysis(a, None));
         let waveform = track.map(overview).unwrap_or_default();
-        Some(MixScreen { song: current.into(), seq, analysis, waveform, mix })
+        Some(MixScreen { song: current.into(), seq, page, analysis, waveform, mix })
     }
 }
 
@@ -525,18 +544,21 @@ mod tests {
         let seq = session.playlist(|p| p.seqs()[0]);
         session.planner.handed(&a, &b, &plan(None, None, 200_000, 200_000, &Default::default()));
         session.planner.plan_for(&a, seq).unwrap();
-        let solo = session.mix_screen(0, a.clone(), false, None).unwrap();
+        let solo = session.mix_screen(0, Some(a.clone()), false, None).unwrap();
         assert_eq!(solo.seq, seq);
         assert!(solo.mix.is_none() && solo.waveform.is_empty());
-        assert!(session.mix_screen(1, a.clone(), false, None).is_none());
-        let next = session.mix_screen(1, a.clone(), false, Some(0)).unwrap();
+        assert!(session.mix_screen(1, Some(a.clone()), false, None).is_none());
+        let next = session.mix_screen(1, Some(a.clone()), false, Some(0)).unwrap();
         assert_eq!(next.mix.unwrap().to_seq, next.seq);
-        assert!(session.mix_screen(3, a.clone(), false, Some(0)).is_none());
-        let preview = session.mix_screen(0, a.clone(), true, None).unwrap().mix.unwrap();
-        assert_eq!(session.mix_screen(0, b.clone(), false, Some(0)).unwrap().mix.unwrap().from_seq, preview.from_seq);
-        assert!(session.mix_screen(0, b, true, None).is_none());
-        assert!(session.mix_screen(2, a.clone(), true, None).unwrap().mix.is_none());
+        assert!(session.mix_screen(3, Some(a.clone()), false, Some(0)).is_none());
+        let preview = session.mix_screen(0, Some(a.clone()), true, None).unwrap().mix.unwrap();
+        let waiting = session.mix_screen(0, None, true, None).unwrap();
+        assert_eq!(waiting.page, MixPage::Analysis, "even an unmeasured preview waits for the live transition");
+        assert_eq!(waiting.mix.unwrap().to_seq, preview.to_seq);
+        assert_eq!(session.mix_screen(0, Some(b.clone()), false, Some(0)).unwrap().mix.unwrap().from_seq, preview.from_seq);
+        assert!(session.mix_screen(0, Some(b), true, None).is_none());
+        assert!(session.mix_screen(2, Some(a.clone()), true, None).unwrap().mix.is_none());
         session.move_range(3, 4, 1);
-        assert!(session.mix_screen(0, a, true, None).unwrap().mix.is_none(), "same song, different next entry");
+        assert!(session.mix_screen(0, Some(a), true, None).unwrap().mix.is_none(), "same song, different next entry");
     }
 }

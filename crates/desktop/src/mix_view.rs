@@ -1,7 +1,7 @@
 //! Draw the static score once. Scrolling and the live cursor only move Slint layers.
 use crate::i18n_gen::tr;
 use crate::{AppWindow, MixFact, MixPoint, MixTrack, MixValue};
-use nori_core::mix_view::{MixAnalysis, MixKey, MixLane, MixMove, MixScreen, MixView};
+use nori_core::mix_view::{MixAnalysis, MixKey, MixLane, MixMove, MixPage, MixScreen, MixView};
 use skia_safe::{paint::Style, AlphaType, Color, ColorType, ImageInfo, Paint, PathBuilder};
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
@@ -165,6 +165,16 @@ impl Picture {
             key: key.map(key_label).unwrap_or_default().into(),
             bpm, readings,
         };
+        // Keep inspection during takeover. A new pair or the start of live
+        // playback resets it, even when two transitions have the same length.
+        let phase = match &self.screen.mix {
+            Some(v) => format!("{}:{}:{}", v.from_seq, v.to_seq, self.screen.page == MixPage::Live),
+            None => self.screen.seq.to_string(),
+        };
+        if !ui.get_mix_open() || ui.get_mix_phase() != phase {
+            ui.set_mix_analysis(self.screen.page == MixPage::Analysis);
+            ui.set_mix_phase(phase.into());
+        }
         ui.set_mix_facts(analysis_rows(&self.screen));
         let current = self.screen.analysis.as_ref();
         let bpm = current.and_then(|a| a.bpm).map_or(0, |v| v.round() as i32);

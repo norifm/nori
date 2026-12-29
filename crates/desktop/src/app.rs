@@ -8111,13 +8111,14 @@ impl App {
         self.mix_source = source;
         self.mix_request += 1;
         ui.set_mix_ready(false);
-        let (Some(source), Some(s), Some(song)) = (source, &self.session, self.details_song.clone()) else {
+        let (Some(source), Some(s)) = (source, &self.session) else {
             if ui.get_mix_open() { ui.set_details_open(false); }
             return;
         };
+        let selected = if ui.get_mix_open() { None } else { self.details_song.clone() };
         let (session, request, tx) = (s.core.session.clone(), self.mix_request, self.tx.clone());
         nori_host::spawn("nori-mix-picture", move || {
-            let picture = session.mix_screen(source.index as u32, song, source.span.is_some(), source.live_from.map(|i| i as u32))
+            let picture = session.mix_screen(source.index as u32, selected, source.span.is_some(), source.live_from.map(|i| i as u32))
                 .filter(|screen| source.seq.is_none_or(|seq| screen.seq == seq))
                 .map(crate::mix_view::Picture::draw).map(Box::new);
             tx.send(Msg::MixPicture { request, picture });
@@ -20893,7 +20894,7 @@ pub(crate) mod tests {
     #[test]
     fn see_mix_seeks_the_song_but_cues_only_inspect_and_close_dismisses_both_sheets() {
         use i_slint_backend_testing::ElementHandle;
-        use nori_core::mix_view::{MixCue, MixLane, MixMove, MixScreen, MixView};
+        use nori_core::mix_view::{MixCue, MixLane, MixMove, MixPage, MixScreen, MixView};
         let ui = testing_window();
         ui.show().unwrap();
         ui.set_details_open(true);
@@ -20916,7 +20917,7 @@ pub(crate) mod tests {
             start_ms: 180_000, duration_ms: 14_000, beats_ms: vec![],
             cues: vec![MixCue { at_ms: 7_000, action: MixMove::Handoff, end_ms: 7_000, from_hz: None, to_hz: None }],
         };
-        let mut screen = MixScreen { song: view.outgoing.song.clone(), seq: 1, analysis: Some(analysis), waveform: vec![128; 1024], mix: Some(view) };
+        let mut screen = MixScreen { song: view.outgoing.song.clone(), seq: 1, page: MixPage::Live, analysis: Some(analysis), waveform: vec![128; 1024], mix: Some(view) };
         let find = |name| ElementHandle::find_by_accessible_label(&ui, name).last();
         let click = |name| click_middle(&ui, &find(name).unwrap_or_else(|| panic!("missing {name}")));
         settled(&ui);
@@ -20942,17 +20943,45 @@ pub(crate) mod tests {
         assert!(seeks.borrow().is_empty());
         click("Playback");
         assert!((seeks.borrow()[0] - 0.5).abs() < 0.01);
+
+        // The next preview can already be ready as the old mix ends. It
+        // stays on Analysis until the next live mix, even at equal lengths.
+        let pair = screen.mix.as_mut().unwrap();
+        pair.from_seq = 2;
+        pair.to_seq = 3;
+        pair.outgoing.song = pair.incoming.song.clone();
+        pair.incoming.song = Song::only_id("c".into()).into();
+        screen.seq = 2;
+        screen.song = pair.outgoing.song.clone();
+        screen.page = MixPage::Analysis;
+        ui.set_mix_live(-1);
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
+        settled(&ui);
+        assert!(ui.get_mix_open() && find("See mix").is_some() && find("Handoff").is_none());
+        click("See mix");
+        click("Handoff");
+        click("Analysis");
+        screen.page = MixPage::Live;
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
+        ui.set_mix_live(1000);
+        settled(&ui);
+        assert!(find("Handoff").is_some() && find("Zoom in").is_some() && find("Follow mix").is_none());
+        screen.page = MixPage::Analysis;
+        screen.mix = None;
+        crate::mix_view::Picture::draw(screen.clone()).show(&ui);
+        settled(&ui);
+        assert!(ui.get_mix_open() && find("Handoff").is_none() && find("See mix").is_none());
         click("Close");
         assert!(!ui.get_details_open() && !ui.get_mix_open());
         assert_eq!(ui.get_mix_picture().size().width, 0);
         assert_eq!(ui.get_mix_wave().size().width, 0);
 
         ui.set_details_open(true);
-        screen.mix = None;
         crate::mix_view::Picture::draw(screen).show(&ui);
         settled(&ui);
         click("See mix");
-        assert!(find("Handoff").is_none() && find("Analysis").is_none());
+        assert!(find("Handoff").is_none() && find("See mix").is_none());
+        assert!(find("Analysis").is_some(), "the last song opens on its analysis");
         assert_eq!(ui.get_mix_facts().row_count(), 4);
         click("Playback");
         assert_eq!(seeks.borrow().len(), 2);

@@ -232,7 +232,7 @@ fn automix_on_before_play_mixes() {
 fn the_status_shows_the_mixes() {
     for (one_album, mixes) in [(false, true), (true, false)] {
         let rig = Rig::new("replan-span", &["h1", "h2"], one_album).measured(&["h1", "h2"]);
-        let solo = rig.core.session.mix_screen(0, ItemKey::own("h1"), false, None).unwrap();
+        let solo = rig.core.session.mix_screen(0, Some(ItemKey::own("h1")), false, None).unwrap();
         assert!(solo.mix.is_none());
         assert_eq!(solo.waveform.len(), nori_player::types::TrackAnalysis::OVERVIEW_BINS);
         assert!(solo.waveform.contains(&255));
@@ -246,7 +246,7 @@ fn the_status_shows_the_mixes() {
                 let current = s.index.unwrap();
                 if !seen[current] {
                     let song = ItemKey::own(["h1", "h2"][current]);
-                    let screen = r.core.session.mix_screen(current as u32, song.clone(), false, Some(from as u32)).unwrap();
+                    let screen = r.core.session.mix_screen(current as u32, Some(song.clone()), false, Some(from as u32)).unwrap();
                     assert_eq!(screen.song.id, song.id);
                     assert_eq!(Some(screen.seq), s.seq);
                     let view = screen.mix.unwrap();
@@ -287,6 +287,47 @@ fn the_status_shows_the_mixes() {
             assert!(rig.mix_outs.lock().unwrap().is_empty() && into.is_empty(), "nothing said");
         }
     }
+}
+
+#[test]
+fn see_mix_waits_on_analysis_between_two_live_pairs() {
+    use nori_core::mix_view::MixPage;
+    let songs = ["first", "middle", "last"];
+    let rig = Rig::new("replan-follow", &songs, false).measured(&songs);
+    rig.engine.play_at(0, 0);
+    let screen = |selected| {
+        let s = rig.engine.status();
+        let from = s.mix_clock().map(|(i, _)| i as u32);
+        let view = rig.core.session.mix_screen(s.index.unwrap() as u32, selected, s.mix_out.is_some(), from).unwrap();
+        assert_eq!(Some(view.seq), s.seq);
+        view
+    };
+    for (i, id) in songs[..2].iter().enumerate() {
+        assert!(rig.until(SECS as u64, |r| {
+            let s = r.engine.status();
+            s.index == Some(i) && !s.mixing && s.mix_out.is_some()
+        }));
+        let preview = screen(Some(ItemKey::own(*id)));
+        assert_eq!(preview.page, MixPage::Preview);
+        let planned = preview.mix.unwrap();
+        let waiting = screen(None);
+        assert_eq!(waiting.page, MixPage::Analysis);
+        assert_eq!(waiting.mix.unwrap().to_seq, planned.to_seq, "the preview remains available");
+        assert!(rig.until(SECS as u64, |r| r.engine.status().mixing));
+        let live = screen(None);
+        assert_eq!(live.page, MixPage::Live);
+        let pair = live.mix.unwrap();
+        assert_eq!((pair.from_seq, pair.to_seq), (planned.from_seq, planned.to_seq));
+        assert!(rig.until(SECS as u64, |r| {
+            let s = r.engine.status();
+            s.index == Some(i + 1) && !s.mixing
+        }));
+        let after = screen(None);
+        assert_eq!(after.page, MixPage::Analysis);
+        assert_eq!(after.seq, pair.to_seq);
+        assert!(after.analysis.is_some() && !after.waveform.is_empty());
+    }
+    assert!(screen(None).mix.is_none());
 }
 
 /// Planned again early in the song (a setting, an analysis landing, the queue changing) to the same

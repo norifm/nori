@@ -36,6 +36,7 @@ import dev.nori.music.ffi.queue.MixAnalysis
 import dev.nori.music.ffi.queue.MixKey
 import dev.nori.music.ffi.queue.MixLane
 import dev.nori.music.ffi.queue.MixMove
+import dev.nori.music.ffi.queue.MixPage
 import dev.nori.music.ffi.queue.MixView
 import kotlinx.coroutines.flow.take
 import kotlin.math.roundToInt
@@ -65,20 +66,23 @@ internal fun MixSheet(
     val screen = shown.screen
     val view = screen.mix
     val scheme = MaterialTheme.colorScheme
-    val canCompare = view != null && (view.outgoing.analysis != null || view.incoming.analysis != null)
-    var comparing by remember(view?.fromSeq, view?.toSeq, canCompare) { mutableStateOf(false) }
+    val hasFacts = view != null && (view.outgoing.analysis != null || view.incoming.analysis != null)
+    val live = screen.page == MixPage.LIVE
+    // Keep manual inspection through takeover, but follow a new live pair
+    // even if its preview was zoomed in or showing the comparison.
+    var comparing by remember(view?.fromSeq, view?.toSeq, live) { mutableStateOf(screen.page == MixPage.ANALYSIS) }
     val scroll = rememberScrollState()
-    val zoomed = remember(view?.fromSeq, view?.toSeq, view?.durationMs) { mutableStateOf(false) }
+    val zoomed = remember(view?.fromSeq, view?.toSeq, view?.durationMs, live) { mutableStateOf(false) }
     val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-    var inspect by remember(view?.fromSeq, view?.toSeq, view?.durationMs) { mutableStateOf<Int?>(null) }
+    var inspect by remember(view?.fromSeq, view?.toSeq, view?.durationMs, live) { mutableStateOf<Int?>(null) }
     Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
             Text(if (comparing) say.mixAnalysis else say.automix, Modifier.weight(1f),
                 style = titled(MaterialTheme.typography.titleLarge), fontWeight = FontWeight.SemiBold)
-            if (canCompare) TextAction(if (comparing) say.seeMix else say.mixAnalysis, { comparing = !comparing })
+            if (view != null && (comparing || hasFacts)) TextAction(if (comparing) say.seeMix else say.mixAnalysis, { comparing = !comparing })
             IconButton(onClick = close) { Icon(Iconoir.Xmark, say.close, Modifier.size(22.dp)) }
         }
-        LaunchedEffect(comparing) { scroll.scrollTo(0) }
+        LaunchedEffect(comparing, live, view?.fromSeq ?: screen.seq, view?.toSeq) { scroll.scrollTo(0) }
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(scroll, overscrollEffect = null)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.tight),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
@@ -105,10 +109,12 @@ internal fun MixSheet(
                 Text(say.noTransition, Modifier.padding(Space.gutter), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
                 screen.analysis?.let { AnalysisTable(it, null) }
             } else if (comparing) {
-                Spacer(Modifier.height(Space.row))
-                AnalysisTable(view.outgoing.analysis, view)
+                if (hasFacts) {
+                    Spacer(Modifier.height(Space.row))
+                    AnalysisTable(view.outgoing.analysis, view)
+                }
             } else key(view.fromSeq, view.toSeq) {
-                Transition(view, shown.live, state.advancing && !state.buffering, actions, zoomed, inspect) { inspect = it }
+                Transition(view, live, state.advancing && !state.buffering, actions, zoomed, inspect) { inspect = it }
             }
             Spacer(Modifier.height(Space.row))
         }

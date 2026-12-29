@@ -14082,9 +14082,12 @@ export component AppWindow inherits Window {
     in-out property <bool> mix-ready;
     in property <MixTrack> mix-current;
     in property <[MixFact]> mix-facts;
+    in property <string> mix-phase;
+    in-out property <bool> mix-analysis;
     in-out property <image> mix-wave;
     property <int> mix-inspection: -1;
     changed mix-open => { root.mix-inspection = -1; }
+    changed mix-phase => { root.mix-inspection = -1; }
     changed mix-length => { root.mix-inspection = -1; }
     in property <MixTrack> mix-before;
     in property <MixTrack> mix-after;
@@ -21254,10 +21257,10 @@ export component AppWindow inherits Window {
         }
 
         if root.details-open && root.mix-open: mix-dialog := Dialog {
-            property <bool> comparing;
+            property <bool> comparing: root.mix-analysis;
             property <bool> zoomed;
-            property <bool> has-pair: root.mix-length > 0 && root.mix-facts.length > 0;
-            changed has-pair => { self.comparing = false; }
+            property <string> phase: root.mix-phase;
+            changed phase => { self.zoomed = false; mix-scroll.content-y = 0px; }
             sheet-width: 660px;
             clear: 40px;
             dismissed => { root.details-open = false; }
@@ -21268,11 +21271,11 @@ export component AppWindow inherits Window {
                     text: mix-dialog.comparing ? L10n.t("Analysis") : L10n.t("AutoMix");
                     color: Theme.text; font-size: 17px; font-weight: 600;
                 }
-                if mix-dialog.has-pair: TextButton {
+                if root.mix-length > 0 && (mix-dialog.comparing || root.mix-facts.length > 0): TextButton {
                     accessible-role: button;
                     accessible-label: self.text;
                     text: mix-dialog.comparing ? L10n.t("See mix") : L10n.t("Analysis");
-                    clicked => { mix-dialog.comparing = !mix-dialog.comparing; mix-scroll.content-y = 0px; }
+                    clicked => { root.mix-analysis = !root.mix-analysis; mix-scroll.content-y = 0px; }
                 }
                 IconButton {
                     accessible-label: L10n.t("Close");

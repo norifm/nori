@@ -618,8 +618,8 @@ fun TrackInfo(song: Song, actions: ActionsViewModel, close: () -> Unit) {
     val marks by actions.mixMarks.collectAsStateWithLifecycle()
     var mix by remember(song.key) { mutableStateOf<ActionsViewModel.SongMix?>(null) }
     var viewing by remember(song.key) { mutableStateOf(false) }
-    LaunchedEffect(song.key, state.index, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks) {
-        val next = actions.mixView(song)
+    LaunchedEffect(song.key, state.index, state.origin, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks) {
+        val next = actions.mixView(song.takeUnless { viewing })
         if (viewing && next == null) close() else mix = next
     }
     val shown = mix

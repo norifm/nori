@@ -229,15 +229,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     val mixing get() = nori.player.mixing
     val mixMarks get() = nori.player.mixMarks
 
-    data class SongMix(val screen: dev.nori.music.ffi.queue.MixScreen, val index: Int, val live: Boolean)
+    data class SongMix(val screen: dev.nori.music.ffi.queue.MixScreen, val index: Int)
 
-    suspend fun mixView(song: Song): SongMix? = withContext(Dispatchers.IO) {
+    suspend fun mixView(selected: Song?): SongMix? = withContext(Dispatchers.IO) {
         val state = mixPlayer.value
         if (state.playingOn != null || state.jamGuest || state.onAir != null || state.index < 0) return@withContext null
         val clock = dev.nori.music.playback.PlaybackService.rustPlayer?.mixClock()
-        if (clock == null && state.current?.key != song.key) return@withContext null
-        val screen = nori.session.mixScreen(state.index.toUInt(), song.key, mixMarks.value.out < 1f, clock?.first?.toUInt())
-        screen?.let { SongMix(it, state.index, clock != null && it.mix != null) }
+        val current = state.current ?: return@withContext null
+        if (selected != null && clock == null && current.key != selected.key) return@withContext null
+        val screen = nori.session.mixScreen(state.index.toUInt(), selected?.key, mixMarks.value.out < 1f, clock?.first?.toUInt())
+        screen?.takeIf { it.song.id == current.id && it.song.source == current.source }?.let { SongMix(it, state.index) }
     }
 
     fun mixPosition(view: dev.nori.music.ffi.queue.MixView, reduced: Boolean) = kotlinx.coroutines.flow.flow {
