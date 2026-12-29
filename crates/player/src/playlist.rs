@@ -55,6 +55,13 @@ pub struct Taken {
     pub turn: Option<usize>,
 }
 
+impl Taken {
+    /// If shuffle started after removal, the list index was also the song's turn.
+    fn restore_turn(&self, len: usize) -> usize {
+        self.turn.unwrap_or(self.at).min(len)
+    }
+}
+
 /// media3's repeat modes, same numbers.
 pub const REPEAT_OFF: u8 = 0;
 pub const REPEAT_ONE: u8 = 1;
@@ -601,7 +608,7 @@ impl Playlist {
             (0..had + count).for_each(|p| free.add(p, 1));
             let mut turns = vec![0; count];
             for (k, t) in back.iter().enumerate().rev() {
-                let p = free.nth(t.turn.unwrap_or(had + k).min(had + k));
+                let p = free.nth(t.restore_turn(had + k));
                 free.add(p, -1);
                 turns[k] = p;
             }
@@ -663,8 +670,7 @@ impl Playlist {
                     *o += 1;
                 }
             }
-            let turn = t.turn.unwrap_or(order.len()).min(order.len());
-            order.insert(turn, at);
+            order.insert(t.restore_turn(order.len()), at);
         }
         if was_empty {
             self.cur = Some(0);
@@ -997,6 +1003,29 @@ mod tests {
         p.remove(1, 4);
         assert_eq!(p.restore(&t), 1);
         assert_eq!(list(&p), ["a", "d"]);
+    }
+
+    #[test]
+    fn undo_after_enabling_shuffle_keeps_history_and_manual_picks_in_place() {
+        for all in [false, true] {
+            // The first copy of a has played. The second was picked to play next.
+            for at in [0, 2] {
+                let mut p = Playlist::default();
+                p.set(ids(&["a", "b", "c", "d", "e"]), Some(1), false, 0);
+                p.add(ids(&["x"]), Hand::Last);
+                p.add(ids(&["a"]), Hand::Next);
+                p.remove_undoably(at, at + 1);
+                p.set_shuffle(true, 7);
+                if all {
+                    assert_eq!(p.restore_all_taken(), [at]);
+                } else {
+                    assert_eq!(p.restore_taken(&ItemKey::own("a")), Some(at));
+                }
+                assert_eq!((p.previous(), p.current(), p.next()), (Some(0), Some(1), Some(2)));
+                p.add(ids(&["y"]), Hand::Last);
+                assert_eq!(&played(&p)[..5], ["a", "b", "a", "x", "y"]);
+            }
+        }
     }
 
     #[test]
