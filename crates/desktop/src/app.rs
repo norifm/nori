@@ -30,7 +30,7 @@ use crate::keyed::{list_key, unchoose};
 use crate::keys;
 use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, PlaylistInput, Req, Session, Tx};
 use nori_core::menus::PlaylistRefusal;
-use nori_core::sources::{PlaylistAt, PlaylistChanged};
+use nori_core::sources::{PlaylistAt, PlaylistChange as PlaylistEditRequest, PlaylistChanged, PlaylistWrite};
 use nori_core::home::HomePlace;
 use nori_host::pages::{HomePart, PageAsk, PageGot, ShelfItems};
 use nori_host::player::{Playback, QueueShown};
@@ -1131,6 +1131,16 @@ struct PlaylistShown {
     rows_editable: bool,
     /// The orders its menu offers.
     sorts: Vec<nori_core::browse::PlaylistSongSort>,
+}
+
+impl PlaylistShown {
+    /// Edits apply to the unfiltered playlist in its own order, including repeated songs.
+    fn detail(&self, songs: &[Song], imported: bool, filling: bool) -> nori_core::pages::PlaylistDetail {
+        let mut page = nori_core::pages::PlaylistDetail::new(self.playlist.clone(), in_own_order(songs.iter().cloned(), &self.places));
+        page.imported = imported;
+        page.filling = filling;
+        page
+    }
 }
 
 /// What the queue's undo would put back.
@@ -7289,14 +7299,14 @@ impl App {
             Ok(i) => {
                 let Some(c) = self.picker.get(i) else { return };
                 let (playlist, songs) = (c.playlist.clone(), c.adds.clone());
-                let (done, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
-                self.playlist_change(move |h| h.playlist_change(playlist, nori_core::sources::PlaylistChange::Add { songs }), done, change);
+                let done = words::added_to_playlist(&playlist.name);
+                self.playlist_change(playlist, PlaylistEditRequest::Add { songs }, done);
             }
             Err(name) => {
                 let name = name.trim().to_string();
                 if !name.is_empty() {
                     let done = words::playlist_created(&name);
-                    self.playlist_change(move |h| h.playlist_make(name, songs).map(|()| PlaylistChanged::Done { kept: Default::default() }), done, PlaylistChange::Made);
+                    self.write_playlist(move |h| h.playlist_make(name, songs).map(|()| PlaylistChanged::Done { kept: Default::default() }), done, PlaylistChange::Made);
                 }
             }
         }
@@ -7647,7 +7657,7 @@ impl App {
 
     /// Whether the playlist page's rows can be moved and taken out.
     fn rows_editable(&self) -> bool {
-        self.page_playlist().is_some() && self.page_order().is_some_and(|o| o.rows_editable)
+        self.page_playlist().is_some() && self.ui().get_page_editable() && self.page_order().is_some_and(|o| o.rows_editable)
     }
 
     fn can_reorder_playlist(&self) -> bool {
@@ -7663,8 +7673,6 @@ impl App {
         }
         let Some(p) = self.page_playlist().cloned() else { return };
         let songs = nori_core::sources::playlist_row_ids(&p, self.page_songs.iter());
-        let change = PlaylistChange::Changed(playlist_ask(&p));
-        let edit = nori_core::sources::PlaylistChange::Move { songs, from, to };
         // The dropped row stays where it was let go: the page takes the new order now, before the
         // server answers, and its reread then finds every row already in place. A failed write reads
         // the page again (`Msg::PlaylistUnchanged`).
@@ -7673,10 +7681,10 @@ impl App {
         moved.insert(to as usize, song);
         self.newer_songs(moved);
         self.show_page_rows(&[]);
-        self.playlist_change(move |h| h.playlist_change(p, edit), words::moved().into(), change);
+        self.playlist_change(p, PlaylistEditRequest::Move { songs, from, to }, words::moved().into());
     }
 
-    fn remove_playlist_song(&self, row: usize) {
+    fn remove_playlist_song(&mut self, row: usize) {
         if !self.rows_editable() {
             return;
         }
@@ -7684,9 +7692,8 @@ impl App {
         let Some((own, index)) = self.own_songs(row) else { return };
         let songs = nori_core::sources::playlist_row_ids(&p, own);
         let done = words::removed_from_playlist(&p.name);
-        let change = PlaylistChange::Changed(playlist_ask(&p));
-        let edit = nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
-        self.playlist_change(move |h| h.playlist_change(p, edit), done, change);
+        let edit = PlaylistEditRequest::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
+        self.playlist_change(p, edit, done);
     }
 
     fn save_playlist(&mut self, card: Card, name: &str) {
@@ -7698,15 +7705,14 @@ impl App {
         let p = card_playlist(&card);
         let cover = self.picked_cover.take();
         let (done, name) = (crate::i18n_gen::tr("Playlist saved").into(), name.to_string());
-        let change = PlaylistChange::Changed(playlist_ask(&p));
-        self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Details { name, cover }), done, change);
+        self.playlist_change(p, PlaylistEditRequest::Details { name, cover }, done);
     }
 
-    fn delete_playlist(&self, card: Card) {
+    fn delete_playlist(&mut self, card: Card) {
         self.ui().set_delete_open(false);
         let p = card_playlist(&card);
-        let (done, change) = (words::playlist_deleted(&p.name), PlaylistChange::Deleted(playlist_ask(&p)));
-        self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Delete), done, change);
+        let done = words::playlist_deleted(&p.name);
+        self.playlist_change(p, PlaylistEditRequest::Delete, done);
     }
 
     /// The radio station `card` stands for.
@@ -7726,35 +7732,124 @@ impl App {
         });
     }
 
+    /// Reserve the write in click order before another thread can pick it up. A drag has
+    /// already updated the page in place, so never apply its move twice.
+    fn playlist_change(&mut self, playlist: nori_core::Playlist, edit: PlaylistEditRequest, done: String) {
+        let Some(s) = &self.session else { return };
+        let ask = playlist_ask(&playlist);
+        let deleted = matches!(edit, PlaylistEditRequest::Delete);
+        let moved = matches!(edit, PlaylistEditRequest::Move { .. });
+        let press = s.client.clone().prepare_playlist_change(playlist, edit);
+        if !moved && press.preview() {
+            self.preview_playlist(&press, &ask, deleted);
+        }
+        let change = if deleted { PlaylistChange::Deleted(ask) } else { PlaylistChange::Changed(ask) };
+        self.write_playlist(move |h| h.send_playlist_change(press), done, change);
+    }
+
+    fn preview_playlist(&mut self, press: &PlaylistWrite, ask: &PageAsk, deleted: bool) {
+        let ui = self.ui();
+        let preview = |cards| preview_playlist_cards(cards, ask, press);
+        match ui.get_view() {
+            View::Playlists => {
+                if press.preview_list(&mut self.lists.playlists) {
+                    self.narrow(|v| v == View::Playlists);
+                }
+            }
+            View::All => {
+                for shelf in &mut self.library {
+                    if let nori_core::overview::LibraryShelfItems::Playlists { v } = &mut shelf.items {
+                        press.preview_list(v);
+                    }
+                }
+                self.narrow(|v| v == View::All);
+            }
+            View::Home => self.shelves.iter().for_each(|s| preview(s.cards)),
+            View::Shelf => preview(ui.get_shelf_cards()),
+            View::Favorites => preview(ui.get_favorite_playlists()),
+            View::Search => {
+                preview(ui.get_search_playlists());
+                ui.get_search_groups().iter().for_each(|g| preview(g.cards));
+                if ui.get_search_has_top() && card_page(&ui.get_search_top()).as_ref() == Some(ask) {
+                    let mut top = ui.get_search_top();
+                    if preview_playlist_card(&mut top, press) {
+                        ui.set_search_top(top);
+                    } else {
+                        ui.set_search_has_top(false);
+                    }
+                }
+            }
+            View::Page => self.preview_playlist_page(press, ask, deleted),
+            _ => {}
+        }
+    }
+
+    fn preview_playlist_page(&mut self, press: &PlaylistWrite, ask: &PageAsk, deleted: bool) {
+        let ui = self.ui();
+        let Some(PageShown::Playlist { order: Some(shown), imported, .. }) = &self.page else { return };
+        if !shown.rows_editable || playlist_ask(&shown.playlist) != *ask {
+            return;
+        }
+        if deleted {
+            // Keep the user's place until the service actually accepts the deletion.
+            ui.set_page_editable(false);
+            ui.set_page_reorderable(false);
+            return;
+        }
+        let mut detail = shown.detail(&self.page_songs, *imported, ui.get_page_filling());
+        if press.preview_detail(&mut detail) {
+            self.data(Req::Page(ask.clone()), Ok(Data::Page(PageGot::Playlist(Box::new(detail)))));
+        }
+    }
+
     /// Changes a playlist where it is kept, off this thread; `done` is said once that took it.
-    fn playlist_change(&self, change_it: impl FnOnce(&nori_host::session::Handle) -> Result<PlaylistChanged, nori_core::transport::NetError> + Send + 'static, done: String, change: PlaylistChange) {
-        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
-        let tx = self.tx.clone();
+    fn write_playlist(&self, change_it: impl FnOnce(&nori_host::session::Handle) -> Result<PlaylistChanged, nori_core::transport::NetError> + Send + 'static, done: String, change: PlaylistChange) {
+        let Some(s) = &self.session else { return };
+        let (handle, id, tx) = (nori_host::session::Handle::clone(s), s.id, self.tx.clone());
         nori_host::spawn("nori-playlist-write", move || {
+            let send = |m| tx.send(Msg::From(id, Box::new(m)));
             let note = match change_it(&handle) {
                 Ok(PlaylistChanged::Done { .. }) => Msg::Playlist { text: done, change },
                 Ok(PlaylistChanged::Refused { why }) => {
-                    tx.send(Msg::PlaylistRefused(why));
+                    send(Msg::PlaylistRefused(why));
                     Msg::PlaylistUnchanged(change)
                 }
                 Err(e) => {
-                    tx.send(Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true });
+                    send(Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true });
                     Msg::PlaylistUnchanged(change)
                 }
             };
-            tx.send(note);
+            send(note);
         });
     }
 
     /// Refresh the collection in place, or leave the deleted playlist's page.
     fn playlist_changed(&mut self, text: &str, change: PlaylistChange) {
-        use nori_core::settings::HomeRow;
         self.say(text, false);
+        self.refresh_playlists(change, true);
+    }
+
+    fn refresh_playlists(&mut self, change: PlaylistChange, saved: bool) {
+        use nori_core::settings::HomeRow;
         let ui = self.ui();
         let view = ui.get_view();
+        // Expanded feed shelves have no page to reload. Keep their unedited cards until
+        // confirmation, and reconcile only this playlist so other pending edits survive.
+        if view == View::Shelf {
+            if let (Some(row), PlaylistChange::Changed(ask) | PlaylistChange::Deleted(ask)) = (self.row_view.as_mut().filter(|v| v.row.is_none()), &change) {
+                let mut shown = ui.get_shelf_cards().iter().collect::<Vec<_>>();
+                if saved {
+                    copy_playlist_card(ask, &shown, &mut row.cards);
+                } else {
+                    copy_playlist_card(ask, &row.cards, &mut shown);
+                    put_cards(ui.get_shelf_cards(), shown, |m| ui.set_shelf_cards(m));
+                }
+            }
+        }
         self.on_session(|s| {
             match view {
                 View::All => s.load(self.library_req()),
+                View::Favorites => s.load(Req::Page(PageAsk::Favorites)),
                 View::Home => s.load(Req::Home(self.home_rows.clone())),
                 View::Shelf => {
                     if let Some(row @ HomeRow::Playlists) = self.row_view.as_ref().and_then(|v| v.row) {
@@ -7767,22 +7862,18 @@ impl App {
                 s.search_server(ui.get_search_query().to_string());
             }
         });
-        self.reread_playlist_page(change);
-    }
-
-    /// Reads the playlist page shown again in place when `change` was to it, or leaves it when deleted.
-    fn reread_playlist_page(&mut self, change: PlaylistChange) {
-        let view = self.ui().get_view();
-        let shown = self.page_playlist().filter(|_| view == View::Page).map(playlist_ask);
+        let Some(shown) = self.page_playlist().filter(|_| view == View::Page).map(playlist_ask) else { return };
         match change {
-            PlaylistChange::Changed(ask) if shown.as_ref() == Some(&ask) => {
-                self.load(Req::Page(ask));
-                // Read again in place: the page stays while it comes.
-                self.ui().set_loading(false);
+            PlaylistChange::Deleted(ask) if ask == shown => {
+                if saved { return self.back() }
+                ui.set_page_editable(true);
+                ui.set_page_reorderable(self.can_reorder_playlist());
             }
-            PlaylistChange::Deleted(ask) if shown.as_ref() == Some(&ask) => self.back(),
-            _ => {}
+            PlaylistChange::Changed(ask) if ask == shown => {}
+            _ => return,
         }
+        // Reload in place, including the remaining queued edits after a failed write.
+        self.request(Req::Page(shown));
     }
 
     fn play_page(&self, shuffle: bool) {
@@ -9498,7 +9589,7 @@ impl App {
                 }
             }
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
-            Msg::PlaylistUnchanged(change) => self.reread_playlist_page(change),
+            Msg::PlaylistUnchanged(change) => self.refresh_playlists(change, false),
             Msg::Shared(Some(link)) => {
                 self.ui().set_share_open(false);
                 self.copy(link, words::link_copied());
@@ -12790,6 +12881,39 @@ fn card_playlist(c: &Card) -> nori_core::Playlist {
         read_only: (c.readonly || c.writable).then_some(c.readonly),
         ..Default::default()
     }
+}
+
+fn copy_playlist_card(ask: &PageAsk, from: &[Card], to: &mut Vec<Card>) {
+    let at = |cards: &[Card]| cards.iter().position(|c| c.kind == 2 && card_page(c).as_ref() == Some(ask));
+    match (at(from), at(to)) {
+        (Some(i), Some(j)) => to[j] = from[i].clone(),
+        (Some(i), None) => to.insert(i.min(to.len()), from[i].clone()),
+        (None, Some(j)) => { to.remove(j); }
+        (None, None) => {}
+    }
+}
+
+/// Home, Search and Favorites keep rendered cards, sometimes with a custom subtitle.
+fn preview_playlist_card(card: &mut Card, press: &PlaylistWrite) -> bool {
+    let mut list = vec![card_playlist(card)];
+    list[0].song_count = Some(card.count as u32);
+    if !press.preview_list(&mut list) { return true }
+    let Some(p) = list.pop() else { return false };
+    card.title = p.name.into();
+    if let Some(count) = p.song_count {
+        if card.sub == words::songs(card.count as usize).as_str() {
+            card.sub = words::songs(count as usize).into();
+        }
+        card.count = count as i32;
+    }
+    true
+}
+
+fn preview_playlist_cards(shown: ModelRc<Card>, ask: &PageAsk, press: &PlaylistWrite) {
+    if !shown.iter().any(|c| c.kind == 2 && card_page(&c).as_ref() == Some(ask)) { return }
+    let mut cards = shown.iter().collect::<Vec<_>>();
+    cards.retain_mut(|c| c.kind != 2 || card_page(c).as_ref() != Some(ask) || preview_playlist_card(c, press));
+    put_cards(shown, cards, |_| {});
 }
 
 /// Home and Favorites retain only cards. Keep the note separate from the owner or song count.
@@ -21430,6 +21554,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_playlist_delete_restores_only_that_shelf_card() {
+        let card = |source: &str, title: &str| Card { kind: 2, id: "p".into(), source: source.into(), title: title.into(), ..Default::default() };
+        let saved = vec![card("a", "One"), card("b", "Two")];
+        let mut shown = vec![card("b", "Renamed")];
+        copy_playlist_card(&card_page(&saved[0]).unwrap(), &saved, &mut shown);
+        assert_eq!(shown, [card("a", "One"), card("b", "Renamed")]);
+    }
+
+    #[test]
     fn playlist_header_uses_the_opening_shelf_and_exact_source() {
         use nori_core::overview::{LibraryShelf, LibraryShelfItems};
         let row = |source: &str, note: &str| nori_core::Playlist {
@@ -21872,7 +22005,13 @@ pub(crate) mod tests {
         assert_eq!(places, [1, 3, 2, 0]);
         let shown = in_places(own.clone(), &places);
         assert_eq!(shown.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Alder", "Alder", "Birch", "Cedar"]);
-        assert_eq!(in_own_order(shown.iter().cloned(), &places), own, "back in the playlist's order");
+        let page = PlaylistShown { playlist: Default::default(), order, places: places.clone(), rows_editable: true, sorts: Vec::new() };
+        let mut detail = page.detail(&shown, true, true);
+        assert!(detail.imported && detail.filling);
+        assert_eq!(detail.songs, own, "back in the playlist's order");
+        detail.songs.remove(places[1] as usize);
+        assert_eq!(detail.songs, own[..3], "only the second copy is removed");
+        assert_eq!(playlist_songs_in_order(&detail.songs, order).places, [1, 2, 0]);
         assert_eq!(places[1], 3, "the second Alder shown is the playlist's last entry, not its first");
         assert_eq!(in_places(own.clone(), &playlist_songs_in_order(&own, PlaylistSongOrder::OWN).places), own, "its own order is as it stands");
     }
