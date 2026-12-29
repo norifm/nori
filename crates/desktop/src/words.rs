@@ -1031,7 +1031,13 @@ pub fn stats_duration(ms: i64, estimated: bool) -> String {
     if estimated && ms <= 0 {
         return String::new();
     }
-    let time = numbers::clock(ms / 1000, false);
+    let seconds = ms.max(0) / 1000;
+    let time = match (seconds / 3600, seconds / 60 % 60) {
+        (0, 0) => tr("%ds").replace("%d", &seconds.to_string()),
+        (0, m) => tr("%1$dm").replace("%1$d", &m.to_string()),
+        (h, 0) => tr("%1$dh").replace("%1$d", &h.to_string()),
+        (h, m) => tr("%1$dh %2$dm").replace("%1$d", &h.to_string()).replace("%2$d", &m.to_string()),
+    };
     if estimated { format!("≈{time}") } else { time }
 }
 
@@ -2900,7 +2906,11 @@ mod tests {
     fn stats_say_when_and_how_long() {
         assert_eq!(stats_plays(1), "1 play");
         assert_eq!(stats_plays(1_234_567), "1,234,567 plays");
-        assert_eq!(stats_time(3_723_000, false), "1:02:03 listened");
+        assert_eq!(stats_duration(0, true), "");
+        assert_eq!(stats_duration(59_999, false), "59s");
+        assert_eq!(stats_duration(60_000, false), "1m");
+        assert_eq!(stats_duration(3_600_000, true), "≈1h");
+        assert_eq!(stats_time(3_723_000, false), "1h 2m listened");
         assert_eq!(stats_day(4), "Most plays on Fridays");
     }
 

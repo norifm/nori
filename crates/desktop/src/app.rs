@@ -22305,8 +22305,8 @@ pub(crate) mod tests {
         let (songs, day, artists) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "When you listen").unwrap(), middle(&ui, "Top artists").unwrap());
         assert!(songs.1 == artists.1 && songs.1 < day.1, "narrow: one ranking above the day");
         assert!(middle(&ui, "214 active days  ·  19-day streak").is_some());
-        assert_eq!(ui.get_stats_summary().time, "≈77:38:00 listened");
-        assert_eq!(ui.get_stats_tops().row_data(1).unwrap().rows.row_data(0).unwrap().sub, "≈10:58:00");
+        assert_eq!(ui.get_stats_summary().time, "≈77h 38m listened");
+        assert_eq!(ui.get_stats_tops().row_data(1).unwrap().rows.row_data(0).unwrap().sub, "≈10h 58m");
         let mut song = stats_sample(StatsSource::ServerAccount).stats.top_songs.remove(0).song;
         song.id = "track".into();
         song.duration = 200;
@@ -22314,7 +22314,7 @@ pub(crate) mod tests {
         let page = nori_core::browse::StatsPage::recent(nori_core::browse::ServerHistory::Recent, Some(recent));
         show_stats(&ui, &page, page.server);
         keep_shot(&settled(&ui), "stats-recent");
-        assert_eq!(ui.get_stats_summary().time, "≈6:40 listened");
+        assert_eq!(ui.get_stats_summary().time, "≈6m listened");
         assert!(middle(&ui, "Year").is_none() && middle(&ui, "When you listen").is_none());
         choose_option(&ui, "All devices", 0);
         show_stats(&ui, &stats_sample(StatsSource::Device), None);
