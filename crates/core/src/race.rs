@@ -464,10 +464,15 @@ impl Client {
         };
         let has_lines = server.as_ref().is_some_and(|l| !l.lines.is_empty());
         let synced = server.as_ref().is_some_and(|l| l.synced);
+        // The playing profile holds the group's queue. Each member has a separate session.
+        // Keep getSong as the fallback for entries without enough metadata to match a service.
+        let song = self.stored_song_of(&id).or_else(|| {
+            screen.song_id.source.as_ref()?;
+            screen.core.session.song(&screen.song_id).filter(|s| !s.title.trim().is_empty() && !s.artist.trim().is_empty() && s.duration > 0)
+        });
+        let plugins = self.core.kinds.read().lyrics_services();
         // A service's words kept from before first: shown after the server's plain ones, those flashed up
         // in between on a song come back to.
-        let song = self.stored_song_of(&id);
-        let plugins = self.core.kinds.read().lyrics_services();
         let cached = song.as_ref().and_then(|song| cached_pick(&*self.core, song, has_lines, synced, asked, &plugins));
         let has_words = has_lines || cached.is_some();
         if let Some(pick) = cached {
@@ -820,6 +825,35 @@ pub(crate) mod tests {
         assert!(removed.as_mut().poll(&mut cx).is_ready());
         assert_eq!(active.load(Ordering::SeqCst), 0, "removing the upcoming entry cancels its request");
         assert_eq!(fake.asked().len(), 1);
+    }
+
+    #[test]
+    fn group_lyrics_use_the_queued_members_song_when_get_song_is_unavailable() {
+        use crate::Keyed;
+        let (_dir, group, a, b) = crate::sources::tests::saved_group();
+        let track = |source: &str, title: &str| Song {
+            source: Some(source.into()), id: "1".into(), title: title.into(), artist: "Lanterns".into(), duration: 200, ..Default::default()
+        };
+        let target = track("b", "Harbor");
+        group.core.session.register(vec![track("a", "Beacon"), target.clone()]);
+        // The server no longer lists a song the group queued before its last scan.
+        let gone = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Song not found"}}}"#;
+        b.route("getLyricsBySongId", gone);
+        b.route("getSong?", gone);
+        b.route("lrclib.net/api/get?artist_name=Lanterns&track_name=Harbor&", r#"{"syncedLyrics":"[00:02.00]line one\n[01:00.00]line two here\n[02:00.00]a third line\n[03:00.00]and the fourth"}"#);
+        let shown = Arc::new(Screen::default());
+        block(group.lyrics_found(target.key(), &lrclib(), shown.clone())).unwrap();
+        assert_eq!(shown.0.lock().last().unwrap().origin, LyricsOrigin::Lrclib);
+        assert!(a.asked().is_empty());
+        assert!(!b.asked().iter().any(|url| url.contains("getSong?")));
+
+        let incomplete = track("a", "");
+        group.core.session.register(vec![incomplete.clone()]);
+        a.route("getLyricsBySongId", NONE);
+        a.route("getSong?", gone);
+        let result = block(group.lyrics_found(incomplete.key(), &lrclib(), Arc::new(Screen::default())));
+        assert!(matches!(result, Err(crate::transport::NetError::Api { code: 70, .. })));
+        assert!(a.asked().iter().any(|url| url.contains("getSong?")));
     }
 
     #[test]
