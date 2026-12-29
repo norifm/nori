@@ -16,21 +16,23 @@ PULL = re.compile(r"refs/pull/([1-9][0-9]*)/merge")
 # old ones. A saved home names the ones it restores, so keep the pair a run in progress may still ask for.
 GRADLE = re.compile(r"gradle-(home-v\d+\|[^|]*\|[^\[]*|(?:transforms|build-cache|kotlin-dsl|groovy-dsl|instrumented-jars|dependencies)-v\d+)")
 GRADLE_KEEP = 2
-# Caches their own actions look after.
-OWN = ("gradle-", "node-cache-")
+CANDIDATE = "refs/heads/candidate/"
+CANDIDATE_UNUSED = timedelta(hours=6)
 BRANCH_UNUSED = timedelta(days=1)
 MASTER_UNUSED = timedelta(days=7)
 
 
 def family(key):
-    """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
-    environment and lockfile hashes. cargo-cache ends with the Rust version hash and commit.
+    """What a cache replaces: the key without its hashes.
+    cargo-cache ends with the Rust version hash and commit.
     Fixtures include the producer version and the hash of the inputs."""
     parts = key.split("-")
     if key.startswith("apt-tree-"):
         return None  # One per runner image. Two images are in use while GitHub rolls out the next.
-    if key.startswith(("v0-rust-", "cargo-", "rust-fixtures-", "plugin-fixture-")):
+    if key.startswith(("cargo-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-2])
+    if key.startswith("node-cache-") and "-npm-" in key:
+        return key.rsplit("-", 1)[0]
     if key.startswith(("apt-", "dev-music-", "registry-", "nix-", "nextest-", "tested-")):
         return "-".join(parts[:-1])
     return None
@@ -49,6 +51,16 @@ def closed_pr_refs(caches):
     return closed
 
 
+def deleted_candidates(caches):
+    refs = {c["ref"] for c in caches if c["ref"].startswith(CANDIDATE)}
+    if not refs:
+        return set()
+    live = subprocess.check_output([
+        "gh", "api", "--paginate", "repos/{owner}/{repo}/git/matching-refs/heads/candidate/", "--jq", ".[].ref",
+    ], text=True)
+    return refs.difference(live.splitlines())
+
+
 def stale(caches, now, closed=frozenset()):
     """The caches to delete."""
     newest = set()
@@ -56,7 +68,19 @@ def stale(caches, now, closed=frozenset()):
     gone = []
     for c in sorted(caches, key=lambda c: c["createdAt"], reverse=True):
         ref = c["ref"]
-        if ref in closed and PULL.fullmatch(ref):
+        if ref in closed and (PULL.fullmatch(ref) or ref.startswith(CANDIDATE)):
+            gone.append(c)
+            continue
+        # The web image now uses cargo-web-build. No workflow reads its old rust-cache archive.
+        if c["key"].startswith("v0-rust-web-build-"):
+            gone.append(c)
+            continue
+        # Candidate builds often duplicate an entire set of master caches for one experiment.
+        unused = now - datetime.fromisoformat(c["lastAccessedAt"])
+        limit = MASTER_UNUSED if ref == MASTER else BRANCH_UNUSED
+        if ref.startswith(CANDIDATE):
+            limit = CANDIDATE_UNUSED
+        if unused > limit:
             gone.append(c)
             continue
         match = GRADLE.match(c["key"])
@@ -68,13 +92,7 @@ def stale(caches, now, closed=frozenset()):
             keep = 3 if match[1].startswith("dependencies-") else GRADLE_KEEP
             if gradle[slot] > keep:
                 gone.append(c)
-        if c["key"].startswith(OWN):
-            continue
-        unused = now - datetime.fromisoformat(c["lastAccessedAt"])
-        if unused > (MASTER_UNUSED if ref == MASTER else BRANCH_UNUSED):
-            gone.append(c)
-            continue
-        if ref != MASTER and not ref.startswith("refs/heads/candidate/") and not PULL.fullmatch(ref):
+        if ref != MASTER and not ref.startswith(CANDIDATE) and not PULL.fullmatch(ref):
             continue
         f = family(c["key"])
         if f is not None:
@@ -89,7 +107,8 @@ def main():
     dry = "--dry-run" in sys.argv[1:]
     out = subprocess.check_output(["gh", "cache", "list", "--limit", "1000", "--json", "id,key,ref,sizeInBytes,createdAt,lastAccessedAt"])
     caches = json.loads(out)
-    gone = stale(caches, datetime.now(timezone.utc), closed_pr_refs(caches))
+    closed = closed_pr_refs(caches) | deleted_candidates(caches)
+    gone = stale(caches, datetime.now(timezone.utc), closed)
     failed = 0
     for c in gone:
         print(f"{'would delete' if dry else 'deleting'} {c['key']} ({c['ref']}, {c['sizeInBytes'] / 1e6:.0f} MB)")

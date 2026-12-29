@@ -47,6 +47,27 @@ class Sweep(unittest.TestCase):
         self.assertEqual([unit.exists() for unit in (fresh, other_target, compiled)], [True] * 3)
         self.assertEqual([unit.exists() for unit in (stale, stale_target)], [False] * 2)
 
+    def test_android_sweeps_only_the_profiles_cargo_built(self):
+        bindings = self.unit("debug/build/bindgen/1111")
+        host = self.unit("android-dev/build/a/2222")
+        native = self.unit("x86_64-linux-android/android-dev/build/a/3333")
+        stale = self.unit("x86_64-linux-android/android-dev/build/a/4444")
+        ci_sweep.mark(self.target)
+        self.read(native)
+        with mock.patch.object(ci_sweep, "records_reads", return_value=True):
+            ci_sweep.sweep(self.target, by_profile=True)
+        self.assertTrue(bindings.exists() and host.exists() and native.exists())
+        self.assertFalse(stale.exists())
+
+    def test_a_complete_build_also_sweeps_wholly_unused_profiles(self):
+        unused = self.unit("debug/build/a/1111")
+        ci_sweep.mark(self.target)
+        compiled = self.unit("web/build/a/2222")
+        with mock.patch.object(ci_sweep, "records_reads", return_value=True):
+            ci_sweep.sweep(self.target)
+        self.assertFalse(unused.exists())
+        self.assertTrue(compiled.exists())
+
     def test_a_file_system_without_access_times_keeps_everything(self):
         read = self.unit("debug/build/a/1111")
         ci_sweep.mark(self.target)

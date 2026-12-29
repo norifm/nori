@@ -16,12 +16,12 @@ runs:
           ~/.cargo/git/db
         key: ${{ env.NORI_REGISTRY_KEY }}
     - id: built
+      if: env.NORI_CARGO_CACHE_TO_SAVE
       shell: bash
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
         COMPLETE: ${{ inputs.complete }}
       run: |
-        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
         # A file to compare with, since a Mac's find reads no epoch times. A failing find fails the step.
         built=$(find target -path '*fingerprint/*' -newer "$RUNNER_TEMP/nori-cargo-restored" -print -quit)
@@ -30,14 +30,21 @@ runs:
           exit 0
         fi
         find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
-        rm -rf target/doc target/nextest target/cargo-timings target/tmp
         python=$(command -v python3 || command -v python)
-        if [[ "$COMPLETE" == true ]]; then "$python" "$TOOLS/ci-sweep.py" sweep; fi
+        if [[ "$COMPLETE" == true ]]; then
+          "$python" "$TOOLS/ci-sweep.py" sweep
+        elif [[ "$NORI_CARGO_CACHE_TO_SAVE" == android-debug ]]; then
+          # Gradle can supply the debug binding generator or the android-dev library independently.
+          "$python" "$TOOLS/ci-sweep.py" sweep-profiles
+        fi
         bash "$TOOLS/ci-target.sh" save
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
       uses: actions/cache/save@v6
+      # The Linux payload is already compressed except for the source timestamps.
+      env:
+        ZSTD_CLEVEL: ${{ runner.os == 'Linux' && '1' || '3' }}
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}

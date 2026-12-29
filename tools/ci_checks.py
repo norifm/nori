@@ -14,6 +14,19 @@ MAC_JOBS = ("iphone", "macos-widgets")
 # The iPhone app is built nightly and for a release. Pushes and PRs don't wait for it.
 BY_HAND = {"iphone"}
 
+# Only these inputs have a narrower scope than affected()'s workspace fallback.
+# Unknown actions still select every client.
+NEXTEST = {"rust", "desktop", "windows"}
+APT = {"rust", "clippy", "desktop", "web", "android"}
+CHECK_INPUTS = {
+    ".config/nextest.toml": NEXTEST,
+    ".github/actions/nextest.sh": NEXTEST,
+    ".github/actions/apt/action.yml": APT,
+    ".github/actions/apt/install.sh": APT,
+    ".github/actions/wait-artifacts.sh": {"android"},
+    "tools/tested.py": {"rust"},
+}
+
 
 def changed_paths(base):
     """The checkout is the proposed merge on PRs. Count both sides of a rename."""
@@ -32,14 +45,23 @@ def changed_paths(base):
 def select(paths, dirs, users):
     if paths is None:
         return ALL, None
-    if not paths:
-        return set(), set()
+    jobs = set()
+    sources = []
+    for path in paths:
+        if path in CHECK_INPUTS:
+            jobs.update(CHECK_INPUTS[path])
+        else:
+            sources.append(path)
+    # A runner edit exercises the whole job even on a PR with a focused source change.
+    full_rust = "rust" in jobs
+    if not sources:
+        return jobs, None if full_rust else set()
+    paths = sources
 
     def touches(*prefixes):
         return any(p.startswith(prefixes) for p in paths)
 
-    jobs = set()
-    if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py"):
+    if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py", "tools/ci_nix.py"):
         jobs.add("nix")
     fonts = "android/app/src/main/res/font/"
     apple_image = ("tools/host-release/Dockerfile.macos", "tools/host-release/apple")
@@ -83,7 +105,7 @@ def select(paths, dirs, users):
         "tools/host-release/iphone", "android/app/src/main/assets/licences/", fonts, *apple_image, *build_tools,
     ):
         jobs.add("iphone")
-    return jobs, tests
+    return jobs, None if full_rust else tests
 
 
 def runner_jobs(jobs, tests):
@@ -189,6 +211,9 @@ def plan(base, dirs, users):
     jobs, repository = runner_jobs(jobs, tests)
     if "rust" in edited:
         tests = None  # Exercise every shard of the changed test job.
+    elif tests:
+        # Keep the Rust job for workspace doctests. Its nextest run excludes both desktop crates.
+        tests = tests - {"nori-desktop", "nori-desktop-ui"}
     return jobs | edited, tests, repository
 
 
