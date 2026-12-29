@@ -614,6 +614,31 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
 
 internal fun emptyLibraryFilter() = LibraryFilter(null, 0u, 0u, null, null, null, null, "")
 
+/** Keys of the current list only. A second answer at the same offset replaces the cached tail. */
+internal class DistinctPages<T, K>(private val key: (T) -> K) {
+    private var indexed: Grown<T>? = null
+    private var keys = HashSet<K>()
+
+    /** A whole-list read (including favorites) keeps its own rows exactly as returned. */
+    fun replace(rows: List<T>): Grown<T> {
+        indexed = null
+        keys = HashSet()
+        return Grown.empty<T>().from(0, rows)
+    }
+
+    fun from(before: Grown<T>, offset: Int, page: List<T>): Grown<T> {
+        val keep = minOf(offset, before.size)
+        // A relist or cancellation during artist grouping can leave a different list on screen.
+        if (before !== indexed || keep == 0 || keys.size != before.size) {
+            keys = HashSet()
+            for (i in 0 until keep) keys.add(key(before[i]))
+        } else {
+            for (i in keep until before.size) keys.remove(key(before[i]))
+        }
+        return before.from(keep, page.filter { keys.add(key(it)) }).also { indexed = it }
+    }
+}
+
 /**
  * The album grid: one sort order at a time, pages appended as the list nears its end; with [favorites],
  * the starred albums in that order, all at once. In artist rows, also those albums a row per artist ([rows]).
@@ -638,6 +663,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
     val filter: StateFlow<LibraryFilter> = _filter
     private val _facets = MutableStateFlow<LibraryFacets?>(null)
     val facets: StateFlow<LibraryFacets?> = _facets
+    private val albumPages = DistinctPages<Album, dev.nori.music.ffi.model.ItemKey> { it.key }
     private val _albums = MutableStateFlow(Grown.empty<Album>())
     val albums: StateFlow<List<Album>> = _albums
     private val _none = MutableStateFlow(false)
@@ -728,7 +754,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         if (page.size == listed) pages.reopen()
         if (page == _albums.value.toList()) return
         if (sort == AlbumSort.ARTIST_ROWS) regroup(page, 0)
-        _albums.value = Grown.empty<Album>().from(0, page)
+        _albums.value = albumPages.replace(page)
         _none.value = page.isEmpty()
     }
 
@@ -742,7 +768,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         pages.reset()
         anew = false
         _failed.value = null
-        _albums.value = Grown.empty()
+        _albums.value = albumPages.replace(emptyList())
         _none.value = false
         _rows.value = emptyList()
         rowStarts = emptyList()
@@ -769,10 +795,8 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
             }
             var more = true
             read.collect { page ->
-                val before = _albums.value
                 // An album the server moved between two pages comes once: its key names one row.
-                val listed = if (offset == 0) emptySet() else before.subList(0, minOf(offset, before.size)).mapTo(HashSet()) { it.source to it.id }
-                val all = before.from(offset, page.filter { (it.source to it.id) !in listed }.distinctBy { it.source to it.id })
+                val all = albumPages.from(_albums.value, offset, page)
                 if (sort == AlbumSort.ARTIST_ROWS) regroup(all, offset)
                 anew = false
                 _albums.value = all
@@ -803,7 +827,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         nori.library.albums(sort, pageSize, 0).collect { page ->
             if (page == _albums.value.toList()) return@collect
             if (sort == AlbumSort.ARTIST_ROWS) regroup(page, 0)
-            _albums.value = Grown.empty<Album>().from(0, page)
+            _albums.value = albumPages.replace(page)
             _none.value = page.isEmpty()
         }
     }
@@ -812,7 +836,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
     private suspend fun loadFavorites(sort: AlbumSort, reversed: Boolean) {
         nori.library.favoriteAlbums(sort, reversed).collect { all ->
             if (sort == AlbumSort.ARTIST_ROWS) regroup(all, 0)
-            _albums.value = _albums.value.from(0, all)
+            _albums.value = albumPages.replace(all)
             _none.value = all.isEmpty()
         }
     }
