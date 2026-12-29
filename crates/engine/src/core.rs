@@ -1494,11 +1494,17 @@ impl Schedule {
             self.running = false;
             return None;
         };
-        let n = match look {
-            Look::Queue => self.songs.len(),
-            Look::Beats => self.songs.len().min(LISTEN_AHEAD),
-        };
-        Some((look, self.songs[..n].to_vec()))
+        let songs = self.batch(&look).to_vec();
+        Some((look, songs))
+    }
+
+    // A beat-only pass sees just the next mix. Compare the same slice when
+    // an arrival asks for a full pass without changing the queue.
+    fn batch(&self, look: &Look) -> &[(ItemKey, i64)] {
+        match look {
+            Look::Queue => &self.songs,
+            Look::Beats => &self.songs[..self.songs.len().min(LISTEN_AHEAD)],
+        }
     }
 
     fn wants_beats(&self, entry: &(ItemKey, i64)) -> bool {
@@ -1651,7 +1657,7 @@ impl Measurer {
     fn run(&self) {
         crate::arriving::lower_priority();
         let mut model = Model::new(&self.analyses.models);
-        loop {
+        'rounds: loop {
             let Some((look, songs)) = self.plan.lock().next() else {
                 self.idle.notify_all();
                 return;
@@ -1672,9 +1678,16 @@ impl Measurer {
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
             for entry @ (id, _) in todo {
-                if !missing.contains(id) && !self.plan.lock().wants_beats(entry) {
+                let plan = self.plan.lock();
+                // An edit can move a song into the next mix. Take the new order
+                // so one decode supplies both its lyrics timing and its beats.
+                if plan.pending == Some(Look::Queue) && plan.batch(&look) != songs {
+                    continue 'rounds;
+                }
+                if !missing.contains(id) && !plan.wants_beats(entry) {
                     continue;
                 }
+                drop(plan);
                 // Measured as it arrives: that decode's end is news here.
                 if self.analyses.arrivals.lock().has(id) {
                     waiting += 1;
@@ -2580,6 +2593,15 @@ mod tests {
             assert!(!s.ask(ids(&["a", "b", "c"])), "no thread, no look");
         }
         assert!(s.ask(ids(&["b", "c", "d"])), "the queue moved: a look");
+
+        let _ = s.next();
+        s.want_beats(true, &AtomicU64::default());
+        let (look, pair) = s.next().unwrap();
+        assert_eq!(pair, ids(&["b", "c"]));
+        assert!(!s.arrived());
+        assert_eq!(s.batch(&look), pair, "an arrival leaves the current pair alone");
+        assert!(!s.ask(ids(&["b", "d", "c"])));
+        assert_ne!(s.batch(&look), pair, "a different next song needs a new pass");
 
         // Arrival during a look is kept.
         let mut s = Schedule::default();

@@ -329,6 +329,42 @@ fn downloads_and_measuring_over_core() {
 
 #[cfg(feature = "neural-beats")]
 #[test]
+fn moving_a_song_to_play_next_reads_it_once() {
+    let dir = nori_testdir::TempDir::new("move-next");
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
+    let disk = Arc::new(Disk::default());
+    let file = dir.join("song.wav");
+    std::fs::write(&file, beat_wav()).unwrap();
+    let ids = ["a", "b", "c"].map(ItemKey::own).to_vec();
+    for id in &ids {
+        disk.whole.lock().insert(id.id.clone(), vec![file.clone()]);
+    }
+    core.session.register(ids.iter().map(|id| Song { id: id.id.clone(), duration: 40, ..Default::default() }).collect());
+    core.session.set(ids.clone(), Some(0), false, None);
+    let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(OnDisk(disk.clone())), None);
+
+    // Deliver the queue edit as soon as the worker finishes A, before it opens B.
+    let edit = std::sync::Once::new();
+    let session = core.session.clone();
+    let worker = Arc::downgrade(&measurer);
+    measurer.update(session.measure(), Arc::new(move || edit.call_once(|| {
+        session.move_range(2, 3, 1);
+        worker.upgrade().unwrap().ask(session.measure());
+    })));
+    measurer.wait();
+    assert_eq!(disk.asked.lock().as_slice(), ["a", "c", "b"], "read the new pair first, then B for lyrics");
+    assert_eq!(measurer.decoded(), 3);
+    assert_eq!(core.analysis_neural_missing(ids.clone()).unwrap(), [ItemKey::own("b")]);
+
+    core.session.move_range(2, 3, 1);
+    measurer.ask(core.session.measure());
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 4, "only B still needed its beats");
+    assert!(core.analysis_neural_missing(ids).unwrap().is_empty());
+}
+
+#[cfg(feature = "neural-beats")]
+#[test]
 fn interrupted_beat_read_retries_on_the_same_queue() {
     use nori_core::automix::mixing::{Mixing, Proposal, Refined};
     use nori_player::types::{TrackAnalysis, TransitionPlan};
