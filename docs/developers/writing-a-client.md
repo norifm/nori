@@ -476,6 +476,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | Change a favorite | `Client::star_in` | `Handle::star`, `Handle::star_song` |
 | **Library › All** | `Core::library_overview` makes a shelf per section from the pages `Core::library_overview_reads` names. Pass one seed per opening so Random keeps its shuffle across refreshes. | `PageAsk::LibraryShelves { sort, reversed, seed }` |
 | Keep a playlist downloaded | `Core::download_playlist`, `Client::kept_playlists_sync` | `Handle::download_playlist` |
+| Keep the favorites downloaded | `Core::download_playlist` with `favorites_kept_id`, then `Client::kept_favorites_written` after each song's heart | `Handle::download_later`; `Handle::star` does the rest |
 
 ### Refresh pages and search results
 

@@ -518,6 +518,16 @@ impl Fetch {
         if order.is_own() { Self::Playlist(playlist.id.clone(), at) } else { Self::SortedPlaylist(playlist.id.clone(), at, order) }
     }
 
+    /// The id these songs are kept downloaded under as they change (`Core::download_playlist`): a playlist
+    /// of a source of the profile, and the favorites.
+    pub fn kept_id(&self) -> Option<String> {
+        match self {
+            Fetch::Playlist(id, PlaylistAt::Source { .. }) => Some(id.clone()),
+            Fetch::Mix(id) if id == nori_core::mixes::board::FAVOURITES_MIX => Some(nori_core::transfers::favorites_kept_id()),
+            _ => None,
+        }
+    }
+
     /// The page these songs are the list of.
     pub fn origin(&self) -> PageOrigin {
         match self {

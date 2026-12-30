@@ -2632,6 +2632,28 @@ pub(crate) mod tests {
         assert_eq!(queued, want);
     }
 
+    /// A group's favorites are kept downloaded in each source's own rows, also in one with none yet.
+    #[test]
+    fn a_groups_favorites_are_kept_in_each_source() {
+        let (_dir, g, a, b) = saved_group();
+        let key = |m: &str, id: &str| ItemKey { source: Some(m.into()), id: id.into() };
+        let loved = |ids: &[&str]| {
+            let v: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","starred2":{{"song":[{}]}}}}}}"#, v.join(","))
+        };
+        let first = crate::Song { id: "s1".into(), source: Some("a".into()), ..Default::default() };
+        let change = g.core.download_playlist(crate::transfers::favorites_kept_id(), vec![first]).unwrap();
+        assert_eq!(change.queued.fresh, [key("a", "s1")]);
+        // This group's database is its own; the app's sources share one, with the row just queued.
+        g.core.source("a").unwrap().core.db.lock().execute("INSERT INTO downloads(server, id, ts) VALUES(sid(), 's1', 0)", []).unwrap();
+        b.answer(&loved(&["t1"]));
+        let change = block(g.kept_favorites_written(Some("b".into()))).unwrap();
+        assert_eq!((change.queued.fresh, change.gone), (vec![key("b", "t1")], vec![]));
+        a.answer(&loved(&["s2"]));
+        let change = block(g.kept_favorites_written(Some("a".into()))).unwrap();
+        assert_eq!((change.queued.fresh, change.gone), (vec![key("a", "s2")], vec![key("a", "s1")]));
+    }
+
     /// A playlist a member keeps downloaded stays kept through its group: the group's look finds the songs
     /// added to it, and a song taken out of it in the group goes, named by its member.
     #[test]

@@ -236,6 +236,8 @@ fun MixScreen(id: String, actions: ActionsViewModel, vm: MixViewModel = viewMode
             headActions = {
                 PageActionGlyphs(
                     dev.nori.music.ffi.library.PageKind.Mix(m.refreshable), m.songs, list.downloaded, actions,
+                    // The favorites are kept downloaded as they change.
+                    playlistId = remember(m.favourites) { if (m.favourites) dev.nori.music.ffi.favoritesKeptId() else null },
                     own = { if (it == dev.nori.music.ffi.library.PageAction.Refresh) ({ vm.refresh() }) else null },
                 )
             },
