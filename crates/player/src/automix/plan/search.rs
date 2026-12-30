@@ -179,8 +179,6 @@ fn offer(p: &TransitionPlan, source: Source) -> Offer {
 /// Compare with the winning arrangement after the cue search. Clearing
 /// the middle must never change which phrase of either song gets played.
 fn ease_band(chosen: Arrangement, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, told: Option<&mut Offers>) -> Arrangement {
-    // History records the kind, so leave adjacent beat matches alone.
-    if s.previous == Some(chosen.0.kind) { return chosen; }
     let Some(next) = super::voicing::ease_band(&chosen.0, a, b) else { return chosen };
     let found = chosen.1;
     let pair = [chosen, (next, found)];
@@ -639,7 +637,8 @@ mod tests {
             10.0 * (power(&wet) / power(&dry)).log10()
         };
         assert!(change(7).abs() < 0.1 && (change(11) + 6.0).abs() < 1.0);
-        assert_eq!(choose(&a, &AutoMixSettings { previous: Some(p.kind), ..s.clone() }), p);
+        // A quiet handover may follow another beat match.
+        assert_eq!(choose(&a, &AutoMixSettings { previous: Some(p.kind), ..s.clone() }), next);
         let mut told = Offers { list: vec![Offer { chosen: true, ..offer(&p, Source::First) }], runner_up: None };
         assert_eq!(ease_band((p.clone(), None), &a, &b, room, &s, Some(&mut told)).0, next);
         assert!(told.list[1].chosen && !told.list[0].chosen);
