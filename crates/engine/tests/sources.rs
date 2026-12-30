@@ -182,6 +182,47 @@ fn played_from_file(library: &mut CoreLibrary, id: &ItemKey, what: &str) -> std:
     }
 }
 
+#[test]
+fn a_custom_download_reopens_offline_without_taking_a_matching_music_file() {
+    let dir = nori_testdir::TempDir::new("visible-download");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let (core, client) = profile(&db, "nd");
+    let music = dir.join("music");
+    let card = dir.join("card");
+    let album = card.join("Band").join("Album");
+    std::fs::create_dir_all(&album).unwrap();
+    let other = album.join("01 - One.wav");
+    std::fs::write(&other, b"mine").unwrap();
+    nori_engine::store::prepare_download_folder(&music, &card).unwrap();
+    let settings = core.session.settings.clone();
+    settings.open(&db).unwrap();
+    settings.edit_by_name("downloadFolder", card.to_str().unwrap()).unwrap();
+    let open = || Store::open_for(music.clone(), settings.clone()).unwrap();
+    let id = ItemKey::own("1");
+    let song = tone(440.0);
+    let server = Arc::new(Server { songs: vec![("u", Arc::new(song.clone()))], asked: Mutex::default() });
+    let queued = Song { id: "1".into(), artist: "Band".into(), album: "Album".into(), title: "One".into(), track: 1, duration: SECS as u32, suffix: "flac".into(), ..Default::default() };
+    core.download_queue(vec![queued]).unwrap();
+    let d = Downloader::new(client.clone(), server, open(), Analyses::of(client.clone()));
+    d.start(1);
+    d.wait();
+    drop(d);
+    let store = open();
+    let name = core.download_name(&id);
+    let saved = album.join("01 - One (2).wav");
+    assert_eq!(store.downloaded(&name), Some(saved.clone()));
+    assert!(store.saved_downloads().has(&name, true));
+    assert_eq!(store.download_bytes_of(std::slice::from_ref(&name)), song.len() as u64);
+    let offline = Arc::new(Offline::default());
+    let mut library = CoreLibrary { client: client.clone(), bytes: offline.clone(), store: Some(store.clone()), analyses: Analyses::of(client.clone()) };
+    assert_eq!(played_from_file(&mut library, &id, "custom folder"), saved);
+    assert!(offline.asked.lock().is_empty());
+    assert!(std::fs::read(&saved).unwrap() == song);
+    store.delete_downloads(&[name]).unwrap();
+    assert!(!saved.exists());
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+}
+
 /// Song `1` of member `nd`, downloaded in one view of `nd`'s rows, plays from that file in the other
 /// with the network off, whichever view saved it: `nd`'s own profile or group `g` of it. Removed there as
 /// the host removes it, its file goes and the view that saved it no longer has it.

@@ -1351,7 +1351,7 @@ impl Downloader {
                     continue;
                 }
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part.path, &name).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return self.store.finish_download(&part.path, &name, |prefix| core.download_layout(id, prefix)).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.
                 Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
                     restart = true;
@@ -1415,7 +1415,7 @@ impl Downloader {
                 if let Some(mut file) = file {
                     file.flush().map_err(storage)?;
                 }
-                let kept = Store::finish_download(&part.path, &name).map_err(storage);
+                let kept = self.store.finish_download(&part.path, &name, |prefix| core.download_layout(id, prefix)).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }

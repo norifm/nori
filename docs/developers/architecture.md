@@ -294,7 +294,11 @@ it after syncing the bytes. Its private index maps each download key to a URI an
 The app checks for external changes when it returns to the foreground. A missing volume preserves
 the association. Removing a public download also removes the managed audio file.
 
-The desktop and terminal apps keep separate caches under `.nori-downloads` in the chosen folder.
+Desktop and terminal stage partial downloads separately under `.nori-downloads`. A new folder
+selection enables visible audio files in that folder. Existing selections keep the previous
+layout until reselected. The store keeps private files for unknown formats and filesystems
+where it cannot publish safely. A private record identifies each visible file so removal can
+skip files the user replaced.
 For private downloads, `Settings` records removals from absent drives in `app_kv`.
 Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
 measure storage or start a download.
