@@ -785,10 +785,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         null
     }
 
-    private fun changePlaylist(playlist: Playlist, done: String? = null, change: () -> PlaylistChange) = attempt(null) {
-        when (val result = nori.library.playlistChange(playlist, change)) {
-            is PlaylistChanged.Done -> done?.let { _messages.send(it) }
-            is PlaylistChanged.Refused -> _messages.send(refusal(playlist, result.why))
+    private fun changePlaylist(playlist: Playlist, done: String? = null, failed: () -> Unit = {}, change: () -> PlaylistChange) = attempt(null) {
+        var changed = false
+        try {
+            when (val result = nori.library.playlistChange(playlist, change)) {
+                is PlaylistChanged.Done -> { changed = true; done?.let { _messages.send(it) } }
+                is PlaylistChanged.Refused -> _messages.send(refusal(playlist, result.why))
+            }
+        } finally {
+            if (!changed) failed()
         }
     }
 
@@ -855,9 +860,10 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    fun movePlaylistSong(playlist: Playlist, songs: List<Song>, from: Int, to: Int) {
-        if (from == to || from !in songs.indices || to !in songs.indices || !editable(playlist)) return
-        changePlaylist(playlist) { PlaylistChange.Move(playlistRowIds(playlist, songs), from.toUInt(), to.toUInt()) }
+    /** [failed] when the playlist keeps its order after all. */
+    fun movePlaylistSong(playlist: Playlist, songs: List<Song>, from: Int, to: Int, failed: () -> Unit) {
+        if (from == to || from !in songs.indices || to !in songs.indices || !editable(playlist)) return failed()
+        changePlaylist(playlist, failed = failed) { PlaylistChange.Move(playlistRowIds(playlist, songs), from.toUInt(), to.toUInt()) }
     }
 
     fun saveAsPlaylist(title: String, songs: List<Song>) = viewModelScope.launch {

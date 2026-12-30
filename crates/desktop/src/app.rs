@@ -12055,7 +12055,11 @@ impl App {
             let Some(at) = cards.iter().position(|c| c.id == id) else { return };
             let to = (at as i32 + by).clamp(0, cards.len() as i32 - 1);
             if to != at as i32 {
+                // Here at once: the plugins are read again a moment later, and the row must not step back until then.
+                let card = self.plugged.cards.remove(at);
+                self.plugged.cards.insert(to as usize, card);
                 self.plugin_host().place(id, to as u32);
+                self.settings_shown();
             }
             return;
         }
@@ -18132,9 +18136,12 @@ pub(crate) mod tests {
             pass(16);
         }
         ui.window().dispatch_event(PointerReleased { position: at(end), button: Left });
+        pass(60);
+        assert!(moved.borrow().is_empty(), "still gliding into its slot");
+        pass(100);
+        assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
         let landed = pass(32);
         assert!(landed.as_slice() == pass(300).as_slice(), "lyrics rows still moving after the drop");
-        assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
     }
 
     #[test]
@@ -18173,6 +18180,7 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(placed.borrow().is_empty());
         send(PointerReleased { position: at(top), button: Left });
+        settled(&ui);
         assert_eq!(*placed.borrow(), [(crate::settings::PLUGIN, "plugin-page:covers".to_string(), -2)]);
     }
 
@@ -23646,6 +23654,7 @@ pub(crate) mod tests {
             keep_shot(&ui.window().take_snapshot().unwrap(), &format!("group-drag-{i:02}"));
         }
         ui.window().dispatch_event(PointerReleased { position: at(12), button: Left });
+        settled(&ui);
         assert_eq!(*placed.borrow(), [("local".into(), 0)]);
         assert_eq!(*did.borrow(), ["members:home", "edit:local"], "dragging never opens the editor");
         use nori_core::settings::{ServerList, group_member_place, servers_profile_placed, servers_playback_only};

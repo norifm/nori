@@ -9408,6 +9408,9 @@ global RankDrag {
     in-out property <length> tall;
     in-out property <length> dy;
     in-out property <int> by;
+    // How far those places are together, and whether it was let go: it glides there, then the list changes.
+    in-out property <length> rest;
+    in-out property <bool> dropping;
     // A profile held over a row that takes it (empty: none).
     in-out property <string> onto;
 }
@@ -9444,13 +9447,37 @@ component RankPlate inherits Rectangle {
     property <length> threshold: root.item.kind == 17 || root.member ? -RankDrag.tall / 2 : root.reach;
     property <bool> passed-down: root.dragging && !root.held && RankDrag.from < root.item.chosen && RankDrag.mid + RankDrag.dy > root.mid + root.threshold;
     property <bool> passed-up: root.dragging && !root.held && RankDrag.from > root.item.chosen && RankDrag.mid + RankDrag.dy < root.mid - root.threshold;
-    changed passed-down => { RankDrag.by += root.passed-down ? 1 : -1; }
-    changed passed-up => { RankDrag.by += root.passed-up ? -1 : 1; }
+    changed passed-down => {
+        RankDrag.by += root.passed-down ? 1 : -1;
+        RankDrag.rest += root.passed-down ? root.height : -root.height;
+    }
+    changed passed-up => {
+        RankDrag.by += root.passed-up ? -1 : 1;
+        RankDrag.rest += root.passed-up ? -root.height : root.height;
+    }
+    function release() {
+        RankDrag.held = "";
+        RankDrag.dy = 0;
+        RankDrag.by = 0;
+        RankDrag.rest = 0;
+        RankDrag.dropping = false;
+        RankDrag.onto = "";
+    }
+    Timer {
+        interval: Motion.reduced ? 1ms : 120ms;
+        running: root.held && RankDrag.dropping;
+        triggered => {
+            let name = root.item.name;
+            let by = RankDrag.by;
+            root.release();
+            root.placed(name, by);
+        }
+    }
     min-height: line.preferred-height;
     z: root.held ? 1 : 0;
     plate := Rectangle {
-        y: root.held ? RankDrag.dy : root.passed-down ? -RankDrag.tall : root.passed-up ? RankDrag.tall : 0;
-        animate y { duration: 160ms; enabled: root.dragging && !root.held && !Motion.reduced; easing: ease-out; }
+        y: root.held ? (RankDrag.dropping ? RankDrag.rest : RankDrag.dy) : root.passed-down ? -RankDrag.tall : root.passed-up ? RankDrag.tall : 0;
+        animate y { duration: root.held ? 120ms : 160ms; enabled: root.dragging && (!root.held || RankDrag.dropping) && !Motion.reduced; easing: ease-out; }
         height: root.height;
         clip: true;
         // Its part of the group's card, outlined as a [Plate] is: the ends round where the group ends, or
@@ -9472,11 +9499,8 @@ component RankPlate inherits Rectangle {
             property <length> start;
             property <bool> dragged;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.cancel && root.held {
-                    RankDrag.held = "";
-                    RankDrag.dy = 0;
-                    RankDrag.by = 0;
-                    RankDrag.onto = "";
+                if e.kind == PointerEventKind.cancel && root.held && !RankDrag.dropping {
+                    root.release();
                 }
                 if e.button != PointerEventButton.left {
                     return;
@@ -9485,29 +9509,32 @@ component RankPlate inherits Rectangle {
                     self.start = self.absolute-position.y + self.mouse-y;
                     self.dragged = false;
                 }
-                if e.kind == PointerEventKind.up && root.held {
-                    if RankDrag.onto != "" {
-                        root.dropped(root.item.name, RankDrag.onto);
-                    } else if RankDrag.by != 0 {
-                        root.placed(root.item.name, RankDrag.by);
-                    } else if !root.member && RankDrag.dy > root.height {
-                        // Past the last row, which no row steps aside for: under the list.
-                        root.placed(root.item.name, 1);
+                if e.kind == PointerEventKind.up && root.held && !RankDrag.dropping {
+                    if RankDrag.onto == "" && RankDrag.by != 0 {
+                        RankDrag.dropping = true;
+                        return;
                     }
-                    RankDrag.held = "";
-                    RankDrag.dy = 0;
-                    RankDrag.by = 0;
-                    RankDrag.onto = "";
+                    let name = root.item.name;
+                    let onto = RankDrag.onto;
+                    // Past the last row, which no row steps aside for: under the list.
+                    let under = !root.member && RankDrag.dy > root.height;
+                    root.release();
+                    if onto != "" {
+                        root.dropped(name, onto);
+                    } else if under {
+                        root.placed(name, 1);
+                    }
                 }
             }
             moved => {
-                if !root.movable {
+                if !root.movable || RankDrag.dropping {
                     return;
                 }
                 let dy = self.absolute-position.y + self.mouse-y - self.start;
                 if !root.held && (dy > 4px || dy < -4px) {
                     self.dragged = true;
                     RankDrag.by = 0;
+                    RankDrag.rest = 0;
                     RankDrag.from = root.item.chosen;
                     RankDrag.mid = root.mid;
                     RankDrag.tall = root.height;
@@ -18569,6 +18596,19 @@ export component AppWindow inherits Window {
                                     property <length> pointer;
                                     property <length> scroll-at;
                                     property <bool> dragging;
+                                    // Let go: the row glides into its slot, then the page takes its new order.
+                                    property <bool> dropping;
+                                    Timer {
+                                        interval: Motion.reduced ? 1ms : 120ms;
+                                        running: song-rows.dropping;
+                                        triggered => {
+                                            let from = song-rows.from;
+                                            let to = song-rows.target;
+                                            let valid = song-rows.valid;
+                                            song-rows.cancel();
+                                            if valid { root.move-playlist-song(from, to); }
+                                        }
+                                    }
                                     property <bool> valid: root.page-reorderable && root.playlist-revision == self.revision && self.from >= 0 && self.from < root.page-songs.length;
                                     changed valid => { if !self.valid { self.cancel(); } }
                                     property <length> dy: clamp(self.pointer - self.start + self.scroll-at - page-flick.content-y,
@@ -18577,7 +18617,7 @@ export component AppWindow inherits Window {
                                     property <length> top: page-flick.absolute-position.y + Chrome.top-room;
                                     property <length> bottom: page-flick.absolute-position.y + page-flick.height - Chrome.bottom-room;
                                     property <length> band: min(self.row-h, (self.bottom - self.top) / 4);
-                                    property <float> depth: !self.dragging || !self.valid || self.band <= 0px ? 0
+                                    property <float> depth: !self.dragging || self.dropping || !self.valid || self.band <= 0px ? 0
                                         : self.pointer < self.top + self.band && self.target > 0 && page-flick.content-y < 0px
                                             ? max(-1, (self.pointer - self.top - self.band) / self.band)
                                         : self.pointer > self.bottom - self.band && self.target < root.page-songs.length - 1 && page-flick.content-y > page-flick.height - page-flick.content-height
@@ -18591,9 +18631,11 @@ export component AppWindow inherits Window {
                                     }
                                     function cancel() {
                                         self.dragging = false;
+                                        self.dropping = false;
                                         self.from = -1;
                                     }
                                     function drag(index: int, e: PointerEvent, y: length) {
+                                        if self.dropping { return; }
                                         if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                                             self.from = index;
                                             self.revision = root.playlist-revision;
@@ -18606,9 +18648,10 @@ export component AppWindow inherits Window {
                                                 if abs(y - self.start) > 4px { self.dragging = true; }
                                             } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
                                                 if self.valid && self.dragging && self.target != self.from {
-                                                    root.move-playlist-song(self.from, self.target);
+                                                    self.dropping = true;
+                                                } else {
+                                                    self.cancel();
                                                 }
-                                                self.cancel();
                                             } else if e.kind == PointerEventKind.cancel {
                                                 self.cancel();
                                             }
@@ -18651,7 +18694,9 @@ export component AppWindow inherits Window {
                                             : self.i > song-rows.from && self.i <= song-rows.target ? -song-rows.row-h
                                             : self.i < song-rows.from && self.i >= song-rows.target ? song-rows.row-h : 0px;
                                         animate shift { duration: 160ms; enabled: song-rows.dragging && !Motion.reduced; easing: ease-out; }
-                                        y: song-rows.head + self.i * song-rows.row-h + self.dy + (self.held ? song-rows.dy : self.shift);
+                                        property <length> carried: !self.held ? 0px : song-rows.dropping ? (song-rows.target - song-rows.from) * song-rows.row-h : song-rows.dy;
+                                        animate carried { duration: 120ms; enabled: song-rows.dropping && !Motion.reduced; easing: ease-out; }
+                                        y: song-rows.head + self.i * song-rows.row-h + self.dy + (self.held ? self.carried : self.shift);
                                         z: self.held ? 1 : 0;
                                         height: song-rows.row-h;
                                         if self.i >= 0 && self.i < root.page-songs.length: SongLine {

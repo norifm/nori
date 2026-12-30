@@ -280,11 +280,8 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** Moves plugin [id] by [by] places in the installed list. */
-    fun move(id: String, by: Int) {
-        val now = cards.value
-        val at = now.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
-        val to = (at + by).coerceIn(now.indices)
-        if (to != at) viewModelScope.launch { logged("plugins: place") { host.place(id, to) } }
+    fun move(id: String, to: Int, failed: () -> Unit) = viewModelScope.launch {
+        logged("plugins: place") { host.place(id, to) } ?: failed()
     }
 
     fun uninstall(id: String) = viewModelScope.launch { logged("plugins: uninstall") { host.uninstall(id) } }

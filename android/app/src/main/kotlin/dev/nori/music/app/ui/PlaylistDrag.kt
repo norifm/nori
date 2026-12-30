@@ -1,6 +1,5 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -53,17 +51,18 @@ internal fun ReorderHandle(at: Int, size: Int, move: (Int, Int) -> Unit, modifie
 }
 
 /** The grip owns a vertical drag. The rest of the song keeps its swipe, menu and scrolling gestures. */
-internal class PlaylistDrag(private val list: LazyListState, count: Int, private val move: (Int, Int) -> Unit) {
-    val drag = QueueDrag().apply { size = count }
+internal class PlaylistDrag(private val list: LazyListState) {
+    val drag = QueueDrag()
+    /** Moves a row of the list as drawn; set with it. */
+    var move: (Int, Int) -> Unit = { _, _ -> }
 
     @Composable
     fun row(motion: Modifier, at: Int): Modifier {
         val held = drag.from == at
-        val step by remember(drag, at) { derivedStateOf { drag.step(at) } }
-        val aside by animateFloatAsState(step, AppMotion.settle(), label = "playlist row")
+        val aside = rowAside(drag, at)
         val layer = motion.zIndex(if (held) 1f else 0f)
             .onPlaced { if (held) drag.placedTop = it.positionInParent().y }
-            .graphicsLayer { translationY = if (held) drag.translation else if (drag.from == null) 0f else aside }
+            .graphicsLayer { translationY = if (drag.from == at) drag.translation else aside() }
         return if (held) layer.background(MaterialTheme.colorScheme.surfaceContainerHigh) else layer
     }
 
@@ -73,7 +72,7 @@ internal class PlaylistDrag(private val list: LazyListState, count: Int, private
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
         val inset = with(LocalDensity.current) { LocalChromeInset.current.toPx() }
-        ReorderHandle(at, drag.size, move, Modifier.pointerInput(drag, at, key, inset) {
+        ReorderHandle(at, drag.size, { from, to -> move(from, to) }, Modifier.pointerInput(drag, at, key, drag.rows, inset) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 if (drag.from != null || list.isScrollInProgress) return@awaitEachGesture
@@ -139,10 +138,15 @@ internal class PlaylistDrag(private val list: LazyListState, count: Int, private
                     }
                 } finally {
                     scrolling?.cancel()
-                    drag.clear()
-                    pin?.release()
+                    scope.launch {
+                        drag.land(target) { from, to ->
+                            // The songs follow the page's head and bar.
+                            val first = info.visibleItemsInfo.first { it.key == key }.index - at
+                            list.landing(first + from, first + to)
+                            move(from, to)
+                        }
+                    }.invokeOnCompletion { pin?.release() }
                 }
-                if (target != at) move(at, target)
             }
         })
     }

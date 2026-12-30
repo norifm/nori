@@ -619,13 +619,21 @@ private fun PlaylistPage(
         if (count > 0) say.listCaption(count, seconds) else ""
     }
     // Shown and played in the order picked; edits still name the row the playlist holds (`place`).
-    val own = detail?.songs.orEmpty()
-    val inOrder = shown?.songs.orEmpty()
+    val moves = remember(id, playlist.source) { RowMoves() }
+    val stored = detail?.songs.orEmpty()
+    val own = moves.shown(stored) { it.rowKey }
+    val inOrder = if (own !== stored && shown?.own == true) own else shown?.songs.orEmpty()
+    val rowKeys = if (own === stored || shown == null) shown?.keys else remember(own) { rowKeysOf(own) }
     val matching = rememberMatching(inOrder, filter)
     val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
     val movable = shown != null && !shown.detail.filling && shown.rowsEditable && shown.own && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
-    val reorder = if (movable) remember(playlist, own, scroll) {
-        PlaylistDrag(scroll, own.size) { from, to -> actions.movePlaylistSong(playlist, own, from, to) }
+    val reorder = if (movable) remember(id, scroll) { PlaylistDrag(scroll) }.apply {
+        drag.size = own.size
+        drag.rows = remember(own) { own.map { it.rowKey } }
+        move = { from, to ->
+            moves.moved(drag.rows, from, to)
+            actions.movePlaylistSong(playlist, own, from, to, moves::failed)
+        }
     } else null
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(own, list.downloaded)
@@ -689,7 +697,7 @@ private fun PlaylistPage(
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = matching, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> if (shown.rowsEditable) actions.rowEdits(playlist, own, shown.place(at)) else null }, keys = shown.keys, reorder = reorder,
+                    pageWhole = whole, edits = { at -> if (shown.rowsEditable) actions.rowEdits(playlist, own, shown.place(at)) else null }, keys = rowKeys, reorder = reorder,
                 )
                 if (shown.detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }

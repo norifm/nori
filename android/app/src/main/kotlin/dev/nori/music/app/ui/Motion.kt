@@ -76,10 +76,10 @@ object AppMotion : androidx.compose.ui.MotionDurationScale {
         if (across) androidx.compose.animation.shrinkHorizontally(move()) else androidx.compose.animation.shrinkVertically(move())
 }
 
-/** A lazy list's item moving to its place, coming and going, by [AppMotion]'s rules. */
-fun androidx.compose.foundation.lazy.LazyItemScope.itemMotion(): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.animateItem(
+/** A lazy list's item moving to its place, coming and going, by [AppMotion]'s rules; [still] it is simply there. */
+fun androidx.compose.foundation.lazy.LazyItemScope.itemMotion(still: Boolean = false): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.animateItem(
     fadeInSpec = AppMotion.fadeIn(),
-    placementSpec = AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
+    placementSpec = if (still) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
     fadeOutSpec = AppMotion.fadeOut(),
 )
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sortable } from "../src/ui/sortable.ts";
 
-function fixture(t, reduced = false, edgeScroll) {
+function fixture(t, reduced = false, edgeScroll, answer = () => {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const classes = () => ({ add() {}, remove() {}, contains: () => false });
   const rows = [0, 1].map((at) => ({
@@ -27,7 +27,7 @@ function fixture(t, reduced = false, edgeScroll) {
   };
   t.after(() => { delete globalThis.document; delete globalThis.MutationObserver; });
   const moves = [];
-  const action = sortable(list, { whole: true, edgeScroll, moved: (a, b) => moves.push([a, b]) });
+  const action = sortable(list, { whole: true, edgeScroll, moved: (a, b) => (moves.push([a, b]), answer()) });
   t.after(() => action.destroy());
   const down = (row, pointerType = "mouse") => handlers.pointerdown({ pointerId: 1, target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
   const move = (clientY) => handlers.pointermove({ pointerId: 1, clientX: 0, clientY });
@@ -93,6 +93,35 @@ test("reduced motion moves immediately and a rejected drop releases both rows", 
   down(rows[1]);
   move(-60);
   assert.equal(rows[1].style.transform, "translateY(-60px)");
+});
+
+test("a dropped row waits for a slow server, and goes back only when the move fails", async (t) => {
+  let answer;
+  const { rows, moves, down, move, up, changed } = fixture(t, false, undefined, () => new Promise((resolve, reject) => (answer = { resolve, reject })));
+  const drop = () => {
+    down(rows[0]);
+    move(60);
+    up();
+    t.mock.timers.tick(150);
+  };
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  drop();
+  t.mock.timers.tick(60_000);
+  assert.equal(rows[0].style.transform, "translateY(50px)", "however long it takes");
+  answer.resolve(true);
+  await settled();
+  t.mock.timers.tick(1500);
+  assert.equal(rows[0].style.transform, "translateY(50px)", "until the list was read again");
+  rows.reverse();
+  changed();
+  assert.ok(rows.every((row) => !row.style.transform));
+  for (const fail of ["resolve", "reject"]) {
+    drop();
+    answer[fail](false);
+    await settled();
+    assert.ok(rows.every((row) => !row.style.transform), fail);
+  }
+  assert.equal(moves.length, 3);
 });
 
 test("only the pointer holding a song can drop or cancel it", (t) => {

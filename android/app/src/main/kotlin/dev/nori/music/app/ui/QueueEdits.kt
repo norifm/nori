@@ -46,6 +46,15 @@ internal fun reorderShift(at: Int, from: Int, target: Int, offset: Float, rowHei
     else -> 0f
 }
 
+/**
+ * An item at [from] is laid out at [to] in the next frame, where a drag has drawn it already. A lazy list keeps
+ * its place by the item at its top, and would scroll after one that goes, or past one that comes in over it.
+ */
+internal fun androidx.compose.foundation.lazy.LazyListState.landing(from: Int, to: Int) {
+    val top = firstVisibleItemIndex
+    if (from == top || (from > top && to <= top)) requestScrollToItem(top, firstVisibleItemScrollOffset)
+}
+
 /** Rows per second at the list edge. A short viewport still has a neutral middle. */
 internal fun queueScrollSpeed(y: Float, height: Float, row: Float): Float {
     val band = minOf(row, height / 4f)
@@ -84,6 +93,12 @@ internal class QueueDrag {
     val translation: Float get() = startTop - placedTop + offset.floatValue - scrolled
     var rowHeight by mutableFloatStateOf(0f)
     var size = 0
+    /** The ids of the rows as drawn: a drop into another list than the one it was picked up in moves nothing. */
+    var rows: List<String> = emptyList()
+    /** Each row's height where they differ (a short list in a plate); [rowHeight] elsewhere. */
+    val heights = HashMap<Int, Float>()
+    /** A drop was just laid out: the rows are already where they were drawn, and do not slide there. */
+    var settling by mutableStateOf(false)
     /** The highest row a drop may land on: the one after the song playing. */
     var first = 0
     /** The move a drop sent, against the queue it was drawn from: the rows hold their places until it is answered. */
@@ -91,6 +106,18 @@ internal class QueueDrag {
 
     /** Where the row held would land; null while none is held. */
     fun target(): Int? = from?.let { reorderTarget(it, offset.floatValue, rowHeight, size, first) }
+
+    /** Picks up row [at] of a list whose [heights] are known. */
+    fun lift(at: Int) {
+        rowHeight = heights[at] ?: rowHeight
+        from = at
+    }
+
+    /** How far from its place row [at] lies once it is at [target]: past the rows between. */
+    fun rest(at: Int, target: Int): Float = when {
+        target > at -> (at + 1..target).fold(0f) { sum, i -> sum + (heights[i] ?: rowHeight) }
+        else -> -(target until at).fold(0f) { sum, i -> sum + (heights[i] ?: rowHeight) }
+    }
 
     /** How far a row other than the one held steps aside; the held row's own is [offset]. */
     fun step(at: Int): Float {

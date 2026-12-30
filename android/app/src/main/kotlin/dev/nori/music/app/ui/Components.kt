@@ -734,7 +734,7 @@ internal fun LazyListScope.songRows(
         val playing = key == playingKey || stream != null
         val moving = animated || appear || keys != null
         val sheet = LocalPlayerSheet.current
-        val motion = if (moving && reorder?.drag?.from == null) itemMotion() else Modifier
+        val motion = if (moving) itemMotion(still = reorder?.drag?.let { it.from != null || it.settling } == true) else Modifier
         val modifier = if (reorder != null) reorder.row(motion, at) else motion
         val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
         heading?.invoke(at)

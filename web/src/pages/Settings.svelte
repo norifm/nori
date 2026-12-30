@@ -171,17 +171,19 @@
   }
   /** Profile `p` put at `to`. A move that leaves groups with no member asks first to remove them, as their
    * Remove does. */
-  async function place(p: Profile, to: Place) {
+  /** Whether it was put there. */
+  async function place(p: Profile, to: Place): Promise<boolean> {
     const at = JSON.stringify({ group: to.group, before: to.before });
     const emptied = JSON.parse(await ask<string>("profile_place_empties", p.id, at)) as Profile[];
-    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeGroupLine, W.remove))) return;
+    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeGroupLine, W.remove))) return false;
     let left = "";
-    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, at, emptied.map((g) => g.id))))))) return;
-    if (left === "Unmoved") return;
+    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, at, emptied.map((g) => g.id))))))) return false;
+    if (left === "Unmoved") return false;
     if (emptied.some((group) => group.id === route.sub) && left === "Same") history.back();
-    if (left === "None") return signedOut();
-    if (left === "Opened") opened();
+    if (left === "None") signedOut();
+    else if (left === "Opened") opened();
     else reopened();
+    return true;
   }
   /** `change` to the saved profiles, which `ui.opening` runs; one that couldn't be written changed nothing,
    * and says so. Whether it went through. */
@@ -193,21 +195,35 @@
       return false;
     }
   }
-  /** Profile `id` dropped on `onto`: into that group, or a new group of the two, named as asked. */
-  async function dropped(id: string, onto: string, how: "Into" | "NewGroup") {
+  /** Profile `id` dropped on `onto`: into that group, or a new group of the two, named as asked. Whether it went. */
+  async function dropped(id: string, onto: string, how: "Into" | "NewGroup"): Promise<boolean> {
     const p = profiles?.saved.find((s) => s.id === id);
-    if (!p) return;
+    if (!p) return false;
     if (how === "Into") return place(p, { group: onto, before: null });
     const name = await ui.ask(W.newGroup);
-    if (!name) return;
+    if (!name) return false;
     await ask("profiles_grouped", onto, id, name);
     ui.profilesRev++;
+    return true;
   }
 
   /** A profile held and dragged: its row's id, how far it moved, the rows that take it and how
    * (`profile_drops`), the row it is over, and else how many of the other rows drawn are over it and whether
-   * it is under them all, which say where it is let go. */
-  let held = $state<{ id: string; dy: number; drops: Record<string, "Into" | "NewGroup">; over: string | null; above: number; under: boolean } | null>(null);
+   * it is under them all, which say where it is let go. Let go, it rests there (`landing`, the list it waits
+   * to see changed) and the rows it passed step `aside`, until the list has it so. */
+  let held = $state<{ id: string; dy: number; drops: Record<string, "Into" | "NewGroup">; over: string | null; above: number; under: boolean; landing?: string; aside?: Record<string, number> } | null>(null);
+  const listed = $derived(rows.map((r) => r.id).join("\n"));
+  $effect.pre(() => {
+    if (held?.landing !== undefined && held.landing !== listed) held = null;
+  });
+  /** The held row, let go, rests until `went` is answered and the list read again, or goes back home. */
+  async function land(id: string, went: Promise<boolean>) {
+    const mine = () => held?.id === id && held.landing !== undefined;
+    if (await went.catch(() => false)) await new Promise((over) => setTimeout(over, 4000));
+    if (!mine()) return;
+    Object.assign(held!, { dy: 0, aside: {}, over: null });
+    setTimeout(() => mine() && (held = null), 160);
+  }
   /** Moved this far, a press drags its row. */
   const DRAG = 4;
   /** The share of a row's height, at its top and bottom, where a held row is put beside it, not dropped on it. */
@@ -215,7 +231,7 @@
   const others = $derived(held ? rows.filter((r) => r.id !== held?.id) : []);
   /** A press on a profile's row, away from its circle, chevron and menu, which drags it once it moves. */
   function press(e: PointerEvent, id: string) {
-    if (e.button !== 0 || !profiles?.picks || (e.target as Element).closest(".mark, .glyph")) return;
+    if (e.button !== 0 || held || !profiles?.picks || (e.target as Element).closest(".mark, .glyph")) return;
     const y0 = e.clientY;
     const list = document.getElementById("profiles");
     const box = (rid: string) => list?.querySelector<HTMLElement>(`[data-profile="${CSS.escape(rid)}"]`)?.getBoundingClientRect();
@@ -248,22 +264,35 @@
       h.under = !!end && h.above === shown.length && middle > end.bottom + start.height / 2;
     };
     // A drag the browser cancels drops nothing.
-    const up = async (e: PointerEvent) => {
+    const up = (e: PointerEvent) => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
       const h = held;
       if (h && e.type === "pointerup") aim(e);
-      held = null;
-      if (!started || !h || e.type === "pointercancel") return;
+      if (!started || !h || e.type === "pointercancel") return void (held = null);
       // The click that ends a drag opens nothing.
       const swallow = (c: MouseEvent) => c.stopPropagation();
       addEventListener("click", swallow, { capture: true, once: true });
       setTimeout(() => removeEventListener("click", swallow, { capture: true }));
-      if (h.over) return void dropped(h.id, h.over, h.drops[h.over]);
-      const p = profiles?.saved.find((s) => s.id === h.id);
-      const to = JSON.parse(await ask<string>("profile_slot", h.id, $state.snapshot(folded), h.above, h.under)) as Place | null;
-      if (p && to) void place(p, to);
+      const { over, above, under } = h;
+      if (over) {
+        h.landing = listed;
+        return void land(id, dropped(id, over, h.drops[over]));
+      }
+      // Its slot, and the rows between it and its old place a row aside, as the list will have them.
+      const from = rows.findIndex((r) => r.id === id);
+      const tall = start?.height ?? 0;
+      const passed = others.slice(Math.min(from, above), Math.max(from, above));
+      h.dy = passed.reduce((sum, r) => sum + (box(r.id)?.height ?? 0), 0) * (above > from ? 1 : -1);
+      h.aside = Object.fromEntries(passed.map((r) => [r.id, above > from ? -tall : tall]));
+      h.landing = listed;
+      const p = profiles?.saved.find((s) => s.id === id);
+      const went = async () => {
+        const to = JSON.parse(await ask<string>("profile_slot", id, $state.snapshot(folded), above, under)) as Place | null;
+        return !!p && !!to && place(p, to);
+      };
+      void land(id, went());
     };
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
@@ -404,16 +433,16 @@
       {edit} {place} {moveOut} {remove} move={openPlaces} pick={(p) => (picking = p)} />
   {/if}
   <div class="group-label">{W.profiles}</div>
-  <div class="group" id="profiles" role="list" class:lifted={held}>
+  <div class="group" id="profiles" role="list" class:lifted={held} class:landing={held?.landing !== undefined}>
     {#each rows as p (p.id)}
       <div
         class="group-row profile"
         role="listitem"
         class:held={held?.id === p.id}
         class:over={held?.over === p.id}
-        class:gap-above={held && !held.over && others[held.above]?.id === p.id}
-        class:gap-below={held && !held.over && held.above === others.length && others.at(-1)?.id === p.id}
-        style:translate={held?.id === p.id ? `0 ${held.dy}px` : null}
+        class:gap-above={held && held.landing === undefined && !held.over && others[held.above]?.id === p.id}
+        class:gap-below={held && held.landing === undefined && !held.over && held.above === others.length && others.at(-1)?.id === p.id}
+        style:translate={held?.id === p.id ? `0 ${held.dy}px` : held?.aside?.[p.id] ? `0 ${held.aside[p.id]}px` : null}
         data-profile={p.id}
         onpointerdown={(e) => press(e, p.id)}
       >
@@ -757,6 +786,13 @@
      takes it, ringed in ink. */
   .lifted {
     overflow: visible;
+  }
+  /* Let go: it glides into its slot, and the rows it passed make room. */
+  .landing .profile {
+    transition: translate 160ms ease-out;
+  }
+  :global(.still) .landing .profile {
+    transition: none;
   }
   /* Never under the pointer itself: the row it is dragged over takes the drop. */
   .held {

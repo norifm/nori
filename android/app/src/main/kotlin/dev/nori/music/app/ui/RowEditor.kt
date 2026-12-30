@@ -10,17 +10,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
+import kotlinx.coroutines.launch
 
 /** Which shelves Home has, and in what order (Settings, Appearance). */
 @Composable
@@ -46,15 +43,13 @@ private fun <T> RowEditor(
     title: String, shown: List<T>, hidden: List<T>, key: (T) -> String, label: (T) -> String,
     onToggle: (T, Boolean) -> Unit, onMove: (Int, Int) -> Unit,
 ) {
-    // Tracked by which row is being held, never by its position: the position changes the instant the
-    // list reorders, and a gesture keyed on that is cancelled mid-drag - which is why a row could only
-    // be moved one place per press. The offset keeps the held row under the finger while the rest slide
-    // past it, so the gap follows the finger instead of the row snapping away from it.
-    var held by remember { mutableStateOf<T?>(null) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    var rowHeight by remember { mutableFloatStateOf(0f) }
-    // The list as it is now, for a drag that began when it was another order.
-    val order by rememberUpdatedState(shown)
+    // Moved here first: the settings take a drop a moment later, and no row may step back meanwhile.
+    val moves = remember { RowMoves() }
+    val rows = moves.shown(shown, key)
+    val ids = remember(rows) { rows.map(key) }
+    val drag = remember { QueueDrag() }.apply { size = ids.size; this.rows = ids }
+    val scope = rememberCoroutineScope()
+    val move by rememberUpdatedState { from: Int, to: Int -> moves.moved(ids, from, to); onMove(from, to) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
@@ -64,41 +59,33 @@ private fun <T> RowEditor(
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalChromeInset.current)) {
             GroupLabel(say.holdARowToMoveIt)
             GroupCard {
-                shown.forEachIndexed { i, row ->
+                rows.forEachIndexed { i, row ->
                     androidx.compose.runtime.key(key(row)) {
-                        val dragged = held == row
+                        val dragged = drag.from == i
+                        val at by rememberUpdatedState(i)
+                        fun land(target: Int?) { scope.launch { drag.land(target ?: at) { from, to -> move(from, to) } } }
                         GroupRow(
                             label(row),
                             modifier = Modifier
-                                .zIndex(if (dragged) 1f else 0f)
-                                .graphicsLayer { if (dragged) { translationY = dragOffset; scaleX = 1.02f; scaleY = 1.02f } }
+                                .reordered(drag, i)
+                                .graphicsLayer { if (dragged) { scaleX = 1.02f; scaleY = 1.02f } }
                                 .background(if (dragged) plate else androidx.compose.ui.graphics.Color.Transparent)
-                                .onGloballyPositioned { if (rowHeight == 0f) rowHeight = it.size.height.toFloat() }
-                                // Keyed on the row, which never changes, so one press can carry it the whole way.
-                                .pointerInput(row) {
+                                .pointerInput(row, ids) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            held = row; dragOffset = 0f
-                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                            if (drag.from == null) {
+                                                drag.lift(at)
+                                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                            }
                                         },
-                                        onDragEnd = { held = null; dragOffset = 0f },
-                                        onDragCancel = { held = null; dragOffset = 0f },
-                                    ) { change, drag ->
+                                        onDragEnd = { if (drag.from == at) land(drag.target()) },
+                                        onDragCancel = { if (drag.from == at) land(null) },
+                                    ) { change, by ->
                                         change.consume()
-                                        dragOffset += drag.y
-                                        val h = rowHeight.takeIf { it > 0f } ?: return@detectDragGesturesAfterLongPress
-                                        var at = order.indexOf(row)
-                                        while (dragOffset >= h && at < order.lastIndex) {
-                                            onMove(at, at + 1); at++; dragOffset -= h
-                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                        }
-                                        while (dragOffset <= -h && at > 0) {
-                                            onMove(at, at - 1); at--; dragOffset += h
-                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                        }
+                                        if (drag.from == at && drag.moveBy(by.y)) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                     }
                                 },
-                            divider = i < shown.lastIndex,
+                            divider = i < rows.lastIndex,
                         ) {
                             // Turning a row off leaves it in the list below rather than taking it away, so it is
                             // clear where it went and how to have it back.
