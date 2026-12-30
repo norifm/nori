@@ -33,6 +33,8 @@ pub(crate) struct Previous {
     known: bool,
     /// Last header this window read or wrote, including a write that finished during a swap.
     stored: Option<(i64, bool)>,
+    /// A rejected pair must not be retried as an unconditional active-queue save on close.
+    rejected: Option<QueueAt>,
     kept: Option<Kept>,
     /// A restore left it, rather than something else played.
     swapped: bool,
@@ -117,6 +119,10 @@ impl Replaced {
 }
 
 impl PreviousRows {
+    pub(crate) fn depends_on_saved_queue(&self) -> bool {
+        self.expected.is_some()
+    }
+
     /// False rolls back both queues when a different window has replaced the offer or account.
     pub(crate) fn write(&self, tx: &Connection) -> rusqlite::Result<bool> {
         if self.account != nori_db::kv_get(tx, "server")? {
@@ -203,7 +209,7 @@ impl Core {
             let stored = previous.stored;
             let pending = Pending { conditional: swapped, replaced: body.as_ref().map(|r| r.queue.at), header: header.clone(), body: body.clone() };
             let kept = header.map(|header| Kept { header, heard: body.as_ref().and_then(|b| b.heard), body, dismissed_ms: None });
-            std::mem::replace(&mut *previous, Previous { known: true, stored, kept, swapped, pending: Some(Arc::new(pending)), loaded: None })
+            std::mem::replace(&mut *previous, Previous { known: true, stored, rejected: None, kept, swapped, pending: Some(Arc::new(pending)), loaded: None })
         };
     }
 
@@ -220,16 +226,21 @@ impl Core {
     }
 
     fn take_previous(&self, id: i64, heard: Option<(usize, u64)>, position_ms: u64, now: i64) -> Option<Restorable> {
-        let taken = {
+        let (taken, continued) = {
             let mut previous = self.previous.lock();
             let settles = previous.swapped && (0..SETTLE_MS).contains(&(now - id));
             if settles || previous.offer_at(now) != Some(id) || previous.loaded.as_ref().is_none_or(|(of, _)| *of != id) {
                 return None;
             }
-            previous.loaded.take()?.1
+            (previous.loaded.take()?.1, previous.continues(heard.map(|(_, seq)| seq)))
         };
-        // Taken before the restored songs' records are registered: some can be in both queues.
-        self.keep_previous(self.replaced(heard, position_ms, now), true);
+        // Playlist::set can reuse a sequence when the same song is started independently.
+        // Only a play that continued through this swap can continue on the reverse swap.
+        let mut outgoing = self.replaced(heard, position_ms, now);
+        if !continued {
+            if let Some(r) = &mut outgoing { r.heard = None }
+        }
+        self.keep_previous(outgoing, true);
         Some(taken)
     }
 
@@ -332,11 +343,15 @@ impl Core {
         }
     }
 
+    pub(crate) fn rejected_queue(&self, at: QueueAt) -> bool {
+        self.previous.lock().rejected == Some(at)
+    }
+
     /// A different window won the race to save its queue.
-    pub(crate) fn previous_superseded(&self, pending: &Arc<Pending>) {
+    pub(crate) fn previous_superseded(&self, pending: &Arc<Pending>, at: QueueAt) {
         let mut previous = self.previous.lock();
         if previous.pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, pending)) {
-            *previous = Previous::default();
+            *previous = Previous { rejected: Some(at), ..Default::default() };
         }
     }
 
@@ -408,6 +423,10 @@ impl Core {
 }
 
 impl Previous {
+    fn continues(&self, heard: Option<u64>) -> bool {
+        heard.is_some() && self.kept.as_ref().and_then(|k| k.heard) == heard
+    }
+
     fn offer_at(&self, now: i64) -> Option<i64> {
         self.kept.as_ref().filter(|k| k.dismissed_ms.is_none() && offered(k.header.at, now)).map(|k| k.header.at)
     }
@@ -444,7 +463,7 @@ impl Core {
     /// A tap on the playing song keeps its entry. A later play of the same song has a new
     /// sequence and must go back to the saved position.
     pub fn previous_continues(&self, heard: Option<u64>) -> bool {
-        heard.is_some() && self.previous.lock().kept.as_ref().and_then(|k| k.heard) == heard
+        self.previous.lock().continues(heard)
     }
 
     /// Reads the songs, order and place of previous queue `id` for [`Core::previous_swap`]; None when it is
@@ -905,6 +924,7 @@ mod tests {
         app.playlist_save(0).unwrap();
         assert!(other.previous_dismiss(id));
         other.playlist_save(0).unwrap();
+        other.playlist_save(0).unwrap();
         assert_eq!(stored(&path), (2, Some(1)));
     }
 
@@ -925,7 +945,25 @@ mod tests {
         assert!(app.previous_swap(id, None, 0));
         app.session.set(keys(&["a1", "x"]), Some(0), false, None);
         app.playlist_save(0).unwrap();
+        app.playlist_save(0).unwrap();
         assert_eq!(stored(&path), (1, None));
+    }
+
+    #[test]
+    fn a_prepared_swap_does_not_replace_another_windows_new_album() {
+        let dir = nori_testdir::TempDir::new("previous-album");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let (app, id) = replaced_in(&path);
+        assert!(app.previous_prepare(id).unwrap());
+        let other = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        known(&other, &["c1", "c2", "c3"]);
+        other.session.set(keys(&["c1", "c2", "c3"]), Some(0), false, None);
+        other.playlist_save(0).unwrap();
+        assert!(app.previous_swap(id, None, 0));
+        app.session.set(keys(&["a1", "x"]), Some(0), false, None);
+        app.playlist_save(0).unwrap();
+        app.playlist_save(0).unwrap();
+        assert_eq!(stored(&path), (3, Some(2)));
     }
 
     #[test]
@@ -938,6 +976,7 @@ mod tests {
         play(&app, &["a1"], 0);
         let other = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
         other.serves("ben").unwrap();
+        app.playlist_save(0).unwrap();
         app.playlist_save(0).unwrap();
         assert_eq!(stored(&path), (0, None));
     }

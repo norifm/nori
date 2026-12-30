@@ -591,9 +591,12 @@ fn a_replaced_queue_plays_on_where_it_was() {
     assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("a"))));
     d.s.halt();
     assert!(d.time.until(Duration::from_secs(5), waits_at_a));
-    assert!(d.s.engine.status().position_now() < at);
+    let independent = d.s.engine.status().position_now();
+    assert!(independent < at);
     restore(&d);
     assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3 && waits_at_a() && d.s.engine.status().position_now() == at));
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 1 && waits_at_a() && d.s.engine.status().position_now() == independent));
     d.s.close();
 }
 

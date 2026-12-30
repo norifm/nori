@@ -67,6 +67,9 @@ impl Core {
     /// app over the database that saved its own meanwhile has its queue replaced whole.
     pub(crate) fn queue_save(&self, queue: &QueueTaken, position_ms: u64) -> crate::Result<()> {
         let mut saved = self.saved_queue.lock();
+        if self.rejected_queue(queue.at) {
+            return Ok(());
+        }
         // Stored with this queue or not at all: a restore swaps the two, and one without the other would
         // leave the same queue in both places.
         let previous = match &queue.previous {
@@ -80,7 +83,7 @@ impl Core {
         };
         let settled = |written| {
             if let Some(pending) = queue.previous.as_ref().filter(|_| previous.is_some()) {
-                if written { self.previous_written(pending) } else { self.previous_superseded(pending) }
+                if written { self.previous_written(pending) } else { self.previous_superseded(pending, queue.at) }
             }
         };
         if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
@@ -138,6 +141,9 @@ impl Core {
         };
         if !over {
             if was.is_some() {
+                if previous.is_some_and(PreviousRows::depends_on_saved_queue) {
+                    return Ok(None);
+                }
                 change = RowChange::between(&[], songs)?;
             }
             tx.execute("DELETE FROM queue_songs WHERE server=sid()", [])?;
