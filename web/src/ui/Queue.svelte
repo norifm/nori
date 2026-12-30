@@ -12,7 +12,7 @@
   import { itemHref } from "../state/route.svelte";
   import { beside, pointer, ui } from "../state/ui.svelte";
   import { W } from "../words";
-  import type { QueueSong, Song } from "../state/types";
+  import type { PreviousQueue, QueueSong, Song } from "../state/types";
   import Cover from "./Cover.svelte";
   import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
@@ -61,11 +61,13 @@
    * new caption rather than gliding one through the rows. */
   const items = $derived.by(() => {
     const copies = new Map<string, number>();
-    const out: { key: string; head?: string; q?: QueueSong; at: number }[] = [];
+    const out: { key: string; head?: string; previous?: PreviousQueue; q?: QueueSong; at: number }[] = [];
     rows.forEach((q, at) => {
       if (at === 0 && current > 0) out.push({ key: "history", head: W.history, at });
       // With no song heard (`current` -1) it heads the list.
       if (at === current + 1) out.push({ key: `next:${out.at(-1)?.key ?? ""}`, head: W.playingNext, at });
+      // Over the song heard, as Android's card: it goes along to the next one.
+      if (at === current && n?.previousQueue) out.push({ key: `previous:${n.previousQueue.id}`, previous: n.previousQueue, at });
       const id = q.id ?? q.title ?? "";
       const copy = copies.get(id) ?? 0;
       copies.set(id, copy + 1);
@@ -92,7 +94,7 @@
     return redrawn;
   });
   /** A long queue draws the rows near sight, its captions and the song heard. */
-  const stays = $derived([...items.keys()].filter((i) => items[i].head || items[i].at === current));
+  const stays = $derived([...items.keys()].filter((i) => items[i].head || items[i].previous || items[i].at === current));
   const near = new Near(() => items.length, ".row", () => stays);
   /** A long queue's rows also come into the page and leave it as it scrolls: only a change of the queue
    * itself moves or folds them. */
@@ -136,7 +138,11 @@
     list.scrollTop = rowTop(list, row);
   }
   // Only narrow layouts leave room for a fade above the first row.
-  const rowTop = (list: HTMLElement, row: HTMLElement) => row.offsetTop - parseFloat(getComputedStyle(list).paddingTop);
+  const rowTop = (list: HTMLElement, row: HTMLElement) => {
+    // The card over the song heard comes with it.
+    const card = row.previousElementSibling as HTMLElement | null;
+    return (card?.matches(".previous") ? card : row).offsetTop - parseFloat(getComputedStyle(list).paddingTop);
+  };
   $effect(() => {
     void current;
     const sameOrder = shownShuffle === shuffled;
@@ -172,6 +178,36 @@
     pinned = true;
     void player.control("jump", q.index, q.key);
   };
+  /** On a touch screen a swipe either way lets the card go, as Home's Continue card on the phone. */
+  const swiped = (card: HTMLElement, go: () => void) => {
+    let from: { x: number; y: number; on: boolean } | null = null;
+    const down = (e: PointerEvent) => (from = e.pointerType !== "mouse" && !(e.target as Element).closest("button") ? { x: e.clientX, y: e.clientY, on: false } : null);
+    const drag = (e: PointerEvent) => {
+      if (!from) return;
+      const [x, y] = [e.clientX - from.x, e.clientY - from.y];
+      if (!from.on && Math.hypot(x, y) > 8) {
+        if (Math.abs(x) < 2 * Math.abs(y)) return void (from = null);
+        from.on = true;
+        card.setPointerCapture(e.pointerId);
+      }
+      if (from.on) card.style.transform = `translateX(${x}px)`;
+    };
+    const up = (e: PointerEvent) => {
+      const active = from?.on;
+      const x = from ? e.clientX - from.x : 0;
+      from = null;
+      if (!active) return;
+      const gone = e.type === "pointerup" && Math.abs(x) > card.offsetWidth * 0.3;
+      const to = gone ? `translateX(${Math.sign(x) * (list?.clientWidth ?? card.offsetWidth)}px)` : "none";
+      const slid = card.animate([{ transform: card.style.transform }, { transform: to }], { duration: still() ? 0 : 160, easing: CUBIC_OUT });
+      card.style.transform = gone ? to : "";
+      if (gone) slid.onfinish = go;
+    };
+    card.addEventListener("pointerdown", down);
+    card.addEventListener("pointermove", drag);
+    card.addEventListener("pointerup", up);
+    card.addEventListener("pointercancel", up);
+  };
   const move = (from: number, to: number) => player.control("move_song", from, to);
 </script>
 
@@ -204,15 +240,6 @@
     {/if}
   </div>
 {/if}
-{#if n?.previousQueue}
-  {@const previous = n.previousQueue}
-  <!-- The queue played before this one, for a click in the library that replaced it by accident. It stays
-       above the list, whose rows are all this queue's. -->
-  <div class="previous">
-    <span class="from clip">{W.previousQueue(previous.songs)}</span>
-    <button class="clear restore" onclick={() => void player.restoreQueue(previous.id)}>{W.restoreQueue}</button>
-  </div>
-{/if}
 <ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:near.watch use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true, long: () => (near.long ? { first: current + 1, count: after } : null), hold: (at) => near.hold(at === null ? null : items.findIndex((item) => item.q && item.at === at)) }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
@@ -223,7 +250,7 @@
       {@const at = item.at}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <li
-        class={p.gap ? "gap" : q ? "row" : "head"}
+        class={p.gap ? "gap" : q ? "row" : item.previous ? "previous" : "head"}
         style:height={p.gap ? near.tall(p) : undefined}
         aria-hidden={p.gap ? "true" : undefined}
         aria-setsize={near.long && q ? rows.length : undefined}
@@ -265,6 +292,24 @@
           {#if at !== current && remote.can("reorder")}
             <button class="tool" data-still aria-label={W.remove} data-hint onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
           {/if}
+        {:else if !p.gap && item.previous}
+          {@const previous = item.previous}
+          {@const go = () => void player.dismissQueue(previous.id)}
+          <div class="row card" use:swiped={go}>
+            <span class="art pile" class:one={previous.covers.length < 2}>
+              {#each previous.covers as cover, i (i)}
+                <span style:--at={previous.covers.length > 1 ? i / (previous.covers.length - 1) : 0} style:z-index={3 - i}><Cover src={cover} radius="6px" /></span>
+              {:else}
+                <span><Cover /></span>
+              {/each}
+            </span>
+            <span class="text">
+              <span class="label clip">{W.previousQueue}</span>
+              <span class="title clip">{W.songCount(previous.songs)}</span>
+            </span>
+            <button class="clear restore" onclick={() => void player.restoreQueue(previous.id)}>{W.restoreQueue}</button>
+            <button class="tool" aria-label={W.close} data-hint onclick={go}><Icon name="xmark" /></button>
+          </div>
         {:else if !p.gap}
           {item.head}
           {#if at === current + 1 && n?.from && n.nextSongs}
@@ -307,8 +352,7 @@
     width: 16px;
     height: 16px;
   }
-  .top,
-  .previous {
+  .top {
     display: flex;
     align-items: center;
   }
@@ -348,10 +392,6 @@
   .clear:hover,
   .keep:hover {
     background: var(--hover);
-  }
-  .previous {
-    margin-top: -4px;
-    padding-bottom: 6px;
   }
   .restore {
     color: var(--ink);
@@ -439,8 +479,12 @@
     --fade-top: 20px;
     position: relative;
     list-style: none;
-    margin: 0;
-    padding: var(--fade-top) 0 0;
+    /* The mask reaches the panel edges so the card can slide through the gutters. */
+    --side: var(--queue-side, 12px);
+    --art-inset: 8px;
+    margin: 0 calc(-1 * var(--side));
+    padding: var(--fade-top) var(--side) 0;
+    overflow-x: hidden;
     overflow-y: auto;
     overflow-anchor: none;
     flex: 1;
@@ -479,7 +523,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 4px 6px 8px;
+    padding: 6px 4px 6px var(--art-inset);
     border-radius: 12px;
   }
   .row:hover {
@@ -589,6 +633,49 @@
     width: 20px;
     height: 20px;
   }
+  /* The queue played before this one: Home's Continue card as tall as a row, its covers and its × in the
+     rows' own columns. */
+  .previous {
+    padding-bottom: 6px;
+  }
+  .card,
+  .card:hover {
+    background: var(--surface);
+  }
+  .row.card {
+    --extra: min(var(--side), 14px - var(--art-inset));
+    margin-inline: calc(-1 * var(--extra));
+    padding-inline: calc(var(--art-inset) + var(--extra)) calc(4px + var(--extra));
+    border-radius: var(--r-tile);
+    touch-action: pan-y;
+  }
+  .card .label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink2);
+  }
+  .card .tool {
+    opacity: 1;
+  }
+  .card .restore {
+    min-width: 0;
+  }
+  .pile {
+    height: 40px;
+  }
+  .pile > span {
+    position: absolute;
+    width: 29px;
+    left: calc(11px * var(--at, 0));
+    bottom: calc(11px * var(--at, 0));
+    border-radius: 6px;
+    box-shadow: 0 0 0 1.5px var(--surface);
+  }
+  .pile.one > span {
+    width: 40px;
+  }
   .row:hover .tool,
   .tool:focus-visible {
     opacity: 1;
@@ -654,12 +741,13 @@
       letter-spacing: 0.5px;
     }
     .queue {
+      --art-inset: 7px;
       padding-top: 0;
       mask-image: linear-gradient(#000 calc(100% - 64px), transparent);
     }
     .row {
       gap: 12px;
-      padding: 7px 4px 7px 7px;
+      padding: 7px 4px 7px var(--art-inset);
       border-radius: 15px;
     }
     .row.past {

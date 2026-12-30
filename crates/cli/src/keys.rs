@@ -93,6 +93,8 @@ pub enum Action {
     Keep,
     /// The queue played before this one, back.
     RestoreQueue,
+    /// That offer let go of.
+    DismissQueue,
     /// The choice of the queue's setting at this place (the core's `queue_settings`): AutoMix, autofill.
     QueueSetting(usize),
     MoveUp,
@@ -242,6 +244,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Edit, "c", Action::Clear, "Clear the queue: the songs after the one playing go; in Downloads, stop them all", [(Char('c'), N)]),
     b!(Edit, "w", Action::Keep, "Add the whole queue to a playlist, or make a new one of it", [(Char('w'), N)]),
     b!(Edit, "z", Action::RestoreQueue, "Restore the previous queue", [(Char('z'), N)]),
+    b!(Edit, "v", Action::DismissQueue, "Dismiss the previous queue", [(Char('v'), N)]),
     b!(Edit, "e / y", Action::QueueSetting(0), "AutoMix, or what plays when the queue ends", [(Char('e'), N)]),
     b!(Edit, "", Action::QueueSetting(1), "", [(Char('y'), N)]),
     b!(Edit, "K / J", Action::MoveUp, "Move it up or down", [(Char('K'), S), (Char('K'), N)]),

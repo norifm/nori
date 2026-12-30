@@ -2616,9 +2616,13 @@ fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str
 /// The queue: its head with how much is left, clear, shuffle and repeat, then the songs.
 fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let rows = app.queue_order();
+    let previous = app.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.songs);
     if rows.is_empty() {
         let lines = vec![Line::from(Span::styled(tr("The queue is empty"), bold())), Line::from(Span::styled(tr("enter plays, a adds to the queue"), t.dim()))];
         put(f, Paragraph::new(lines), Rect { height: area.height.min(2), ..area });
+        if let Some(songs) = previous.filter(|_| area.height > 2) {
+            previous_queue(f, row_of(area, 2), app, songs, t);
+        }
         return;
     }
     if let Some(q) = &app.queue {
@@ -2671,13 +2675,9 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         }
     }
     // Above the list, whose rows are all this queue's.
-    let previous = app.queue.as_ref().and_then(|q| q.previous);
-    if let Some(p) = previous {
-        let line = row_of(area, 2);
-        let restore = [(Span::styled(format!("z {}", tr("Restore")), Style::default().fg(t.ink)), Button::RestoreQueue)];
-        let button = right_of(line, &restore);
-        put(f, Paragraph::new(Span::styled(crate::text::previous_queue(p.songs), t.dim())), Rect { width: line.width.saturating_sub(button.width + 2), ..line });
-        buttons(f, &mut app.hits, button, &restore);
+    let previous = previous.filter(|_| area.height > 3);
+    if let Some(songs) = previous {
+        previous_queue(f, row_of(area, 2), app, songs, t);
     }
     let body = below(area, if previous.is_some() { 3 } else { 2 });
     let App { queue, queue_sel, hits, devices, .. } = app;
@@ -2695,6 +2695,15 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
         spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
     });
+}
+
+/// The queue played before this one, with the keys that take it back and let it go. It keeps its line over the
+/// list: every line of a list here is one the keys move to.
+fn previous_queue(f: &mut Frame, line: Rect, app: &mut App, songs: u32, t: &Theme) {
+    let restore = [(Span::styled(format!("z {}", tr("Restore")), Style::default().fg(t.ink)), Button::RestoreQueue), (Span::styled("v ×", t.dim()), Button::DismissQueue)];
+    let button = right_of(line, &restore);
+    put(f, Paragraph::new(Span::styled(crate::text::previous_queue(songs), t.dim())), Rect { width: line.width.saturating_sub(button.width + 2), ..line });
+    buttons(f, &mut app.hits, button, &restore);
 }
 
 /// `s` word-wrapped to `w` columns.

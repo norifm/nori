@@ -17,6 +17,8 @@ struct RowSwipes: ViewModifier {
     /// Over a page that shows through the row: the strip only where the row has moved off, and its words this far in.
     var reveal = false
     var inset = Space.gutter
+    /// Nothing shows under it: a card swiped away, as Home's Continue card.
+    var plain = false
     private static let arm: CGFloat = 0.3, most: CGFloat = 0.6
 
     @State private var x: CGFloat = 0
@@ -29,9 +31,9 @@ struct RowSwipes: ViewModifier {
     func body(content: Content) -> some View {
         if right == nil, left == nil { content } else {
             content
-                .background { if x != 0, !reveal { look.paper } }
+                .background { if x != 0, !reveal, !plain { look.paper } }
                 .offset(x: x)
-                .background { if x != 0, let face = x > 0 ? right : left { strip(face) } }
+                .background { if x != 0, !plain, let face = x > 0 ? right : left { strip(face) } }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
                 .gesture(Sideways(takes: { $0 > 0 ? right != nil : left != nil }, began: { (began, came) = (x, 0) }, moved: move, ended: end))
                 .accessibilityActions {

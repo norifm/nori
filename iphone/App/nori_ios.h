@@ -133,6 +133,8 @@ void nori_ios_clear_upcoming(void);
 void nori_ios_put_back_cleared(void);
 /* Takes back the queue played before this one, by the id the queue's head gave it. */
 void nori_ios_restore_queue(int64_t id);
+/* Lets go of that queue; `back` other than 0 undoes that. */
+void nori_ios_dismiss_queue(int64_t id, int32_t back);
 
 /// Puts back a removed song, `id` its `key` (a song's source and id as one text). NUL-terminated.
 void nori_ios_put_back(const char *id);

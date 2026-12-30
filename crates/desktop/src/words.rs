@@ -1194,8 +1194,8 @@ pub fn known_caption(kind: i32, year: i32, n: i32, seconds: i32) -> String {
 
 /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
 /// The queue played before this one, in the queue's own panel.
-pub fn previous_queue(songs: usize) -> String {
-    format!("{} · {}", tr("Previous queue"), self::songs(songs))
+pub fn previous_queue() -> &'static str {
+    tr("Previous queue")
 }
 
 pub fn queue_next(songs: u32, seconds: u64) -> String {

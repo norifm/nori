@@ -356,7 +356,8 @@ class Player {
   async putBack() {
     const u = ui.takeUndo();
     if (!u || !rpc.player) return;
-    await (u.id ? ask("put_back", u.id) : ask("put_back_cleared"));
+    if (typeof u.id === "object" && u.id) await ask("dismiss_queue", u.id.previous, true);
+    else await (u.id ? ask("put_back", u.id) : ask("put_back_cleared"));
     await this.refresh();
   }
 
@@ -366,6 +367,14 @@ class Player {
     ui.takeUndo();
     await ask("restore_queue", id);
     await this.refresh();
+  }
+
+  /** Lets go of queue `id`, played before the one shown, with its undo. */
+  async dismissQueue(id: number) {
+    if (!rpc.player) return;
+    const ms = await ask<number>("dismiss_queue", id, false);
+    await this.refresh();
+    ui.offerUndo(W.removed(W.previousQueue), { previous: id }, ms);
   }
 
   async seek(ms: number) {

@@ -40,6 +40,9 @@ export const beside = (e: MouseEvent): Anchor => {
 /** At the pointer, for a right click. */
 export const pointer = (e: MouseEvent): Anchor => ({ left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, point: true });
 
+/** What the queue's undo puts back: a song by its id, all a clear took (null), or the offer of a queue played before. */
+type Taken = string | null | { previous: number };
+
 class Ui {
   /** Counts settings changed on this page or from another device, for what shows one of them elsewhere (the queue's pills). */
   settingsRev = $state(0);
@@ -145,7 +148,7 @@ class Ui {
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** What was just taken out of the queue, while its undo is offered: what it says, and the song's id
    * (null: what a clear took). */
-  undo = $state.raw<{ text: string; id: string | null } | null>(null);
+  undo = $state.raw<{ text: string; id: Taken } | null>(null);
   private undoTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -178,7 +181,7 @@ class Ui {
 
   /** Offers the undo of song `id` taken out of the queue (null: a clear), saying `text`, for `ms`, the
    * core's window; a later one replaces it. */
-  offerUndo(text: string, id: string | null, ms: number) {
+  offerUndo(text: string, id: Taken, ms: number) {
     this.undo = { text, id };
     clearTimeout(this.undoTimer);
     this.undoTimer = setTimeout(() => (this.undo = null), ms);

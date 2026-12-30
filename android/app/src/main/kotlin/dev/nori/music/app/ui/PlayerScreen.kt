@@ -644,8 +644,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 if (!across) Modifier
                                 else if (LocalCoverAtEnd.current) Modifier.windowInsetsPadding(sideRoom(androidx.compose.foundation.layout.WindowInsetsSides.End)).padding(start = LocalUnderControls.current)
                                 else Modifier.windowInsetsPadding(sideRoom(androidx.compose.foundation.layout.WindowInsetsSides.Start)).padding(end = LocalUnderControls.current),
-                            )
-                            .then(if (page == Panel.QUEUE) Modifier.padding(horizontal = 26.dp) else Modifier),
+                            ),
                     ) {
                         if (page == Panel.QUEUE) Queue(vm, actions) { choose(Panel.ART) } else LyricsView(vm, actions, state.advancing) { choose(Panel.ART) }
                     }
@@ -3198,7 +3197,7 @@ private fun QueueModes(
 
 /** [showPlayer]: the song playing was tapped, which goes back to the player rather than starting it again. */
 @Composable
-internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: () -> Unit) {
+internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: androidx.compose.ui.unit.Dp = 26.dp, showPlayer: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     // The player's answers to the moves and removals made here, read with [state].
     val answered by vm.answered.collectAsStateWithLifecycle()
@@ -3269,7 +3268,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         // The queue's songs in play order, while a playlist is picked for them.
         var keeping by remember { mutableStateOf<List<Song>?>(null) }
         NoriSheet(keeping, { keeping = null }) { songs -> PlaylistPicker(songs, actions) { keeping = null } }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = side), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             // Where what plays next comes from (the core's `QueueRows::from`), else how much plays next, under the title.
             Column(Modifier.weight(1f).padding(top = 4.dp, bottom = 8.dp)) {
                 LookText(
@@ -3312,7 +3311,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         val modes = remember(prefs, elsewhere, state.modes, say) {
             dev.nori.music.app.vm.queueSettings(say.resources, if (elsewhere) state.modes else dev.nori.music.ffi.settings.queueModes(prefs)).sortedBy { it.row.name == "autoMix" }
         }
-        if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> if (elsewhere) vm.queueMode(name, value) else settingsVm.set(name, value) }
             if (state.offersReorder) {
                 if (modes.isEmpty()) Spacer(Modifier.weight(1f))
@@ -3324,14 +3323,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         Modifier.endsAtEdge(queueGlyph(repeats), 2.25f, QUEUE_COLUMN).width(44.dp), tap = vm::cycleRepeat,
                     )
                 }
-            }
-        }
-        // The queue played before this one, for a tap in the library that replaced it by accident. It stays above
-        // the list, whose rows are all this queue's.
-        state.previousQueue?.let { previous ->
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                LookText(say.previousQueue(previous.songs.toInt()), quiet, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LookTextAction(say.queueRestore, ink, { undo.shown?.let(undo::expire); vm.restoreQueue(previous.id) }, Modifier.offset(x = 12.dp)) // Out by its own padding.
             }
         }
     // A jam admin moves songs in the host's queue (the songs it plays next).
@@ -3410,14 +3401,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 val b = c.boundsInWindow()
                 unfaded.set(b.left.toInt(), (b.top + fadeIn).toInt(), b.right.toInt(), (b.bottom - fadeOut).toInt())
             }
-            // The layer clips to the list, so it runs [QUEUE_LIFT_ROOM] past the panel's sides, where the
-            // held row's plate reaches; the rows take it back as padding.
-            .layout { measurable, constraints ->
-                val room = QUEUE_LIFT_ROOM.roundToPx()
-                val w = constraints.maxWidth + 2 * room
-                val p = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-                layout(constraints.maxWidth, p.height) { p.place(-room, 0) }
-            }
+            // Keep the fade layer as wide as the panel. A dismissed card crosses the margins on its way out.
             .onSizeChanged { listWidth = it.width.toFloat() }
             .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
             .drawWithCache {
@@ -3453,7 +3437,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 Caption(
                     say.history,
                     Modifier.animateItem(fadeInSpec = null, placementSpec = if (reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold), fadeOutSpec = null)
-                        .padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 4.dp, bottom = 6.dp),
+                        .padding(horizontal = side).padding(top = 4.dp, bottom = 6.dp),
                 )
                 return@keyedItems
             }
@@ -3507,8 +3491,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     .zIndex(if (held) 1f else 0f)
                     .then(if (held) Modifier.onPlaced { drag.placedTop = it.positionInParent().y } else Modifier),
             ) {
+                // Over the song playing, and in its item as "Playing next" is: it goes along to the next song.
+                if (at == now && !state.jamGuest) PreviousQueueCard(
+                    state.previousQueue, vm, side,
+                    restore = { undo.shown?.let(undo::expire); vm.restoreQueue(it) },
+                    dismiss = { undo.took(Removal.Previous(it), -1, null, 0f); vm.dismissQueue(it, back = false) },
+                )
                 Box(
-                    Modifier.fillMaxWidth()
+                    Modifier.fillMaxWidth().padding(horizontal = side - QUEUE_LIFT_ROOM)
                         .graphicsLayer {
                             // Once the drag is over the rows are where they were drawn: no step is left over.
                             translationY = when {
@@ -3693,7 +3683,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 exit = androidx.compose.animation.ExitTransition.None,
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 14.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = side).padding(top = 14.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Caption(say.upNext, Modifier.weight(1f))
@@ -3706,19 +3696,87 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         }
     }
     }
-    UndoPill(undo, plain, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) { t ->
+    UndoPill(undo, plain, Modifier.align(Alignment.BottomCenter).padding(horizontal = side).padding(bottom = 10.dp)) { t ->
         when (val r = t.item) {
             is Removal.One -> vm.restore(r.song, t.index)
             is Removal.Cleared -> vm.putBackCleared()
+            is Removal.Previous -> vm.dismissQueue(r.id, back = true)
         }
     }
   }
 }
 
-/** What the queue's undo puts back: one song taken out, or the [Cleared.count] songs a clear took. */
+/** What the queue's undo puts back: one song taken out, the [Cleared.count] songs a clear took, or the card of the queue played before. */
 private sealed interface Removal {
     data class One(val song: Song) : Removal
     data class Cleared(val count: Int) : Removal
+    data class Previous(val id: Long) : Removal
+}
+
+/**
+ * The queue played before this one, offered back after a tap in the library replaced it: Home's Continue card at
+ * a row's height. Its plate reaches past the rows, as a held row's does, so its covers and its × stand under
+ * theirs. A swipe either way or the × lets it go.
+ */
+@Composable
+private fun PreviousQueueCard(previous: dev.nori.music.ffi.model.PreviousQueue?, vm: PlayerViewModel, side: androidx.compose.ui.unit.Dp, restore: (Long) -> Unit, dismiss: (Long) -> Unit) {
+    val look = LocalLook.current
+    val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }
+    val ink = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON) }
+    val plain = AppMotion.reduce
+    // Drawn as it was while it goes.
+    var last by remember { mutableStateOf(previous) }
+    if (previous != null) last = previous
+    val fold = if (plain) androidx.compose.animation.core.snap() else AppMotion.settle<androidx.compose.ui.unit.IntSize>()
+    androidx.compose.animation.AnimatedVisibility(
+        previous != null,
+        enter = androidx.compose.animation.fadeIn(AppMotion.fadeIn()) + androidx.compose.animation.expandVertically(fold),
+        exit = androidx.compose.animation.fadeOut(AppMotion.fadeOut()) + androidx.compose.animation.shrinkVertically(fold),
+    ) {
+        val card = last ?: return@AnimatedVisibility
+        val swipe = remember(card.id) { SwipeState() }
+        val away = RowSwipe(Iconoir.Xmark, say.close) { dismiss(card.id) }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp)
+                .swipeable(swipe, away, away, null, gone = true)
+                .padding(horizontal = side - GROUP_INSET)
+                .drawBehind { drawRoundRect(look.color(CoverLook.SURFACE_CONTAINER), cornerRadius = androidx.compose.ui.geometry.CornerRadius(Radius.tile.toPx())) }
+                .padding(horizontal = GROUP_INSET, vertical = Space.tight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverStack(card.covers.map { vm.cover(it.coverArt, CoverSize.ROW) }, 44.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Caption(say.queuePrevious)
+                LookText(say.songs(card.songs.toInt()), ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            }
+            LookTextAction(say.queueRestore, ink, { restore(card.id) })
+            IconButton({ dismiss(card.id) }, Modifier.endsAtEdge(19.dp, 6f, 24.dp).size(38.dp)) {
+                LookIcon(Iconoir.Xmark, say.close, Modifier.size(19.dp), quiet)
+            }
+        }
+    }
+}
+
+/** Up to three covers as a pile in a cover's place, the first in front, each edged with the plate it lies on. */
+@Composable
+private fun CoverStack(covers: List<String?>, size: androidx.compose.ui.unit.Dp) {
+    val look = LocalLook.current
+    if (covers.size < 2) return Cover(covers.firstOrNull(), size)
+    val one = size * 0.73f
+    Box(Modifier.size(size)) {
+        for (i in covers.indices.reversed()) {
+            val step = (size - one) * (i / (covers.size - 1f))
+            Box(
+                Modifier.offset(x = step, y = size - one - step).drawBehind {
+                    val edge = 1.5.dp.toPx()
+                    drawRoundRect(
+                        look.color(CoverLook.SURFACE_CONTAINER), Offset(-edge, -edge), androidx.compose.ui.geometry.Size(this.size.width + 2 * edge, this.size.height + 2 * edge),
+                        androidx.compose.ui.geometry.CornerRadius((Radius.cover * 0.73f).toPx() + edge),
+                    )
+                },
+            ) { Cover(covers[i], one, radius = Radius.cover * 0.73f) }
+        }
+    }
 }
 
 /** How much a song already played shows through. */
@@ -3763,6 +3821,7 @@ private fun UndoPill(undo: QueueUndo<Removal>, plain: Boolean, modifier: Modifie
         when (val r = t.item) {
             is Removal.One -> say.queueRemoved(r.song.title)
             is Removal.Cleared -> say.queueCleared(r.count)
+            is Removal.Previous -> say.queueRemoved(say.queuePrevious)
         },
         LocalLook.current,
         modifier

@@ -157,6 +157,8 @@ pub enum Cmd {
     Undo,
     /// Takes back this queue, played before the one shown (`Session::restore_previous`).
     RestoreQueue(i64),
+    /// Lets go of it (`Session::dismiss_previous`); undone as a removal is.
+    DismissQueue(i64),
     Move(usize, usize),
     Shuffle(bool),
     /// The next repeat mode after the one shown.
@@ -3049,6 +3051,7 @@ pub enum Button {
     Clear,
     Keep,
     RestoreQueue,
+    DismissQueue,
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
@@ -6832,9 +6835,10 @@ impl App {
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
             Action::Clear if self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() => self.stop_all_downloads(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
-            Action::RestoreQueue if self.queue_in_focus() => self.restore_queue(),
+            Action::RestoreQueue if self.queue_in_focus() => self.previous_queue(Cmd::RestoreQueue),
+            Action::DismissQueue if self.queue_in_focus() => self.previous_queue(Cmd::DismissQueue),
             Action::QueueSetting(i) if self.queue_in_focus() => self.queue_setting(i),
-            Action::Clear | Action::Keep | Action::RestoreQueue | Action::QueueSetting(_) => self.dirty = false,
+            Action::Clear | Action::Keep | Action::RestoreQueue | Action::DismissQueue | Action::QueueSetting(_) => self.dirty = false,
             Action::MoveUp | Action::MoveDown if self.on_settings() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
                 Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
                 None => match self.settings.move_here(a == Action::MoveUp) {
@@ -8258,10 +8262,10 @@ impl App {
         }
     }
 
-    /// Takes back the queue played before the one shown, while it is on offer.
-    fn restore_queue(&mut self) {
-        match self.queue.as_ref().and_then(|q| q.previous) {
-            Some(p) => self.cmds.push(Cmd::RestoreQueue(p.id)),
+    /// Does `what` with the queue played before the one shown, while it is on offer.
+    fn previous_queue(&mut self, what: fn(i64) -> Cmd) {
+        match self.queue.as_ref().and_then(|q| q.previous.as_ref()) {
+            Some(p) => self.cmds.push(what(p.id)),
             None => self.dirty = false,
         }
     }
@@ -9138,7 +9142,8 @@ impl App {
             Button::Clear => self.clear_queue(),
             Button::JamAnswer(yes) => self.jam_answer(yes),
             Button::Keep => self.keep_queue(),
-            Button::RestoreQueue => self.restore_queue(),
+            Button::RestoreQueue => self.previous_queue(Cmd::RestoreQueue),
+            Button::DismissQueue => self.previous_queue(Cmd::DismissQueue),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
             Button::DevicePage(i) => self.device_page_open(i),

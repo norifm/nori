@@ -11,7 +11,7 @@ struct QueuePanel: View {
     @State private var opened = false
     @Environment(\.look) private var look
 
-    private enum Taken { case song(String), cleared }
+    private enum Taken { case song(String), cleared, previous(Int64) }
     private struct Undo { let words: String; let what: Taken; let id = UUID() }
 
     /// The rows of what has played and of what plays next, made once per answer: a long queue has too many to make
@@ -39,7 +39,6 @@ struct QueuePanel: View {
         VStack(spacing: 0) {
             header
             modes
-            previous
             ScrollViewReader { reader in
                 List {
                     SwiftUI.Group {
@@ -54,7 +53,11 @@ struct QueuePanel: View {
                         if let item = part("now").first {
                             VStack(spacing: 0) {
                                 // Clear of the list's fade once it rests at the top.
-                                row(item).padding(.top, part("history").isEmpty ? 0 : 14).held(tap: back)
+                                VStack(spacing: 0) {
+                                    if !now.jam { previous }
+                                    row(item).held(tap: back)
+                                }
+                                .padding(.top, part("history").isEmpty ? 0 : 14)
                                 if !part("next").isEmpty {
                                     HStack(spacing: 8) {
                                         caption(Say.upNext)
@@ -68,9 +71,11 @@ struct QueuePanel: View {
                         next
                         Color.clear.frame(height: 64)
                     }
-                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: QueuePanel.side, bottom: 0, trailing: QueuePanel.side)).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
                 .listStyle(.plain)
+                // A dismissed card must travel through the margins to the edge of the panel.
+                .padding(.horizontal, -QueuePanel.side)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.top, 20, for: .scrollContent)
                 .environment(\.defaultMinListRowHeight, 0)
@@ -211,15 +216,45 @@ struct QueuePanel: View {
         .padding(.bottom, 2)
     }
 
-    /// The queue played before this one, for a tap in the library that replaced it by accident. It stays above the
-    /// list, whose rows are all this queue's.
+    /// The queue played before this one, offered back after a tap in the library replaced it: Home's Continue card at a
+    /// row's height, over the song playing. Its plate reaches past the rows, so its covers and its × stand under theirs.
+    /// A swipe either way or the × lets it go.
     @ViewBuilder private var previous: some View {
-        if let kept = page.head["previous"] as? [String: Any], let id = kept["id"] as? NSNumber, let songs = kept["songs"] as? Int {
-            HStack(spacing: 12) {
-                Text(Say.previousQueue(songs)).type(13, most: 19).foregroundStyle(look.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Button(Say.restoreQueue) { undo = nil; nori_ios_restore_queue(id.int64Value) }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).frame(minHeight: 44)
+        if let kept = page.head["previous"] as? [String: Any], let id = (kept["id"] as? NSNumber)?.int64Value, let songs = kept["songs"] as? Int {
+            let covers = (kept["covers"] as? [[String: Any]] ?? []).map { $0["cover_art"] as? String }
+            let away = RowSwipe(glyph: Iconoir.xmark, words: Say.close) { dismiss(id) }
+            HStack(spacing: 0) {
+                CoverPile(covers: covers, side: 44)
+                VStack(alignment: .leading, spacing: 0) {
+                    caption(Say.previousQueue).lineLimit(1)
+                    Text(Say.songs(songs)).type(16, most: 23).foregroundStyle(look.text).lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button { undo = nil; nori_ios_restore_queue(id) } label: {
+                    Text(Say.restoreQueue).type(14, .semibold, most: 20).foregroundStyle(look.text).padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(Pressed())
+                Button { dismiss(id) } label: { Glyph(Iconoir.xmark, 19).foregroundStyle(look.soft).frame(width: 38, height: 38).contentShape(Rectangle()) }
+                    .buttonStyle(Pressed()).accessibilityLabel(Say.close).endsAtEdge(19, beyond: 6, button: 38, room: 24)
             }
+            .padding(.horizontal, Space.groupInset).padding(.vertical, Space.tight)
+            .background(look.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .padding(.horizontal, QueuePanel.side - Space.groupInset)
+            .modifier(RowSwipes(right: away, left: away, gone: true, plain: true))
+            .padding(.horizontal, -QueuePanel.side)
+            .padding(.top, 2).padding(.bottom, 6)
+            .id(id)
+            .transition(.opacity)
         }
+    }
+
+    static let side: CGFloat = 26
+
+    private func dismiss(_ id: Int64) {
+        nori_ios_dismiss_queue(id, 0)
+        withAnimation(Theme.shared.motion) { page.reload() }
+        offer(Say.queueRemoved(Say.previousQueue), .previous(id))
     }
 
     /// Autoplay or AutoMix, on the device playing the queue.
@@ -315,6 +350,7 @@ struct QueuePanel: View {
                 switch undo.what {
                 case .song(let key): nori_ios_put_back(key)
                 case .cleared: nori_ios_put_back_cleared()
+                case .previous(let id): nori_ios_dismiss_queue(id, 1)
                 }
                 withAnimation(Theme.shared.fadeOut) { self.undo = nil }
                 page.reload()
@@ -335,5 +371,28 @@ private extension View {
     /// The button takes `room` of its row and reaches past the edge with the rest.
     func endsAtEdge(_ glyph: CGFloat, beyond: CGFloat, button: CGFloat = 44, room: CGFloat) -> some View {
         frame(width: room, alignment: .trailing).offset(x: (button - glyph) / 2 + glyph * beyond / 24)
+    }
+}
+
+/// Up to three covers as a pile in a cover's place, the first in front, each edged with the plate it lies on.
+private struct CoverPile: View {
+    let covers: [String?]
+    let side: CGFloat
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if covers.count < 2 { Cover(id: covers.first ?? nil, side: side) } else {
+            let one = side * 0.73
+            ZStack(alignment: .bottomLeading) {
+                ForEach(covers.indices.reversed(), id: \.self) { i in
+                    let step = (side - one) * CGFloat(i) / CGFloat(covers.count - 1)
+                    Cover(id: covers[i], side: one, radius: Radius.cover * 0.73)
+                        .background { RoundedRectangle(cornerRadius: Radius.cover * 0.73 + 1.5, style: .continuous).fill(look.raised).padding(-1.5) }
+                        .offset(x: step, y: -step)
+                }
+            }
+            .frame(width: side, height: side, alignment: .bottomLeading)
+            .accessibilityHidden(true)
+        }
     }
 }

@@ -359,6 +359,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun clearUpcoming() = player.clearUpcoming()
     fun putBackCleared() = player.putBackCleared()
     fun restoreQueue(id: Long) = player.restoreQueue(id)
+    fun dismissQueue(id: Long, back: Boolean) = player.dismissQueue(id, back)
     fun move(from: Int, to: Int): Long { player.move(from, to); return player.ticket() }
     fun toggleShuffle() = player.setShuffle(!state.value.shuffle)
     fun cycleRepeat() = player.cycleRepeat()

@@ -101,6 +101,9 @@ export type LibraryFacets = {
 };
 
 /** A song of the queue the player shows, in play order: its list `index`, who asked for it in a jam. */
+/** The queue played before this one, and the addresses of its first covers. */
+export type PreviousQueue = { id: number; songs: number; covers: string[] };
+
 export type QueueSong = Partial<Song> & { index: number; by?: string };
 
 export type Now = {
@@ -142,7 +145,7 @@ export type Now = {
   /** That device's AutoMix and autofill, if it tells them. */
   modes: string | null;
   /** The queue played before this one on the same device, while it can be restored. */
-  previousQueue: { id: number; songs: number } | null;
+  previousQueue: PreviousQueue | null;
   jam: boolean;
   /** The browser's media session shows it: not while another device plays. */
   system: boolean;

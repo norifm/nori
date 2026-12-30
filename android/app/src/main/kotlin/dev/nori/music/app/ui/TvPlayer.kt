@@ -258,9 +258,9 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                 Box(
                     Modifier.fillMaxHeight().width(TV_QUEUE_WIDTH).padding(TV_SHEET_OFF)
                         .clip(shape).background(MaterialTheme.colorScheme.surface).border(hairlineBorder(), shape)
-                        .padding(start = TV_SHEET_PAD, end = TV_SHEET_PAD, top = 12.dp)
+                        .padding(top = 12.dp)
                         .focusRequester(inside).focusProperties { onExit = { if (panel == Panel.QUEUE) cancelFocusChange() } }.focusGroup(),
-                ) { Queue(vm, actions) { panel = Panel.ART } }
+                ) { Queue(vm, actions, TV_SHEET_PAD) { panel = Panel.ART } }
             }
         }
     }
