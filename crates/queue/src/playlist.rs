@@ -48,9 +48,9 @@ struct KeptQueue {
     last: (usize, ItemKey),
     /// Songs added by hand to an empty queue started it.
     started: bool,
-    /// It comes back exactly as it was, still waiting for the rest of its page's songs or not. None: the
-    /// saved queue as the app starts.
-    follows: Option<bool>,
+    /// Restore the previous queue without reapplying shuffle or reloading a completed page.
+    exact: bool,
+    given: Option<Vec<ItemKey>>,
 }
 
 /// The play order of list `list_rev` before a new queue's shuffle was set on it ([`Session::replacing`]).
@@ -116,10 +116,12 @@ impl Queue {
             self.list.start_by_hand();
         }
         // Songs taken out of a page that had come whole don't join it again.
-        if kept.follows == Some(false) {
-            self.follows = None;
+        if kept.exact {
+            self.follows = self.origin.clone().zip(kept.given).map(|(origin, given)| crate::follow::Follow {
+                origin, given, queue: self.origin_gen, list: None,
+            });
         }
-        kept.follows.is_some()
+        kept.exact
     }
 
     pub(crate) fn change(&self, at: Option<usize>) -> QueueChange {
@@ -304,11 +306,11 @@ impl Session {
     }
 
     /// Kept queue `songs` is about to be set again. `started`: by songs added by hand, which carry no mark.
-    /// `follows`: it comes back exactly as it was, waiting for the rest of its page's songs or not.
-    pub fn queue_kept(&self, songs: &[Song], started: bool, follows: Option<bool>) {
+    /// On an exact restore only an unfinished page resumes, after the songs originally `given`.
+    pub fn queue_kept(&self, songs: &[Song], started: bool, exact: bool, given: Option<Vec<ItemKey>>) {
         use nori_model::Keyed;
         let ends = songs.first().zip(songs.last());
-        self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, follows });
+        self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, exact, given });
     }
 
     /// The play order the queue had before [`Session::replacing`], while it is still the same list.

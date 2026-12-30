@@ -1164,7 +1164,7 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'", [])?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'queue_previous', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms', 'index.plugin_scope');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'queue_previous', 'queue_previous_songs', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms', 'index.plugin_scope');
          DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;
@@ -1192,12 +1192,49 @@ fn group_song_text(from: &str, song: String) -> String {
 pub fn copy_group_queue(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     // An app which has only added profiles has no library tables yet.
     if !has_table(tx, "kv")? { return Ok(()) }
-    for key in ["queue", "queue_previous"] {
+    for key in ["queue", "queue_previous", "queue_previous_songs"] {
         let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key=?2", [from, key], |r| r.get(0)).optional()?;
         let Some(queue) = queue else { continue };
         let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
-        if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
-            songs.iter_mut().for_each(|s| source_group_song(from, s));
+        if key == "queue_previous" {
+            let Some(header) = v.as_object_mut() else { continue };
+            header.insert("account".into(), format!("group:{group}").into());
+            if let Some(counts) = header.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+                for source in counts.iter_mut().filter_map(|pair| pair.get_mut(0)).filter(|s| s.is_null()) {
+                    *source = from.into();
+                }
+            }
+            if let Some(covers) = header.get_mut("covers").and_then(serde_json::Value::as_array_mut) {
+                for cover in covers.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                    if cover.get("source").is_none_or(|s| s.is_null()) {
+                        cover.insert("source".into(), from.into());
+                        if let Some(serde_json::Value::String(art)) = cover.get_mut("cover_art") {
+                            *art = ItemKey { source: Some(from.into()), id: std::mem::take(art) }.text().into_owned();
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+                songs.iter_mut().for_each(|s| source_group_song(from, s));
+            }
+            if let Some(origin) = v.get_mut("origin") {
+                if let Ok(mut page) = serde_json::from_value::<PageOrigin>(origin.clone()) {
+                    if page.kind.of_item() && page.source.is_none() {
+                        page.source = Some(from.into());
+                        *origin = serde_json::json!(page);
+                    }
+                }
+            }
+            if let Some(given) = v.get_mut("given").and_then(serde_json::Value::as_array_mut) {
+                for key in given {
+                    if let Some(id) = key.as_str() {
+                        let mut item = ItemKey::from_text(id);
+                        item.source.get_or_insert_with(|| from.into());
+                        *key = item.text().into_owned().into();
+                    }
+                }
+            }
         }
         tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, ?2, ?3)", params![group, key, v.to_string()])?;
     }
@@ -1225,7 +1262,7 @@ pub fn copy_group_queue(tx: &Connection, from: &str, group: &str) -> rusqlite::R
 pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
     copy_group_queue(tx, from, group)?;
-    tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place', 'queue_previous')", [from])?;
+    tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place', 'queue_previous', 'queue_previous_songs')", [from])?;
     tx.execute("DELETE FROM queue_songs WHERE server=?1", [from])?;
     tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     let songs: Vec<(String, i64, String)> = {

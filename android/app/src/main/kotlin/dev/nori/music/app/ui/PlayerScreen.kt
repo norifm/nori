@@ -3735,6 +3735,10 @@ private fun PreviousQueueCard(previous: dev.nori.music.ffi.model.PreviousQueue?,
     ) {
         val card = last ?: return@AnimatedVisibility
         val swipe = remember(card.id) { SwipeState() }
+        // An immediate Undo can reverse the fold before this row leaves the composition.
+        LaunchedEffect(previous?.id) {
+            if (previous != null) swipe.offset.floatValue = 0f
+        }
         val away = RowSwipe(Iconoir.Xmark, say.close) { dismiss(card.id) }
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp)

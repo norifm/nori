@@ -12602,7 +12602,9 @@ impl App {
             let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
-            previous_queue_shown(&ui, &q);
+            if self.queue.as_ref().is_none_or(|old| old.previous != q.previous) {
+                previous_queue_shown(&ui, &q);
+            }
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
             ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
             self.queue_settings_shown();

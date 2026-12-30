@@ -508,6 +508,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun mirrored(m: dev.nori.music.ffi.Mirror?) {
         if (m != null) {
+            controls.cancelRestore()
             elsewhere.show()
             if (session.player !== elsewhere) {
                 dev.nori.music.NoriLog.i("playing on ${m.name}: this phone's player stops")
@@ -1084,8 +1085,12 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             claim()
-            if (wrappedPlayer.mediaItemCount > 0) replacing(mediaItems.filter { it.queuedAs().let { h -> h == Hand.NEXT || h == Hand.LAST } }.let { if (it.isEmpty()) emptyList() else it.keys() })
-            install(mediaItems, startIndex, startPositionMs)
+            val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
+            if (wrappedPlayer.mediaItemCount > 0) {
+                val added = mediaItems.filterIndexed { i, _ -> hands[i] == Hand.NEXT || hands[i] == Hand.LAST }
+                replacing(if (added.isEmpty()) emptyList() else added.keys())
+            }
+            install(mediaItems, startIndex, startPositionMs, hands = hands)
         }
 
         /** The queue held is about to go: one with songs added by hand can be restored, unless they are all among [handed], those of the new one. */
@@ -1105,7 +1110,7 @@ class PlaybackService : MediaLibraryService() {
         private fun place(): ULong = if (playbackState == Player.STATE_ENDED) 0uL else currentPosition.coerceAtLeast(0).toULong()
 
         /** [mediaItems] as the new queue, shuffled as the player is set now ([shuffle]) or as they say. */
-        private fun install(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, shuffle: Boolean = wrappedPlayer.shuffleModeEnabled) {
+        private fun install(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, shuffle: Boolean = wrappedPlayer.shuffleModeEnabled, hands: List<Hand> = mediaItems.map { it.queuedAs() ?: Hand.NO }) {
             offlineBridge?.abandon()
             // A list shuffled ahead (a weighted shuffle, a saved queue) plays in its order (MediaItems.shuffled).
             val order = mediaItems.firstOrNull()?.shuffledAs()
@@ -1114,7 +1119,6 @@ class PlaybackService : MediaLibraryService() {
             val c = if (order != null) nori.session.playlistSetShuffled(ids(mediaItems), order.map { it.toUInt() }, startIndex.takeIf { it >= 0 }?.toUInt(), origin)
             else nori.session.playlistSet(ids(mediaItems), startIndex.coerceAtMost(mediaItems.size - 1).takeIf { it >= 0 }?.toUInt(), shuffle, origin)
             // Songs that say how they came in (a saved queue's, MediaItems.queued) keep it.
-            val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
             if (hands.any { it != Hand.NO }) nori.session.playlistMark(hands)
             if (shuffle != wrappedPlayer.shuffleModeEnabled) super.setShuffleModeEnabled(shuffle)
             super.setMediaItems(mediaItems, c.at?.toInt() ?: 0, if (startIndex == C.INDEX_UNSET) C.TIME_UNSET else startPositionMs)
@@ -1135,7 +1139,10 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             claim()
-            replacing(op.marks?.let { m -> if (m.started) op.songs.map { it.key } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty())
+            replacing(op.marks?.let { m -> if (m.started) {
+                val auto = m.auto.toSet()
+                op.songs.mapIndexedNotNull { i, song -> song.key.takeUnless { i.toUInt() in auto } }
+            } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty())
             offlineBridge?.abandon()
             val made = items(op.songs).toMutableList()
             val at = op.index.toInt().coerceIn(0, made.lastIndex)
@@ -1191,6 +1198,8 @@ class PlaybackService : MediaLibraryService() {
         /** A restore being read; anything else played or picked meanwhile cancels it. */
         private var restoring: kotlinx.coroutines.Job? = null
 
+        fun cancelRestore() { restoring?.cancel() }
+
         /**
          * Previous queue [id] back as it was (the core's `previous_load`), and the one held in its place. It
          * plays on while music plays and waits paused otherwise. Read and made off the main thread; a queue
@@ -1199,12 +1208,12 @@ class PlaybackService : MediaLibraryService() {
         fun restoreQueue(id: Long) {
             val h = holder ?: return
             val core = h.core ?: return
-            if (player.receiving || core.previousQueue()?.id != id) return
+            if (player.receiving || nori.remotes.mirror.value != null || core.previousQueue()?.id != id) return
             restoring?.cancel()
             restoring = scope.launch {
                 val q = withContext(saves) { dev.nori.music.logged("previous queue") { core.previousLoad(id) } }
                 val items = q?.let { withContext(Dispatchers.Default) { resumed(it).toMutableList() } }
-                if (holder !== h || h.core !== core || player.receiving) return@launch
+                if (holder !== h || h.core !== core || player.receiving || nori.remotes.mirror.value != null) return@launch
                 val playedOut = playbackState == Player.STATE_ENDED
                 if (q == null || items.isNullOrEmpty() || !core.previousSwap(id, heard(), place())) {
                     // No longer on offer: the page stops offering it.
@@ -1233,7 +1242,7 @@ class PlaybackService : MediaLibraryService() {
         /** Previous queue [id] is offered no more, or ([back]) offered again just after. */
         fun dismissQueue(id: Long, back: Boolean) {
             val core = holder?.core ?: return
-            if (!(if (back) core.previousPutBack() else core.previousDismiss(id))) return
+            if (!(if (back) core.previousPutBack(id) else core.previousDismiss(id))) return
             keepQueue(dev.nori.music.ffi.queue.QueueMoment.EDITED)
             onQueueSet?.invoke()
             remoteState()

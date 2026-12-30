@@ -74,8 +74,6 @@ struct QueuePanel: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: QueuePanel.side, bottom: 0, trailing: QueuePanel.side)).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
                 .listStyle(.plain)
-                // A dismissed card must travel through the margins to the edge of the panel.
-                .padding(.horizontal, -QueuePanel.side)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.top, 20, for: .scrollContent)
                 .environment(\.defaultMinListRowHeight, 0)
@@ -117,10 +115,17 @@ struct QueuePanel: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 64)
                 }
             }
+            // The fade and the list must both reach the edge of the panel.
+            .padding(.horizontal, -QueuePanel.side)
         }
         .overlay(alignment: .bottom) { undoBar }
         .onAppear { page.reload() }
-        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.modes) \(now.previousQueue) \(now.song?.key ?? "")") { changed() }
+        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.modes) \(now.song?.key ?? "")") { changed() }
+        // Dismiss and Undo only hide and show the existing header. A swap can change every other
+        // row while leaving the playing song and length unchanged.
+        .onChange(of: now.previousQueue) { _, id in
+            if id != 0, id != offerID { changed() }
+        }
         .onChange(of: nori.changes) { changed() }
         .onChange(of: PlayerSheet.shared.shown) { _, shown in if shown, stale { changed() } }
     }
@@ -216,12 +221,16 @@ struct QueuePanel: View {
         .padding(.bottom, 2)
     }
 
+    private var offerID: Int64? {
+        ((page.head["previous"] as? [String: Any])?["id"] as? NSNumber)?.int64Value
+    }
+
     /// The queue played before this one, offered back after a tap in the library replaced it: Home's Continue card at a
     /// row's height, over the song playing. Its plate reaches past the rows, so its covers and its × stand under theirs.
     /// A swipe either way or the × lets it go.
     @ViewBuilder private var previous: some View {
-        if let kept = page.head["previous"] as? [String: Any], let id = (kept["id"] as? NSNumber)?.int64Value, let songs = kept["songs"] as? Int {
-            let covers = (kept["covers"] as? [[String: Any]] ?? []).map { $0["cover_art"] as? String }
+        if let kept = page.head["previous"] as? [String: Any], let id = offerID, id == Nori.shared.now.previousQueue, let songs = kept["songs"] as? Int {
+            let covers = (kept["covers"] as? [[String: Any]] ?? []).compactMap { $0["cover_art"] as? String }
             let away = RowSwipe(glyph: Iconoir.xmark, words: Say.close) { dismiss(id) }
             HStack(spacing: 0) {
                 CoverPile(covers: covers, side: 44)
@@ -253,7 +262,7 @@ struct QueuePanel: View {
 
     private func dismiss(_ id: Int64) {
         nori_ios_dismiss_queue(id, 0)
-        withAnimation(Theme.shared.motion) { page.reload() }
+        withAnimation(Theme.shared.motion) { Nori.shared.refresh() }
         offer(Say.queueRemoved(Say.previousQueue), .previous(id))
     }
 
@@ -353,7 +362,7 @@ struct QueuePanel: View {
                 case .previous(let id): nori_ios_dismiss_queue(id, 1)
                 }
                 withAnimation(Theme.shared.fadeOut) { self.undo = nil }
-                page.reload()
+                if case .previous = undo.what { Nori.shared.refresh() } else { page.reload() }
             }
             .frame(maxWidth: 320)
             .padding(.bottom, 10)
@@ -376,12 +385,12 @@ private extension View {
 
 /// Up to three covers as a pile in a cover's place, the first in front, each edged with the plate it lies on.
 private struct CoverPile: View {
-    let covers: [String?]
+    let covers: [String]
     let side: CGFloat
     @Environment(\.look) private var look
 
     var body: some View {
-        if covers.count < 2 { Cover(id: covers.first ?? nil, side: side) } else {
+        if covers.count < 2 { Cover(id: covers.first ?? "", side: side) } else {
             let one = side * 0.73
             ZStack(alignment: .bottomLeading) {
                 ForEach(covers.indices.reversed(), id: \.self) { i in

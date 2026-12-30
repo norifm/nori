@@ -8922,7 +8922,7 @@ component QueueView inherits Rectangle {
                         property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                         property <length> caption-h: self.caption == "" ? 0 : 34px;
                         // The card of the queue played before this one stands over the song playing, in its row.
-                        property <length> card-h: s.playing && root.previous != "" ? 60px : 0;
+                        property <length> card-h: s.playing && root.previous != "" ? 62px : 0;
                         // Room under the last song to keep it clear of the fade and the undo button.
                         property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
                         height: (s.leaving || !self.opened ? 0 : self.caption-h + self.card-h + 54px) + self.foot;
@@ -8998,7 +8998,7 @@ component QueueView inherits Rectangle {
                         }
                         if qrow.card-h > 0px: PreviousQueue {
                             y: qrow.caption-h;
-                            height: 54px;
+                            height: 56px;
                             inset: root.artwork-inset;
                             songs: root.previous;
                             covers: root.previous-covers;

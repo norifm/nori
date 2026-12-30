@@ -1149,6 +1149,7 @@ struct Mirrored {
     taken: Vec<(Song, u32)>,
     /// This device cleared the queue there, for [`Remote::put_back_cleared`].
     cleared: bool,
+    dismissed_queue: Option<i64>,
     /// This device's commands the device has not said it carried out yet, oldest first.
     foreseen: Vec<Foreseen>,
     /// Last press or edit in a run of skips that crossed a queue change. Do not
@@ -1331,7 +1332,7 @@ fn song_key_at(state: &DeviceState) -> Option<(Option<&str>, &str)> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), edited_skip_at: None, handed_at: None, pending_cast: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, dismissed_queue: None, foreseen: Vec::new(), edited_skip_at: None, handed_at: None, pending_cast: None }
     }
 
     /// Its queue as it stands, for when the device is mirrored again. None when nothing of it had to be asked.
@@ -3806,11 +3807,24 @@ impl Remote {
             self.pull(device);
             return;
         }
-        if matches!(op, Op::RestoreQueue { .. }) {
-            // What was taken out of the queue that goes has no place in the one that comes.
-            if let Some(m) = self.inner.lock().active.mirror_mut().filter(|m| m.id == device) {
+        if let Op::RestoreQueue { id } | Op::DismissQueue { id, .. } = &op {
+            let mut inner = self.inner.lock();
+            let Some(m) = inner.active.mirror_mut().filter(|m| m.id == device) else { return };
+            // Only a device which advertised this queue understands the command. An Undo belongs
+            // to the same mirror, even after the dismissed offer has disappeared from its state.
+            if matches!(op, Op::DismissQueue { back: true, .. }) {
+                if m.dismissed_queue != Some(*id) {
+                    return;
+                }
+                m.dismissed_queue = None;
+            } else if m.shown.as_ref().and_then(|s| s.previous.as_ref()).map(|p| p.id) != Some(*id) {
+                return;
+            } else if matches!(op, Op::RestoreQueue { .. }) {
                 m.taken.clear();
                 m.cleared = false;
+                m.dismissed_queue = None;
+            } else {
+                m.dismissed_queue = Some(*id);
             }
         }
         let id = self.next_id();

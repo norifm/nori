@@ -645,6 +645,7 @@
   .row.card {
     --extra: min(var(--side), 14px - var(--art-inset));
     margin-inline: calc(-1 * var(--extra));
+    padding-block: var(--gap-tight);
     padding-inline: calc(var(--art-inset) + var(--extra)) calc(4px + var(--extra));
     border-radius: var(--r-tile);
     touch-action: pan-y;

@@ -48,7 +48,7 @@ pub struct Follow {
     pub origin: PageOrigin,
     pub given: Vec<ItemKey>,
     /// The queue it belongs to (its `origin_gen`): a queue started since follows nothing of it.
-    queue: u32,
+    pub(crate) queue: u32,
     /// The songs list it was started from, when it is one: songs from all of it join the shuffled queue.
     pub list: Option<SongList>,
 }

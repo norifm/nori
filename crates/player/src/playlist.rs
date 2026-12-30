@@ -228,12 +228,12 @@ impl Playlist {
 
     /// Entries added with Play next or Add to queue, including the batch that started the list.
     pub fn queued_by_user(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.len()).filter(|&i| self.hand[i].by_user() || self.first_batch.contains(&self.seqs[i]))
+        (0..self.len()).filter(|&i| self.hand[i].by_user() || (self.hand[i] == Hand::No && self.first_batch.contains(&self.seqs[i])))
     }
 
     /// Whether songs added by hand to an empty queue started it, some of them still in it.
     pub fn started_by_hand(&self) -> bool {
-        self.seqs.iter().any(|s| self.first_batch.contains(s))
+        self.seqs.iter().zip(&self.hand).any(|(s, h)| *h == Hand::No && self.first_batch.contains(s))
     }
 
     /// The list just set was started by hand before it was saved ([`Playlist::started_by_hand`]).

@@ -390,7 +390,7 @@ impl Handle {
             Playback::Here => {}
         }
         let (rev, repeat, index) = self.core.session.playlist(|p| (p.rev(), p.repeat(), p.current().map_or(-1, |c| c as i32)));
-        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index) || q.previous.as_ref().map(|p| p.id) != self.core.previous_id()
+        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index) || q.previous.as_ref().map(|p| (p.id, p.songs)) != self.core.previous_summary()
     }
 
     /// The song heard, which during a mix is not yet the queue's current one (`current`).

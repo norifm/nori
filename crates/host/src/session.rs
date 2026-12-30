@@ -464,6 +464,7 @@ impl std::ops::Deref for Handle {
 /// A new pick or a close must not slip between accepting a late answer and starting its queue.
 #[derive(Default)]
 struct Plays {
+    dismissed_queue: Option<i64>,
     pressed: u64,
     closed: bool,
 }
@@ -1264,6 +1265,9 @@ impl Handle {
 
     /// Lets go of queue `id` on offer, on the device playing. `back`: undoes that, while it still can be.
     pub fn dismiss_previous(&self, id: i64, back: bool) {
+        if !back {
+            self.plays.lock().dismissed_queue = Some(id);
+        }
         match self.playback() {
             crate::player::Playback::Here => {
                 if !self.dismiss_previous_here(id, back) && back {
@@ -1276,7 +1280,7 @@ impl Handle {
     }
 
     pub(crate) fn dismiss_previous_here(&self, id: i64, back: bool) -> bool {
-        let done = if back { self.core.previous_put_back() } else { self.core.previous_dismiss(id) };
+        let done = if back { self.core.previous_put_back(id) } else { self.core.previous_dismiss(id) };
         if done {
             self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
             self.remotes.played(&self.engine);
@@ -1297,7 +1301,7 @@ impl Handle {
         let pressed = self.picked();
         let me = self.clone();
         self.run(async move {
-            let read = me.core.previous_load(id).ok().flatten().is_some();
+            let read = me.core.previous_prepare(id).unwrap_or(false);
             let plays = me.plays.lock();
             // Playback handed to another device meanwhile goes on there.
             if plays.closed || plays.pressed != pressed || me.elsewhere().is_some() {
@@ -1326,6 +1330,7 @@ impl Handle {
             } else {
                 me.engine.park_at(at, position_ms);
             }
+            drop(plays);
             me.told_of_edit();
             me.after_kept(&change);
         });
@@ -1719,6 +1724,7 @@ impl Handle {
     /// Removes the song at list index `index` on the device playing; if it was playing, the next one
     /// takes its place.
     pub fn remove(&self, index: usize) {
+        self.plays.lock().dismissed_queue = None;
         if !self.there(Press::Remove { index: index as u32 }) {
             self.remove_here(index);
         }
@@ -1727,6 +1733,7 @@ impl Handle {
     /// Removes everything after the current song, on the device playing; [`Handle::put_back_cleared`]
     /// undoes it.
     pub fn clear_upcoming(&self) {
+        self.plays.lock().dismissed_queue = None;
         if !self.there(Press::Clear) {
             self.clear_here();
         }
@@ -1764,7 +1771,10 @@ impl Handle {
     /// Undoes the last removal here while its undo is on offer (`nori_queue::undo`), for a client that
     /// shows no undo of its own.
     pub fn undo(&self) {
-        if self.elsewhere().is_some() || !(self.dismiss_previous_here(0, true) || self.restore_all_here()) {
+        let dismissed = self.plays.lock().dismissed_queue.take();
+        if let Some(id) = dismissed {
+            self.dismiss_previous(id, true);
+        } else if self.elsewhere().is_some() || !self.restore_all_here() {
             self.note(Note::NothingToPutBack);
         }
     }
@@ -3119,8 +3129,14 @@ impl Handle {
         let st = self.engine.status();
         let goes_on = play && !shuffle && st.state == State::Playing && st.id == Some(songs[index].key())
             && (st.position_now() - position_ms).abs() < GOES_ON_MS;
-        let by_hand = |m: &nori_core::QueueMarks, i: usize| m.started || m.queued.contains(&(i as u32));
-        let added = marks.iter().flat_map(|m| songs.iter().enumerate().filter(move |(i, _)| by_hand(m, *i))).map(|(_, s)| s.key()).collect::<Vec<_>>();
+        let added: Vec<_> = match &marks {
+            Some(m) if m.started => {
+                let auto: std::collections::HashSet<_> = m.auto.iter().copied().collect();
+                songs.iter().enumerate().filter(|(i, _)| !auto.contains(&(*i as u32))).map(|(_, song)| song.key()).collect()
+            }
+            Some(m) => m.queued.iter().filter_map(|&i| songs.get(i as usize).map(Keyed::key)).collect(),
+            None => Vec::new(),
+        };
         self.queue_replaced(&added);
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
