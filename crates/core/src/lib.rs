@@ -556,7 +556,7 @@ impl Core {
             auto: queue.auto,
             ..Default::default()
         };
-        self.write_queue(list, &songs, None).map(drop)
+        self.write_queue(list, &songs, None, None).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
@@ -568,7 +568,7 @@ impl Core {
         self.read_previous();
         let q = self.read_queue()?;
         let (stored, len) = (q.stored(), q.songs.len());
-        let q = self.register_restored(self.restorable(q));
+        let q = self.register_saved(self.restorable(q));
         if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
             self.queue_loaded(stamp, rows, &q.songs);
         }
@@ -750,6 +750,7 @@ impl Core {
         }
         // What this session made of the old library goes with it.
         self.kept.lock().clear();
+        self.forget_previous();
         *self.home.lock() = None;
         self.shelves_answered.lock().clear();
         *self.board.lock() = Default::default();

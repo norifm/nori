@@ -1256,30 +1256,67 @@ impl Handle {
     pub fn restore_previous(&self, id: i64) {
         match self.playback() {
             crate::player::Playback::Here => self.restore_previous_here(id),
-            crate::player::Playback::There(e) => e.send(Op::RestoreQueue { id }),
-            crate::player::Playback::Jam(_) => {}
+            // Only on its own word: the device can have changed since the press, to one with an older nori.
+            crate::player::Playback::There(e) if e.offers(id) => e.send(Op::RestoreQueue { id }),
+            _ => {}
         }
     }
 
+    /// Lets go of queue `id` on offer, on the device playing. `back`: undoes that, while it still can be.
+    pub fn dismiss_previous(&self, id: i64, back: bool) {
+        match self.playback() {
+            crate::player::Playback::Here => {
+                if !self.dismiss_previous_here(id, back) && back {
+                    self.note(Note::NothingToPutBack);
+                }
+            }
+            crate::player::Playback::There(e) if back || e.offers(id) => e.send(Op::DismissQueue { id, back }),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn dismiss_previous_here(&self, id: i64, back: bool) -> bool {
+        let done = if back { self.core.previous_put_back() } else { self.core.previous_dismiss(id) };
+        if done {
+            self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
+            self.remotes.played(&self.engine);
+        }
+        done
+    }
+
     /// [`Handle::restore_previous`] here: it plays on while music plays and waits paused otherwise. The
-    /// stored songs are read among the session's tasks. A song picked meanwhile plays instead.
+    /// stored songs are read among the session's tasks. A song picked meanwhile plays instead, and so does
+    /// one a press for a queue no longer on offer finds loading.
     pub(crate) fn restore_previous_here(&self, id: i64) {
+        match self.core.previous_id() {
+            Some(on_offer) if on_offer == id => {}
+            // The second press of a double click named the queue already taken: nothing to say.
+            Some(_) => return,
+            None => return self.note(Note::NothingToPutBack),
+        }
         let pressed = self.picked();
         let me = self.clone();
         self.run(async move {
-            let kept = me.core.previous_load(id);
+            let read = me.core.previous_load(id).ok().flatten().is_some();
             let plays = me.plays.lock();
-            if plays.closed || plays.pressed != pressed {
+            // Playback handed to another device meanwhile goes on there.
+            if plays.closed || plays.pressed != pressed || me.elsewhere().is_some() {
                 return;
             }
             let (heard, ms, state, song) = me.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s), s.state, s.id.clone()));
-            let Some(q) = kept.ok().flatten().filter(|_| me.core.previous_swap_at(id, heard, ms)) else {
+            // During a mix the queue is already on the next song, and only its own entry stays.
+            let audible = heard.is_some_and(|(_, seq)| me.core.session.playlist(|p| p.current().is_some_and(|c| p.seqs()[c] == seq)));
+            let Some(q) = read.then(|| me.core.previous_swap_at(id, heard, ms)).flatten() else {
                 drop(plays);
-                return me.note(Note::NothingToPutBack);
+                me.remotes.played(&me.engine);
+                if me.core.previous_id().is_none() {
+                    me.note(Note::NothingToPutBack);
+                }
+                return;
             };
             let (index, position_ms) = (q.index, q.position_ms as i64);
             // Both queues are on the same song after a tap on the one playing in a list: it goes on.
-            let goes_on = matches!(state, State::Playing | State::Paused) && q.songs.get(index as usize).map(Keyed::key) == song;
+            let goes_on = audible && matches!(state, State::Playing | State::Paused) && q.songs.get(index as usize).map(Keyed::key) == song;
             let change = me.set_kept(q);
             let at = change.at.unwrap_or(index) as usize;
             if goes_on {
@@ -1727,7 +1764,7 @@ impl Handle {
     /// Undoes the last removal here while its undo is on offer (`nori_queue::undo`), for a client that
     /// shows no undo of its own.
     pub fn undo(&self) {
-        if self.elsewhere().is_some() || !self.restore_all_here() {
+        if self.elsewhere().is_some() || !(self.dismiss_previous_here(0, true) || self.restore_all_here()) {
             self.note(Note::NothingToPutBack);
         }
     }
@@ -3082,7 +3119,8 @@ impl Handle {
         let st = self.engine.status();
         let goes_on = play && !shuffle && st.state == State::Playing && st.id == Some(songs[index].key())
             && (st.position_now() - position_ms).abs() < GOES_ON_MS;
-        let added = marks.iter().flat_map(|m| &m.queued).filter_map(|&i| songs.get(i as usize)).map(Keyed::key).collect::<Vec<_>>();
+        let by_hand = |m: &nori_core::QueueMarks, i: usize| m.started || m.queued.contains(&(i as u32));
+        let added = marks.iter().flat_map(|m| songs.iter().enumerate().filter(move |(i, _)| by_hand(m, *i))).map(|(_, s)| s.key()).collect::<Vec<_>>();
         self.queue_replaced(&added);
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);

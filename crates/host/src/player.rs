@@ -264,7 +264,7 @@ impl QueueShown {
             }
         };
         let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0, listable: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
-        let mut queue = QueueShown { view, songs, seqs: Arc::default(), rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev, previous: e.mirror.previous_queue.filter(|_| !jam) };
+        let mut queue = QueueShown { view, songs, seqs: Arc::default(), rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev, previous: e.mirror.previous_queue.clone().filter(|_| !jam) };
         queue.seqs = seqs.unwrap_or_else(|| queue.legacy_sequences(before));
         queue
     }
@@ -390,7 +390,7 @@ impl Handle {
             Playback::Here => {}
         }
         let (rev, repeat, index) = self.core.session.playlist(|p| (p.rev(), p.repeat(), p.current().map_or(-1, |c| c as i32)));
-        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index) || q.previous != self.core.previous_queue()
+        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index) || q.previous.as_ref().map(|p| p.id) != self.core.previous_id()
     }
 
     /// The song heard, which during a mix is not yet the queue's current one (`current`).

@@ -283,6 +283,8 @@ pub enum Op {
     /// Takes back the queue the device played before this one, while it still offers that
     /// [`DeviceState::previous`]. Sent only to a device that does, so never to an older one.
     RestoreQueue { id: i64 },
+    /// Lets go of that offer, or (`back`) offers it again just after.
+    DismissQueue { id: i64, back: bool },
     /// Undoes a [`Op::Remove`]: `song` goes back where it was in the device's queue (its turn under
     /// shuffle too), or at list index `index` if the device no longer has it as taken out.
     Restore { song: Song, index: u32 },

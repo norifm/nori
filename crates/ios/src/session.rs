@@ -976,6 +976,14 @@ pub extern "C" fn nori_ios_put_back_cleared() {
     })
 }
 
+/// Lets go of the queue played before this one; `back` other than 0 undoes that.
+#[no_mangle]
+pub extern "C" fn nori_ios_dismiss_queue(id: i64, back: i32) {
+    nori_core::door::door(|| {
+        with_session(|s| s.dismiss_previous(id, back != 0));
+    })
+}
+
 /// Takes back the queue played before this one, by the `id` the queue's head gave it.
 #[no_mangle]
 pub extern "C" fn nori_ios_restore_queue(id: i64) {

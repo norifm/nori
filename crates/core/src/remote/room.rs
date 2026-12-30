@@ -983,10 +983,9 @@ impl Remote {
             r.new_epoch();
         }
         let Some((epoch, key)) = r.epoch.as_ref() else { return };
-        // The page the host plays from, its settings and what it played before are its own.
+        // The page the host plays from and its settings are its own.
         state.page = None;
         state.modes = None;
-        state.previous = None;
         let mut keys = Vec::new();
         let mut waiting = Vec::new();
         let changed = r.waiting != h.jam.knocking();

@@ -1021,6 +1021,12 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         c.sendCustomCommand(SessionCommand(PlaybackService.CMD_RESTORE_QUEUE, Bundle.EMPTY), Bundle().apply { putLong(PlaybackService.ARG_QUEUE, id) })
     }
 
+    /** Previous queue [id] is offered no more, where it was on offer; [back] undoes that just after. */
+    fun dismissQueue(id: Long, back: Boolean) = with { c ->
+        if (mirror != null) return@with remote(Op.DismissQueue(id, back))
+        c.sendCustomCommand(SessionCommand(PlaybackService.CMD_DISMISS_QUEUE, Bundle.EMPTY), Bundle().apply { putLong(PlaybackService.ARG_QUEUE, id); putBoolean(PlaybackService.ARG_BACK, back) })
+    }
+
     /** What a plugin asked of the player (crates/plugins session.rs), through the same controls a press uses. */
     fun plugin(control: dev.nori.music.ffi.plugins.Control) = when (control) {
         is dev.nori.music.ffi.plugins.Control.Play -> with { c -> if (!_state.value.playing) { mirror?.let { m -> press(m, Press.Play) } ?: Util.handlePlayButtonAction(c) } }

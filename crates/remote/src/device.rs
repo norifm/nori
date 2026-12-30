@@ -133,6 +133,7 @@ mod tests {
             (Op::RestoreCleared, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::RestoreQueue { id: 1 }, Sender::Owner, Ok(())),
             (Op::RestoreQueue { id: 1 }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
+            (Op::DismissQueue { id: 1, back: false }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::Volume { percent: 5 }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::QueueMode { name: "autoMix".into(), value: "DJ".into() }, Sender::Owner, Ok(())),
             (Op::QueueMode { name: "autoMix".into(), value: "DJ".into() }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),

@@ -2116,7 +2116,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
 /// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as the device playing it has them
 /// (`queue_settings`, `[{ name, options, value, on }]`), none in a jam; `previous`: the queue played before it there,
-/// `{ id, songs }`, while it can be restored.
+/// `{ id, songs, covers }`, while it can be restored.
 fn queue_json(s: &nori_host::session::Session) -> Value {
     let mut q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
@@ -2204,7 +2204,7 @@ fn now_json(s: &nori_host::session::Session) -> Value {
         "bridging": here && s.core.session.playlist(|p| p.bridging()),
         "sleep": sleep_json(s),
         // Which queue the panel offers to restore: it reads the queue again when that changes.
-        "previous": s.core.previous_queue().filter(|_| here).map(|p| p.id),
+        "previous": s.core.previous_id().filter(|_| here),
     });
     if let Some(device) = &n.device {
         v["device"] = json!(device);

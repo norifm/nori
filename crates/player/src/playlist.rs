@@ -231,6 +231,18 @@ impl Playlist {
         (0..self.len()).filter(|&i| self.hand[i].by_user() || self.first_batch.contains(&self.seqs[i]))
     }
 
+    /// Whether songs added by hand to an empty queue started it, some of them still in it.
+    pub fn started_by_hand(&self) -> bool {
+        self.seqs.iter().any(|s| self.first_batch.contains(s))
+    }
+
+    /// The list just set was started by hand before it was saved ([`Playlist::started_by_hand`]).
+    pub fn start_by_hand(&mut self) {
+        if let (Some(&first), Some(&last)) = (self.seqs.iter().min(), self.seqs.iter().max()) {
+            self.first_batch = first..last + 1;
+        }
+    }
+
     /// The play order when shuffling.
     pub fn shuffle_order(&self) -> Option<&[usize]> {
         self.order.as_deref()

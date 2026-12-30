@@ -82,6 +82,8 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun setVolume(h: Long, level: Float)
     /** Where the ear is in it now (the engine's `status().position_now()`), read when asked, never ticked. */
     @JvmStatic @CriticalNative external fun positionMs(h: Long): Long
+    /** The core's sequence of the queue entry [positionMs] is in, which can trail the player's current one; -1 for none. */
+    @JvmStatic @CriticalNative external fun heardEntry(h: Long): Long
     /** [positionMs] for the seek bar on screen in queue index [index] (-1: the engine is on another song): see `EnginePlayer.shownMs`. */
     @JvmStatic @CriticalNative external fun shownMs(h: Long, index: Int): Long
     /** The engine reads its output once, now. */

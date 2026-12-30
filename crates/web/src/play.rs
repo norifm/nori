@@ -784,6 +784,12 @@ impl Nori {
         self.with(|h| h.restore_previous(id as i64));
     }
 
+    /// Lets go of that queue, or (`back`) undoes that; answers how long the undo is offered, ms.
+    pub fn dismiss_queue(&self, id: f64, back: bool) -> f64 {
+        self.with(|h| h.dismiss_previous(id as i64, back));
+        nori_core::undo::UNDO_MS as f64
+    }
+
     pub fn move_song(&self, from: usize, to: usize) {
         self.with(|h| h.move_song(from, to));
     }
@@ -938,7 +944,11 @@ impl Nori {
                 "device": n.device,
                 "deviceKind": there.as_ref().map(|m| format!("{:?}", m.kind)),
                 "modes": there.and_then(|m| m.modes).map(|m| format!("{} {}", m.auto_mix, m.auto_fill)),
-                "previousQueue": shown.previous,
+                "previousQueue": shown.previous.as_ref().map(|p| json!({
+                    "id": p.id,
+                    "songs": p.songs,
+                    "covers": p.covers.iter().filter_map(|c| c.cover_art.as_deref()).map(|c| crate::pages::cover(core, c, 300)).collect::<Vec<_>>(),
+                })),
                 "jam": n.jam,
                 "system": h.playback().shown_to_system(),
                 "asks": h.rules().asks,

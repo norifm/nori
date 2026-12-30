@@ -549,6 +549,7 @@ fn a_replaced_queue_plays_on_where_it_was() {
     assert_eq!(queue_of(&d), queue(&["old"], 0, &[], Some(3)));
     assert!(d.time.until(Duration::from_secs(5), || (d.card.last_second_hz() - 880.0).abs() < 5.0), "the tapped song plays");
 
+    let left_at = d.s.engine.status().position_now();
     let left = d.s.core.previous_queue().unwrap().id;
     let was = d.s.core.previous_load(left).unwrap().unwrap().position_ms as i64;
     assert!((12_000..16_000).contains(&was), "{was}");
@@ -568,7 +569,8 @@ fn a_replaced_queue_plays_on_where_it_was() {
     let quiet = d.secs();
     d.time.run(Duration::from_secs(2));
     assert_eq!((d.secs(), d.s.engine.status().state), (quiet, State::Paused));
-    assert!(d.s.engine.status().position_now() >= 1_000);
+    let at = d.s.engine.status().position_now();
+    assert!((left_at - 100..left_at + 1_000).contains(&at), "at {at}, left at {left_at}");
     assert_eq!(queue_of(&d).3, Some(3), "and back again");
 
     // Tapped in another list, the song playing goes on, and does again as its queue comes back.
