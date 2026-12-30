@@ -23,7 +23,7 @@ use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Changes, Destination};
-use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
+use crate::group::{Chosen, new_device_id, Group, KeepCopy, Kept, Names, Seen};
 use crate::keys::{b64, digest, random, unb64, AuthKey, GroupKey, Lock, LockKey, RoomName};
 use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
@@ -210,6 +210,8 @@ struct Welcome {
     /// The group's devices the sending device knows, itself among them: none is news to the new device.
     #[serde(default)]
     seen: Vec<Seen>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: Names,
     /// The sending device's profiles, so the new one shares their sync identities from the start: devices
     /// paired without the server control each other at once.
     #[serde(default)]
@@ -534,6 +536,7 @@ impl Joining {
                     device: welcome.device,
                     name: self.name.clone(),
                     seen: welcome.seen,
+                    names: welcome.names,
                     keep: welcome.keep,
                     unpaired_by: None,
                 };
@@ -575,8 +578,8 @@ impl Welcomed {
     /// This device's way into the group with `key` on `server`, found by the server's auth key (home.rs), as
     /// `name`: what the group's kept copy says stands in for the device that would have let it in.
     pub(crate) fn found(key: GroupKey, copied: Option<Copied>, server: String, name: String) -> Welcomed {
-        let Copied { profiles, keep, pins, seen, departed } = copied.unwrap_or_default();
-        let group = Group { departed, seed: GroupKey::new(), pins, key, server, device: new_device_id(), name, seen, keep, unpaired_by: None };
+        let Copied { profiles, keep, pins, seen, names, departed } = copied.unwrap_or_default();
+        let group = Group { departed, seed: GroupKey::new(), pins, key, server, device: new_device_id(), name, seen, names, keep, unpaired_by: None };
         Welcomed { group: Box::new(group), profiles, destination: None, auth: None }
     }
 
@@ -599,13 +602,18 @@ impl Welcomed {
     }
 
     pub(crate) fn join_profiles(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Session, Outcome)> {
-        let book = match previous {
-            Some((session, relay)) => session.leave(relay, now_ms).book,
-            None => Kept::previous_book(&store),
+        // A device already renamed keeps its name in the group it goes to: its code showed that one.
+        let (book, renamed) = match previous {
+            Some((session, relay)) => {
+                let Kept { group, book, .. } = session.leave(relay, now_ms);
+                let chosen = group.chosen(&group.device).map(str::to_string);
+                (book, chosen.map(|chosen| (group.name, chosen)))
+            }
+            None => (Kept::previous_book(&store), None),
         };
         let mut out = Outcome::default();
         book.keep_pictures(&self.profiles.profiles);
-        let book = servers.edit(&mut out, |current| {
+        let mut book = servers.edit(&mut out, |current| {
             let mut list = current.to_vec();
             let mut book = book.rejoining(&mut list);
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
@@ -615,9 +623,13 @@ impl Welcomed {
         let mut group = *self.group;
         // Back in a group it left: this device is its member again, and says itself that its old id is gone.
         for before in crate::parting::before(&store, &group.key) {
-            group.pins.remove(&before);
             group.seen.retain(|d| d.device != before);
-            group.departed.insert(before);
+            group.depart(&before);
+        }
+        group.names.values().for_each(|c| book.seen(&c.stamp));
+        if let Some((own, name)) = renamed {
+            group.name = own;
+            group.names.insert(group.device.clone(), Chosen { name, stamp: book.next(&group.device) });
         }
         let session = Session::with(Kept { note_due: true, ..Kept::new(group, book) }, store, true);
         session.save_pairing();
@@ -682,7 +694,7 @@ impl Admitting {
                 return Err(PairingRefused::AlreadyPaired);
             }
         }
-        let name = own.map_or(name, |s| s.group().name.clone());
+        let name = own.map_or(name, Session::my_name);
         Ok(Admitting { merge: false, request: None, public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
     }
 
@@ -866,7 +878,7 @@ impl Admitting {
         let group = &kept.group;
         self.require_present(relay)?;
         let shake = self.shake.as_ref().expect("asked after the reveal");
-        let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
+        let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false, own_name: String::new(), chosen_name: None };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
         // A merge exchanges actual profiles only after the relay commits.
@@ -875,7 +887,7 @@ impl Admitting {
         } else {
             (kept.book.state().with_pictures(0), None, self.auth.as_ref().map(AuthKey::text))
         };
-        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles, destination, auth };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, names: group.names.clone(), profiles, destination, auth };
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
@@ -969,7 +981,7 @@ pub(crate) fn alone(key: GroupKey, server: String, name: String, keep_copy: bool
         book.notice(&list, here, &device, now_ms);
         ((book, keep), (list != current).then(|| list.into()))
     })?;
-    let group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), keep, unpaired_by: None };
+    let group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), names: Names::new(), keep, unpaired_by: None };
     Some((Kept::new(group, book), out))
 }
 

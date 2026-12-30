@@ -108,9 +108,9 @@ pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap
 }
 
 impl Session {
-    pub(crate) fn missing_key(&self) -> Option<&str> {
+    pub(crate) fn missing_key(&self) -> Option<String> {
         let group = self.group();
-        group.seen.iter().find(|d| !group.pins.contains_key(&d.device)).map(|d| d.name.as_str())
+        group.seen.iter().find(|d| !group.pins.contains_key(&d.device)).map(|d| group.called(&d.device, &d.name))
     }
 
     pub(crate) fn can_merge_group(&self) -> bool {
@@ -196,9 +196,10 @@ impl Session {
             group.key = key;
             group.keep = rotation.keep;
             group.pins = rotation.keys.into_iter().map(|(id, key)| (rotation.change.member(&id), key)).collect();
+            let names: Names = std::mem::take(&mut group.names).into_iter().filter(|(_, c)| !c.name.is_empty()).collect();
             group.seen.retain_mut(|d| {
                 if rotation.change.removes(&d.device) {
-                    out.events.push(SyncEvent::DeviceLeft { name: d.name.clone() });
+                    out.events.push(SyncEvent::DeviceLeft { name: names.get(&d.device).map_or(&d.name, |c| &c.name).clone() });
                 }
                 if let Transition::Merge { devices, .. } = &rotation.change {
                     let Some(id) = devices.get(&d.device) else { return false };
@@ -206,6 +207,8 @@ impl Session {
                 }
                 group.pins.contains_key(&d.device)
             });
+            // A device that left takes its name along; one of a merged group goes by it under its new id.
+            group.names = names.into_iter().filter(|(id, _)| rotation.names.contains_key(id)).map(|(id, chosen)| (rotation.change.member(&id), chosen)).collect();
             for (id, name) in rotation.names {
                 let id = rotation.change.member(&id);
                 if id != group.device && !group.seen.iter().any(|known| known.device == id) {
@@ -216,7 +219,7 @@ impl Session {
             // No box for this installation. Keep local music and profiles, but
             // never continue to advertise or accept the former group's LAN key.
             // The user of this device is told: it would otherwise only stop syncing.
-            let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
+            let name = group.called(&rotation.sender, &rotation.names.remove(&rotation.sender).unwrap_or_default());
             self.kept.unpaired = true;
             self.kept.home = None;
             self.left_out = !rotation.change.removes(&me);

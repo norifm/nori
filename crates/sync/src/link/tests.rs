@@ -263,9 +263,8 @@ fn starting_a_busy_group_uses_the_recent_device_order_even_without_member_number
         let (link, sockets) = link();
         let room = room();
         let mut others: Vec<_> = ids.iter().rev().filter(|id| *id != me).map(|id| crate::Seen {
-            device: id.clone(), name: "Player".into(), kind: Default::default(), last_ms: UNIX / 1000, online: false,
-        }).collect();
-        others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), kind: Default::default(), last_ms: 0, online: false });
+            device: id.clone(), name: "Player".into(), kind: Default::default(), last_ms: UNIX / 1000, online: false, own_name: String::new(), chosen_name: None }).collect();
+        others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), kind: Default::default(), last_ms: 0, online: false, own_name: String::new(), chosen_name: None });
         link.restore_group(&room, me, &others, false);
         assert!(sockets.take().is_empty());
         let width = (RETRY_US.1 - QUICK_RETRY_US.0) / ids.len() as i64;

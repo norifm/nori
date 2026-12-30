@@ -23,6 +23,7 @@ const KEPT: &str = "syncGroup";
 pub struct Seen {
     /// Its id in the group.
     pub device: String,
+    /// What a list calls it: the name chosen for it, else its own.
     pub name: String,
     /// What it is, for its icon.
     #[serde(default, deserialize_with = "lenient")]
@@ -32,6 +33,32 @@ pub struct Seen {
     /// In the group's room now.
     #[serde(skip)]
     pub online: bool,
+    /// What it calls itself, for a rename field left empty.
+    #[serde(skip)]
+    pub own_name: String,
+    /// The name the user chose for it ([`crate::Syncing::rename_device`]), for that field to start from.
+    #[serde(skip)]
+    pub chosen_name: Option<String>,
+}
+
+/// The most characters of a device's chosen name.
+const NAME_MOST: usize = 64;
+
+/// The name the user chose for a device on any device of the group; it syncs, the newer choice winning.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Chosen {
+    /// Empty: the device goes by its own name again.
+    pub name: String,
+    pub stamp: Stamp,
+}
+
+/// The chosen names by the devices' ids in the group.
+pub(crate) type Names = BTreeMap<String, Chosen>;
+
+/// `name` as a list can show it: on one line, and not too long.
+pub(crate) fn clean_name(name: &str) -> String {
+    let line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    line.trim().chars().take(NAME_MOST).collect::<String>().trim_end().to_string()
 }
 
 /// Puts `devices` in the order a list shows them: those in the group's room first, then the most recently
@@ -90,7 +117,10 @@ pub(crate) struct Group {
     /// This device's id in the group, and its name.
     pub device: String,
     pub name: String,
+    /// Under their own names. [`Group::called`] has what the user calls them.
     pub seen: Vec<Seen>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: Names,
     pub keep: KeepCopy,
     /// The name of the device that unpaired this one, until the user closes the notice that says so or
     /// pairs again.
@@ -129,7 +159,44 @@ impl Group {
         self.pins.clear();
         self.departed.clear();
         self.seen.clear();
+        self.names.clear();
         self.unpaired_by = None;
+    }
+
+    /// The name the user chose for `device`, if any.
+    pub(crate) fn chosen(&self, device: &str) -> Option<&str> {
+        self.names.get(device).map(|c| c.name.as_str()).filter(|n| !n.is_empty())
+    }
+
+    /// What lists call `device`, which calls itself `own`.
+    pub(crate) fn called(&self, device: &str, own: &str) -> String {
+        self.chosen(device).unwrap_or(own).to_string()
+    }
+
+    /// `device` left the group for good.
+    pub(crate) fn depart(&mut self, device: &str) {
+        self.departed.insert(device.to_string());
+        self.pins.remove(device);
+        self.names.remove(device);
+    }
+
+    /// Takes the choices of `theirs` newer than the ones here; whether there were any.
+    pub(crate) fn take_names(&mut self, theirs: Names) -> bool {
+        let mut changed = false;
+        for (device, mut chosen) in theirs {
+            if self.departed.contains(&device) || self.names.get(&device).is_some_and(|c| c.stamp >= chosen.stamp) {
+                continue;
+            }
+            chosen.name = clean_name(&chosen.name);
+            self.names.insert(device, chosen);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Whether a choice here is newer than in `theirs`, or missing there.
+    pub(crate) fn names_ahead(&self, theirs: &Names) -> bool {
+        self.names.iter().any(|(device, c)| theirs.get(device).is_none_or(|t| t.stamp < c.stamp))
     }
 
     /// `device` was seen now as `name`, a `kind` of device.
@@ -139,7 +206,7 @@ impl Group {
             None => {
                 // Paired again: being unpaired is old news.
                 self.unpaired_by = None;
-                self.seen.push(Seen { device: device.to_string(), name: name.to_string(), kind, last_ms: now_ms, online: false });
+                self.seen.push(Seen { device: device.to_string(), name: name.to_string(), kind, last_ms: now_ms, online: false, own_name: String::new(), chosen_name: None });
             }
         }
     }
@@ -230,7 +297,7 @@ mod tests {
 
     #[test]
     fn devices_in_the_room_come_first_then_the_most_recently_seen() {
-        let seen = |device: &str, last_ms: i64, online: bool| Seen { device: device.into(), name: device.into(), kind: DeviceKind::Desktop, last_ms, online };
+        let seen = |device: &str, last_ms: i64, online: bool| Seen { device: device.into(), name: device.into(), kind: DeviceKind::Desktop, last_ms, online, own_name: String::new(), chosen_name: None };
         let mut devices = vec![seen("iPad", 1_000, false), seen("MacBook", 5_000, false), seen("PC", 2_000, true)];
         in_order(&mut devices);
         assert_eq!(devices.iter().map(|d| d.device.as_str()).collect::<Vec<_>>(), ["PC", "MacBook", "iPad"]);
