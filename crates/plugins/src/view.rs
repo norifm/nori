@@ -38,6 +38,8 @@ pub struct PluginCard {
     pub any_host: Option<bool>,
     /// It reaches Bluetooth devices (the platform's Bluetooth permission).
     pub bluetooth: bool,
+    /// It speaks to USB devices ([`Plugins::usb_waiting`]).
+    pub usb: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
     pub lan: bool,
     /// The pipes of other programs it may open: allowed, or on an install sheet, all it names.
@@ -213,6 +215,7 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         pipes_asked: Vec::new(),
         package_id: None,
         bluetooth: m.reaches_devices(),
+        usb: !m.usb.is_empty(),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),
         wakes: m.wake.clone(),
@@ -350,7 +353,14 @@ impl Plugins {
             return;
         }
         if let Some(w) = self.worker(&id) {
-            w.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &row));
+            w.post(move |s, p| {
+                // This tap alone lets it change a USB device, and only from an action row.
+                let tapped = s.data().manifest.rows.iter().any(|r| r.id == row && r.kind == RowKind::Action);
+                s.data_mut().usb_writes = if tapped { crate::usb::MOST_WRITES } else { 0 };
+                let done = p.nori_plugin_lifecycle().call_action(&mut *s, &row);
+                s.data_mut().usb_writes = 0;
+                done
+            });
         }
     }
 

@@ -5,8 +5,8 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-/** The builds with Stripe's payment sheet: all but F-Droid's. */
-val STRIPE_BUILDS = listOf("debug", "release", "perf", "nightly")
+/** The builds with Stripe's payment sheet and plugins' USB devices: all but F-Droid's. */
+val DIRECT_BUILDS = listOf("debug", "release", "perf", "nightly")
 
 // nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
 kotlin { compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") } }
@@ -138,8 +138,11 @@ android {
         getByName("perf").kotlin.directories += "src/noTest/kotlin"
         getByName("nightly").kotlin.directories += "src/noTest/kotlin"
         getByName("fdroid").kotlin.directories += "src/noTest/kotlin"
-        // Stripe's payment sheet, in every build but F-Droid's (src/fdroid has its stand-in).
-        for (type in STRIPE_BUILDS) getByName(type).kotlin.directories += "src/stripe/kotlin"
+        // Stripe's payment sheet and plugins' USB, in every build but F-Droid's (src/fdroid has their stand-ins).
+        for (type in DIRECT_BUILDS) {
+            getByName(type).kotlin.directories += "src/stripe/kotlin"
+            getByName(type).kotlin.directories += "src/usb/kotlin"
+        }
         // The self test's plain logic (no Android in it): built into the perf build, and tested on the JVM
         // with the unit tests, which AGP runs for the debug build only.
         getByName("perf").kotlin.directories += "src/perf/logic"
@@ -218,7 +221,7 @@ dependencies {
     implementation(libs.compose.material3)
     // The Support page's payment sheet (cards, Google Pay, BLIK, Przelewy24, Revolut Pay, PayPal); not in
     // F-Droid's build.
-    for (type in STRIPE_BUILDS) add("${type}Implementation", libs.stripe.paymentsheet)
+    for (type in DIRECT_BUILDS) add("${type}Implementation", libs.stripe.paymentsheet)
     // The sign-in page through the profile's proxy (ProxyController).
     implementation(libs.androidx.webkit)
     // The perf build's self test: its plain logic is tested on the JVM (src/testPerf).

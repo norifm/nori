@@ -59,6 +59,8 @@ nori-windows-res = { path = "../windows-res" }
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
+# Off by default: here so the workspace's checks cover it.
+nori-host = { path = "../host", features = ["usb-hid"] }
 # The test plugin (a music source), for the login's kinds.
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # Check the bundled model and its credits.

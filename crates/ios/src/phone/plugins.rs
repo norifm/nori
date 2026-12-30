@@ -331,7 +331,7 @@ pub(super) fn card_json(c: &PluginCard, told: Option<&Told>) -> Value {
     json!({
         "id": c.id, "version": c.version, "name": c.name, "about": c.about, "enabled": c.enabled, "repo": c.repo, "held": c.held,
         "stopped": c.stopped.as_ref().map(|s| format!("{s:?}")), "points": c.points, "overrides": c.overrides, "net": c.net, "server": c.server,
-        "anyHost": c.any_host, "bluetooth": c.bluetooth, "lan": c.lan, "pipes": c.pipes.iter().map(|p| &p.name).collect::<Vec<_>>(),
+        "anyHost": c.any_host, "bluetooth": c.bluetooth, "usb": c.usb, "lan": c.lan, "pipes": c.pipes.iter().map(|p| &p.name).collect::<Vec<_>>(),
         "permissions": c.permissions.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>(), "hooks": c.hooks.iter().map(|h| format!("{h:?}")).collect::<Vec<_>>(),
         "wakes": c.wakes.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(), "commands": c.commands, "cacheBytes": c.cache_bytes, "assetBytes": c.asset_bytes, "rows": rows,
     })

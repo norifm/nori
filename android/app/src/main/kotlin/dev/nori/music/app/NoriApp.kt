@@ -13,6 +13,7 @@ class NoriApp : Application() {
         // The car's tree names the mixes as the app does.
         dev.nori.music.playback.CarWords.mix = { dev.nori.music.app.ui.Say.current.mixName(it) }
         dev.nori.music.playback.PlaybackService.onTaskRemoved = KeptUi::drop
+        dev.nori.music.plugins.PluginHost.usb = ::pluginUsb
         // Loading the native core and opening SQLite overlaps with the activity being created instead of preceding it.
         val nori = Nori.get(this)
         val localized = dev.nori.music.AppLanguage.localized(this, resources.configuration, nori.settings.value.language)

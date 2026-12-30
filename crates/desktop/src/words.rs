@@ -656,6 +656,9 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         Some(false) => said.push(tr("Asks to connect to any website.").into()),
         None => {}
     }
+    if c.usb {
+        said.push(tr("Reaches USB audio devices.").into());
+    }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
     }
@@ -2958,6 +2961,7 @@ mod tests {
             pipes_asked: Vec::new(),
             package_id: None,
             bluetooth: false,
+            usb: false,
             permissions: Vec::new(),
             hooks: vec![nori_plugins::Hook::LyricLine],
             wakes: Vec::new(),

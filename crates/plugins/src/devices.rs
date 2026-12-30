@@ -808,6 +808,7 @@ mod tests {
                 server: false,
                 any_host: None,
                 bluetooth: true,
+                usb: false,
                 lan: false,
                 pipes: vec![],
                 pipes_asked: vec![],

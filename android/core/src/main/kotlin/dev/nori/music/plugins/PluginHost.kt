@@ -76,6 +76,11 @@ class PluginHost(
     /** A cast's device's button, as a media button's press. */
     private val pressed: (dev.nori.music.ffi.model.Press) -> Unit,
 ) {
+    companion object {
+        /** The app build's USB for plugins: none in F-Droid's. Set before the plugins open. */
+        @Volatile var usb: (android.content.Context) -> dev.nori.music.ffi.plugins.UsbHid? = { null }
+    }
+
     private val _cards = MutableStateFlow<List<PluginCard>>(emptyList())
     /** The installed plugins in their order, in the user's language; empty until [refresh]. */
     val cards: StateFlow<List<PluginCard>> = _cards
@@ -163,6 +168,7 @@ class PluginHost(
             // The transport is the plugins' own, whichever Kinds over them sets it.
             Kinds.withPlugins(p).setTransport(transport())
             p.useBluetooth(bluetooth, false)
+            usb(context)?.let(p::useUsb)
             opened = true
         }
     }
@@ -358,6 +364,12 @@ class PluginHost(
 
     /** The Bluetooth permission was granted: the devices connected are read again. */
     suspend fun bluetoothGranted() = withContext(Dispatchers.IO) { plugins.useBluetooth(bluetooth, false) }
+
+    /** Whether a device plugin [id] speaks to over USB is attached without Android's permission. */
+    suspend fun usbWaits(id: String): Boolean = withContext(Dispatchers.IO) { plugins.usbWaiting(id) }
+
+    /** Android asks for each such device. Returns once the user answered. */
+    suspend fun askUsb(id: String) = withContext(Dispatchers.IO) { plugins.askUsb(id) }
 
     suspend fun setNoise(device: String, noise: Noise) = withContext(Dispatchers.IO) { plugins.setNoise(device, noise) }
 

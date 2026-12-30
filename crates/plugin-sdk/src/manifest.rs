@@ -221,6 +221,34 @@ impl DeviceFilter {
     }
 }
 
+/// A USB device whose HID interface it speaks to (`usb-hid`). nori opens only a device matching one, and
+/// sends it only reports that start as listed.
+#[derive(Clone, Copy)]
+pub struct UsbFilter {
+    pub vendor: u16,
+    pub product: u16,
+    /// The number of the HID interface its reports go to.
+    pub interface: u8,
+    /// How each report that only asks starts, from its report ID on, in hex: `"07 bb 0b"`. `??` stands for
+    /// any byte. Each names two bytes or more.
+    pub reads: &'static [&'static str],
+    /// How each report that changes the device starts. nori sends one only while the plugin handles a tap on
+    /// one of its action rows. Empty: the plugin only reads.
+    pub writes: &'static [&'static str],
+}
+
+impl UsbFilter {
+    /// A device to read alone.
+    pub const fn new(vendor: u16, product: u16, interface: u8, reads: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { vendor, product, interface, reads, writes: &[] }
+    }
+
+    /// One it may also change.
+    pub const fn writing(self, writes: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { writes, ..self }
+    }
+}
+
 /// A song's public address: one whose id starts with `ids` is shared as `url`, its `{id}` the rest of the
 /// song's id.
 #[derive(Clone, Copy)]
@@ -295,11 +323,13 @@ pub struct Manifest {
     pub sign_in_copy: SignInCopy,
     /// How a jam's guest gets a provider's songs.
     pub guest_streams: GuestStreams,
+    /// The USB devices it speaks HID to (`usb-hid`).
+    pub usb: &'static [UsbFilter],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], shelves: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], shelves: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
     }
 }
 
@@ -544,8 +574,23 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
     }
     // How it travels: its sign-in to the person's other devices, its songs to a jam's guests.
     o = o.byte(m.sign_in_copy as u8).byte(m.guest_streams as u8);
-    // API 10 keeps three empty device tables before shelves and Search.
-    o.u16(0).u16(0).u16(0).strs(m.shelves).byte((searches > 0) as u8)
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        o = o.u16(u.vendor as usize).u16(u.product as usize).byte(u.interface).strs(u.reads);
+        k += 1;
+    }
+    // Each one's writes, and an empty list where API 10 had the retired `onboard-eq`'s stores.
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        o = o.strs(m.usb[k].writes).strs(&[]);
+        k += 1;
+    }
+    // The retired `onboard-eq`'s devices, none.
+    o = o.u16(0);
+    o.strs(m.shelves).byte((searches > 0) as u8)
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

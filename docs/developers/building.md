@@ -202,7 +202,7 @@ following Gradle task.
 ### F-Droid build
 
 F-Droid's app has its own ID, `fm.nori.nori`, on our domain. Its `src/fdroid` sources
-replace `src/stripe` and adjust the manifest. Support opens [the website](https://support.nori.fm/) in a browser.
+replace `src/stripe` and `src/usb` (plugins' USB devices) and adjust the manifest. Support opens [the website](https://support.nori.fm/) in a browser.
 The app omits update checks and the permission to install APKs.
 
 ```sh

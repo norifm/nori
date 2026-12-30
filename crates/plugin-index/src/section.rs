@@ -62,6 +62,18 @@ pub struct Device {
     pub vendor: u32,
 }
 
+/// A USB device's HID interface, as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Usb {
+    pub vendor: u16,
+    pub product: u16,
+    pub interface: u8,
+    /// How each report that only asks starts, in hex.
+    pub reads: Vec<String>,
+    /// How each report that changes the device starts.
+    pub writes: Vec<String>,
+}
+
 /// A large file the manifest names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asset {
@@ -121,8 +133,8 @@ pub struct Section {
     pub song_link: Option<(String, String)>,
     /// How it travels; none from a plugin built before it.
     pub travel: Option<Travel>,
-    /// Kept for listing installed plugins that require retired device interfaces.
-    pub retired_device: bool,
+    /// The USB devices it speaks HID to; empty from a plugin built before them.
+    pub usb: Vec<Usb>,
     /// Its shelves on Home; empty from a plugin built before them.
     pub shelves: Vec<String>,
     /// It fills a group of Search's results. Not among `places`, where an older host would refuse it.
@@ -247,23 +259,19 @@ impl Section {
             (Some(sign_in_copy), Some(guest_streams)) => Some(Travel { sign_in_copy, guest_streams }),
             _ => None,
         };
-        // Preserve API 10 offsets for shelves and Search. Old device plugins must
-        // remain readable so users can still remove them after upgrading.
-        let filters = if i.0.is_empty() { 0 } else { i.u16()? };
-        for _ in 0..filters {
-            i.take(5)?;
-            i.strs()?;
-        }
-        let mut retired_device = filters != 0 || bits & (1 << 13) != 0;
+        let mut usb = Vec::new();
         if !i.0.is_empty() {
-            (i.u16()? == filters).then_some(())?;
-            for _ in 0..filters {
-                i.strs()?;
+            usb = (0..i.u16()?).map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()?, writes: Vec::new() })).collect::<Option<Vec<_>>>()?;
+        }
+        if !i.0.is_empty() {
+            (i.u16()? as usize == usb.len()).then_some(())?;
+            for u in &mut usb {
+                u.writes = i.strs()?;
+                // What the retired `onboard-eq` had a device store.
                 i.strs()?;
             }
-            let equalizers = i.u16()?;
-            retired_device |= equalizers != 0;
-            for _ in 0..equalizers {
+            // The devices of the retired `onboard-eq`: skipped, so a plugin with some can still be read and removed.
+            for _ in 0..i.u16()? {
                 i.str()?;
                 i.str()?;
                 i.byte()?;
@@ -271,7 +279,7 @@ impl Section {
             }
         }
         let (shelves, search) = if i.0.is_empty() { (Vec::new(), false) } else { (i.strs()?, i.byte()? != 0) };
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, category, cover_sizes, pipes, song_link, travel, retired_device, shelves, search })
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, category, cover_sizes, pipes, song_link, travel, usb, shelves, search })
     }
 
     /// Its extension points, by name.

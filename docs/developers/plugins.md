@@ -58,7 +58,7 @@ Declare the host permissions you need in the manifest. Users see them before ins
 | Sign in | Open the provider's sign-in page in the client. |
 | Schedule work | A plugin casting or controlling a device can request frequent callbacks. Other timers require permission, run at most once every 15 minutes and pause during screen-off playback. |
 | Respond to system events | Register for boot, Bluetooth connections or commands from other apps. |
-| Find and control devices | Use TCP, UDP, mDNS or a LAN HTTP endpoint. For Bluetooth, declare filters for RFCOMM or GATT. |
+| Find and control devices | Use TCP, UDP, mDNS or a LAN HTTP endpoint. For Bluetooth, declare filters for RFCOMM or GATT. For USB audio devices, declare filters for HID. |
 | Cast music | Send audio to the receiver or ask the receiver to fetch tracks directly. |
 | Set Discord activity | Request access to a local Discord pipe. |
 | Report a problem | Show a short notice to the user or write diagnostic details to the log. |
@@ -90,10 +90,10 @@ Check platform support before choosing an extension point.
 
 | Client | Restrictions |
 |---|---|
-| Android | No local application pipes |
-| Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. |
+| Android | No local application pipes. No USB in F-Droid's build. |
+| Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. USB is only in [GitHub's packages](plugin-host.md#usb-hid), and Linux needs a [udev rule](plugin-host.md#let-a-linux-user-open-a-dac) for it. |
 | Web | Only `lifecycle`, `hooks`, `sound-stage` and `slots` |
-| iPhone | The same as desktop, interpreted. No classic Bluetooth ([why](iphone.md#what-an-iphone-cant-do-here)) |
+| iPhone | The same as desktop, interpreted. No USB or classic Bluetooth ([why](iphone.md#what-an-iphone-cant-do-here)) |
 
 Web plugins can use settings rows, overrides, storage, cache, HTTP, timers, notices and logs.
 For cross-origin HTTP, check the [web proxy](plugin-host.md#when-a-web-plugin-cant-reach-a-service).

@@ -60,7 +60,7 @@ struct Plugin: Identifiable {
 
     /// What of it can't work on an iPhone.
     var cannot: [String] {
-        (d["bluetooth"] as? Bool == true) ? [L("Its Bluetooth features don’t work on an iPhone.")] : []
+        [("bluetooth", L("Its Bluetooth features don’t work on an iPhone.")), ("usb", L("Its USB features don’t work on an iPhone."))].filter { d[$0.0] as? Bool == true }.map(\.1)
     }
 
     static func read() async -> (all: [Plugin], off: Bool) {

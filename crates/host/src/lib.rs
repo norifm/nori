@@ -30,6 +30,8 @@ mod sleep;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod sync;
 mod tuning;
+#[cfg(feature = "usb-hid")]
+mod usb;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};

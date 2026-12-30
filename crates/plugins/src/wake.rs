@@ -60,7 +60,10 @@ impl Plugins {
     pub fn command(&self, command: Command) {
         let declared = self.running().into_iter().any(|i| i.manifest.id == command.plugin && i.manifest.commands.contains(&command.command) && i.manifest.extends("lifecycle"));
         if declared {
-            self.act(command.plugin, command.command);
+            // Not `act`: other apps send commands, and only a tap may change a USB device.
+            if let Some(worker) = self.worker(&command.plugin) {
+                worker.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &command.command));
+            }
         }
     }
 }

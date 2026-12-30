@@ -10,7 +10,7 @@ for how the crates work together and [where to change things](../docs/developers
 | engine | Playback thread, sources, demux, timed receiver audio, output ring, offload and stream cache |
 | core | Per-profile Core, Subsonic and Jellyfin clients and other providers |
 | jellyfin | Jellyfin device sessions and API responses for sign-in, library reads and playlist edits |
-| host | Shared sessions, provider receiver sockets, queue persistence, remote control, index sync, media controls and plugins' Bluetooth on computers |
+| host | Shared sessions, provider receiver sockets, queue persistence, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
 | model | Records, CoreError and logging |
 | db | SQLite, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |

@@ -28,7 +28,7 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
-| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth |
+| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
 | Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, receivers, the LAN |
 | Casts in the engine | `crates/engine/src/cast.rs`, `cast/deep.rs` | The cast output card, the deep sink pump |
 | The web host | `web/src/plugins/` | Plugins in a browser, as JavaScript |
@@ -413,6 +413,56 @@ after `set-noise`. Render the batteries, noise controls and plugin card from `Pl
 
 Retry unclaimed devices and broken channels over the next 30 seconds and on foregrounding.
 Limit consecutive channel recoveries to three.
+
+## USB HID
+
+A plugin sends HID reports only to the USB models in its manifest's `usb` filters. Each client hands the
+host its platform's USB as a `UsbHid` ([`usb.rs`](../../crates/plugins/src/usb.rs)) with `Plugins::use_usb`:
+
+| Build | Backend |
+| --- | --- |
+| Android from GitHub | `UsbManager`, in [PluginUsb.kt](../../android/app/src/usb/kotlin/dev/nori/music/app/PluginUsb.kt). Only a tap on **Allow USB access** asks for a device. |
+| Desktop and terminal from GitHub | hidapi, in [usb.rs](../../crates/host/src/usb.rs), with no prompt |
+| F-Droid, Flathub, Nix and other packagers | None |
+
+Desktop and terminal need the `usb-hid` feature of `nori-host`, which is off by default.
+[build.py](../../tools/host-release/build.py) turns it on for GitHub's packages. To try it from source:
+
+```sh
+cargo run -p nori-cli --features nori-host/usb-hid
+```
+
+Without a backend, a plugin still installs and finds no devices. nori never watches for USB devices. It lists
+them when a plugin calls `connected` or `open`, and when a plugin's page opens on Android.
+
+A wrong report can reset or hang a device, so the host enforces these rules whatever the plugin does:
+
+| Rule | Where |
+| --- | --- |
+| Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
+| Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
+| Only reports that start as the filter's `reads` do | `Bus::send` |
+| Reports in `writes` only while a tap on one of the plugin's action rows is handled, at most 64 a tap. Commands from other apps don't count. | `Plugins::act`, `Bus::send` |
+| Control replies only with the ID of the last report sent and the requested size | `Bus::get_report` |
+| One device open at a time over every plugin, closed when the call that opened it ends | `Host::call_ended` |
+| At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
+| Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
+
+Installation fails when a report could start as both a read and a write. The host trusts the manifest that a
+report under `reads` changes nothing, so review those against the device's protocol.
+
+### Let a Linux user open a DAC
+
+Linux gives `/dev/hidraw*` to root. Add a udev rule for the DAC, with the DAC's vendor ID in place of `1209`, then plug it in again.
+
+```sh
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", TAG+="uaccess"' |
+  sudo tee /etc/udev/rules.d/70-nori-dac.rules
+sudo udevadm control --reload
+```
+
+The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. The Flatpak on GitHub asks for no
+access to HID devices, so plugins find none there.
 
 <a id="safe-mode-and-the-switch-over-every-plugin"></a>
 

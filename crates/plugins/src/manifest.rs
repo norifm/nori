@@ -53,7 +53,8 @@ pub struct Manifest {
     pub sign_in_copy: SignInCopy,
     /// How a jam's guest gets a provider's songs.
     pub guest_streams: GuestStreams,
-    pub(crate) retired_device: bool,
+    /// The USB devices it speaks HID to.
+    pub usb: Vec<UsbFilter>,
 }
 
 /// A provider's songs' public address: one whose id starts with `ids` is `url` with the rest of its id
@@ -69,6 +70,44 @@ impl SongLink {
     pub fn of(&self, id: &str) -> Option<String> {
         let rest = id.strip_prefix(self.ids.as_str()).filter(|r| !r.is_empty())?;
         Some(self.url.replace("{id}", rest))
+    }
+}
+
+/// A USB device's HID interface a plugin speaks to, and how each report it may send there starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbFilter {
+    pub model: crate::UsbModel,
+    /// Reports that only ask.
+    pub reads: Vec<ReportStart>,
+    /// Reports that change the device: sent only while the user's tap on an action row is handled.
+    pub writes: Vec<ReportStart>,
+}
+
+/// How a report starts, from its report ID on: `07 bb ?? 15`, where `??` is any byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportStart(Vec<Option<u8>>);
+
+impl ReportStart {
+    /// None unless it names the report ID and another byte: a start of one byte would let nearly any report
+    /// through.
+    fn read(text: &str) -> Option<ReportStart> {
+        let byte = |b: &str| match b {
+            "??" => Some(None),
+            b if b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()) => u8::from_str_radix(b, 16).ok().map(Some),
+            _ => None,
+        };
+        let bytes = text.split(' ').map(byte).collect::<Option<Vec<_>>>()?;
+        (bytes[0].is_some() && bytes.iter().flatten().count() >= 2).then_some(ReportStart(bytes))
+    }
+
+    /// Whether some report starts as both say.
+    fn overlaps(&self, other: &ReportStart) -> bool {
+        self.0.iter().zip(&other.0).all(|(a, b)| a.is_none() || b.is_none() || a == b)
+    }
+
+    /// Whether `report` starts so.
+    pub(crate) fn starts(&self, report: &[u8]) -> bool {
+        report.len() >= self.0.len() && self.0.iter().zip(report).all(|(p, b)| p.is_none_or(|p| p == *b))
     }
 }
 
@@ -477,9 +516,8 @@ impl Manifest {
         if !nori_plugin_index::section::runs(m.api) {
             return Err(Refusal::Api(m.api));
         }
-        if m.retired_device {
-            let interface = if m.extends("onboard-eq") { "onboard-eq" } else { "usb-hid" };
-            return Err(Refusal::Needs(vec![interface.into()]));
+        if m.extends("onboard-eq") {
+            return Err(Refusal::Needs(vec!["onboard-eq".into()]));
         }
         // Lowercase: its folder's name, which a volume that ignores case would share with another id's.
         let parts: Vec<&str> = m.id.split('.').collect();
@@ -502,6 +540,15 @@ impl Manifest {
         }
         if let Some((_, s)) = m.shelves.iter().enumerate().find(|(k, s)| s.is_empty() || m.shelves[..*k].contains(s)) {
             return Err(Refusal::Unreadable(format!("shelf {s:?} needs an ID of its own")));
+        }
+        for (k, u) in m.usb.iter().enumerate() {
+            let device = format!("USB device {:04x}:{:04x}", u.model.vendor, u.model.product);
+            if u.reads.is_empty() || m.usb[..k].iter().any(|o| (o.model.vendor, o.model.product) == (u.model.vendor, u.model.product)) {
+                return Err(Refusal::Unreadable(format!("{device} needs one filter, saying how its reports start")));
+            }
+            if u.writes.iter().any(|w| u.reads.iter().any(|r| r.overlaps(w))) {
+                return Err(Refusal::Unreadable(format!("{device} has a report that starts as both a read and a write")));
+            }
         }
         Ok(m)
     }
@@ -554,8 +601,10 @@ impl Manifest {
         const GUEST_STREAMS: [GuestStreams; 3] = [GuestStreams::SameNetwork, GuestStreams::HostAddress, GuestStreams::GuestLookup];
         let sign_in_copy = w.travel.and_then(|t| SIGN_IN_COPY.get(t.sign_in_copy as usize).copied()).unwrap_or(SignInCopy::EachDevice);
         let guest_streams = w.travel.and_then(|t| GUEST_STREAMS.get(t.guest_streams as usize).copied()).unwrap_or(GuestStreams::SameNetwork);
+        let starts = |all: &[String]| all.iter().map(|s| ReportStart::read(s)).collect::<Option<Vec<_>>>();
+        let usb = w.usb.iter().map(|u| Some(UsbFilter { model: crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface }, reads: starts(&u.reads)?, writes: starts(&u.writes)? })).collect::<Option<Vec<_>>>()?;
         let category = w.category.and_then(|c| Category::ALL.get(c as usize).copied()).unwrap_or(Category::Other);
-        let mut m = Manifest { category, points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, retired_device: w.retired_device };
+        let mut m = Manifest { category, points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -594,6 +643,11 @@ impl Manifest {
     /// Whether Bluetooth device `d` is among those it reaches.
     pub fn reaches_device(&self, d: &crate::BtDevice) -> bool {
         self.devices.iter().any(|f| f.matches(d))
+    }
+
+    /// Its filter for USB devices of `model`, if it reaches them.
+    pub(crate) fn usb_filter(&self, model: crate::UsbModel) -> Option<&UsbFilter> {
+        self.usb.iter().find(|f| f.model == model)
     }
 
     pub fn extends(&self, point: &str) -> bool {
@@ -871,7 +925,7 @@ mod tests {
             assert_eq!(read.places, vec![Place::Devices], "{}", m.id);
             assert_eq!(read.reaches_devices(), has_devices, "{}", m.id);
             assert_eq!(read.hears(Hook::SongChanged), has_hooks, "{}", m.id);
-            assert!(!read.retired_device && read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none(), "{}", m.id);
+            assert!(read.usb.is_empty() && read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none(), "{}", m.id);
             assert_eq!((read.sign_in_copy, read.guest_streams), travels, "{} cut by {cut}", m.id);
         }
     }
@@ -901,6 +955,33 @@ mod tests {
         let link = read.song_link.unwrap();
         assert_eq!(link.of("yt-dQw4w9WgXcQ").as_deref(), Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
         assert_eq!((link.of("sc-t1"), link.of("yt-")), (None, None));
+    }
+
+    #[test]
+    fn usb_filters_say_how_reports_start() {
+        const KEY: sdk::UsbFilter = sdk::UsbFilter::new(0x1209, 1, 3, &["07 bb 0b", "02 ?? 15"]);
+        let read = |usb: Vec<sdk::UsbFilter>| {
+            let m = sdk::Manifest { usb: usb.leak(), shelves: &["mixes"], ..sdk::Manifest::new("fm.nori.usb") };
+            let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 0);
+            Manifest::of_section(&bytes[..sdk::encoded_len(&m, "1.0.0")])
+        };
+        let m = read(vec![KEY.writing(&["07 aa"])]).unwrap();
+        assert_eq!(m.shelves, ["mixes"], "the fields after it are still found");
+        let model = crate::UsbModel { vendor: 0x1209, product: 1, interface: 3 };
+        let f = m.usb_filter(model).unwrap();
+        assert!(f.writes[0].starts(&[7, 0xaa, 1]) && !f.writes[0].starts(&[7, 0xbb, 0x0b]));
+        assert_eq!(m.usb_filter(crate::UsbModel { product: 2, ..model }), None);
+        for (report, starts) in [(&[7, 0xbb, 0x0b, 1][..], true), (&[7, 0xbb, 0x0b], true), (&[7, 0xbb], false), (&[7, 0xaa, 0x0b], false), (&[2, 0x99, 0x15], true), (&[2, 0x99, 0x16], false), (&[], false)] {
+            assert_eq!(f.reads.iter().any(|p| p.starts(report)), starts, "{report:02x?}");
+        }
+        // One byte, or none named, lets nearly any report through; a device has one filter.
+        for reads in [&[][..], &["07"], &["07 ??"], &["?? 07 01"], &["7 01"], &["07  01"], &["07 0g"], &[""]] {
+            assert!(matches!(read(vec![sdk::UsbFilter { reads, ..KEY }]), Err(Refusal::Unreadable(_))), "{reads:?}");
+        }
+        assert!(matches!(read(vec![KEY, sdk::UsbFilter { interface: 0, ..KEY }]), Err(Refusal::Unreadable(_))));
+        for writes in [&["07 bb"][..], &["07 bb 0b 01"], &["07 ?? 0b"]] {
+            assert!(matches!(read(vec![KEY.writing(writes)]), Err(Refusal::Unreadable(_))), "{writes:?} could pass for a read");
+        }
     }
 
     /// Hosts released on API 10 refuse a place they don't know, and read nothing past what they do know: a

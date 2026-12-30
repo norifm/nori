@@ -47,6 +47,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `cover_sizes` | `&[u32]` | Empty | Precomputed cover sizes available from the image server, in pixels |
 | `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
 | `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
+| `usb` | `&[UsbFilter]` | Empty | USB audio devices the plugin speaks HID to, and the reports it may send them |
 | `sign_in_copy` | `SignInCopy` | `EachDevice` | Whether a provider's sign-in goes to the person's other devices |
 | `guest_streams` | `GuestStreams` | `SameNetwork` | How a jam's guest gets a provider's songs |
 
@@ -79,6 +80,17 @@ Set `song_link` to enable sharing. For example,
 
 `plugin!` embeds the manifest, Cargo package version, API version and declared extension
 points in the `nori:plugin` custom section. nori discovers host interfaces from imports.
+
+In `usb`, name each device by vendor and product ID with the number of its HID interface. List how every report
+that only asks starts, in hex from the report ID on. Add `writing` with those that change the device:
+
+```rust
+usb: &[UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"]).writing(&["07 aa 0a 00 ?? 15"])],
+```
+
+`??` stands for any byte. Each start names the report ID and one more byte at least. Name the narrowest starts the
+protocol allows. Installation fails for a filter without reads, for two filters of the same device, and for a
+report that could start as both a read and a write.
 
 ### A provider on other devices
 
@@ -441,6 +453,8 @@ Check the plugin log for the reason.
 | `media` | A song's stream and cover URLs for another device | Nothing |
 | `cast` | Devices offered in nori's output pickers, and the cast's state | Nothing |
 | `bluetooth` | RFCOMM and GATT links to matching devices | `devices` |
+| `usb-hid` | HID reports to matching USB devices | `usb`, and the user's permission on Android |
+| `usb-reports` | HID control replies and pauses between reports | An open `usb-hid` connection |
 
 The Rust standard library also imports WASI. The native host supplies randomness, clocks
 and an empty environment. Direct WASI access to files, sockets or standard I/O traps.
@@ -457,6 +471,33 @@ See [pipe permissions and platform checks](plugin-host.md#allowing-pipes).
 - Each connect or read waits up to `timeout-ms`, capped at 30 s. A write has 10 s total.
   All instances share an eight-pipe limit. Disabling, removing or updating the plugin
   closes the pipes and interrupts pending I/O.
+
+### Talk to a USB device
+
+Call `usb_hid::connected`, open one with `Connection::open` and pair each `send` with a `receive`.
+
+```rust
+let device = usb_hid::connected().into_iter().next().ok_or("not attached")?;
+let dac = Connection::open(&device.id)?;
+dac.send(&report)?;
+let reply = dac.receive(500)?;
+```
+
+- Put the report ID in the first byte, or 0 for a device without report IDs. A reply comes as the device
+  sent it, with its report ID if it has one.
+- Handle `refused` from `open` when the user hasn't allowed the device yet, or another plugin has one open.
+- Open the device again in each call. nori closes it when the call ends.
+- Send reports in `writes` from the `action` of a row the user taps. nori refuses them anywhere else, so keep a
+  changed switch or slider in your store and add an action row that applies it.
+- An empty answer from `connected` can also mean the system hides the device or this build has no USB. Only
+  GitHub's Android, desktop and terminal builds have it. Web refuses plugins that import `usb-hid`.
+
+For a device that answers on the control pipe, use `usb_reports::get_report(&dac, feature, id, size)`
+after sending. Set `feature` for feature reports and clear it for input reports, which Windows doesn't support. The
+ID must match the last report sent. The size includes that ID and must be 2 to 1,024 bytes. Pause with
+`usb_reports::wait(&dac, ms)`, at most one second.
+
+See [what the host enforces](plugin-host.md#usb-hid).
 
 ### Offer filters on Home
 
@@ -565,6 +606,9 @@ The AutoMix tunables replace what the user's AutoMix style sets.
 | A plugin's store | 1 MB |
 | A plugin instance's memory | 256 MB |
 | Requests on their way at once | 16 |
+| USB devices open at once, over every plugin | 1 |
+| USB reports sent, at most one per | 5 ms |
+| USB reports that change a device, per tap | 64 |
 | Frames in a sound stage's block | 8192 |
 | Songs in one `session.queue` call | 500 |
 | A repeating timer, at most once per | 20 ms |
@@ -585,8 +629,8 @@ for an older API can't start. Older hosts skip updates built for a newer API.
 Host interfaces and extension points can be added under the same API. An older nori refuses a plugin that
 imports an interface it lacks, and never calls an extension point it doesn't know.
 
-nori no longer supports USB HID access or onboard device EQ. Installed plugins that require them stay
-listed as incompatible so you can remove them. Removing a plugin leaves settings stored on the DAC unchanged.
+nori no longer supports `onboard-eq`. Installed plugins that extend it stay listed as incompatible so you can remove
+them. Removing a plugin leaves settings stored on the device unchanged.
 
 Changing an existing record, function or export requires a new API. An older host can ignore new
 manifest fields such as `cover_sizes`.
