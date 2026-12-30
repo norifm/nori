@@ -5626,6 +5626,7 @@ dependencies = [
  "nori-time",
  "parking_lot 0.13.0",
  "rusqlite",
+ "sha2 0.11.3",
  "symphonia",
  "windows-sys 0.61.2",
 ]

@@ -133,9 +133,115 @@ impl Part {
     #[cfg(feature = "core")]
     pub(crate) fn anew(&mut self, len: Option<u64>) {
         let _ = fs::remove_file(&self.path);
+        self.set_length(len);
+    }
+
+    #[cfg(feature = "core")]
+    fn set_length(&mut self, len: Option<u64>) {
         let end = len.map_or_else(String::new, |l| format!("-{l}"));
         self.path.set_file_name(format!("{}{end}{PART}", self.stem));
         self.len = len;
+    }
+}
+
+/// A single response can be split across several range requests. Keep
+/// buffered bytes and their logical offset together across those requests.
+#[cfg(feature = "core")]
+pub(crate) struct DownloadWriter<'a> {
+    pub part: &'a mut Part,
+    file: Option<File>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    card: Option<Box<visible::exfat::stream::Card>>,
+}
+
+#[cfg(feature = "core")]
+impl<'a> DownloadWriter<'a> {
+    pub fn new(_store: &Store, part: &'a mut Part, _name: &str, _request: Option<&str>) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            card: _request.map(|key| visible::exfat::stream::Card::open(&_store.dir, part, _name, key)).transpose()?.flatten(),
+            part, file: None,
+        })
+    }
+
+    pub fn size(&self) -> io::Result<u64> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &self.card {
+            return Ok(card.size());
+        }
+        match fs::metadata(&self.part.path) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn begin(&mut self, append: bool, len: Option<u64>) -> io::Result<()> {
+        self.file = None;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if !append {
+                card.restart()?;
+                self.part.len = len;
+            }
+            return Ok(());
+        }
+        if !append {
+            self.part.anew(len);
+        }
+        self.file = Some(File::options().create(true).write(true).append(append).truncate(!append).open(&self.part.path)?);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn fallback(&mut self, bytes: Vec<u8>) -> io::Result<()> {
+        self.card = None;
+        self.begin(false, self.part.len)?;
+        self.file.as_mut().unwrap().write_all(&bytes)
+    }
+
+    pub fn write(&mut self, bytes: &[u8], _layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.write(bytes, self.part.len, _layout)? {
+                self.fallback(prefix)?;
+            }
+            return Ok(());
+        }
+        self.file.as_mut().unwrap().write_all(bytes)
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.flush()? {
+                self.fallback(prefix)?;
+            }
+        }
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+
+    // Stop removes the queue row. Preserve its bytes like an ordinary part,
+    // without leaving a token-headed track visible in the music folder.
+    pub fn pause(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card.take() {
+            self.part.set_length(self.part.len);
+            card.pause(&self.part.path)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, store: &Store, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        self.flush()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card {
+            return card.finish();
+        }
+        store.finish_download(&self.part.path, name, request, layout)
     }
 }
 
@@ -440,7 +546,33 @@ impl Store {
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
     pub(crate) fn finish_download(&self, part: &Path, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-        visible::publish(&self.dir, part, &file_name(name), request, layout)
+        visible::publish(&self.dir, part, &file_name(name), None, request, layout)
+    }
+
+    #[cfg(all(feature = "core", any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn stopped_transfers(self: &Arc<Self>, core: &Arc<nori_core::Core>, ids: &[ItemKey]) -> Option<std::thread::JoinHandle<()>> {
+        let dirs = self.download_dirs();
+        if ids.is_empty() || dirs.others.is_empty() {
+            return None;
+        }
+        let (store, core, ids) = (self.clone(), core.clone(), ids.to_vec());
+        std::thread::Builder::new().name("nori-stop".into()).spawn(move || {
+            for id in ids {
+                let name = core.download_name(&id);
+                let file = file_name(&name);
+                let Ok(_lock) = writing(&store.dir, &name) else { continue };
+                // A new request may already own the path.
+                if !matches!(core.download_queue_state(&id), Ok(None)) {
+                    continue;
+                }
+                for folder in dirs.all().filter(|d| d.parent() != Some(&store.dir)) {
+                    let pending = visible::index(&store.dir, folder).join(format!(".{file}"));
+                    if let Err(e) = visible::exfat::stream::pause_pending(folder, &pending) {
+                        nori_core::alog::info(&format!("stopping download: {e}"));
+                    }
+                }
+            }
+        }).ok()
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -561,8 +693,7 @@ impl Store {
             if temp.try_exists()? {
                 fs::remove_file(&temp)?;
             }
-            stage_move(from, &temp)?;
-            visible::finish(dir, &temp, &file, |prefix| {
+            visible::finish_move(dir, &temp, &file, from, |prefix| {
                 let db = settings.app_db()?;
                 let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
                 layout
@@ -630,7 +761,22 @@ impl Store {
             lock.lock()?;
             let names = pending()?;
             if !names.is_empty() {
-                Self::remove_in(dir, None, [folder], &names)?;
+                match Self::remove_in(dir, None, [folder], &names) {
+                    // Another card at this mount point must not block unrelated songs.
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                        // Only acknowledge the entries belonging to this card, even
+                        // when a previous batch already removed some of them.
+                        for name in &names {
+                            match Self::remove_in(dir, None, [folder], std::slice::from_ref(name)) {
+                                Err(e) if e.kind() == io::ErrorKind::NotConnected => continue,
+                                result => result?,
+                            }
+                            settings.downloads_deleted(&path, vec![name.clone()]).map_err(io::Error::other)?;
+                        }
+                        continue;
+                    }
+                    result => result?,
+                }
                 settings.downloads_deleted(&path, names).map_err(io::Error::other)?;
             }
         }
