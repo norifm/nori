@@ -2547,7 +2547,7 @@
     "This file isn’t a nori plugin.": "此文件不是 nori 插件。",
     "This help": "此帮助",
     "This iPhone": "此 iPhone",
-    "This includes completed downloads from all profiles. Downloads in progress will finish where they started.": "包括所有档案中已完成的下载。进行中的下载会在原位置完成。",
+    "This includes all profiles. Downloads in progress will move once they finish.": "包括所有档案。正在下载的歌曲将在下载完成后移至新位置。",
     "This isn't a .p12 certificate with its key.": "这不是包含密钥的 .p12 证书。",
     "This isn’t a .p12 certificate with its key.": "这不是包含密钥的 .p12 证书。",
     "This isn’t a nori pairing code.": "这不是 nori 配对码。",

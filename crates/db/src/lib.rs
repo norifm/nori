@@ -257,7 +257,8 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
         "CREATE INDEX IF NOT EXISTS downloads_legacy ON downloads(id) WHERE coalesce(named, 0)=0;
          CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
          CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;
-         CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;",
+         CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;
+         CREATE INDEX IF NOT EXISTS downloads_moving ON downloads(id,server) WHERE move_folder IS NOT NULL;",
     )?;
     add_gone_files(&c)?;
     let new_search = !has_table(&c, "fts")?;
@@ -318,6 +319,9 @@ fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     }
     if !have.iter().any(|h| h == "partial_folder") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN partial_folder TEXT;")?;
+    }
+    if !have.iter().any(|h| h == "move_folder") {
+        c.execute_batch("ALTER TABLE downloads ADD COLUMN move_folder TEXT;")?;
     }
     if !have.iter().any(|h| h == "dl_quality") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN dl_quality TEXT;")?;

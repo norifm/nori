@@ -262,7 +262,7 @@
     <string name="settings_internal_storage">应用存储（推荐）</string>
     <string name="settings_storage_unavailable">存储不可用</string>
     <string name="settings_move_downloads_title">移动现有下载？</string>
-    <string name="settings_move_downloads_detail">包括所有档案中已完成的下载。进行中的下载会在原位置完成。</string>
+    <string name="settings_move_downloads_detail">包括所有档案。正在下载的歌曲将在下载完成后移至新位置。</string>
     <string name="settings_keep_downloads_in_place">保留原位</string>
     <string name="settings_move_downloads">移动下载</string>
     <string name="settings_moving_downloads">正在移动下载…</string>

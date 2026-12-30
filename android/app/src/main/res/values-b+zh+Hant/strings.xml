@@ -262,7 +262,7 @@
     <string name="settings_internal_storage">應用程式儲存空間（建議）</string>
     <string name="settings_storage_unavailable">儲存空間無法使用</string>
     <string name="settings_move_downloads_title">要移動現有下載嗎？</string>
-    <string name="settings_move_downloads_detail">包含所有設定檔中已完成的下載。進行中的下載會在原位置完成。</string>
+    <string name="settings_move_downloads_detail">包含所有設定檔。正在下載的歌曲會在下載完成後移至新位置。</string>
     <string name="settings_keep_downloads_in_place">保留原位</string>
     <string name="settings_move_downloads">移動下載</string>
     <string name="settings_moving_downloads">正在移動下載…</string>

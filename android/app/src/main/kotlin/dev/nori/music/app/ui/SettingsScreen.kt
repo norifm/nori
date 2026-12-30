@@ -397,7 +397,7 @@ private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice
                     TextAction(stringResource(R.string.settings_keep_downloads_in_place), { vm.changeDownloadLocation(pending.path, publicLabel = pending.publicLabel); change = null })
                 },
                 confirmButton = {
-                    TextAction(stringResource(R.string.settings_move_downloads), { vm.changeDownloadLocation(pending.path, pending.files, pending.publicLabel); change = null })
+                    TextAction(stringResource(R.string.settings_move_downloads), { vm.changeDownloadLocation(pending.path, moveExisting = true, publicLabel = pending.publicLabel); change = null })
                 },
             )
         }

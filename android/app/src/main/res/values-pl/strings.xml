@@ -280,7 +280,7 @@
     <string name="settings_internal_storage">Pamięć aplikacji (zalecane)</string>
     <string name="settings_storage_unavailable">Pamięć niedostępna</string>
     <string name="settings_move_downloads_title">Przenieść obecne pobrane?</string>
-    <string name="settings_move_downloads_detail">Dotyczy ukończonych pobrań ze wszystkich profili. Trwające pobrania skończą się w starym miejscu.</string>
+    <string name="settings_move_downloads_detail">Dotyczy wszystkich profili. Pobierane utwory zostaną przeniesione po zakończeniu pobierania.</string>
     <string name="settings_keep_downloads_in_place">Zostaw na miejscu</string>
     <string name="settings_move_downloads">Przenieś pobrane</string>
     <string name="settings_moving_downloads">Przenoszenie pobranych…</string>

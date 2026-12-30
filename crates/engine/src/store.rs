@@ -321,6 +321,7 @@ impl Store {
         let limit = settings.prefs(|p| p.cache_mb.max(0) as u64 * 1024 * 1024);
         let store = Store::opened(dir, limit, Arc::default(), Some(settings))?;
         store.finish_removals();
+        store.retry_moves();
         Ok(store)
     }
 
@@ -454,52 +455,143 @@ impl Store {
         writing(&self.dir, name)
     }
 
+    #[cfg(feature = "core")]
+    fn move_lock(dir: &Path) -> io::Result<File> {
+        fs::create_dir_all(dir)?;
+        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("moves.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// Serialize a new selection with recovery and workers from every open profile.
+    #[cfg(feature = "core")]
+    pub fn change_download_folder(dir: &Path, settings: &Settings, path: &str, move_existing: bool) -> io::Result<()> {
+        let _lock = Self::move_lock(dir)?;
+        settings.select_download_folder(path, move_existing).map_err(io::Error::other)?.ok_or(io::ErrorKind::InvalidInput)?;
+        if !move_existing {
+            return Ok(());
+        }
+        let db = settings.app_db().ok_or(io::ErrorKind::NotConnected)?;
+        let names = nori_core::transfers::pending_download_moves(&db.lock(), path).map_err(io::Error::other)?;
+        Self::move_downloads(dir, settings, &names)
+    }
+
+    #[cfg(feature = "core")]
+    fn retry_moves(self: &Arc<Self>) {
+        let Some(settings) = &self.settings else { return };
+        if !settings.prefs(|p| p.download_folders.selected.is_some() || !p.download_folders.previous.is_empty()) {
+            return;
+        }
+        let Some(db) = settings.app_db() else { return };
+        let pending = db.lock().query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE move_folder IS NOT NULL AND done=1)", [], |r| r.get::<_, bool>(0));
+        if matches!(pending, Ok(true)) {
+            let store = self.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = store.resume_moves(None) {
+                    nori_core::alog::info(&format!("resuming download moves: {e}"));
+                }
+            });
+        }
+    }
+
+    #[cfg(feature = "core")]
+    pub(crate) fn resume_moves(&self, finished: Option<&String>) -> io::Result<()> {
+        let Some(settings) = &self.settings else { return Ok(()) };
+        let _lock = Self::move_lock(&self.dir)?;
+        let path = settings.prefs(|p| p.download_folders.selected.clone().unwrap_or_default());
+        let db = settings.app_db().ok_or(io::ErrorKind::NotConnected)?;
+        if let Some(name) = finished {
+            if nori_core::transfers::download_move_requested(&db.lock(), &path, name).map_err(io::Error::other)? {
+                Self::move_downloads(&self.dir, settings, std::slice::from_ref(name))?;
+            }
+        } else {
+            let names = nori_core::transfers::pending_download_moves(&db.lock(), &path).map_err(io::Error::other)?;
+            Self::move_downloads(&self.dir, settings, &names)?;
+        }
+        Ok(())
+    }
+
     /// Move completed songs under the same per-song lock as downloads and removals.
     #[cfg(feature = "core")]
     pub fn move_downloads(dir: &Path, settings: &Settings, names: &[String]) -> io::Result<()> {
-        let dirs = settings.prefs(|p| DownloadDirs::for_device(dir, &p.download_folders));
+        if names.is_empty() {
+            return Ok(());
+        }
+        let (dirs, path) = settings.prefs(|p| (DownloadDirs::for_device(dir, &p.download_folders), p.download_folders.selected.clone().unwrap_or_default()));
         Self::clean_drives(dir, settings, &dirs)?;
-        let mut missing = false;
-        for name in names {
-            let _writing = writing(dir, name)?;
-            let file = file_name(name);
-            if finished_file(dir, &dirs.selected, &file).is_some() {
-                continue;
-            }
-            let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
-                missing = true;
-                continue;
-            };
-            // Publish only a complete file. A failed copy leaves the original playable.
-            let temp = dirs.selected.join(format!(".move-{file}"));
-            let copy = || -> io::Result<()> {
-                let from = File::open(&source)?;
-                if temp.try_exists()? {
-                    fs::remove_file(&temp)?;
-                }
-                stage_move(from, &temp)?;
-                visible::finish(dir, &temp, &file, |prefix| {
-                    let db = settings.app_db()?;
-                    let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
-                    layout
-                })?;
-                #[cfg(unix)]
-                File::open(&dirs.selected)?.sync_all()?;
-                Ok(())
-            };
-            if !visible::recover_pending(dir, &dirs.selected, &file, Some(&source))? {
-                if let Err(e) = copy() {
-                    let _ = fs::remove_file(temp);
-                    return Err(e);
+        let mut failure = None;
+        let mut moved = Vec::new();
+        for batch in names.chunks(64) {
+            let mut stop = false;
+            for name in batch {
+                match Self::move_one(dir, settings, &dirs, name) {
+                    Ok(()) => moved.push(name.clone()),
+                    Err(e) => {
+                        stop = e.kind() == io::ErrorKind::StorageFull || !dirs.selected.is_dir();
+                        failure.get_or_insert(e);
+                        if stop {
+                            break;
+                        }
+                    }
                 }
             }
-            if source == folder.join(&file) {
-                fs::remove_file(source)?;
-            } else {
-                visible::remove(dir, folder, &file)?;
+            if let Some(db) = settings.app_db() {
+                nori_core::transfers::finish_download_moves(&mut db.lock(), &path, &moved).map_err(io::Error::other)?;
+            }
+            moved.clear();
+            if stop {
+                break;
             }
         }
-        if missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+        failure.map_or(Ok(()), Err)
+    }
+
+    #[cfg(feature = "core")]
+    fn move_one(dir: &Path, settings: &Settings, dirs: &DownloadDirs, name: &str) -> io::Result<()> {
+        let _writing = writing(dir, name)?;
+        let file = file_name(name);
+        let target = finished_file(dir, &dirs.selected, &file);
+        let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
+            return target.map(|_| ()).ok_or(io::ErrorKind::NotFound.into());
+        };
+        // Publish only a complete file. A failed copy leaves the original playable.
+        let temp = dirs.selected.join(format!(".move-{file}"));
+        let copy = || -> io::Result<()> {
+            let from = File::open(&source)?;
+            if temp.try_exists()? {
+                fs::remove_file(&temp)?;
+            }
+            stage_move(from, &temp)?;
+            visible::finish(dir, &temp, &file, |prefix| {
+                let db = settings.app_db()?;
+                let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
+                layout
+            })?;
+            #[cfg(unix)]
+            File::open(&dirs.selected)?.sync_all()?;
+            Ok(())
+        };
+        if let Some((path, _)) = target {
+            // Publication committed just before an interruption. Only retire
+            // the old copy when it still agrees with the complete destination.
+            if source.canonicalize()? == path.canonicalize()? {
+                return Ok(());
+            }
+            visible::verify_copy(&source, &path)?;
+            #[cfg(unix)]
+            File::open(path.parent().unwrap())?.sync_all()?;
+        } else if !visible::recover_pending(dir, &dirs.selected, &file, Some(&source))? {
+            if let Err(e) = copy() {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
+        }
+        if source == folder.join(&file) {
+            fs::remove_file(source)?;
+        } else {
+            visible::remove(dir, folder, &file)?;
+        }
+        Ok(())
     }
 
     /// Delete each drive's copies. Keep the names for drives that are away.
@@ -1212,6 +1304,34 @@ mod tests {
         assert!(!original.exists());
         assert_eq!(store.downloaded("song"), Some(d.join("Band/Album/Track.flac")));
         assert!(folder.join(".move-song").is_dir());
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn a_committed_download_move_can_finish_after_a_restart() {
+        let d = dir("move-committed");
+        let settings = Settings::new();
+        let path = d.join("app.db").to_string_lossy().into_owned();
+        settings.open(&path).unwrap();
+        let db = nori_core::db::open(&path, "a").unwrap();
+        db.execute_batch("INSERT INTO downloads(server,id,ts,named,done) VALUES('a','song',0,0,1)").unwrap();
+        let store = Store::open_for(d.join("music"), settings.clone()).unwrap();
+        let original = store.download_path("song");
+        fs::write(&original, b"finished").unwrap();
+        let card = prepare_download_staging(&store.dir, &d).unwrap();
+        let target = d.path().to_str().unwrap();
+        settings.select_download_folder(target, true).unwrap().unwrap();
+        let copy = card.join("song");
+        fs::write(&copy, b"conflict").unwrap();
+        assert!(store.resume_moves(None).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"finished");
+        assert_eq!(fs::read(&copy).unwrap(), b"conflict");
+        assert_eq!(nori_core::transfers::pending_download_moves(&db, target).unwrap(), ["song"]);
+        fs::write(&copy, b"finished").unwrap();
+        store.resume_moves(None).unwrap();
+        assert!(!original.exists());
+        assert_eq!(fs::read(copy).unwrap(), b"finished");
+        assert!(nori_core::transfers::pending_download_moves(&db, target).unwrap().is_empty());
     }
 
     #[cfg(feature = "core")]
