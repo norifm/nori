@@ -321,7 +321,7 @@ mod tests {
             let mut alsa: libc::Dl_info = std::mem::zeroed();
             assert_ne!(libc::dladdr(snd_pcm_close as *const () as _, &mut alsa), 0);
             let library = CStr::from_ptr(alsa.dli_fname).to_str().unwrap();
-            let system = CString::new(format!("pcm_type.elsewhere {{ lib \"{library}\" open _snd_pcm_null_open }}\npcm.nori {{ type missing }}")).unwrap();
+            let system = CString::new(format!("pcm_type.elsewhere {{ lib \"{library}\" open _snd_pcm_null_open }}\npcm.nori {{ type missing stale 1 }}")).unwrap();
             check(snd_config_load_string(&mut tree, system.as_ptr(), 0)).unwrap();
             assert_eq!(route_in(null_mut(), route).unwrap_err().0, -libc::ENXIO, "ALSA's folder has no such plugin");
             let opened = route_in(tree, route);
