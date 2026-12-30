@@ -708,7 +708,6 @@ enum Say {
         }
     }
     // The first run: the welcome, then the questions once its first profile is in (nori-settings setup.rs).
-    static var welcomeTitle: String { L("Welcome to nori") }
     static var welcomeWhere: String { L("Where's your music?") }
     static var setupBack: String { L("Back") }
     static var setupSkip: String { L("Skip") }
@@ -928,6 +927,8 @@ enum Say {
         return seconds > 0 ? "\(songs(n)) · \(Fmt.clock(ms: seconds * 1000))" : songs(n)
     }
     static var clear: String { L("Clear") }
+    static var previousQueue: String { L("Previous queue") }
+    static var restoreQueue: String { L("Restore") }
     static var remove: String { L("Remove") }
     static var undo: String { L("Undo") }
     static func queueRemoved(_ title: String) -> String { LF("Removed “%@”", title) }

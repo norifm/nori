@@ -91,6 +91,10 @@ pub enum Action {
     Clear,
     /// The whole queue into a playlist picked next.
     Keep,
+    /// The queue played before this one, back.
+    RestoreQueue,
+    /// That offer let go of.
+    DismissQueue,
     /// The choice of the queue's setting at this place (the core's `queue_settings`): AutoMix, autofill.
     QueueSetting(usize),
     MoveUp,
@@ -109,8 +113,6 @@ pub enum Action {
     Wider,
     BandKind,
     BandSide,
-    /// The picker of the playing device's own equalizer (crate::onboard).
-    OnboardEq,
     // Previous or next settings group
     GroupBack,
     GroupOn,
@@ -239,6 +241,8 @@ pub const BINDINGS: &[Binding] = &[
     b!(Edit, "u", Action::Undo, "Put back what was just taken out of the queue", [(Char('u'), N)]),
     b!(Edit, "c", Action::Clear, "Clear the queue: the songs after the one playing go; in Downloads, stop them all", [(Char('c'), N)]),
     b!(Edit, "w", Action::Keep, "Add the whole queue to a playlist, or make a new one of it", [(Char('w'), N)]),
+    b!(Edit, "z", Action::RestoreQueue, "Restore the previous queue", [(Char('z'), N)]),
+    b!(Edit, "v", Action::DismissQueue, "Dismiss the previous queue", [(Char('v'), N)]),
     b!(Edit, "e / y", Action::QueueSetting(0), "AutoMix, or what plays when the queue ends", [(Char('e'), N)]),
     b!(Edit, "", Action::QueueSetting(1), "", [(Char('y'), N)]),
     b!(Edit, "K / J", Action::MoveUp, "Move it up or down", [(Char('K'), S), (Char('K'), N)]),
@@ -258,7 +262,6 @@ pub const BINDINGS: &[Binding] = &[
     b!(Eq, "{ }", Action::Wider, "Make the band wider or narrower (parametric)", [(Char('{'), N), (Char('{'), S)]),
     b!(Eq, "", Action::Narrower, "", [(Char('}'), N), (Char('}'), S)]),
     b!(Eq, "t", Action::BandKind, "The band's next kind: peak, shelf, pass… (parametric)", [(Char('t'), N)]),
-    b!(Eq, "U", Action::OnboardEq, "Where the EQ runs, and saving it to the playing device", [(Char('U'), S)]),
     b!(Eq, "c", Action::BandSide, "The band on both sides, the left or the right (parametric)", [(Char('c'), N)]),
     b!(Values, "e", Action::Key, "Add or change a lyrics service's key, or rename a profile or a repo", [(Char('e'), N)]),
     b!(Values, "K / J", Action::MoveUp, "Move a profile or a plugin up or down the order", [(Char('K'), S), (Char('K'), N)]),

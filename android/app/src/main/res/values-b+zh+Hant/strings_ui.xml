@@ -24,6 +24,8 @@
     <plurals name="queue_cleared">
         <item quantity="other">已清除 %1$d 首歌</item>
     </plurals>
+    <string name="queue_previous">上一個播放佇列</string>
+    <string name="queue_restore">還原</string>
     <string name="cancel">取消</string>
     <string name="done">完成</string>
     <string name="close">關閉</string>
@@ -394,8 +396,11 @@
     <string name="profile_waiting_for_files">這些檔案在另一台裝置上，請在那裡開啟 nori。</string>
     <string name="profile_kind_group">群組</string>
     <string name="provider_choose">選擇提供者</string>
-    <string name="welcome_title">歡迎使用 nori</string>
     <string name="welcome_where">你的音樂在哪裡？</string>
+    <string name="welcome_library">你的音樂庫</string>
+    <string name="welcome_navidrome_about">或其他 OpenSubsonic 伺服器</string>
+    <string name="welcome_more">更多外掛</string>
+    <string name="welcome_checking">正在檢查來源…</string>
     <string name="welcome_sign_in">登入</string>
     <string name="welcome_connect">連線</string>
     <string name="welcome_refused">無法安裝 %1$s</string>
@@ -1216,9 +1221,6 @@
     <string name="plugins_may_sound">變更音效</string>
     <string name="plugins_may_bluetooth">存取藍牙裝置</string>
     <string name="plugins_allow_bluetooth">允許藍牙</string>
-    <string name="plugins_may_usb">存取 USB 音訊裝置</string>
-    <string name="plugins_may_usb_save">經你確認後向其儲存等化器設定</string>
-    <string name="plugins_allow_usb">允許存取 USB</string>
     <string name="device_noise_off">標準</string>
     <string name="device_noise_canceling">降噪</string>
     <string name="device_noise_transparency">通透</string>

@@ -253,6 +253,7 @@
 "Checked against the singing: can't tell" = "Comparada con el canto: no se sabe";
 "Checked against the singing: does not fit" = "Comparada con el canto: no encaja";
 "Checked against the singing: on time" = "Comparada con el canto: a tiempo";
+"Checking sources…" = "Comprobando fuentes…";
 "Checking…" = "Comprobando…";
 "Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac)." = "Elige Documento (HTML en Firefox) y recarga con Ctrl+Shift+R (Cmd+Shift+R en Mac).";
 "Choose a provider" = "Elige un proveedor";
@@ -567,7 +568,6 @@
 "It wasn’t allowed. Get a new code and try again." = "No se autorizó. Obtén un código nuevo y vuelve a intentarlo.";
 "Item" = "Elemento";
 "Its Bluetooth features don’t work on an iPhone." = "Sus funciones de Bluetooth no funcionan en un iPhone.";
-"Its USB features don’t work on an iPhone." = "Sus funciones de USB no funcionan en un iPhone.";
 "Its downloads stay on this iPhone until you add it again." = "Sus descargas se quedan en este iPhone hasta que lo vuelvas a añadir.";
 "Its link no longer shows this playlist" = "Su enlace ya no muestra esta playlist";
 "Its own settings go with it." = "Sus ajustes se borran con él.";
@@ -703,6 +703,7 @@
 "Monthly support" = "Apoyo mensual";
 "Mood" = "Ánimo";
 "More" = "Más";
+"More plugins" = "Más plugins";
 "More songs on the way" = "Más canciones en camino";
 "Most around %lld:00" = "Sobre todo hacia las %lld:00";
 "Most around %lld:00, mostly on %@" = "Sobre todo hacia las %lld:00, más %@";
@@ -874,6 +875,7 @@
 "Optional" = "Opcional";
 "Optional. With a key, BetterLyrics also finds lyrics it hasn't stored yet." = "Opcional. Con una clave, BetterLyrics también busca letras que aún no tiene.";
 "Options for %@" = "Opciones de %@";
+"Or another OpenSubsonic server" = "U otro servidor OpenSubsonic";
 "Order" = "Orden";
 "Original" = "Original";
 "Original quality" = "Calidad original";
@@ -970,6 +972,7 @@
 "Presets" = "Presets";
 "Prevents clipping. Adds 5 ms of delay." = "Evita la saturación. Añade 5 ms de retardo.";
 "Previous" = "Anterior";
+"Previous queue" = "Cola anterior";
 "Previous song" = "Canción anterior";
 "Profile" = "Perfil";
 "Profiles" = "Perfiles";
@@ -1384,6 +1387,7 @@
 "Treble boost" = "Más agudos";
 "Treble cut" = "Menos agudos";
 "Try Again" = "Reintentar";
+"Try again" = "Reintentar";
 "Tuesdays" = "los martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
 "Turn off" = "Desactivar";
@@ -1474,7 +1478,6 @@
 "Wake the phone at each lyric line while music plays" = "Despertar el teléfono en cada línea de la letra mientras suena música";
 "Wednesdays" = "los miércoles";
 "Week" = "Semana";
-"Welcome to nori" = "Te damos la bienvenida a nori";
 "What it may do" = "Qué puede hacer";
 "What music played through %@ sounds like. It switches by itself whenever the device connects." = "Cómo suena la música que pasa por %@. Cambia solo cada vez que el dispositivo se conecta.";
 "What nori keeps for it on this device goes with it." = "Lo que nori guarda para él en este dispositivo se borra también.";
@@ -1516,6 +1519,7 @@
 "Your devices" = "Tus dispositivos";
 "Your devices now need to be paired once" = "Ahora hay que vincular tus dispositivos una vez";
 "Your favorites and today’s mixes." = "Tus favoritos y los mixes de hoy.";
+"Your library" = "Tu biblioteca";
 "Your monthly support is in another currency" = "Tu apoyo mensual está en otra moneda";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "Tu clave de PaxSenix, para sus letras de Spotify y Musixmatch. El servicio se activa al guardarla.";
 "Your own queue comes back" = "Vuelve tu propia cola";

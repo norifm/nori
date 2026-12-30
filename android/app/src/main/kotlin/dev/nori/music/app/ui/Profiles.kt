@@ -99,13 +99,13 @@ fun ProfileMark(profile: SavedServer, label: String, side: Dp, modifier: Modifie
                 remember(profile, label) { profileLetter(profile, label) },
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = (side.value * 0.42f).sp, lineHeight = (side.value * 0.42f).sp, fontWeight = FontWeight.SemiBold),
             )
-            ProfileIcon.PROVIDER -> Icon(when (kind) { ServerKind.Local -> Iconoir.Folder; ServerKind.Jellyfin -> Iconoir.Jellyfin; ServerKind.Group -> Iconoir.Community; else -> Iconoir.Server }, null, Modifier.size(side * 0.6f))
+            ProfileIcon.PROVIDER -> Icon(when (kind) { ServerKind.Subsonic -> Iconoir.Subsonic; ServerKind.Local -> Iconoir.Folder; ServerKind.Jellyfin -> Iconoir.Jellyfin; ServerKind.Group -> Iconoir.Community; else -> Iconoir.Server }, null, Modifier.size(side * 0.6f))
             else -> Icon(faceGlyph(icon), null, Modifier.size(side * 0.6f))
         }
     }
 }
 
-/** The glyph of [icon] drawn as a glyph: a face, or the server's for nori's own provider. */
+/** The face chosen for a profile. */
 private fun faceGlyph(icon: ProfileIcon) = when (icon) {
     ProfileIcon.SING -> Iconoir.EmojiSingRight
     ProfileIcon.SURPRISE -> Iconoir.EmojiSurpriseAlt

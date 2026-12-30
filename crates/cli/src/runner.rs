@@ -713,7 +713,13 @@ impl Runner {
                 host.cast_button(nori_plugins::CastButton::Stop);
             }
             PluginCmd::Look => {
-                app.settings.own.shelf = crate::settings_view::Shelf::Asking;
+                use crate::settings_view::Shelf;
+                let previous = match (app.welcome(), std::mem::take(&mut app.settings.own.shelf)) {
+                    (true, Shelf::Read(o)) => o.offers,
+                    (true, Shelf::Asking(offers)) => offers,
+                    _ => Vec::new(),
+                };
+                app.settings.own.shelf = Shelf::Asking(previous);
                 nori_host::spawn("nori-plugin-offers", move || {
                     let _ = tx.send(Msg::Offers(block_on(host.offers())));
                 });
@@ -1358,7 +1364,7 @@ impl Runner {
         }
         if stale {
             let q = s.queue_shown(self.queue.as_ref());
-            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone() });
+            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone(), previous: q.previous.clone() });
             app.queue_from = q.rows.from.clone();
             app.queue_next = (q.rows.next_songs, q.rows.next_seconds);
             self.queue = Some(q);
@@ -1827,6 +1833,8 @@ impl Runner {
             Cmd::Jump(i) => s.jump(i),
             Cmd::Remove(i) => s.remove(i),
             Cmd::Undo => s.undo(),
+            Cmd::RestoreQueue(id) => s.restore_previous(id),
+            Cmd::DismissQueue(id) => s.dismiss_previous(id, false),
             Cmd::Clear => s.clear_upcoming(),
             Cmd::Move(from, to) => s.move_song(from, to),
             Cmd::Shuffle(on) => s.shuffle(on),
@@ -2128,14 +2136,7 @@ impl Runner {
                 });
             }
             Cmd::AnalyseDownloads => s.analyse_downloads(),
-            Cmd::SoundPage(page, on) => {
-                // Opening the Equalizer reads the device again.
-                if on && page == nori_core::tuning::SoundPage::Equalizer {
-                    crate::onboard::run(s, crate::onboard::OnboardCmd::Read);
-                }
-                s.sound_page(page, on)
-            }
-            Cmd::OnboardEq(c) => crate::onboard::run(s, c),
+            Cmd::SoundPage(page, on) => s.sound_page(page, on),
             Cmd::SearchTyped(text) => {
                 // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
                 if let Some(v) = s.search_typed_soon(&text) {

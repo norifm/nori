@@ -30,6 +30,9 @@
         <item quantity="one">Cleared %1$d song</item>
         <item quantity="other">Cleared %1$d songs</item>
     </plurals>
+    <!-- The queue: the one played before it, a card over the song playing, and its button. -->
+    <string name="queue_previous">Previous queue</string>
+    <string name="queue_restore">Restore</string>
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>
     <string name="close">Close</string>
@@ -408,8 +411,14 @@
     <string name="profile_kind_group">Group</string>
     <string name="provider_choose">Choose a provider</string>
     <!-- The first run: the welcome, where the music is, then the questions once it connects (nori-settings setup.rs). -->
-    <string name="welcome_title">Welcome to nori</string>
     <string name="welcome_where">Where\'s your music?</string>
+    <string name="welcome_library">Your library</string>
+    <string name="welcome_navidrome" translatable="false">Navidrome</string>
+    <string name="welcome_navidrome_about">Or another OpenSubsonic server</string>
+    <string name="welcome_youtube" translatable="false">YouTube Music</string>
+    <string name="welcome_soundcloud" translatable="false">SoundCloud</string>
+    <string name="welcome_more">More plugins</string>
+    <string name="welcome_checking">Checking sources…</string>
     <string name="welcome_sign_in">Sign in</string>
     <string name="welcome_connect">Connect</string>
     <string name="welcome_refused">Couldn\'t install %1$s</string>
@@ -1302,9 +1311,6 @@
     <string name="plugins_may_sound">Change the sound</string>
     <string name="plugins_may_bluetooth">Reach Bluetooth devices</string>
     <string name="plugins_allow_bluetooth">Allow Bluetooth</string>
-    <string name="plugins_may_usb">Reach USB audio devices</string>
-    <string name="plugins_may_usb_save">Save an EQ to them, once you confirm</string>
-    <string name="plugins_allow_usb">Allow USB access</string>
     <string name="device_noise_off">Normal</string>
     <string name="device_noise_canceling">ANC</string>
     <string name="device_noise_transparency">Transparent</string>

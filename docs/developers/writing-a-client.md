@@ -65,15 +65,8 @@ terminal apps. Disable it for iPhone and web.
 - Use `nori-output-cpal` for audio and `nori-http` for HTTP.
 - `nori-mpris` integrates with MPRIS on Linux, Now Playing on macOS and system media
   controls on Windows. The desktop feature also provides mDNS, the plugin host and
-  Bluetooth and USB on supported platforms.
+  Bluetooth on supported platforms.
 - `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
-
-### A device's own equalizer
-
-Make the controller once with `Plugins::onboard_eq` and call `OnboardEq::route` each time the output changes.
-Draw the `OnboardView` it hands your listener at the top of the equalizer. Hide nori's own editor while
-`on_device` is set. Call `refresh` as the equalizer opens. Ask the listener to confirm before `save`.
-nori's own equalizer needs nothing from the client: it leaves the engine's settings with the plugins' layer.
 
 ### Data folders and single instances
 
@@ -463,6 +456,8 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | The queue to save | `rules::queue_keep(QueueMoment)` | The session |
 | Network failure during playback | `Core::bridge_take` gives a `BridgeTake` | The session |
 | A song removed or the queue cleared | `undo::UNDO_MS`, `playlist_restore`, `playlist_restore_all` | `Session::put_back`, `put_back_cleared` |
+| Something else plays in place of the queue | Before setting the new queue, `Core::queue_replaced`. A player that sets the new queue's shuffle first calls `playlist_replacing` before that, or the old play order is lost. | The session |
+| Restore the queue played before | `Core::previous_queue` to show it, `previous_load`, then `previous_swap` in the step that sets it | `QueueShown::previous`, `Handle::restore_previous` |
 | The queue's own actions | `menus::queue_actions` | The same |
 | Load a page | `Client::read_cached(read, PageShown)` | `crates/host/src/pages.rs` |
 | A list read a page at a time | `paged::Paged` | The same |
@@ -526,9 +521,13 @@ and multiple accounts affect reconciliation.
 - When removing a song from a downloaded playlist, delete its offline copy only if playlist sync
   downloaded it and no other downloaded playlist needs it.
 
-- **The first run starts with no profile.** The welcome lists the client's sources and the provider
-  plugins its repos offer. Users can choose several. nori installs and enables the plugins they choose
-  without opening each plugin's sheet. One source opens its own sign-in page. Several open a list.
+- **The first run starts with no profile.** Use [`welcome_choices`](../../crates/core/src/providers/flow.rs)
+  to show the library immediately. Clients that support provider plugins reserve the featured rows
+  while checking repositories. Enable a row when its source is available. Replace the progress row
+  in place with **More plugins** when there are other providers. Expand them inline and keep recovery
+  actions visible. The web client shows only the library.
+  Users can choose several sources. Install only the plugins they select, keeping the platform’s
+  download confirmation or install preview. One source opens its own sign-in page. Several open a list.
   The app opens under that list once the first profile connects.
   The questions follow. Each answer changes settings by name. Only devices with mobile data ask
   about its quality. The AutoMix question plays the same four covers on every client.

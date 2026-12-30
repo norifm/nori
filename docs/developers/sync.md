@@ -669,7 +669,9 @@ cast until the move succeeds so a refusal leaves the listener on the original sp
 
 My devices, for remote control, are the group's devices that have the same synced profile open. The
 protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The device that plays keeps
-the queue and has the last word. The others send it commands and show its state. The core's
+the queue and has the last word. The others send it commands and show its state. The queue it played
+before stays there too. Its state offers it (`DeviceState::previous`) and the others send
+`Op::RestoreQueue` only on such an offer, which an older device never makes. The core's
 `Remote` speaks it (`crates/core/src/remote.rs`). Sync carries it in the group room as one more kind of
 message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. The codec uses the message
 type to restrict compression to catalog data and playback. The remote handles the contents.

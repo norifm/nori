@@ -27,6 +27,8 @@
         <item quantity="many">Usunięto %1$d utworów</item>
         <item quantity="other">Usunięto %1$d utworu</item>
     </plurals>
+    <string name="queue_previous">Poprzednia kolejka</string>
+    <string name="queue_restore">Przywróć</string>
     <string name="cancel">Anuluj</string>
     <string name="done">Gotowe</string>
     <string name="close">Zamknij</string>
@@ -406,8 +408,11 @@
     <string name="profile_waiting_for_files">Te pliki są na innym urządzeniu. Otwórz tam nori.</string>
     <string name="profile_kind_group">Grupa</string>
     <string name="provider_choose">Wybierz dostawcę</string>
-    <string name="welcome_title">Witaj w nori</string>
     <string name="welcome_where">Gdzie jest twoja muzyka?</string>
+    <string name="welcome_library">Twoja biblioteka</string>
+    <string name="welcome_navidrome_about">Lub inny serwer OpenSubsonic</string>
+    <string name="welcome_more">Więcej wtyczek</string>
+    <string name="welcome_checking">Sprawdzam źródła…</string>
     <string name="welcome_sign_in">Zaloguj się</string>
     <string name="welcome_connect">Połącz</string>
     <string name="welcome_refused">Nie udało się zainstalować %1$s</string>
@@ -1285,9 +1290,6 @@
     <string name="plugins_may_sound">Zmieniać dźwięk</string>
     <string name="plugins_may_bluetooth">Dostęp do urządzeń Bluetooth</string>
     <string name="plugins_allow_bluetooth">Zezwól na Bluetooth</string>
-    <string name="plugins_may_usb">Dostęp do urządzeń audio USB</string>
-    <string name="plugins_may_usb_save">Zapis korektora na nich po Twoim potwierdzeniu</string>
-    <string name="plugins_allow_usb">Zezwól na dostęp USB</string>
     <string name="device_noise_off">Normalnie</string>
     <string name="device_noise_canceling">ANC</string>
     <string name="device_noise_transparency">Przezroczysty</string>

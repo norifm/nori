@@ -7,6 +7,7 @@ use rusqlite::{params, Connection};
 
 use nori_model::Keyed;
 
+use crate::previous::{Pending, PreviousRows};
 use crate::{Core, Song};
 
 pub use nori_queue::measuring;
@@ -19,7 +20,8 @@ impl Core {
     /// Save the audible entry (list index and sequence) and its position. During a crossfade
     /// the queue can already be on the next song. Without a reading, use the queue's current entry.
     pub fn playlist_save_heard(&self, heard: Option<(usize, u64)>, position_ms: u64) -> crate::Result<()> {
-        let (queue, position) = self.queue_taken_at(self.stored_queue_at(), heard, position_ms);
+        let (mut queue, position) = self.queue_taken_at(self.stored_queue_at(), heard, position_ms);
+        queue.previous = self.pending_previous(queue.at);
         self.queue_save(&queue, position)
     }
 
@@ -32,10 +34,12 @@ impl Core {
     /// The queue as it is now. Its songs are copied only when it is not the one `stored`: a song ending, a
     /// pause or a seek then saves the place alone, however long the queue.
     pub(crate) fn queue_taken(&self, stored: Option<QueueAt>) -> QueueTaken {
-        self.queue_taken_at(stored, None, 0).0
+        let mut queue = self.queue_taken_at(stored, None, 0).0;
+        queue.previous = self.pending_previous(queue.at);
+        queue
     }
 
-    fn queue_taken_at(&self, stored: Option<QueueAt>, heard: Option<(usize, u64)>, position_ms: u64) -> (QueueTaken, u64) {
+    pub(crate) fn queue_taken_at(&self, stored: Option<QueueAt>, heard: Option<(usize, u64)>, position_ms: u64) -> (QueueTaken, u64) {
         self.session.playing_from(|p, origin, list| {
             let at = QueueAt::of(p);
             let current = p.current().unwrap_or(0);
@@ -49,10 +53,12 @@ impl Core {
                 songs: self.session.store(|s| p.ids().iter().map(|id| s.song(id).filter(|_| !is_radio(&id.id)).cloned()).collect()),
                 order: p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect()),
                 hands: (0..p.len()).map(|i| p.hand(i)).collect(),
+                started: p.started_by_hand(),
+                given: None,
                 origin: origin.cloned(),
                 list: list.cloned(),
             });
-            (QueueTaken { at, index: index as u32, whole }, position)
+            (QueueTaken { at, index: index as u32, whole, previous: None }, position)
         })
     }
 
@@ -62,9 +68,38 @@ impl Core {
     /// app over the database that saved its own meanwhile has its queue replaced whole.
     pub(crate) fn queue_save(&self, queue: &QueueTaken, position_ms: u64) -> crate::Result<()> {
         let mut saved = self.saved_queue.lock();
+        if self.rejected_queue(queue.at) {
+            return Ok(());
+        }
+        // Stored with this queue or not at all: a restore swaps the two, and one without the other would
+        // leave the same queue in both places.
+        let previous = match &queue.previous {
+            Some(pending) => match self.previous_rows(pending)? {
+                Some(rows) => Some(rows),
+                // A newer change superseded the pair before this snapshot reached the writer.
+                None if saved.as_ref().is_none_or(|s| s.at != queue.at) => return Ok(()),
+                None => None,
+            },
+            None => None,
+        };
+        let settled = |written| {
+            if let Some(pending) = queue.previous.as_ref().filter(|_| previous.is_some()) {
+                if written { self.previous_written(pending) } else { self.previous_superseded(pending, queue.at) }
+            }
+        };
         if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
             let (index, position) = s.place(queue.index, position_ms);
-            if save_place(&self.db.lock(), index, position, &s.stamp, &s.stamp)? {
+            let db = self.db.lock();
+            let tx = db.unchecked_transaction()?;
+            if save_place(&tx, index, position, &s.stamp, &s.stamp)? {
+                if let Some(previous) = &previous {
+                    if !previous.write(&tx)? {
+                        settled(false);
+                        return Ok(());
+                    }
+                }
+                tx.commit()?;
+                settled(true);
                 return Ok(());
             }
         }
@@ -82,28 +117,19 @@ impl Core {
         };
         let mut s = SavedQueue::of(queue.at, whole);
         let (index, position) = s.place(queue.index, position_ms);
-        let marked = |by: fn(Hand) -> bool| whole.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| s.kept_at(i)).collect();
         let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
-        let list = QueueList {
-            index,
-            position,
-            origin: whole.origin.as_ref(),
-            list: whole.list.as_ref().map(ListAsked::of),
-            order: whole.order.as_ref().map(|o| o.iter().filter_map(|&i| s.kept_at(i)).collect()),
-            repeat: queue.at.repeat,
-            queued: marked(Hand::by_user),
-            auto: marked(|h| h == Hand::Auto),
-            ..Default::default()
-        };
-        let (stamp, rows) = self.write_queue(list, &songs, saved.as_ref())?;
+        let list = whole.list(&s, index, position);
+        let written = self.write_queue(list, &songs, saved.as_ref(), previous.as_ref())?;
+        settled(written.is_some());
+        let Some((stamp, rows)) = written else { return Ok(()) };
         (s.stamp, s.songs) = (stamp, songs.into_iter().zip(rows).collect());
         *saved = Some(s);
         Ok(())
     }
 
     /// Stores `list` over `songs` in one transaction: over `was`, when it is still what is stored, only the
-    /// songs that differ from its. Returns the stamp written and the row each song has.
-    pub(crate) fn write_queue(&self, mut list: QueueList, songs: &[Arc<Song>], was: Option<&SavedQueue>) -> crate::Result<(String, Vec<u32>)> {
+    /// songs that differ from its. `previous`: the change to the queue played before it, with it. Returns the stamp written and the row each song has.
+    pub(crate) fn write_queue(&self, mut list: QueueList, songs: &[Arc<Song>], was: Option<&SavedQueue>, previous: Option<&PreviousRows>) -> crate::Result<Option<(String, Vec<u32>)>> {
         // The records are put into words before the database is held.
         let mut change = RowChange::between(was.map_or(&[], |w| &w.songs), songs)?;
         list.stamp = nori_remote::new_id();
@@ -116,6 +142,9 @@ impl Core {
         };
         if !over {
             if was.is_some() {
+                if previous.is_some_and(PreviousRows::depends_on_saved_queue) {
+                    return Ok(None);
+                }
                 change = RowChange::between(&[], songs)?;
             }
             tx.execute("DELETE FROM queue_songs WHERE server=sid()", [])?;
@@ -133,8 +162,52 @@ impl Core {
         }
         list.rows = runs(&change.rows);
         nori_db::kv_put(&tx, "queue", &json(&list)?)?;
+        if let Some(previous) = previous {
+            if !previous.write(&tx)? { return Ok(None) }
+        }
         tx.commit()?;
-        Ok((list.stamp, change.rows))
+        Ok(Some((list.stamp, change.rows)))
+    }
+
+    /// `q` as it can be restored: without the songs of sources since removed.
+    pub(crate) fn restorable(&self, q: StoredQueue) -> Restorable {
+        let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
+        let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
+        let list = serde_json::from_value::<Option<ListAsked>>(q.list).ok().flatten();
+        let saved = crate::PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
+        self.without_removed(Restorable { queue: saved, list, started: q.started, given: q.given })
+    }
+
+    pub(crate) fn without_removed(&self, r: Restorable) -> Restorable {
+        Restorable { queue: crate::queue_without(r.queue, |song| !self.restores_song(song)), ..r }
+    }
+
+    /// The saved queue of `r`, its songs registered for the queue about to be set to them.
+    pub(crate) fn register_saved(&self, r: Restorable) -> crate::PlayQueue {
+        self.register_kept(r, false)
+    }
+
+    /// [`Core::register_saved`] for the queue played before this one, which comes back exactly as it was.
+    pub(crate) fn register_restored(&self, r: Restorable) -> crate::PlayQueue {
+        self.register_kept(r, true)
+    }
+
+    fn register_kept(&self, r: Restorable, exact: bool) -> crate::PlayQueue {
+        let queue = self.kept_metadata(r, exact);
+        self.session.register(queue.songs.clone());
+        queue
+    }
+
+    /// Android already took its copy when it read the songs off the main thread.
+    pub(crate) fn register_loaded(&self, r: Restorable) {
+        self.session.register(self.kept_metadata(r, true).songs);
+    }
+
+    fn kept_metadata(&self, r: Restorable, exact: bool) -> crate::PlayQueue {
+        // Set again, the queue follows its songs list as before it was saved.
+        let list = r.list.and_then(|l| l.of_queue(&r.queue.songs));
+        self.session.queue_kept(&r.queue.songs, r.started, exact, list, r.given.map(|ids| ids.iter().map(|s| crate::ItemKey::from_text(s)).collect()));
+        r.queue
     }
 
     pub(crate) fn restores_song(&self, song: &Song) -> bool {
@@ -236,7 +309,7 @@ fn place_json(index: u32, position_ms: u64, stamp: &str) -> String {
     serde_json::json!({ "index": index, "position": position_ms, "stamp": stamp }).to_string()
 }
 
-fn json(v: &impl serde::Serialize) -> crate::Result<String> {
+pub(crate) fn json(v: &impl serde::Serialize) -> crate::Result<String> {
     serde_json::to_string(v).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })
 }
 
@@ -261,9 +334,64 @@ impl QueueAt {
 /// index, and what it holds unless that was stored already.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct QueueTaken {
-    at: QueueAt,
+    pub(crate) at: QueueAt,
     index: u32,
     whole: Option<QueueWhole>,
+    /// What is to be stored with it of the queue played before it (previous.rs).
+    previous: Option<Arc<Pending>>,
+}
+
+impl QueueTaken {
+    /// Its songs a save keeps.
+    pub(crate) fn songs(&self) -> impl Iterator<Item = &Song> {
+        self.whole.iter().flat_map(|w| &w.songs).flatten().map(|s| &**s)
+    }
+
+    /// Preserve the original page prefix independently of subsequent queue edits.
+    pub(crate) fn follow(&mut self, follow: Option<crate::follow::Follow>) {
+        if let Some(w) = &mut self.whole {
+            w.given = follow.filter(|f| f.list.is_none()).map(|f| f.given.iter().map(|k| k.text().into_owned()).collect());
+        }
+    }
+
+    /// It as it would be read back once stored, without writing it down.
+    pub(crate) fn restorable_at(&self, position_ms: u64) -> Option<Restorable> {
+        let (songs, list) = self.stored_at(position_ms)?;
+        let queue = crate::PlayQueue {
+            songs: songs.into_iter().cloned().collect(),
+            index: list.index,
+            position_ms: list.position,
+            origin: list.origin.cloned(),
+            order: list.order,
+            repeat: list.repeat,
+            queued: list.queued,
+            auto: list.auto,
+        };
+        Some(Restorable { queue, list: list.list, started: list.started, given: list.given.map(<[_]>::to_vec) })
+    }
+
+    /// Leaves out of a save the songs that came in as `hand`.
+    pub(crate) fn leave_out(&mut self, hand: Hand) {
+        if let Some(w) = &mut self.whole {
+            w.songs.iter_mut().zip(&w.hands).filter(|(_, h)| **h == hand).for_each(|(song, _)| *song = None);
+        }
+    }
+
+    /// Saves it in `order`, which its songs had before.
+    pub(crate) fn play_in(&mut self, order: Option<Vec<u32>>) {
+        if let Some(w) = &mut self.whole {
+            w.order = order;
+        }
+    }
+
+    /// The songs a save keeps and their list, `position_ms` into the current entry; None for a queue taken
+    /// without its songs.
+    pub(crate) fn stored_at(&self, position_ms: u64) -> Option<(Vec<&Song>, QueueList<'_>)> {
+        let whole = self.whole.as_ref()?;
+        let kept = SavedQueue::of(self.at, whole);
+        let (index, position) = kept.place(self.index, position_ms);
+        Some((whole.songs.iter().flatten().map(|s| &**s).collect(), whole.list(&kept, index, position)))
+    }
 }
 
 /// What a queue holds: each id's song as the session knew it (None for a radio stream or an unknown song,
@@ -272,9 +400,41 @@ struct QueueWhole {
     songs: Vec<Option<Arc<Song>>>,
     order: Option<Vec<u32>>,
     hands: Vec<Hand>,
+    /// Songs added by hand to an empty queue started it; they carry no mark.
+    started: bool,
+    /// The rest of its page's songs were still on their way.
+    given: Option<Vec<String>>,
     origin: Option<crate::PageOrigin>,
     /// The songs list it follows once shuffled.
     list: Option<crate::follow::SongList>,
+}
+
+impl QueueWhole {
+    /// What is stored beside the songs `kept` keeps, at `index` and `position` among them.
+    fn list(&self, kept: &SavedQueue, index: u32, position: u64) -> QueueList<'_> {
+        let marked = |by: fn(Hand) -> bool| self.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| kept.kept_at(i)).collect();
+        QueueList {
+            index,
+            position,
+            origin: self.origin.as_ref(),
+            list: self.list.as_ref().map(ListAsked::of),
+            order: self.order.as_ref().map(|o| o.iter().filter_map(|&i| kept.kept_at(i)).collect()),
+            repeat: kept.at.repeat,
+            queued: marked(Hand::by_user),
+            auto: marked(|h| h == Hand::Auto),
+            started: self.started,
+            given: self.given.as_deref(),
+            ..Default::default()
+        }
+    }
+}
+
+/// A stored queue as it can be set again, and the songs list it follows once shuffled.
+pub(crate) struct Restorable {
+    pub(crate) queue: crate::PlayQueue,
+    list: Option<ListAsked>,
+    started: bool,
+    given: Option<Vec<String>>,
 }
 
 /// The songs list a queue follows once shuffled, as it was asked for.
@@ -313,6 +473,12 @@ pub(crate) struct QueueList<'a> {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    /// Songs added by hand to an empty queue started it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) started: bool,
+    /// The original page prefix while the rest was still on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) given: Option<&'a [String]>,
     pub(crate) stamp: String,
 }
 
@@ -333,6 +499,10 @@ pub(crate) struct StoredQueue {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    started: bool,
+    given: Option<Vec<String>>,
+    /// When a previous queue was replaced, ms since the epoch (previous.rs).
+    pub(crate) at: i64,
     /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
     /// apps over one database never pair one's place with the other's songs.
     stamp: Option<String>,

@@ -26,7 +26,7 @@ struct Plugin: Identifiable {
 
     /// What it adds, in words.
     var kinds: [String] {
-        let words = ["provider": L("Music source"), "sound-stage": L("Sound"), "lyrics": L("Lyrics"), "automix": L("AutoMix"), "scrobbler": L("Scrobbling"), "device-control": L("Device controls"), "onboard-eq": L("Device controls"),
+        let words = ["provider": L("Music source"), "sound-stage": L("Sound"), "lyrics": L("Lyrics"), "automix": L("AutoMix"), "scrobbler": L("Scrobbling"), "device-control": L("Device controls"),
                      "slots": L("Adds to screens"), "deciders": L("Chooses what plays"), "preparation": L("Prepares songs"), "notification": L("Notification buttons")]
         var kinds: [String] = []
         for w in (d["points"] as? [String] ?? []).compactMap({ words[$0] }) where !kinds.contains(w) { kinds.append(w) }
@@ -60,7 +60,7 @@ struct Plugin: Identifiable {
 
     /// What of it can't work on an iPhone.
     var cannot: [String] {
-        ((d["bluetooth"] as? Bool == true) ? [L("Its Bluetooth features don’t work on an iPhone.")] : []) + ((d["usb"] as? Bool == true) ? [L("Its USB features don’t work on an iPhone.")] : [])
+        (d["bluetooth"] as? Bool == true) ? [L("Its Bluetooth features don’t work on an iPhone.")] : []
     }
 
     static func read() async -> (all: [Plugin], off: Bool) {

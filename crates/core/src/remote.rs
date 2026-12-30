@@ -390,6 +390,9 @@ pub struct Mirror {
     pub repeat: u8,
     /// How its queue plays on, which [`Op::QueueMode`] changes; None when it doesn't say, and in a jam.
     pub modes: Option<QueueModes>,
+    /// The queue it played before this one, which [`Op::RestoreQueue`] takes back; None when it has none,
+    /// and in a jam.
+    pub previous_queue: Option<nori_model::PreviousQueue>,
     /// The rows the next and previous buttons go to; None when they go nowhere.
     pub next: Option<u32>,
     pub previous: Option<u32>,
@@ -1146,6 +1149,7 @@ struct Mirrored {
     taken: Vec<(Song, u32)>,
     /// This device cleared the queue there, for [`Remote::put_back_cleared`].
     cleared: bool,
+    dismissed_queue: Option<i64>,
     /// This device's commands the device has not said it carried out yet, oldest first.
     foreseen: Vec<Foreseen>,
     /// Last press or edit in a run of skips that crossed a queue change. Do not
@@ -1328,7 +1332,7 @@ fn song_key_at(state: &DeviceState) -> Option<(Option<&str>, &str)> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), edited_skip_at: None, handed_at: None, pending_cast: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, dismissed_queue: None, foreseen: Vec::new(), edited_skip_at: None, handed_at: None, pending_cast: None }
     }
 
     /// Its queue as it stands, for when the device is mirrored again. None when nothing of it had to be asked.
@@ -2021,6 +2025,7 @@ impl Mirrored {
             shuffle: st.shuffle,
             repeat: st.repeat,
             modes: st.modes.clone(),
+            previous_queue: st.previous.clone(),
             volume: st.volume,
             refused,
         };
@@ -3806,6 +3811,26 @@ impl Remote {
             self.pull(device);
             return;
         }
+        if let Op::RestoreQueue { id } | Op::DismissQueue { id, .. } = &op {
+            let mut inner = self.inner.lock();
+            let Some(m) = inner.active.mirror_mut().filter(|m| m.id == device) else { return };
+            // Only a device which advertised this queue understands the command. An Undo belongs
+            // to the same mirror, even after the dismissed offer has disappeared from its state.
+            if matches!(op, Op::DismissQueue { back: true, .. }) {
+                if m.dismissed_queue != Some(*id) {
+                    return;
+                }
+                m.dismissed_queue = None;
+            } else if m.shown.as_ref().and_then(|s| s.previous.as_ref()).map(|p| p.id) != Some(*id) {
+                return;
+            } else if matches!(op, Op::RestoreQueue { .. }) {
+                m.taken.clear();
+                m.cleared = false;
+                m.dismissed_queue = None;
+            } else {
+                m.dismissed_queue = Some(*id);
+            }
+        }
         let id = self.next_id();
         self.command(id, device, op);
     }
@@ -4304,6 +4329,7 @@ impl Remote {
             shuffle: st.shuffle,
             repeat: st.repeat,
             modes: None,
+            previous_queue: None,
             volume: None,
             refused: None,
         })
@@ -6118,8 +6144,9 @@ impl Remote {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, mut state, at, by } = how {
                     let dest = i.state_of(&m.id).map(|(s, _)| s);
-                    // The queue goes there; how it plays on is that device's own setting.
+                    // The queue goes there; how it plays on and what it played before are that device's own.
                     state.modes = dest.and_then(|s| s.modes.clone());
+                    state.previous = dest.and_then(|s| s.previous.clone());
                     let (by, wait) = match by {
                         HandedBy::Here { rev, index, whole } => {
                             // A shortened queue cannot be checked against the original list.
@@ -7229,6 +7256,15 @@ impl Remote {
         QueueRead { entries, index, rev, len, shuffle, repeat }
     }
 
+    /// The queue this device offers to restore, its covers as the other devices can load them.
+    fn previous_shown(&self) -> Option<nori_model::PreviousQueue> {
+        let mut previous = self.client.core.previous_queue()?;
+        for c in &mut previous.covers {
+            crate::providers::hosted::remote_art(&self.client.core, &c.source, crate::db::ItemKind::Song, &c.song, &mut c.cover_art);
+        }
+        Some(previous)
+    }
+
     /// This device's state now, its position where the song is at this moment.
     fn state_now(&self, i: &Inner) -> DeviceState {
         let q = self.read_queue_at(i, |at, len| {
@@ -7259,6 +7295,7 @@ impl Remote {
             shuffle: q.shuffle,
             repeat: q.repeat,
             modes: Some(self.client.core.session.settings.prefs(crate::settings_model::queue_modes)),
+            previous: self.previous_shown(),
             jam,
             handed_to: i.handed_to.clone(),
             received_queue: i.received_queue.as_ref().filter(|(_, before)| *before != q.rev).map(|(command, _)| command.clone()),
@@ -8009,6 +8046,10 @@ impl Naming {
             entry.source = entry.source.as_ref().and_then(published);
             Self::art(&mut entry.cover_art, &entry.source);
         }
+        for cover in state.previous.iter_mut().flat_map(|p| &mut p.covers) {
+            cover.source = cover.source.as_ref().and_then(published);
+            Self::art(&mut cover.cover_art, &cover.source);
+        }
         if let Some(page) = &mut state.page {
             page.source = page.source.as_ref().and_then(published);
         }
@@ -8022,6 +8063,13 @@ impl Naming {
             }
         }
         self.in_entries(&mut state.entries);
+        for cover in state.previous.iter_mut().flat_map(|p| &mut p.covers).filter(|c| !nori_model::is_shared(&c.song)) {
+            if let Some(source) = state.sources.iter().find(|s| s.source == cover.source) {
+                cover.source = Some(source.shared.clone());
+            }
+            self.in_source(&mut cover.source);
+            Self::art(&mut cover.cover_art, &cover.source);
+        }
         if let Some(page) = &mut state.page {
             if let Some(source) = state.sources.iter().find(|s| s.source == page.source && (page.source.is_some() || page.kind.of_item())) {
                 page.source = Some(source.shared.clone());
@@ -8097,10 +8145,10 @@ fn fitted_with(op: Op, most: usize, own_handoff: bool, on_queue: impl FnOnce(&[b
             let wraps = own_handoff && repeat != nori_player::playlist::REPEAT_OFF;
             let kept = songs_that_fit(&songs, index, order.as_deref(), wraps, most, size);
             on_queue(&kept);
-            let marked = marks.is_some();
+            let marked = marks.as_ref().map(|m| m.started);
             let marks = marks.unwrap_or_default();
             let q = crate::queue_of(crate::PlayQueue { songs, index, position_ms: 0, origin: marks.origin, order, repeat, queued: marks.queued, auto: marks.auto }, kept);
-            let marks = marked.then_some(nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto });
+            let marks = marked.map(|started| nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto, started });
             // A mix is out of the song it starts at.
             let mix = mix.map(|m| Mix { from: q.index, ..m });
             Op::Replace { songs: q.songs, index: q.index, position_ms, play, order: q.order, shuffle, repeat, transfer, listen, mix, marks, jam }
@@ -8198,7 +8246,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page, apart } = last;
+    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, previous, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page, apart } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -8228,6 +8276,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *shuffle == now.shuffle
         && *repeat == now.repeat
         && *modes == now.modes
+        && *previous == now.previous
         && *handed_to == now.handed_to
         && *received_queue == now.received_queue
         && *obeyed == now.obeyed
@@ -8402,7 +8451,7 @@ mod tests {
         Mirror {
             id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0,
             duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None,
-            position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None,
+            position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, previous_queue: None, next: None, previous: None, volume: Some(40), refused: None,
         }
     }
 
@@ -9563,7 +9612,7 @@ mod tests {
         let one = serde_json::to_vec(&songs[999]).unwrap().len() + 1;
         let replace = |order: Option<Vec<u32>>, index: u32| Op::Replace {
             shuffle: order.is_some(), songs: songs.clone(), index, position_ms: 7, play: true, order, repeat: 0, transfer: None, listen: None, mix: None,
-            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], origin: None }), jam: None,
+            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], ..Default::default() }), jam: None,
         };
         assert_eq!(fitted(replace(None, 950), usize::MAX), replace(None, 950), "one that fits goes whole");
         let Op::Replace { songs: sent, index, position_ms: 7, marks: Some(marks), .. } = fitted(replace(None, 950), one * 100) else { panic!() };

@@ -259,7 +259,7 @@ fn queue_of(n: usize, index: i32) -> crate::app::Queued {
 fn queued(songs: Vec<Song>, by_hand: Vec<u32>, index: i32) -> crate::app::Queued {
     let len = songs.len() as u32;
     let view = nori_core::playlist::PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len, list_rev: 1, order: (0..len).collect(), queued: by_hand, index, shuffle: false, repeat: 0, bridging: false, rev: 1 };
-    crate::app::Queued { view, songs: songs.into_iter().map(std::sync::Arc::new).collect() }
+    crate::app::Queued { view, songs: songs.into_iter().map(std::sync::Arc::new).collect(), previous: None }
 }
 
 fn playlists(a: &mut App, names: &[&str]) {
@@ -1475,6 +1475,17 @@ fn queue_panel_editing() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Undo), "u puts it back");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.cmds.last(), Some(&Cmd::Clear), "c clears what plays after");
+    let s = draw(&mut a, 160, 30);
+    assert!(!s.contains("Previous queue") && !s.contains("Restore"), "nothing to restore: {s}");
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Clear));
+    a.queue.as_mut().unwrap().previous = Some(nori_core::PreviousQueue { id: 7, songs: 14, ..Default::default() });
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Previous queue · 14 songs") && s.contains("z Restore") && s.contains("▶ Song 1"), "{s}");
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::RestoreQueue(7)), "z takes it back");
+    key(&mut a, KeyCode::Char('v'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::DismissQueue(7)), "v lets it go");
     key(&mut a, KeyCode::Char('w'));
     let ids: Vec<String> = (0..5).map(|i| format!("s{i}")).collect();
     assert!(matches!(&a.overlay, Some(Overlay::Picker { target: Target::Playlist { songs, .. }, .. }) if songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>() == ids), "w offers the whole queue to a playlist");
@@ -4396,7 +4407,7 @@ fn official() -> nori_plugins::Repo {
 }
 
 fn card(id: &str, name: &str, rows: Vec<nori_plugins::PluginRow>) -> nori_plugins::PluginCard {
-    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
 }
 
 fn plugin_row(id: &str, kind: nori_plugins::RowKind, value: Option<nori_plugins::Value>) -> nori_plugins::PluginRow {
@@ -5853,7 +5864,11 @@ fn a_repo_failing_leaves_the_kinds() {
     let mut a = app_with_provider(&dir);
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: Vec::new(), failed: vec![nori_plugins::RepoFailure { repo: official(), problem: nori_plugins::RepoProblem::Unreachable }] });
     let s = draw(&mut a, 100, 40);
-    assert!(s.contains("OpenSubsonic") && s.contains("Test"), "{s}");
+    assert!(s.contains("OpenSubsonic") && !s.contains("Test"), "{s}");
+    let more = s.lines().position(|line| line.contains("More plugins")).unwrap();
+    click(&mut a, 22, more as u16);
+    let expanded = draw(&mut a, 100, 40);
+    assert!(expanded.contains("OpenSubsonic") && expanded.contains("Test") && expanded.contains("Try again"), "{expanded}");
 }
 
 /// Choosing an offer not installed opens its page; installed from there it is turned on, and back
@@ -6397,11 +6412,41 @@ fn a_plugin_safe_mode_stopped_restarts() {
 }
 
 
-/// The welcome, in Day and in Night: where the music is, every source on an equal footing with a mark
-/// for whether it is picked; Continue once one is; restoring a backup by key and by mouse, its failure
-/// said under it.
+/// A delayed catalog replaces the checking row in place, even with more sources than fit on screen.
+#[test]
+fn welcome_catalog_keeps_the_card_and_footer_still() {
+    use crate::settings_view::Shelf;
+    let mut a = app();
+    a.choose_provider();
+    a.settings.own.shelf = Shelf::Asking(vec![]);
+    let waiting = draw(&mut a, 80, 20);
+    let line = |screen: &str, label: &str| screen.lines().position(|l| l.contains(label)).unwrap();
+    let footer = hit_rect(&a, Hit::Button(Button::WelcomePair));
+    let mut offers: Vec<_> = (0..20).map(|i| nori_plugins::Offer { points: vec!["provider".into()], ..offer(&format!("Radio {i:02}"), &official(), None) }).collect();
+    offers.push(nori_plugins::Offer { id: "fm.nori.soundcloud".into(), points: vec!["provider".into()], ..offer("SoundCloud", &official(), None) });
+    a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers, failed: vec![] });
+    let ready = draw(&mut a, 80, 20);
+    assert_eq!(line(&waiting, "Checking sources…"), line(&ready, "More plugins"));
+    assert_eq!(line(&waiting, "SoundCloud"), line(&ready, "SoundCloud"));
+    assert!(!ready.contains("Radio"));
+    let more = line(&ready, "More plugins") as u16;
+    click(&mut a, 14, more);
+    for _ in 0..24 {
+        key(&mut a, KeyCode::Down);
+    }
+    let end = draw(&mut a, 80, 20);
+    assert!(end.contains("Radio 19"), "{end}");
+    assert_eq!(hit_rect(&a, Hit::Button(Button::WelcomePair)), footer);
+    key(&mut a, KeyCode::Esc);
+    let closed = draw(&mut a, 80, 20);
+    assert_eq!(line(&closed, "More plugins"), more as usize);
+    assert!(!closed.contains("Radio"));
+}
+
+/// A third provider stays behind More even when installed, and collapsing keeps the pick.
 #[test]
 fn the_welcome_picks_where_the_music_is() {
+    use crate::settings_view::Shelf;
     use nori_core::providers::flow::{WelcomePage, WelcomeSource};
     use nori_core::settings::ThemeMode;
     let dir = nori_testdir::TempDir::new("cli-welcome");
@@ -6409,22 +6454,31 @@ fn the_welcome_picks_where_the_music_is() {
         let mut a = app_with_provider(&dir);
         let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
         a.prefs_changed(p.clone(), p);
+        a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![], failed: vec![] });
         let s = draw(&mut a, 90, 30);
-        assert!(s.contains(crate::text::welcome_title()) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
-        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Jellyfin") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
-        assert_eq!(marks(&s), [(true, false), (true, false), (true, false)], "nothing picked:\n{s}");
+        assert!(s.contains(crate::text::welcome_title()) && s.contains("Your library") && s.contains("Navidrome") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
+        assert!(s.contains("YouTube Music") && s.contains("SoundCloud") && s.contains("More plugins") && !s.contains("Test"), "{s}");
+        let restore = hit_rect(&a, Hit::Button(Button::WelcomeRestore));
         key(&mut a, KeyCode::Char('c'));
         assert_eq!(a.welcome.page, WelcomePage::Picking, "no Continue before a pick");
-        key(&mut a, KeyCode::Down);
+        for _ in 0..4 {
+            key(&mut a, KeyCode::Down);
+        }
+        key(&mut a, KeyCode::Enter);
+        let open = draw(&mut a, 90, 30);
+        assert!(open.contains("Show less") && open.lines().any(|l| l.contains("Test") && l.contains('○')), "{open}");
+        assert_eq!(hit_rect(&a, Hit::Button(Button::WelcomeRestore)), restore);
         key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Enter);
         let s = draw(&mut a, 90, 30);
         dump(&format!("welcome-{name}"), &s);
-        assert_eq!(marks(&s), [(true, false), (true, false), (false, true)], "Test picked:\n{s}");
+        assert!(s.lines().any(|l| l.contains("Test") && l.contains('●')), "{s}");
         let buf = LAST.with(|l| l.borrow().clone()).unwrap();
         let at = s.lines().position(|l| l.contains('●')).unwrap() as u16;
         let x = (0..buf.area.width).find(|&x| buf[(x, at)].symbol() == "●").unwrap();
         assert_eq!(buf[(x, at)].fg, a.look.accent, "picked in the accent");
+        key(&mut a, KeyCode::Esc);
+        assert!(!a.quit && !draw(&mut a, 90, 30).contains("Test"));
         assert_eq!(a.welcome.picked, [WelcomeSource::Kind { kind: nori_core::settings::ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() } }]);
     }
     let mut a = app_with_provider(&dir);
@@ -6473,8 +6527,11 @@ fn several_sources_sign_in_from_a_list() {
     let mut a = app_with_provider(&dir);
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio.clone()], failed: Vec::new() });
-    for _ in 0..4 {
-        key(&mut a, KeyCode::Enter);
+    // Both servers, the disclosure after the two pins, then both other plugins.
+    for i in 0..7 {
+        if i != 2 && i != 3 {
+            key(&mut a, KeyCode::Enter);
+        }
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);
@@ -8561,54 +8618,6 @@ fn sync_progress_polls_only_on_settings() {
     assert!(a.sync_at.is_none());
     assert!(!a.settings.facts.syncing);
     assert_eq!(a.settings.facts.sync, None);
-}
-
-/// The lines on the playing device's own equalizer and its U picker; a save is never one key: it asks first,
-/// and Esc sends nothing.
-#[test]
-fn equalizer_onboard_lines_and_a_save_that_asks_first() {
-    use nori_core::onboard_eq::controller::{OnboardRead, OnboardSave, OnboardView};
-    use nori_core::onboard_eq::fit::OnboardFit;
-    use nori_core::onboard_eq::OnboardCurve;
-    let mut a = app();
-    a.prefs.eq_enabled = true;
-    a.go(View::Equalizer);
-    let before = draw(&mut a, 120, 40);
-    assert!(!before.contains("Test DAC"));
-    key(&mut a, KeyCode::Char('U'));
-    assert!(a.overlay.is_none(), "nothing to choose without such a device");
-    a.handle(Msg::OnboardEq(OnboardView::hidden()));
-    assert_eq!(draw(&mut a, 120, 40), before, "a device no plugin speaks for changes nothing");
-    let band = nori_core::settings::SoundBand { kind: nori_core::EqKind::Peaking, freq: 1000., gain_db: -2., q: 1., channel: nori_core::settings::BandChannel::Both };
-    let curve = OnboardCurve { bands: vec![band], preamp_db: -5. };
-    let view = |save: OnboardSave, on_device: bool| OnboardView {
-        output: "USB: Test DAC".into(),
-        name: Some("Test DAC".into()),
-        read: OnboardRead::Ready { curve: curve.clone(), slot: Some("Bank 1".into()), active: true, can_copy: true, writable: true },
-        choice: true,
-        on_device,
-        choice_failed: false,
-        save,
-    };
-    a.handle(Msg::OnboardEq(view(OnboardSave::Idle, false)));
-    let s = draw(&mut a, 120, 40);
-    assert!(s.contains("In nori · U: more") && s.contains("Test DAC is also applying its own EQ, so you hear both."), "{s}");
-    a.handle(Msg::OnboardEq(view(OnboardSave::Preview { fit: OnboardFit { curve: curve.clone(), rms_db: 0.27 } }, true)));
-    let s = draw(&mut a, 120, 40);
-    assert!(s.contains("On Test DAC · U: more") && s.contains("Not saved yet · RMS error 0.27 dB") && s.contains("Active slot Bank 1 · Pre-amp -5 dB"), "{s}");
-    for confirm in [false, true] {
-        a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('U'), KeyModifiers::SHIFT)));
-        for _ in 0..2 {
-            key(&mut a, KeyCode::Down);
-        }
-        key(&mut a, KeyCode::Enter);
-        let s = draw(&mut a, 120, 40);
-        assert!(s.contains("Replace Bank 1 on Test DAC?") && s.contains("enter save · esc cancel"), "{s}");
-        let sent = a.cmds.len();
-        key(&mut a, if confirm { KeyCode::Enter } else { KeyCode::Esc });
-        let saves = a.cmds[sent..].iter().filter(|c| **c == Cmd::OnboardEq(crate::onboard::OnboardCmd::Save)).count();
-        assert_eq!(saves, usize::from(confirm));
-    }
 }
 
 /// The library's radio stations: a new one is asked for by its name and address, enter plays the one chosen

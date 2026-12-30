@@ -1158,6 +1158,8 @@ enum Taken {
     Song(nori_core::ItemKey),
     /// What a clear took.
     Cleared,
+    /// The offer of this queue, played before the one shown.
+    Previous(i64),
 }
 
 /// Home's parts as they came: the library's rows (with any song items), the sources' own Home shelves,
@@ -1400,7 +1402,7 @@ pub struct App {
     opening: Option<Opening<Msg, OpenThen>>,
     /// The first run's welcome (the core's), and the sources its first page lists, by row.
     welcome: WelcomeFlow,
-    welcome_sources: Vec<WelcomeSource>,
+    welcome_sources: Vec<Option<WelcomeSource>>,
     /// The first run's questions, from the welcome's first profile until they are answered.
     setup: Option<crate::setup::Setup>,
     /// The plugins' menu actions by `Card::kind` ([`MENU_KINDS`]).
@@ -3265,6 +3267,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_storage, h, |a| a.open_settings_page(nori_core::settings_pages::SettingsPage::Data));
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
+    on!(ui.on_restore_queue, h, |a| a.restore_queue());
+    on!(ui.on_dismiss_queue, h, |a| a.dismiss_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
     on!(ui.on_download_library, h, |a| {
         let ui = a.ui();
@@ -3294,6 +3298,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         match a.taken.take() {
             Some(Taken::Song(id)) => a.on_session(|s| s.put_back(&id)),
             Some(Taken::Cleared) => a.on_session(|s| s.put_back_cleared()),
+            Some(Taken::Previous(id)) => a.on_session(|s| s.dismiss_previous(id, true)),
             None => {}
         }
         a.undo_timer.stop();
@@ -3437,10 +3442,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name, false));
     on!(ui.on_eq_profile_replace, h, |a, name| a.profile_save(&name, true));
     on!(ui.on_eq_paste, h, |a, text| a.eq_paste(text.into()));
-    crate::onboard::wire(ui, {
-        let h = h.clone();
-        move |act| h.with(|a| a.on_session(|s| crate::onboard::act(s, act)))
-    });
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
         ui.set_eq_curve_w(w);
@@ -3465,6 +3466,7 @@ impl App {
             // queue entries, scroll position and current word alone when switching languages.
             if let Some(q) = &self.queue {
                 ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
+                previous_queue_shown(&ui, q);
             }
             if let Some(lyrics) = &self.lyrics {
                 ui.set_lyrics_note(self.lyrics_caption(lyrics));
@@ -9108,7 +9110,12 @@ impl App {
             PluginAct::AddSigningIn => return self.login(AfterAdding::SignIn),
             PluginAct::AddAsGuest => return self.login(AfterAdding::Guest),
             PluginAct::Look => {
-                self.plugged.shelf = crate::settings::Shelf::Asking;
+                let previous = if self.plugged.choosing && self.ui().get_welcome() {
+                    self.plugged.offers().to_vec()
+                } else {
+                    Vec::new()
+                };
+                self.plugged.shelf = crate::settings::Shelf::Asking(previous);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-offers", move || tx.send(Msg::PluginOffers(nori_core::transport::block_on(host.offers()))));
             }
@@ -9934,7 +9941,6 @@ impl App {
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
-            Msg::OnboardEq(view) => crate::onboard::shown(&self.ui(), &view, self.root.app.settings.current().as_ref()),
             Msg::Overridden => {
                 self.window_settings();
                 self.settings_shown();
@@ -10631,6 +10637,25 @@ impl App {
 
     /// Takes the songs after the one playing out of the queue shown (here, or on the device playing), and
     /// offers their undo for a few seconds.
+    /// Takes back the queue played before the one shown.
+    fn restore_queue(&mut self) {
+        if let Some(id) = self.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.id) {
+            // An undo on offer belongs to the queue that goes.
+            self.taken = None;
+            self.undo_timer.stop();
+            self.ui().set_queue_undo("".into());
+            self.on_session(|s| s.restore_previous(id));
+        }
+    }
+
+    /// Lets go of it, with its undo.
+    fn dismiss_queue(&mut self) {
+        if let Some(id) = self.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.id) {
+            self.on_session(|s| s.dismiss_previous(id, false));
+            self.offer_undo(words::removed(words::previous_queue()), Taken::Previous(id));
+        }
+    }
+
     fn clear_queue(&mut self) {
         let count = self.queue.as_ref().map_or(0, |q| q.upcoming().count());
         if count == 0 {
@@ -11069,9 +11094,6 @@ impl App {
         }
         if view == View::Equalizer {
             crate::eq::fill(&ui, &prefs);
-            if let Some(eq) = self.session.as_ref().and_then(|s| s.onboard()) {
-                crate::onboard::shown(&ui, &eq.view(), Some(&prefs));
-            }
             self.eq_extras();
         }
         if view == View::HomeRows {
@@ -11464,7 +11486,7 @@ impl App {
     fn welcome_picked(&mut self, i: usize) {
         match self.welcome.page {
             WelcomePage::Picking => {
-                let Some(source) = self.welcome_sources.get(i).cloned() else { return };
+                let Some(Some(source)) = self.welcome_sources.get(i).cloned() else { return };
                 self.welcome_on(WelcomeEvent::Toggled { source });
             }
             WelcomePage::SigningIn => {
@@ -11504,16 +11526,21 @@ impl App {
             WelcomePage::Installing { left } => left.clone(),
             _ => Vec::new(),
         };
-        self.welcome_sources = crate::settings::welcome_sources(&self.plugged, self.kinds());
+        let choices = crate::settings::welcome_choices(&self.plugged, self.kinds());
         let row = |s: &WelcomeSource, mark| crate::settings::source_row(&self.plugged, self.kinds(), s, mark);
-        let sources: Vec<crate::SourceRow> = self
-            .welcome_sources
+        let mark = |s: &WelcomeSource| match s {
+            WelcomeSource::Offered { plugin } if installing.contains(plugin) => SourceMark::Installing,
+            _ => SourceMark::Pick(w.picked.contains(s)),
+        };
+        let selectable = |s: &WelcomeSource| row(s, mark(s));
+        let library: Vec<_> = choices.library.iter().map(selectable).collect();
+        let featured: Vec<_> = choices
+            .featured
             .iter()
-            .map(|s| match s {
-                WelcomeSource::Offered { plugin } if installing.contains(plugin) => row(s, SourceMark::Installing),
-                _ => row(s, SourceMark::Pick(w.picked.contains(s))),
-            })
+            .map(|pin| crate::settings::featured_source(pin.service, pin.source.as_ref().map_or(SourceMark::Unavailable, mark)))
             .collect();
+        let more: Vec<_> = choices.more.iter().map(selectable).collect();
+        let selected = choices.more.iter().filter(|s| w.picked.contains(s)).count();
         let sign_ins: Vec<crate::SourceRow> = w
             .picked
             .iter()
@@ -11524,7 +11551,24 @@ impl App {
             .collect();
         let refused: Vec<String> = w.refused.iter().map(|id| nori_plugins::plugin_display_name(id.clone(), self.plugged.cards.clone(), self.plugged.offers().to_vec())).collect();
         ui.set_welcome(crate::settings::first_run(&prefs));
-        ui.set_welcome_sources(ModelRc::new(VecModel::from(sources)));
+        // Preserve the indices of unavailable slots too. The disclosure itself is never a source.
+        self.welcome_sources = choices
+            .library
+            .into_iter()
+            .map(Some)
+            .chain(choices.featured.into_iter().map(|pin| pin.source))
+            .chain(choices.more.into_iter().map(Some))
+            .collect();
+        ui.set_welcome_library(ModelRc::new(VecModel::from(library)));
+        ui.set_welcome_plugins(ModelRc::new(VecModel::from(featured)));
+        ui.set_welcome_more(ModelRc::new(VecModel::from(more)));
+        ui.set_welcome_selected(if selected > 0 { selected.to_string().into() } else { SharedString::default() });
+        ui.set_welcome_checking(!matches!(self.plugged.shelf, crate::settings::Shelf::Read(_)));
+        let failure = match &self.plugged.shelf {
+            crate::settings::Shelf::Read(o) => o.failed.first().map_or("", |f| words::repo_problem(f.problem)),
+            _ => "",
+        };
+        ui.set_welcome_failure(failure.into());
         ui.set_welcome_installing(!installing.is_empty());
         ui.set_welcome_can_continue(w.page == WelcomePage::Picking && !w.picked.is_empty());
         ui.set_welcome_refused(if refused.is_empty() { SharedString::default() } else { words::welcome_refused(&refused).into() });
@@ -11709,10 +11753,6 @@ impl App {
         }
         let was = std::mem::replace(&mut self.sound_page, now);
         self.on_session(|s| {
-            if now == Some(nori_core::tuning::SoundPage::Equalizer) {
-                // The Equalizer opened: what the playing device holds may have changed since.
-                crate::onboard::act(s, crate::onboard::OnboardAct::Read);
-            }
             if let Some(page) = now {
                 s.sound_page(page, true);
             }
@@ -12566,6 +12606,9 @@ impl App {
             let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
+            if self.queue.as_ref().is_none_or(|old| old.previous != q.previous) {
+                previous_queue_shown(&ui, &q);
+            }
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
             ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
             self.queue_settings_shown();
@@ -12591,6 +12634,13 @@ impl App {
         self.lyrics_step(true);
         self.mirror();
     }
+}
+
+/// The card of the queue played before `q`, while it can be restored.
+fn previous_queue_shown(ui: &AppWindow, q: &QueueShown) {
+    let covers = q.previous.iter().flat_map(|p| &p.covers).map(|c| c.cover_art.clone().unwrap_or_default().into()).collect::<Vec<SharedString>>();
+    ui.set_queue_previous_covers(ModelRc::new(VecModel::from(covers)));
+    ui.set_queue_previous(q.previous.as_ref().map(|p| words::songs(p.songs as usize)).unwrap_or_default().into());
 }
 
 /// The Downloads page's line and queue, as the downloads stand; the songs of its lines, in order.
@@ -14269,66 +14319,6 @@ pub(crate) mod tests {
         assert!((0.0..300.0).contains(&mode.absolute_position().y));
         let layout = ElementHandle::find_by_accessible_label(ui, "5 bands").next().unwrap();
         assert!((mode.absolute_position().x - layout.absolute_position().x).abs() < 1.0);
-    }
-
-    /// The playing device's own equalizer on the page: nothing of it without one, nori's editor away while the
-    /// equalizer runs on the device, and a save that is never one click.
-    #[test]
-    fn equalizer_makes_room_for_the_playing_devices_own() {
-        use i_slint_backend_testing::ElementHandle;
-        use crate::onboard::OnboardAct;
-        use nori_core::onboard_eq::controller::{OnboardRead, OnboardSave, OnboardView};
-        use nori_core::onboard_eq::{fit::OnboardFit, EqPlace, OnboardCurve};
-        use nori_core::settings::{BandChannel, SoundBand, StoredPrefs};
-        let rig = super::search_tests::rig(1280.0, 820.0, true);
-        let ui = &rig.ui;
-        crate::words::bind(ui.global::<crate::L10n>());
-        let prefs = StoredPrefs { eq_enabled: true, eq_graphic: vec![4.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], ..Default::default() };
-        crate::eq::fill(ui, &prefs);
-        let heard: std::rc::Rc<std::cell::RefCell<Vec<OnboardAct>>> = Default::default();
-        let acts = heard.clone();
-        crate::onboard::wire(ui, move |act| acts.borrow_mut().push(act));
-        ui.set_view(View::Equalizer);
-        rig.settle();
-        let has = |label: &str| ElementHandle::find_by_accessible_label(ui, label).next().is_some();
-        let click = |label: &str| {
-            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("no {label}"));
-            click_middle(ui, &target);
-            rig.settle();
-        };
-        keep_shot(&settled(ui), "onboard-none");
-        assert!(has("Graphic") && !has("In nori"));
-        let band = |kind, freq, gain_db, q| SoundBand { kind, freq, gain_db, q, channel: BandChannel::Both };
-        let curve = OnboardCurve { bands: vec![band(nori_core::EqKind::LowShelf, 84., 2.7, 0.7), band(nori_core::EqKind::Peaking, 1260., -2., 1.), band(nori_core::EqKind::Peaking, 7550., -6.4, 3.01)], preamp_db: -5. };
-        let show = |on_device, save| {
-            let read = OnboardRead::Ready { curve: curve.clone(), slot: Some("Bank 1".into()), active: true, can_copy: true, writable: true };
-            let view = OnboardView { output: "USB: Test DAC".into(), name: Some("Test DAC".into()), read, choice: true, on_device, choice_failed: false, save };
-            crate::onboard::shown(ui, &view, Some(&prefs));
-            rig.settle();
-        };
-        show(false, OnboardSave::Idle);
-        keep_shot(&settled(ui), "onboard-in-nori");
-        assert!(has("Graphic"), "nori's editor stays while nori has the equalizer");
-        click("On Test DAC");
-        assert_eq!(*heard.borrow(), [OnboardAct::Choose(EqPlace::Device)]);
-        show(true, OnboardSave::Idle);
-        keep_shot(&settled(ui), "onboard-on-device");
-        assert!(!has("Graphic") && has("In nori"));
-        show(true, OnboardSave::Preview { fit: OnboardFit { curve: curve.clone(), rms_db: 0.09 } });
-        keep_shot(&settled(ui), "onboard-preview");
-        heard.borrow_mut().clear();
-        click("Save to Test DAC");
-        keep_shot(&settled(ui), "onboard-confirm");
-        assert!(heard.borrow().is_empty(), "it asks first");
-        click("Cancel");
-        click("Save to Test DAC");
-        click("Save");
-        assert_eq!(*heard.borrow(), [OnboardAct::Save]);
-        show(true, OnboardSave::Confirmed);
-        keep_shot(&settled(ui), "onboard-saved");
-        crate::onboard::shown(ui, &OnboardView::hidden(), Some(&prefs));
-        rig.settle();
-        assert!(has("Graphic") && !has("In nori"), "gone with its plugin");
     }
 
     #[test]
@@ -17060,7 +17050,7 @@ pub(crate) mod tests {
             PluginRow { options: vec!["Small".into(), "Large".into()], value: Some(Value::Choice(0)), ..row("room_size", RowKind::Segments, "Room size", Some("room")) },
             PluginRow { value: Some(Value::Switch(true)), ..row("auto_pause", RowKind::Switch, "Pause when taken off", None) },
         ];
-        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
+        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
         nori_plugins::ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: Vec::new(), card }
     }
 
@@ -21215,6 +21205,82 @@ pub(crate) mod tests {
             assert!(!ui.get_ask_open());
             assert_eq!(typed.borrow_mut().split_off(0), ["sync-rename:p ", "sync-remove:p "]);
         }
+    }
+
+    /// Waiting for offers, then expanding the provider list in a short window, must leave the footer reachable.
+    #[test]
+    fn welcome_plugins_expand_in_place() {
+        use nori_core::providers::flow::WelcomeService;
+        use nori_core::settings::ServerKind;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_first_run_words(words::first_run());
+        ui.global::<crate::PairSheet>().set_words(words::pair_words());
+        ui.set_view(View::Login);
+        ui.set_login_choosing(true);
+        ui.set_welcome(true);
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        ui.on_welcome_picked(move |i| seen.borrow_mut().push(i));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        ui.on_setting_action(move |s| seen.borrow_mut().push(s.to_string()));
+        let p = crate::settings::Plugged::default();
+        let kinds = nori_core::providers::Kinds::builtin();
+        let row = |kind| crate::settings::source_row(&p, &kinds, &WelcomeSource::Kind { kind }, SourceMark::Pick(false));
+        ui.set_welcome_library(ModelRc::new(VecModel::from(vec![row(ServerKind::Subsonic), row(ServerKind::Jellyfin), row(ServerKind::Local)])));
+        let pins = |mark| {
+            let rows = [WelcomeService::YouTubeMusic, WelcomeService::SoundCloud].map(|s| crate::settings::featured_source(s, mark));
+            ModelRc::new(VecModel::from(rows.to_vec()))
+        };
+        ui.set_welcome_plugins(pins(SourceMark::Unavailable));
+        ui.set_welcome_checking(true);
+        ui.show().unwrap();
+        keep_shot(&settled(&ui), "desktop-checking");
+        let y = |s: &str| middle(&ui, s).unwrap_or_else(|| panic!("{s} shows")).1;
+        let bounds = || {
+            let plugins = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::plugins").next().unwrap();
+            (plugins.absolute_position().y, plugins.size().height)
+        };
+        let fixed = || ["Restore a backup", words::pair_a_device(), "Continue"].map(y);
+        let footer = fixed();
+        let before = (bounds(), y("Checking sources…"));
+        click(&ui, "YouTube Music");
+        assert!(picked.borrow().is_empty());
+        ui.set_welcome_plugins(pins(SourceMark::Pick(false)));
+        ui.set_welcome_checking(false);
+        let extra = ["Podcasts", "Radio", "Audiobooks"].map(|s| crate::SourceRow { title: s.into(), letter: (&s[..1]).into(), ..Default::default() });
+        ui.set_welcome_more(ModelRc::new(VecModel::from(extra.to_vec())));
+        keep_shot(&settled(&ui), "desktop-more");
+        assert_eq!(before, (bounds(), y("More plugins")));
+        assert_eq!(fixed(), footer);
+        click(&ui, "YouTube Music");
+        click(&ui, "More plugins");
+        keep_shot(&settled(&ui), "desktop-expanded");
+        assert_eq!(fixed(), footer);
+        click(&ui, "Podcasts");
+        assert_eq!(*picked.borrow(), [3, 5]);
+        click(&ui, "Show less");
+        assert!(!shown(&ui, "Podcasts"));
+        ui.set_welcome_failure("Repository unavailable".into());
+        settled(&ui);
+        assert_eq!(before, (bounds(), y("More plugins")));
+        assert!(!shown(&ui, "Try again"));
+        click(&ui, "More plugins");
+        click(&ui, "Try again");
+        assert_eq!(*actions.borrow(), ["plugin-look"]);
+        ui.set_welcome_failure(SharedString::default());
+        ui.window().set_size(slint::LogicalSize::new(500.0, 560.0));
+        keep_shot(&settled(&ui), "desktop-short");
+        let short = fixed();
+        assert!(short[0] < short[2] && short[2] < 560.0);
+        // Even the longest translated question fits on one line at the minimum desktop width.
+        ui.set_first_run_words(crate::FirstRunWords { title: crate::i18n_gen::lookup_for("pl", "Where's your music?").into(), ..words::first_run() });
+        settled(&ui);
+        assert_eq!(fixed(), short);
+        ui.invoke_back_step();
+        settled(&ui);
+        assert!(!shown(&ui, "Podcasts"));
+        assert_eq!(fixed(), short);
     }
 
     /// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.

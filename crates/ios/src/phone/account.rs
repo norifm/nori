@@ -14,6 +14,33 @@ use crate::session::with_session;
 
 use super::{open, Answer, Failed, REPORT_SIGN_IN_CODE};
 
+/// On iPhone a tap on an offer must first show the install sheet. Only a running
+/// source can be toggled directly in the welcome flow.
+pub(super) fn welcome_choices(offered: Vec<String>) -> Value {
+    use nori_core::providers::flow::{self, WelcomeService, WelcomeSource};
+
+    let kinds = crate::kinds().providers().into_iter().map(|p| p.kind).collect();
+    let choices = flow::welcome_choices(kinds, offered);
+    let row = |source: WelcomeSource| match source {
+        WelcomeSource::Kind { kind } => json!({ "id": kind.id(), "running": true }),
+        WelcomeSource::Offered { plugin } => json!({ "id": plugin, "running": false }),
+    };
+    let featured: Vec<Value> = choices
+        .featured
+        .into_iter()
+        .map(|pin| {
+            let mut item = pin.source.map(row).unwrap_or_else(|| json!({ "id": pin.service.id(), "running": false }));
+            item["service"] = match pin.service {
+                WelcomeService::YouTubeMusic => "YouTubeMusic",
+                WelcomeService::SoundCloud => "SoundCloud",
+            }
+            .into();
+            item
+        })
+        .collect();
+    json!({ "library": choices.library.into_iter().map(row).collect::<Vec<_>>(), "featured": featured, "more": choices.more.into_iter().map(row).collect::<Vec<_>>() })
+}
+
 /// The code sign-in under way: the door that starts it returns before it ends.
 static CODE: Mutex<Option<Arc<CodeSignIn>>> = Mutex::new(None);
 

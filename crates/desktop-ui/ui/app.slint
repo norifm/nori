@@ -29,15 +29,15 @@ import "../../../android/app/src/main/res/font/literata.ttf";
 export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, radio, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
-enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
+enum BackStep { none, page, setup, welcome, collapse-plugins, player, cancel-login, provider-again }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
 export enum PageLayout { album, artist, list }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
 // artist, the rest; a bare glyph beside the title; the song's format at the start of the line under the head
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
-// The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, jellyfin, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
+// The glyph a tile draws in place of an icon or letter: a built-in source or a profile's face.
+export enum MarkGlyph { none, subsonic, jellyfin, files, you-tube-music, sound-cloud, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
 // The state of an expandable settings link.
 export enum Fold { loose, open, shut }
@@ -546,7 +546,8 @@ export struct EqLine {
 // The first run's words (words.rs).
 export struct FirstRunWords {
     title: string,
-    where-music: string,
+    library: string,
+    plugins: string,
     restore: string,
     sign-in: string,
     connect: string,
@@ -557,7 +558,7 @@ export struct FirstRunWords {
 }
 
 // A source of music on the welcome: its tile, name and what it is, and how its row ends (settings.rs
-// `SourceMark`): 0 not picked, 1 picked, 2 its plugin installing, 3 to sign in, 4 signed in.
+// `SourceMark`): 0 not picked, 1 picked, 2 its plugin installing, 3 to sign in, 4 signed in, 5 unavailable.
 export struct SourceRow {
     title: string,
     detail: string,
@@ -2326,7 +2327,7 @@ component PluginTile inherits Rectangle {
     in property <length> side: 44px;
     in property <image> icon;
     in property <string> letter;
-    // nori's own provider has no plugin behind it, so the server glyph stands for one; a profile may show a face.
+    // Built-in sources and profile faces have their own glyphs.
     in property <MarkGlyph> glyph;
     // A profile's mark is a circle.
     in property <bool> round;
@@ -2359,7 +2360,9 @@ component PluginTile inherits Rectangle {
         colorize: Theme.text;
     }
     if root.glyph != MarkGlyph.none: Icon {
-        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
+        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.you-tube-music ? Icons.you-tube-music :
+            root.glyph == MarkGlyph.sound-cloud ? Icons.sound-cloud :
+            root.glyph == MarkGlyph.subsonic ? Icons.subsonic : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
         colour: Theme.text;
         width: root.side * 0.6;
         height: root.side * 0.6;
@@ -8579,6 +8582,83 @@ component QueueSong inherits HorizontalLayout {
     }
 }
 
+// The queue played before this one, offered back over the song playing: Home's Continue card as tall as a row,
+// its covers and its × in the columns of the rows' own.
+component PreviousQueue inherits Rectangle {
+    in property <string> songs;
+    in property <[string]> covers;
+    in property <int> covers-rev;
+    in property <length> inset;
+    pure callback art(string, int, int) -> image;
+    callback restore;
+    callback dismiss;
+    // A pile of covers in one cover's place, the first in front.
+    property <length> one: root.covers.length > 1 ? 29px : 40px;
+    border-radius: 18px;
+    background: Theme.raised;
+    HorizontalLayout {
+        padding-left: 2 * root.inset;
+        padding-right: 4px + root.inset;
+        spacing: 12px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            for n in root.covers.length: Rectangle {
+                // Drawn from the back.
+                property <int> at: root.covers.length - 1 - n;
+                property <length> step: root.covers.length > 1 ? (40px - root.one) * self.at / (root.covers.length - 1) : 0px;
+                x: self.step - 1.5px;
+                y: 40px - root.one - self.step - 1.5px;
+                width: root.one + 3px;
+                height: self.width;
+                border-radius: 7.5px;
+                background: Theme.raised;
+                Art {
+                    x: 1.5px;
+                    y: 1.5px;
+                    width: root.one;
+                    height: root.one;
+                    border-radius: root.covers.length > 1 ? 6px : 8px;
+                    source: root.art(root.covers[parent.at], 0, root.covers-rev);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Caption {
+                text: L10n.t("PREVIOUS QUEUE");
+                overflow: elide;
+            }
+            Text {
+                text: root.songs;
+                color: Theme.text;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+        TextButton {
+            y: (parent.height - self.height) / 2;
+            text: L10n.t("Restore");
+            accessible-role: button;
+            accessible-label: self.text;
+            accessible-action-default => { root.restore(); }
+            clicked => { root.restore(); }
+        }
+        IconButton {
+            accessible-role: button;
+            accessible-label: L10n.t("Close");
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            size: 26px;
+            icon: 13px;
+            clicked => { root.dismiss(); }
+        }
+    }
+}
+
 component QueueView inherits Rectangle {
     // Every song in play order: those played (dimmed, under "History", seen by scrolling up), the one playing,
     // then "Playing next" and the rest, as Android's queue.
@@ -8593,6 +8673,11 @@ component QueueView inherits Rectangle {
     // song playing, and keeping it all as a playlist.
     in property <bool> clearable;
     in property <bool> keepable;
+    // "14 songs", how long the queue played before this one is while it can be restored, and its first covers.
+    in property <string> previous;
+    in property <[string]> previous-covers;
+    callback restore-queue;
+    callback dismiss-queue;
     // AutoMix and autofill as Settings has them (`queue_settings`), each a choice row; one picked.
     in property <[SettingRow]> settings;
     callback setting-chosen(string, int);
@@ -8816,9 +8901,10 @@ component QueueView inherits Rectangle {
                 queue-scroll := ListView {
                     // The style's ScrollView insets its rows by 2 px: the list reaches past the box by as much, so
                     // that its rows fill the box, on the edges the lines above are aligned to.
-                    x: -2px;
+                    // Let the card reach another inset past both ends without moving the songs.
+                    x: -2px - root.artwork-inset;
                     y: -2px;
-                    width: parent.width + 4px;
+                    width: parent.width + 4px + 2 * root.artwork-inset;
                     height: parent.height + 4px;
                     // A mouse's press and drag moves a song; the wheel and touch still scroll.
                     mouse-drag-pan-enabled: false;
@@ -8837,9 +8923,11 @@ component QueueView inherits Rectangle {
                         // A caption over the first song played, and over the first after the one playing.
                         property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                         property <length> caption-h: self.caption == "" ? 0 : 34px;
+                        // The card of the queue played before this one stands over the song playing, in its row.
+                        property <length> card-h: s.playing && root.previous != "" ? 62px : 0;
                         // Room under the last song to keep it clear of the fade and the undo button.
                         property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
-                        height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
+                        height: (s.leaving || !self.opened ? 0 : self.caption-h + self.card-h + 54px) + self.foot;
                         opacity: s.leaving || !self.opened ? 0 : 1;
                         animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
                         clip: s.leaving || !self.opened;
@@ -8890,7 +8978,7 @@ component QueueView inherits Rectangle {
                             }
                         }
                         if i > 0 && qrow.caption != "" && root.from != "": Text {
-                            x: parent.width - self.width - 7px;
+                            x: parent.width - self.width - 2 * root.artwork-inset;
                             width: min(self.preferred-width, parent.width / 2);
                             y: 10px;
                             height: 20px;
@@ -8903,17 +8991,31 @@ component QueueView inherits Rectangle {
                             opacity: root.edge(qrow.top + self.y, self.height);
                         }
                         if qrow.caption != "": Caption {
-                            x: 7px;
+                            x: 2 * root.artwork-inset;
                             y: 10px;
                             height: 20px;
                             text: qrow.caption;
                             vertical-alignment: center;
                             opacity: root.edge(qrow.top + self.y, self.height);
                         }
+                        if qrow.card-h > 0px: PreviousQueue {
+                            y: qrow.caption-h;
+                            height: 56px;
+                            inset: root.artwork-inset;
+                            songs: root.previous;
+                            covers: root.previous-covers;
+                            covers-rev: root.covers-rev;
+                            opacity: root.edge(qrow.top + self.y, self.height);
+                            art(a, s, r) => { return root.art(a, s, r); }
+                            restore => { root.restore-queue(); }
+                            dismiss => { root.dismiss-queue(); }
+                        }
                         SlidingRow {
+                            x: root.artwork-inset;
+                            width: parent.width - 2 * root.artwork-inset;
                             song: s;
                             step: 54px;
-                            property <length> top-inset: qrow.caption-h;
+                            property <length> top-inset: qrow.caption-h + qrow.card-h;
                             animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
                             y: self.top-inset + qrow.shift + self.dy;
                             height: 54px;
@@ -9459,20 +9561,16 @@ component PickMark inherits Rectangle {
     }
 }
 
-// Sources of music as one grouped card, each row its tile, name and what it is, ending as its `mark` says
-// (`SourceRow`); `picked` reports a row's index.
-component SourceCard inherits Rectangle {
+// Source rows used both above and below the disclosure and again for sign-in.
+component SourceLines inherits Rectangle {
     in property <[SourceRow]> rows;
     in property <string> connect;
     callback picked(int);
-    border-radius: 18px;
-    background: Theme.panel;
-    border-width: 1px;
-    border-color: Theme.hairline;
-    clip: true;
+    in property <bool> divided;
     VerticalLayout {
         for r[i] in root.rows: Rectangle {
             min-height: 64px;
+            opacity: r.mark == 5 ? 0.45 : 1;
             background: Theme.wash(line.has-hover && line.enabled, line.pressed && line.enabled, transparent);
             HorizontalLayout {
                 padding-left: 16px;
@@ -9495,6 +9593,7 @@ component SourceCard inherits Rectangle {
                         text: r.title;
                         color: Theme.text;
                         font-size: 14px;
+                        overflow: elide;
                     }
                     if r.detail != "": Wrapped {
                         text: r.detail;
@@ -9504,7 +9603,7 @@ component SourceCard inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    if r.mark <= 1: PickMark {
+                    if r.mark <= 1 || r.mark == 5: PickMark {
                         picked: r.mark == 1;
                     }
                     if r.mark == 2: Text {
@@ -9526,7 +9625,7 @@ component SourceCard inherits Rectangle {
                     }
                 }
             }
-            if i > 0: Rectangle {
+            if i > 0 || root.divided: Rectangle {
                 x: 16px;
                 y: 0;
                 width: parent.width - 32px;
@@ -9534,10 +9633,96 @@ component SourceCard inherits Rectangle {
                 background: Theme.hairline;
             }
             line := TouchArea {
-                enabled: r.mark != 2 && r.mark != 4;
+                enabled: r.mark <= 1 || r.mark == 3;
                 mouse-cursor: self.enabled ? pointer : default;
                 clicked => { root.picked(i); }
             }
+        }
+    }
+}
+
+component SourceCard inherits Rectangle {
+    in property <[SourceRow]> rows;
+    in property <string> connect;
+    callback picked(int);
+    border-radius: 18px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    clip: true;
+    VerticalLayout {
+        SourceLines {
+            rows: root.rows;
+            connect: root.connect;
+            picked(i) => { root.picked(i); }
+        }
+        @children
+    }
+}
+
+// One slot for the catalog status and the disclosure so the card never grows when the answer arrives.
+component PluginDisclosure inherits Rectangle {
+    in property <bool> checking;
+    in property <bool> expanded;
+    in property <string> failure;
+    in property <bool> more;
+    in property <string> selected;
+    private property <color> ink: root.more ? Theme.text : Theme.dim;
+    callback toggle();
+    callback again();
+    height: 52px;
+    background: Theme.wash(touch.has-hover && touch.enabled, touch.pressed && touch.enabled, transparent);
+    Rectangle {
+        y: 0;
+        height: 1px;
+        width: parent.width - 32px;
+        background: Theme.hairline;
+    }
+    touch := TouchArea {
+        enabled: root.more && !root.checking;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Rectangle {
+            width: 40px;
+            Icon {
+                glyph: Icons.more-horiz;
+                width: 24px;
+                height: 24px;
+                colour: root.ink;
+            }
+        }
+        Text {
+            text: root.checking ? L10n.t("Checking sources…") : root.more ? (root.expanded ? L10n.t("Show less") : L10n.t("More plugins")) : root.failure;
+            vertical-alignment: center;
+            color: root.ink;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.checking ? "•••" : root.selected;
+            vertical-alignment: center;
+            color: root.ink;
+            horizontal-alignment: right;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.failure != "": TextButton {
+            y: (parent.height - self.height) / 2;
+            text: L10n.t("Try again");
+            clicked => { root.again(); }
+        }
+        if root.more: Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: root.expanded ? Icons.nav-arrow-up : Icons.nav-arrow-down;
+            colour: root.ink;
+            width: 20px;
+            height: 20px;
         }
     }
 }
@@ -11136,14 +11321,11 @@ component ToggleLine inherits HorizontalLayout {
 
 // A group of the equalizer's on a plate, as settings' groups are.
 component EqPlate inherits Rectangle {
-    // Takes no room, though it stays laid out: the page scrolls to a section as it opens.
-    in property <bool> folded;
-    visible: !root.folded;
     background: Theme.panel;
     border-radius: 18px;
     border-width: 1px;
     border-color: Theme.hairline;
-    height: root.folded ? 0px : plate.preferred-height;
+    height: plate.preferred-height;
     plate := VerticalLayout {
         padding: 16px;
         spacing: 12px;
@@ -11152,176 +11334,6 @@ component EqPlate inherits Rectangle {
 }
 
 export enum EqPanel { bands, headphones, profiles, output }
-
-export struct OnboardBand {
-    kind: string,
-    detail: string,
-    gain: string,
-}
-
-// The playing device's own equalizer, in words (crates/desktop/src/onboard.rs).
-export global OnboardEq {
-    // A plugin speaks for the device playing.
-    in property <bool> shown;
-    in property <bool> choice;
-    in property <bool> on-device;
-    in property <string> on-device-label;
-    // How a save went, a refusal, or both equalizers heard; empty for none.
-    in property <string> status;
-    // Reading or failed, in place of what the device holds.
-    in property <string> state;
-    // What the state offers: Retry or Allow; empty for nothing.
-    in property <string> offer;
-    in property <string> summary;
-    in property <string> preamp;
-    in property <string> slot;
-    in property <[OnboardBand]> bands;
-    // Fit, then Save, which asks first, or Load.
-    in property <bool> can-fit;
-    in property <bool> previewing;
-    in property <string> fit-label;
-    in property <string> preview-line;
-    in property <string> save-label;
-    in property <string> load-label;
-    in property <string> confirm-text;
-    callback choose(bool);
-    callback offered();
-    callback fit();
-    callback load();
-    callback save();
-}
-
-component OnboardButton inherits TextButton {
-    accessible-role: button;
-    accessible-label: self.text;
-    accessible-action-default => { self.clicked(); }
-}
-
-// A line of the device's plate: what it is, a quiet line under it, a value and an action at its end.
-component OnboardLine inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> detail;
-    in property <string> value;
-    in property <string> action;
-    callback clicked;
-    spacing: 12px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
-        spacing: 2px;
-        if root.title != "": Text {
-            text: root.title;
-            color: Theme.text;
-            font-size: 14px;
-            wrap: word-wrap;
-        }
-        if root.detail != "": Text {
-            text: root.detail;
-            color: Theme.dim;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-    }
-    if root.value != "": Text {
-        text: root.value;
-        color: Theme.dim;
-        font-size: 13px;
-        vertical-alignment: center;
-    }
-    if root.action != "": VerticalLayout {
-        alignment: center;
-        OnboardButton {
-            text: root.action;
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
-// Where the equalizer runs, what the playing device holds, and saving nori's curve to it.
-component OnboardPlate inherits EqPlate {
-    property <bool> expanded: OnboardEq.on-device;
-    property <bool> confirming;
-    property <bool> previewing: OnboardEq.previewing;
-    changed previewing => { root.confirming = false; }
-    if OnboardEq.choice: HorizontalLayout {
-        alignment: start;
-        places := UnderlineGroup {
-            width: places-row.preferred-width;
-            height: places-row.preferred-height;
-            places-row := HorizontalLayout {
-                spacing: 6px;
-                for place[i] in [L10n.t("In nori"), OnboardEq.on-device-label]: SectionTab {
-                    shared-line: true;
-                    text: place;
-                    lit: OnboardEq.on-device == (i == 1);
-                    mark(l, t, w, a) => { places.mark(l, t, w, a); }
-                    clicked => { OnboardEq.choose(i == 1); }
-                }
-            }
-        }
-    }
-    if OnboardEq.status != "": OnboardLine { detail: OnboardEq.status; }
-    if OnboardEq.state != "": OnboardLine {
-        title: OnboardEq.state;
-        action: OnboardEq.offer;
-        clicked => { OnboardEq.offered(); }
-    }
-    if OnboardEq.can-fit && !OnboardEq.previewing: OnboardLine {
-        title: OnboardEq.fit-label;
-        detail: L10n.t("Preview what it can play. It keeps its current EQ until you save.");
-        action: L10n.t("Preview");
-        clicked => { OnboardEq.fit(); }
-    }
-    if OnboardEq.previewing && !root.confirming: HorizontalLayout {
-        spacing: 6px;
-        OnboardLine {
-            horizontal-stretch: 1;
-            detail: OnboardEq.preview-line;
-        }
-        OnboardButton {
-            text: OnboardEq.load-label;
-            ink: Theme.dim;
-            clicked => { OnboardEq.load(); }
-        }
-        OnboardButton {
-            text: OnboardEq.save-label;
-            clicked => { root.confirming = true; }
-        }
-    }
-    // Saving is never one click.
-    if OnboardEq.previewing && root.confirming: VerticalLayout {
-        spacing: 8px;
-        OnboardLine { title: OnboardEq.confirm-text; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 6px;
-            OnboardButton {
-                text: L10n.t("Cancel");
-                ink: Theme.dim;
-                clicked => { root.confirming = false; }
-            }
-            OnboardButton {
-                text: L10n.t("Save");
-                clicked => {
-                    root.confirming = false;
-                    OnboardEq.save();
-                }
-            }
-        }
-    }
-    if OnboardEq.preamp != "": OnboardLine {
-        title: OnboardEq.summary;
-        detail: OnboardEq.slot;
-        value: OnboardEq.preamp;
-        action: root.expanded ? L10n.t("Hide bands") : L10n.t("Show bands");
-        clicked => { root.expanded = !root.expanded; }
-    }
-    for band in (root.expanded ? OnboardEq.bands : []): OnboardLine {
-        title: band.kind;
-        detail: band.detail;
-        value: band.gain;
-    }
-}
 
 component EqualizerPage inherits Flickable {
     content-width: self.width;
@@ -11346,8 +11358,6 @@ component EqualizerPage inherits Flickable {
     in property <float> ceiling;
     in property <string> ceiling-label;
     in property <string> bypass;
-    // The playing device has the equalizer: nori's editor and its cards make room.
-    in property <bool> on-device;
     in property <[float]> ranges;
     callback set(string, string);
     callback level(string, float, bool);
@@ -11406,8 +11416,7 @@ component EqualizerPage inherits Flickable {
                 clicked => { root.open-picker(EqPanel.profiles); }
             }
         }
-        if OnboardEq.shown: OnboardPlate { }
-        if root.bypass != "" && !root.on-device: Rectangle {
+        if root.bypass != "": Rectangle {
             border-radius: 10px;
             background: Theme.danger.with-alpha(0.2);
             height: bt.preferred-height + 20px;
@@ -11420,7 +11429,6 @@ component EqualizerPage inherits Flickable {
             }
         }
         EqPlate {
-            folded: root.on-device;
             HorizontalLayout {
                 spacing: 6px;
                 eq-modes := UnderlineGroup {
@@ -11644,7 +11652,7 @@ component EqualizerPage inherits Flickable {
             }
         }
         // Both editors use the same band navigator and the same units as the curve.
-        if !root.on-device && root.on: EqPlate {
+        if root.on: EqPlate {
             // No band chosen: what the curve does, in the height a graphic band's controls take (the navigator
             // and its LevelRow), so choosing one leaves Output where it is.
             if !root.picked: HorizontalLayout {
@@ -11812,28 +11820,20 @@ component EqualizerPage inherits Flickable {
         // AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve.
         output-title := Caption { text: L10n.t("Output"); }
         EqPlate {
-            // nori's own pre-amp, which goes with its editor.
-            Rectangle {
-                visible: !root.on-device;
-                height: root.on-device ? 0px : own-preamp.preferred-height;
-                own-preamp := VerticalLayout {
-                    spacing: 12px;
-                    ToggleLine {
-                        title: L10n.t("Auto pre-amp");
-                        value: root.preamp-label;
-                        on: root.auto-preamp;
-                        toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
-                    }
-                    if !root.auto-preamp: LevelRow {
-                        value: root.preamp;
-                        lo: root.ranges.length > 3 ? root.ranges[2] : -20;
-                        hi: root.ranges.length > 3 ? root.ranges[3] : 6;
-                        enabled: root.on;
-                        moved(v, last) => { root.level("eqPreamp", v, last); }
-                    }
-                    Rectangle { height: 1px; background: Theme.hairline; }
-                }
+            ToggleLine {
+                title: L10n.t("Auto pre-amp");
+                value: root.preamp-label;
+                on: root.auto-preamp;
+                toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
             }
+            if !root.auto-preamp: LevelRow {
+                value: root.preamp;
+                lo: root.ranges.length > 3 ? root.ranges[2] : -20;
+                hi: root.ranges.length > 3 ? root.ranges[3] : 6;
+                enabled: root.on;
+                moved(v, last) => { root.level("eqPreamp", v, last); }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
             LevelRow {
                 label: L10n.t("Balance");
                 shown: root.balance-label;
@@ -14264,6 +14264,10 @@ export component AppWindow inherits Window {
     callback keep-queue();
     in property <bool> queue-clearable;
     in property <bool> queue-keepable;
+    in property <string> queue-previous;
+    in property <[string]> queue-previous-covers;
+    callback restore-queue();
+    callback dismiss-queue();
     // AutoMix and autofill over the queue (settings.rs `queue_settings`).
     in property <[SettingRow]> queue-settings;
     // The playing song's menu with the player's own lines, and one chosen.
@@ -14721,7 +14725,16 @@ export component AppWindow inherits Window {
     // there went. Once picked, the sources to sign in, over the app once a profile is in, and whether Continue
     // goes on from there, and whether back goes to the sources.
     in property <bool> welcome;
-    in property <[SourceRow]> welcome-sources;
+    in property <[SourceRow]> welcome-library;
+    in property <[SourceRow]> welcome-plugins;
+    in property <[SourceRow]> welcome-more;
+    in property <string> welcome-selected;
+    in property <bool> welcome-checking;
+    in property <string> welcome-failure;
+    private property <bool> welcome-expanded;
+    changed welcome-more => {
+        if self.welcome-more.length == 0 { self.welcome-expanded = false; }
+    }
     in property <bool> welcome-can-continue;
     in property <bool> welcome-installing;
     in property <string> welcome-refused;
@@ -14792,6 +14805,9 @@ export component AppWindow inherits Window {
         if root.welcome-signing && !(root.view == View.login && !root.login-choosing) {
             return root.welcome-can-back ? BackStep.welcome : BackStep.none;
         }
+        if root.view == View.login && root.login-choosing && root.welcome && root.welcome-expanded {
+            return BackStep.collapse-plugins;
+        }
         if root.full-player { return BackStep.player; }
         if !root.login-choosing && (root.login-adding || root.login-editing) && !root.login-busy {
             return root.login-editing ? BackStep.cancel-login : BackStep.provider-again;
@@ -14804,6 +14820,7 @@ export component AppWindow inherits Window {
         if target == BackStep.page { root.back(); }
         else if target == BackStep.setup { root.setup-back(); }
         else if target == BackStep.welcome { root.welcome-back(); }
+        else if target == BackStep.collapse-plugins { root.welcome-expanded = false; }
         else if target == BackStep.player { root.full-player = false; }
         else if target == BackStep.cancel-login { root.cancel-login(); }
         else if target == BackStep.provider-again { root.setting-action("provider-again"); }
@@ -15003,32 +15020,65 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     VerticalLayout {
-                        width: 440px;
+                        width: min(root.width - 40px, 500px);
                         HorizontalLayout {
-                            padding-left: 16px;
+                            padding-left: 2px;
+                            padding-bottom: 12px;
                             Text {
                                 text: root.first-run-words.title;
                                 color: Theme.text;
                                 font-family: Type.title;
-                                font-size: 38px;
+                                font-size: min(38px, root.width * 0.068);
                                 font-weight: 700;
                                 letter-spacing: -0.3px;
                                 wrap: word-wrap;
                             }
                         }
-                        Rectangle {
-                            height: 10px;
-                        }
-                        SettingLine {
-                            item: { kind: 0, title: root.first-run-words.where-music };
-                        }
-                        Flickable {
+                        // Only the list scrolls. Its closed height reserves the status row even with no extras.
+                        sources := Flickable {
                             content-width: self.width;
-                            height: min(sources.preferred-height, root.height - 360px);
-                            content-height: sources.preferred-height;
-                            sources := SourceCard {
-                                rows: root.welcome-sources;
-                                picked(i) => { root.welcome-picked(i); }
+                            height: min(root.height - 248px, 480px);
+                            content-height: welcome-body.preferred-height;
+                            property <length> closed-y;
+                            property <bool> expanded: root.welcome-expanded;
+                            changed expanded => {
+                                if self.expanded {
+                                    self.closed-y = self.content-y;
+                                    self.content-y = max(self.height - self.content-height, min(0px, -plugins.y));
+                                } else {
+                                    self.content-y = clamp(self.closed-y, min(0px, self.height - self.content-height), 0px);
+                                }
+                            }
+                            welcome-body := VerticalLayout {
+                                width: parent.width;
+                                SettingLine { in-group: true; item: { kind: 0, title: root.first-run-words.library }; }
+                                SourceCard {
+                                    rows: root.welcome-library;
+                                    picked(i) => { root.welcome-picked(i); }
+                                }
+                                SettingLine { item: { kind: 0, title: root.first-run-words.plugins }; }
+                                plugins := SourceCard {
+                                    rows: root.welcome-plugins;
+                                    picked(i) => { root.welcome-picked(root.welcome-library.length + i); }
+                                    if root.welcome-checking || root.welcome-failure != "" || root.welcome-more.length > 0: PluginDisclosure {
+                                        checking: root.welcome-checking && root.welcome-more.length == 0;
+                                        failure: root.welcome-more.length > 0 ? "" : root.welcome-failure;
+                                        more: root.welcome-more.length > 0;
+                                        expanded: root.welcome-expanded;
+                                        selected: root.welcome-selected;
+                                        toggle => { root.welcome-expanded = !root.welcome-expanded; }
+                                        again => { root.setting-action("plugin-look"); }
+                                    }
+                                    if root.welcome-expanded: SourceLines {
+                                        divided: true;
+                                        rows: root.welcome-more;
+                                        picked(i) => { root.welcome-picked(root.welcome-library.length + root.welcome-plugins.length + i); }
+                                    }
+                                    if root.welcome-expanded && root.welcome-failure != "": PluginDisclosure {
+                                        failure: root.welcome-failure;
+                                        again => { root.setting-action("plugin-look"); }
+                                    }
+                                }
                             }
                         }
                         if root.welcome-refused != "": HorizontalLayout {
@@ -15048,7 +15098,7 @@ export component AppWindow inherits Window {
                             padding-right: 16px;
                             spacing: 2px;
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: space-around;
                                 spacing: 8px;
                                 TextButton {
                                     text: root.first-run-words.restore;
@@ -15081,7 +15131,7 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         WidePill {
-                            across: 440px;
+                            across: min(root.width - 40px, 500px);
                             text: root.welcome-installing ? root.first-run-words.installing : root.first-run-words.next;
                             on: root.welcome-can-continue;
                             clicked => { root.welcome-continue(); }
@@ -18961,7 +19011,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                         }
-                        if !OnboardEq.on-device: Toggle {
+                        Toggle {
                             y: (parent.height - self.height) / 2;
                             on: root.eq-on;
                             toggled(v) => { root.eq-set("eq", v ? "true" : "false"); }
@@ -18992,7 +19042,6 @@ export component AppWindow inherits Window {
                         ceiling: root.eq-ceiling;
                         ceiling-label: root.eq-ceiling-label;
                         bypass: root.eq-bypass;
-                        on-device: OnboardEq.on-device;
                         ranges: root.eq-ranges;
                         chosen <=> root.eq-chosen;
                         open-picker(panel) => { root.eq-picker = panel; }
@@ -19617,6 +19666,10 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                previous-covers: root.queue-previous-covers;
+                restore-queue => { root.restore-queue(); }
+                dismiss-queue => { root.dismiss-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;
@@ -20402,6 +20455,10 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                previous-covers: root.queue-previous-covers;
+                restore-queue => { root.restore-queue(); }
+                dismiss-queue => { root.dismiss-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;

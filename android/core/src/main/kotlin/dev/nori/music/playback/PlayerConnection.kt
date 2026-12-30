@@ -91,6 +91,8 @@ data class PlayerState(
     val playingOnKind: dev.nori.music.ffi.remote.DeviceKind? = null,
     /** How [playingOn]'s queue plays on; null when it doesn't say, and in a jam. */
     val modes: dev.nori.music.ffi.model.QueueModes? = null,
+    /** The queue played before this one where the music plays, while it can be restored; null in a jam. */
+    val previousQueue: dev.nori.music.ffi.model.PreviousQueue? = null,
     /** [playingOn] is the host of a jam this phone is a guest in: the page shows it, its controls go by [jam]. */
     val jamGuest: Boolean = false,
     /** A jam guest's controls by its role (the core's `jam_controls`): which show, and whether play joins it here again. */
@@ -304,6 +306,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = advancing, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, modes = m.modes, originThere = m.page,
+            previousQueue = m.previousQueue.takeUnless { guest },
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
         _mixMarks.value = MixMarks(RustPlayerJni.mixMarksOf(m.mixInMs ?: -1, m.mixOut?.startMs ?: -1, _state.value.durationMs))
@@ -644,6 +647,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null, modes = null, originThere = null,
+            // Only a new queue changes it, and that is a queue change.
+            previousQueue = if (fresh) nori.coreNow?.previousQueue() else old.previousQueue,
             // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
             jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
@@ -733,6 +738,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // control does not stay on after the row's Play starts some other queue. Pause and resume on
         // the page's own queue do not come through here, and leave the light as it was. Said to the
         // core at once, so the page does not flicker while the queue's own change is on its way.
+        nori.session.playlistReplacing()
         nori.session.playlistShowShuffle(shuffle)
         c.shuffleModeEnabled = shuffle
         made(songs, pick = true, { startedFrom(it, from) }) { to, made ->
@@ -766,6 +772,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             }
         }
         if (mirror != null || engine()?.receiving == true || c.playbackState == Player.STATE_ENDED || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
+        nori.session.playlistReplacing()
         nori.session.playlistShowShuffle(false)
         c.shuffleModeEnabled = false
         val playing = songs[at].key
@@ -793,6 +800,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             it.playReceived(songs, order.first().toInt(), true)
             return@with
         }
+        nori.session.playlistReplacing()
         nori.session.playlistShowShuffle(true)
         c.shuffleModeEnabled = true
         made(songs, pick = true, { all -> startedFrom(all.toMutableList().also { it[0] = it[0].shuffled(order.map(UInt::toInt).toIntArray()) }, from) }) { to, made ->
@@ -1003,6 +1011,20 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun putBackCleared() = with { c ->
         if (mirror != null) return@with run { nori.remotes.putBackCleared() }
         c.sendCustomCommand(SessionCommand(PlaybackService.CMD_PUT_BACK_CLEARED, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    /** Takes back previous queue [id] ([PlayerState.previousQueue]), here or on the mirrored device; the two swap. */
+    fun restoreQueue(id: Long) = with { c ->
+        _picks.value++
+        if (mirror != null) return@with remote(Op.RestoreQueue(id))
+        making.drop()
+        c.sendCustomCommand(SessionCommand(PlaybackService.CMD_RESTORE_QUEUE, Bundle.EMPTY), Bundle().apply { putLong(PlaybackService.ARG_QUEUE, id) })
+    }
+
+    /** Previous queue [id] is offered no more, where it was on offer; [back] undoes that just after. */
+    fun dismissQueue(id: Long, back: Boolean) = with { c ->
+        if (mirror != null) return@with remote(Op.DismissQueue(id, back))
+        c.sendCustomCommand(SessionCommand(PlaybackService.CMD_DISMISS_QUEUE, Bundle.EMPTY), Bundle().apply { putLong(PlaybackService.ARG_QUEUE, id); putBoolean(PlaybackService.ARG_BACK, back) })
     }
 
     /** What a plugin asked of the player (crates/plugins session.rs), through the same controls a press uses. */

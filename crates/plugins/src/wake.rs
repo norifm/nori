@@ -60,10 +60,7 @@ impl Plugins {
     pub fn command(&self, command: Command) {
         let declared = self.running().into_iter().any(|i| i.manifest.id == command.plugin && i.manifest.commands.contains(&command.command) && i.manifest.extends("lifecycle"));
         if declared {
-            // Commands can arrive without a tap. Never grant the USB settings action here.
-            if let Some(worker) = self.worker(&command.plugin) {
-                worker.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &command.command));
-            }
+            self.act(command.plugin, command.command);
         }
     }
 }

@@ -1845,7 +1845,6 @@ fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         None => tr("Off · switch it on to hear the bands"),
     };
     let body = heading(f, area, View::Equalizer.name(), head, t);
-    let body = onboard(f, body, app, t);
     let rows = crate::settings_view::eq_rows(&p);
     app.eq_sel.at = app.eq_sel.at.min(rows.len().saturating_sub(1));
     let chosen = app.eq_sel.at;
@@ -2063,21 +2062,6 @@ fn eq_row_line(row: &EqRow, p: &nori_core::settings::StoredPrefs, w: usize, t: &
     let mut line = spread(left, Span::raw(""), w.saturating_sub(rw));
     line.spans.extend(right);
     line
-}
-
-/// The lines on the playing device's own equalizer (crate::onboard::lines) under the Equalizer's title, as
-/// many as leave the editor its room; the area left.
-fn onboard(f: &mut Frame, area: Rect, app: &App, t: &Theme) -> Rect {
-    let lines = crate::onboard::lines(app.onboard.as_ref(), &app.prefs);
-    let n = (lines.len() as u16).min(area.height.saturating_sub(9));
-    if n == 0 {
-        return area;
-    }
-    for (i, line) in lines.iter().take(n as usize).enumerate() {
-        let style = if i == 0 { Style::default().fg(t.ink) } else { t.dim() };
-        text(f, Rect { y: area.y + i as u16, height: 1, ..area }, &fit(&format!(" {line}"), area.width as usize), style);
-    }
-    Rect { y: area.y + n + 1, height: area.height - n - 1, ..area }
 }
 
 /// The Support page: the stamp book, a seal per payment in the accent of its season, then what to give,
@@ -2616,9 +2600,13 @@ fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str
 /// The queue: its head with how much is left, clear, shuffle and repeat, then the songs.
 fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let rows = app.queue_order();
+    let previous = app.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.songs);
     if rows.is_empty() {
         let lines = vec![Line::from(Span::styled(tr("The queue is empty"), bold())), Line::from(Span::styled(tr("enter plays, a adds to the queue"), t.dim()))];
         put(f, Paragraph::new(lines), Rect { height: area.height.min(2), ..area });
+        if let Some(songs) = previous.filter(|_| area.height > 2) {
+            previous_queue(f, row_of(area, 2), app, songs, t);
+        }
         return;
     }
     if let Some(q) = &app.queue {
@@ -2670,7 +2658,12 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             buttons(f, &mut app.hits, right_of(modes, &order), &order);
         }
     }
-    let body = below(area, 2);
+    // Above the list, whose rows are all this queue's.
+    let previous = previous.filter(|_| area.height > 3);
+    if let Some(songs) = previous {
+        previous_queue(f, row_of(area, 2), app, songs, t);
+    }
+    let body = below(area, if previous.is_some() { 3 } else { 2 });
     let App { queue, queue_sel, hits, devices, .. } = app;
     let current = queue.as_ref().map_or(-1, |q| q.index);
     let cur = t.current();
@@ -2686,6 +2679,15 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
         spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
     });
+}
+
+/// The queue played before this one, with the keys that take it back and let it go. It keeps its line over the
+/// list: every line of a list here is one the keys move to.
+fn previous_queue(f: &mut Frame, line: Rect, app: &mut App, songs: u32, t: &Theme) {
+    let restore = [(Span::styled(format!("z {}", tr("Restore")), Style::default().fg(t.ink)), Button::RestoreQueue), (Span::styled("v ×", t.dim()), Button::DismissQueue)];
+    let button = right_of(line, &restore);
+    put(f, Paragraph::new(Span::styled(crate::text::previous_queue(songs), t.dim())), Rect { width: line.width.saturating_sub(button.width + 2), ..line });
+    buttons(f, &mut app.hits, button, &restore);
 }
 
 /// `s` word-wrapped to `w` columns.
@@ -3181,68 +3183,91 @@ fn add_line(app: &App, keys: &str, t: &Theme) -> Span<'static> {
 /// The first run's welcome: where the music is, any number of sources picked (their plugins installing),
 /// then, with several picked, each one's sign-in; Continue under them.
 fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
-    use nori_core::providers::flow::{WelcomePage, WelcomeSource};
-    let flow = app.welcome.clone();
+    use crate::app::WelcomeLine;
+    use nori_core::providers::flow::{WelcomePage, WelcomeService, WelcomeSource};
+    let (split, lines) = app.welcome_lines();
+    let flow = &app.welcome;
     let signing = flow.page == WelcomePage::SigningIn;
-    let installing = match &flow.page {
-        WelcomePage::Installing { left } => left.clone(),
-        _ => Vec::new(),
-    };
-    let sources = if signing { flow.picked.clone() } else { app.welcome_sources() };
-    let offered = app.provider_lines();
     let words = |source: &WelcomeSource| match source {
-        WelcomeSource::Kind { kind } => (app.provider_words(kind).name, crate::text::provider_about(kind)),
+        WelcomeSource::Kind { kind: nori_core::settings::ServerKind::Subsonic } if !signing => ("Navidrome".to_string(), Some(tr("Or another OpenSubsonic server"))),
+        WelcomeSource::Kind { kind } => (crate::text::provider_of(&app.settings.own.kinds, kind).name, crate::text::provider_about(kind)),
         WelcomeSource::Offered { plugin } => {
-            let name = offered.iter().find_map(|l| match l {
-                crate::app::ProviderLine::Offered { id, name } if id == plugin => Some(name.clone()),
-                _ => None,
-            });
-            (name.unwrap_or_else(|| plugin.clone()), None)
+            let name = app.settings.own.offers().iter().find(|o| o.id == *plugin).map_or(plugin, |o| &o.name);
+            (name.clone(), None)
         }
     };
-    // Each line's words and its mark: picked or not, installing, or on the sign-ins Connect or a check.
-    let lines: Vec<(String, Option<&str>, Span)> = sources
-        .iter()
-        .map(|source| {
-            let (name, about) = words(source);
-            let mark = match source {
-                WelcomeSource::Kind { kind } if signing && flow.added.contains(kind) => Span::styled("✓", t.current()),
-                _ if signing => Span::styled(crate::text::welcome_connect(), Style::default().fg(t.ink)),
-                WelcomeSource::Offered { plugin } if installing.contains(plugin) => Span::styled("···", t.dim()),
-                _ if flow.picked.contains(source) => Span::styled("●", Style::default().fg(t.accent)),
-                _ => Span::styled("○", Style::default().fg(t.line)),
-            };
-            (name, about, mark)
-        })
-        .collect();
     let refused: Vec<String> = flow.refused.iter().map(|id| words(&WelcomeSource::Offered { plugin: id.clone() }).0).collect();
-    let rows = (lines.len() as u16).min(area.height.saturating_sub(14));
-    let col = centred(area, 64, 12 + rows);
-    text(f, row_of(col, 0), if signing { crate::i18n_gen::tr("Sign in") } else { crate::i18n_gen::tr("Welcome to nori") }, bold().fg(t.ink));
-    if !signing {
-        text(f, row_of(col, 2), &crate::i18n_gen::tr("Where's your music?").to_uppercase(), t.dim());
-    }
-    let card = Rect { y: col.y + if signing { 2 } else { 3 }, height: rows + 2, ..col };
-    put(f, card_block(t), card);
-    let inner = Rect { x: card.x + 2, y: card.y + 1, width: card.width.saturating_sub(4), height: rows };
-    // The lines, then Continue: the keys move through both.
-    let sel = &mut app.login.choice;
-    sel.fit(rows as usize, lines.len() + 1);
-    for (n, i) in (sel.top..lines.len().min(sel.top + rows as usize)).enumerate() {
-        let r = Rect { y: inner.y + n as u16, height: 1, ..inner };
-        let (name, about, mark) = &lines[i];
-        let mut left = vec![Span::styled(name.clone(), Style::default().fg(t.ink))];
-        left.extend(about.map(|a| Span::styled(format!("  {a}"), t.dim())));
-        let mut line = spread(left, mark.clone(), r.width as usize);
-        if i == sel.at {
-            let st = t.select(true);
-            line.spans.iter_mut().for_each(|s| s.style = s.style.patch(st));
-            line = line.style(st);
+    // Reserve room for the disclosure even while the catalog is in flight. Only the
+    // source list scrolls, so picking an extra plugin never moves the recovery actions.
+    let col = centred(area, 64, if signing { 12 + lines.len() as u16 } else { 21 });
+    text(f, row_of(col, 0), if signing { tr("Sign in") } else { tr("Where's your music?") }, bold().fg(t.ink));
+    let separate = !signing && col.height >= 17;
+    let rows = col.height.saturating_sub(if separate { 13 } else { 10 }) as usize;
+    let mut sel = app.login.choice;
+    sel.fit(rows, lines.len() + 1);
+    let mut y = col.y + 2;
+    let groups = if separate {
+        [(0..split, tr("Your library")), (split..lines.len(), tr("Plugins"))]
+    } else {
+        [(0..lines.len(), ""), (0..0, "")]
+    };
+    for (range, title) in groups {
+        let start = range.start.max(sel.top);
+        let end = range.end.min(sel.top + rows);
+        if start >= end {
+            continue;
         }
-        put(f, Paragraph::new(line), r);
-        app.hits.push((r, Hit::Row(ListRef::Providers, i)));
+        let card = Rect { y, height: (end - start) as u16 + 2, ..col };
+        let mut block = card_block(t);
+        if !title.is_empty() {
+            block = block.title(Span::styled(format!(" {title} "), t.dim()));
+        }
+        put(f, block, card);
+        for (n, i) in (start..end).enumerate() {
+            let r = Rect { x: col.x + 2, y: y + 1 + n as u16, width: col.width.saturating_sub(4), height: 1 };
+            let (name, about, mark, style) = match &lines[i] {
+                WelcomeLine::Source(source) => {
+                    let (name, about) = words(source);
+                    let mark = match (source, &flow.page) {
+                        (WelcomeSource::Kind { kind }, WelcomePage::SigningIn) if flow.added.contains(kind) => Span::styled("✓", t.current()),
+                        (_, WelcomePage::SigningIn) => Span::styled(crate::text::welcome_connect(), Style::default().fg(t.ink)),
+                        (WelcomeSource::Offered { plugin }, WelcomePage::Installing { left }) if left.contains(plugin) => Span::styled("···", t.dim()),
+                        _ if flow.picked.contains(source) => Span::styled("●", Style::default().fg(t.accent)),
+                        _ => Span::styled("○", Style::default().fg(t.line)),
+                    };
+                    (name, about, mark, Style::default().fg(t.ink))
+                }
+                WelcomeLine::Unavailable(service) => {
+                    let name = match service {
+                        WelcomeService::YouTubeMusic => "YouTube Music",
+                        WelcomeService::SoundCloud => "SoundCloud",
+                    };
+                    (name.into(), None, Span::styled("–", t.dim()), t.dim())
+                }
+                WelcomeLine::Checking => (tr("Checking sources…").into(), None, Span::default(), t.dim()),
+                WelcomeLine::Retry(problem) => (crate::text::repo_problem(*problem).into(), None, Span::styled(tr("Try again"), t.current()), t.dim()),
+                WelcomeLine::More { selected } => {
+                    let (label, arrow) = if app.more_plugins { (tr("Show less"), "▴") } else { (tr("More plugins"), "▾") };
+                    let mark = if *selected > 0 { format!("{selected}  {arrow}") } else { arrow.into() };
+                    let style = Style::default().fg(t.ink);
+                    (label.into(), None, Span::styled(mark, style), style)
+                }
+            };
+            let mut left = vec![Span::styled(name, style)];
+            left.extend(about.map(|a| Span::styled(format!("  {a}"), t.dim())));
+            let mut line = spread(left, mark, r.width as usize);
+            if i == sel.at {
+                let st = t.select(true);
+                line.spans.iter_mut().for_each(|s| s.style = s.style.patch(st));
+                line = line.style(st);
+            }
+            put(f, Paragraph::new(line), r);
+            app.hits.push((r, Hit::Row(ListRef::Providers, i)));
+        }
+        y += card.height + 1;
     }
-    let mut y = card.y + card.height;
+    app.login.choice = sel;
+    let mut y = col.bottom().saturating_sub(6);
     if !refused.is_empty() {
         text(f, Rect { x: col.x + 2, y, width: col.width.saturating_sub(2), height: 1 }, &crate::text::welcome_refused(&refused), Style::default().fg(Color::LightRed));
     }

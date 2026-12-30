@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import dev.nori.music.Nori
 import dev.nori.music.app.R
+import dev.nori.music.ffi.WelcomeChoices
+import dev.nori.music.ffi.welcomeChoices
 import dev.nori.music.ffi.plugins.Offer
 import dev.nori.music.ffi.plugins.PluginCard
 import dev.nori.music.ffi.plugins.Refusal
@@ -25,7 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.withContext
@@ -35,6 +36,9 @@ data class RepoAdding(val looking: Boolean = false, val problem: RepoProblem? = 
 
 /** What the repos offer: [loading] while they are asked, then the offers and the repos that couldn't be read. */
 data class OffersUi(val loading: Boolean = false, val offers: List<Offer> = emptyList(), val failed: List<RepoFailure> = emptyList())
+
+/** A single catalog snapshot keeps the progress row in place until the provider offers are filtered. */
+data class WelcomeCatalog(val choices: WelcomeChoices, val offers: List<Offer>, val checking: Boolean, val problem: RepoProblem?)
 
 /**
  * Settings › Plugins, its browser and repos: the installed plugins (the core's cards, in the plugins' own
@@ -52,8 +56,9 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
     val shown = host.shown
     val notice = host.notice
 
-    private val asking = MutableStateFlow(false)
-    val offers: StateFlow<OffersUi> = combine(host.offersRead, asking) { read, loading -> OffersUi(loading, read?.offers.orEmpty(), read?.failed.orEmpty()) }
+    // Null until the first request, distinct from a request that ended without a response.
+    private val asking = MutableStateFlow<Boolean?>(null)
+    val offers: StateFlow<OffersUi> = combine(host.offersRead, asking) { read, loading -> OffersUi(loading == true, read?.offers.orEmpty(), read?.failed.orEmpty()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OffersUi(false, host.offersRead.value?.offers.orEmpty(), host.offersRead.value?.failed.orEmpty()))
 
     private val _query = MutableStateFlow("")
@@ -71,6 +76,18 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
     /** Plugins that would add a kind of profile if they were on. */
     val providerOffers: StateFlow<List<Offer>> = combine(offers, cards, nori.settings.prefs) { o, c, p -> logged("provider offers") { providerOffers(o.offers, c, p.pluginsOff) } ?: emptyList() }
         .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val welcomeCatalog by lazy {
+        combine(host.providers, host.offersRead, asking, cards, nori.settings.prefs) { providers, read, loading, installed, prefs ->
+            val offers = logged("welcome offers") { providerOffers(read?.offers.orEmpty(), installed, prefs.pluginsOff) }.orEmpty()
+            val choices = welcomeChoices(providers.map { it.kind }, offers.map { it.id })
+            val problem = if (read == null && loading == false) RepoProblem.UNREACHABLE else read?.failed?.firstOrNull()?.problem
+            WelcomeCatalog(choices, offers, loading ?: (read == null), problem)
+        }.flowOn(Dispatchers.Default).stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000),
+            WelcomeCatalog(welcomeChoices(host.providers.value.map { it.kind }, emptyList()), emptyList(), true, null),
+        )
+    }
 
     /** Updates waiting for plugins not kept at their version. */
     val updates: StateFlow<List<Offer>> = combine(offers, cards) { o, c -> logged("plugin updates") { offersToUpdate(o.offers, c) } ?: emptyList() }
@@ -110,7 +127,6 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
         // [refusing] catches the install's failure.
         viewModelScope.launch {
             if (refusing { host.installPreview(p) } != null && needsBluetooth(p.card) && !bluetoothAllowed()) _askBluetooth.value = true
-            if (p.card.usb && _refused.value == null) allowUsb(p.card.id)
             _installing.value = null
             loadOffers()
         }
@@ -151,21 +167,6 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch { logged("plugins: bluetoothGranted") { host.bluetoothGranted() } }
     }
 
-    private val _usbWaits = MutableStateFlow<Set<String>>(emptySet())
-    /** The plugins with a USB device attached that Android hasn't allowed yet, as last looked for. */
-    val usbWaits: StateFlow<Set<String>> = _usbWaits
-
-    /** Plugin [id]'s page came in sight: it offers to allow a device that waits. */
-    fun lookForUsb(id: String) = viewModelScope.launch {
-        logged("plugins: usbWaits") { host.usbWaits(id) }?.let { waits -> _usbWaits.update { if (waits) it + id else it - id } }
-    }
-
-    /** Android asks for plugin [id]'s attached devices. */
-    fun allowUsb(id: String) = viewModelScope.launch {
-        logged("plugins: askUsb") { host.askUsb(id) }
-        lookForUsb(id)
-    }
-
     /** The plugins whose rows show on the devices sheet too. */
     val deviceCards = host.deviceCards
 
@@ -177,7 +178,7 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     fun loadOffers() {
-        if (asking.value) return
+        if (asking.value == true) return
         asking.value = true
         viewModelScope.launch { logged("plugin offers") { host.offers() }; asking.value = false }
     }

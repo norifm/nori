@@ -942,7 +942,7 @@ impl Nori {
     /// Takes the welcome's `ask` (JSON `{ kind, source }`: `read`, `toggled`, `continue`, `added`, `back`; a
     /// source by its kind's id, as `ServerKind::id`; a browser offers only its own kinds) as `WelcomeFlow`
     /// does: `{ sources, page, picked, added, then }`, `page` and `then` by name (`WelcomePage`,
-    /// `WelcomeDo`), `sources` what a browser offers in order (`welcome_sources`), `picked` and `added`
+    /// `WelcomeDo`), `sources` what a browser offers in order (`welcome_choices`), `picked` and `added`
     /// the kinds' ids. Once the questions are due the welcome starts over.
     pub fn welcome(&self, ask: String) -> Result<String, JsValue> {
         use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomePage, WelcomeSource};
@@ -970,7 +970,7 @@ impl Nori {
             WelcomeDo::Questions => "questions",
         };
         let ids = |sources: &[WelcomeSource]| sources.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect::<Vec<_>>();
-        let sources = nori_core::providers::flow::welcome_sources(self.kinds().providers().into_iter().map(|p| p.kind).collect(), Vec::new());
+        let sources = nori_core::providers::flow::welcome_choices(self.kinds().providers().into_iter().map(|p| p.kind).collect(), Vec::new()).library;
         let added: Vec<&str> = flow.added.iter().map(ServerKind::id).collect();
         let answer = json!({ "sources": ids(&sources), "page": page, "picked": ids(&flow.picked), "added": added, "then": then_name }).to_string();
         if then == WelcomeDo::Questions {

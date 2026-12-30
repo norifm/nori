@@ -779,6 +779,17 @@ impl Nori {
         self.with(|h| h.put_back_cleared());
     }
 
+    /// Takes back the queue played before the one shown, by the `id` that [`Nori::now`] gave it.
+    pub fn restore_queue(&self, id: f64) {
+        self.with(|h| h.restore_previous(id as i64));
+    }
+
+    /// Lets go of that queue, or (`back`) undoes that; answers how long the undo is offered, ms.
+    pub fn dismiss_queue(&self, id: f64, back: bool) -> f64 {
+        self.with(|h| h.dismiss_previous(id as i64, back));
+        nori_core::undo::UNDO_MS as f64
+    }
+
     pub fn move_song(&self, from: usize, to: usize) {
         self.with(|h| h.move_song(from, to));
     }
@@ -887,7 +898,7 @@ impl Nori {
     /// What the player shows playing (`nori_host::player`): this browser's playback, the account's
     /// device playing while it is another one, or a jam guest's host: `{ state, playing, index, id,
     /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
-    /// deviceKind, modes, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
+    /// deviceKind, modes, previousQueue, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
     /// `page` the page that queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...), `modes` its AutoMix and autofill; `system` whether the browser's media session
@@ -933,6 +944,11 @@ impl Nori {
                 "device": n.device,
                 "deviceKind": there.as_ref().map(|m| format!("{:?}", m.kind)),
                 "modes": there.and_then(|m| m.modes).map(|m| format!("{} {}", m.auto_mix, m.auto_fill)),
+                "previousQueue": shown.previous.as_ref().map(|p| json!({
+                    "id": p.id,
+                    "songs": p.songs,
+                    "covers": p.covers.iter().filter_map(|c| c.cover_art.as_deref()).map(|c| crate::pages::cover(core, c, 300)).collect::<Vec<_>>(),
+                })),
                 "jam": n.jam,
                 "system": h.playback().shown_to_system(),
                 "asks": h.rules().asks,
@@ -1437,7 +1453,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Overridden => json!({ "kind": "settings" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
         // tells the rules, and the pages' worker syncs imported playlists and the library.
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Rules | Said::Imported | Said::Syncing => return None,
     })
 }
 

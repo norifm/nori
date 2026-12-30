@@ -12,7 +12,7 @@ use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, Libr
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
-use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, SignInWhy, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
+use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, SignInWhy, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeService, WelcomeSource};
 use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
@@ -155,6 +155,10 @@ pub enum Cmd {
     Clear,
     /// Undo the last removal while it is on offer (`Session::undo`).
     Undo,
+    /// Takes back this queue, played before the one shown (`Session::restore_previous`).
+    RestoreQueue(i64),
+    /// Lets go of it (`Session::dismiss_previous`); undone as a removal is.
+    DismissQueue(i64),
     Move(usize, usize),
     Shuffle(bool),
     /// The next repeat mode after the one shown.
@@ -259,8 +263,6 @@ pub enum Cmd {
     Device(String),
     /// A sound page came in sight (true) or left it (`Parts::sound_page`).
     SoundPage(SoundPage, bool),
-    /// The playing device's own equalizer (crate::onboard).
-    OnboardEq(crate::onboard::OnboardCmd),
     SearchTyped(String),
     SearchServer(String),
     /// The server's next page of the search's kind picked.
@@ -495,7 +497,6 @@ impl Cmd {
             Cmd::SupportMonthly { stop } => format!("support monthly stop {stop}"),
             Cmd::AnalyseDownloads => "analyse downloads".into(),
             Cmd::SoundPage(page, on) => format!("sound page {page:?} {on}"),
-            Cmd::OnboardEq(c) => format!("onboard eq {c:?}"),
             Cmd::Mouse(on) => format!("mouse {on}"),
             Cmd::Images(on) => format!("images {on}"),
             Cmd::Device(d) => format!("device {d}"),
@@ -1958,6 +1959,15 @@ impl Setup {
     }
 }
 
+/// Rows shared by keyboard navigation, mouse hits and the first-run picker.
+pub enum WelcomeLine {
+    Source(WelcomeSource),
+    Unavailable(WelcomeService),
+    Checking,
+    Retry(nori_plugins::RepoProblem),
+    More { selected: usize },
+}
+
 /// A line of the first screen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderLine {
@@ -2804,8 +2814,6 @@ pub enum Target {
     /// The user's own sync server from the pairing sheet: its address, then its auth key.
     OwnServer,
     OwnServerKey(String),
-    /// A line of the device's equalizer's picker (crate::onboard::menu).
-    OnboardEq,
     /// Metadata filter category picker for list `of`.
     FilterMenu { of: FilterOf },
     /// Metadata filter value picker for one facet of list `of`.
@@ -2952,7 +2960,7 @@ impl Target {
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
             Target::PluginCategory => Some(Cmd::Plugin(PluginCmd::ShowCategory(nori_plugins::Category::named(Some(&value))))),
-            Target::HomeFilter(_) | Target::PluginMenu | Target::OnboardEq => None,
+            Target::HomeFilter(_) | Target::PluginMenu => None,
             Target::Noise { device, modes } => value.parse::<usize>().ok().and_then(|i| modes.get(i).copied()).map(|n| Cmd::Plugin(PluginCmd::Noise(device, n))),
             Target::BackupFile { .. } => None,
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
@@ -3046,6 +3054,8 @@ pub enum Button {
     Repeat,
     Clear,
     Keep,
+    RestoreQueue,
+    DismissQueue,
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
@@ -3171,6 +3181,8 @@ impl Seals {
 pub struct Queued {
     pub view: PlaylistView,
     pub songs: std::sync::Arc<[std::sync::Arc<Song>]>,
+    /// The queue played before it, while it can be restored.
+    pub previous: Option<nori_core::PreviousQueue>,
 }
 
 impl std::ops::Deref for Queued {
@@ -3223,14 +3235,13 @@ pub struct App {
     pub sync_at: Option<Instant>,
     pub settings: SettingsView,
     pub eq_sel: Sel,
-    /// The playing device's own equalizer, as the session last said it (crate::onboard).
-    pub onboard: Option<nori_core::onboard_eq::controller::OnboardView>,
     /// The saved sound profiles, as last read.
     pub sound_profiles: Vec<nori_core::SoundProfile>,
     pub support: crate::support::Support,
     pub login: Login,
     /// The first run's welcome: the sources picked, their plugins installing, their sign-ins.
     pub welcome: WelcomeFlow,
+    pub more_plugins: bool,
     /// The first run's questions while they show.
     pub setup: Option<Setup>,
     pub lyrics: Words,
@@ -4370,7 +4381,6 @@ impl App {
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
-            Msg::OnboardEq(view) => self.onboard = Some(view),
             // The seals are read again as the page is drawn; Favorites lists what is liked now, read again in
             // place (the list and the cursor stay while it comes), or once it is shown again.
             Msg::Starred if self.view == View::Favorites && self.library.favorites.ready().is_some() => self.cmds.push(Cmd::Load(Req::Favorites)),
@@ -5593,9 +5603,12 @@ impl App {
         self.login_choosing() && (self.prefs.servers.is_empty() || self.welcome.page != WelcomePage::Picking)
     }
 
-    /// What the welcome offers: the kinds a profile can be of and the provider plugins the repos offer, in the
-    /// core's order.
-    pub fn welcome_sources(&self) -> Vec<WelcomeSource> {
+    /// The split between the two groups, and the rows the cursor moves through.
+    pub fn welcome_lines(&self) -> (usize, Vec<WelcomeLine>) {
+        use crate::settings_view::Shelf;
+        if self.welcome.page == WelcomePage::SigningIn {
+            return (0, self.welcome.picked.iter().cloned().map(WelcomeLine::Source).collect());
+        }
         let (mut kinds, mut offered) = (Vec::new(), Vec::new());
         for line in self.provider_lines() {
             match line {
@@ -5604,7 +5617,28 @@ impl App {
                 ProviderLine::NewGroup => {}
             }
         }
-        nori_core::providers::flow::welcome_sources(kinds, offered)
+        let choices = nori_core::providers::flow::welcome_choices(kinds, offered);
+        let mut lines: Vec<_> = choices.library.into_iter().map(WelcomeLine::Source).collect();
+        let split = lines.len();
+        lines.extend(choices.featured.into_iter().map(|pin| pin.source.map_or(WelcomeLine::Unavailable(pin.service), WelcomeLine::Source)));
+        let has_more = !choices.more.is_empty();
+        if has_more {
+            let selected = choices.more.iter().filter(|s| self.welcome.picked.contains(s)).count();
+            lines.push(WelcomeLine::More { selected });
+            if self.more_plugins {
+                lines.extend(choices.more.into_iter().map(WelcomeLine::Source));
+            }
+        }
+        match &self.settings.own.shelf {
+            Shelf::Asking(_) | Shelf::Unasked if !has_more => lines.push(WelcomeLine::Checking),
+            Shelf::Read(read) if !has_more || self.more_plugins => {
+                if let Some(failed) = read.failed.first() {
+                    lines.push(WelcomeLine::Retry(failed.problem));
+                }
+            }
+            _ => {}
+        }
+        (split, lines)
     }
 
     /// Takes `event` on the welcome and does what it asks: installs the plugins picked, or once a profile
@@ -5615,6 +5649,7 @@ impl App {
             WelcomeDo::Install { plugins } => self.cmds.push(Cmd::Plugin(PluginCmd::InstallPicked(plugins))),
             WelcomeDo::Questions => {
                 self.welcome = WelcomeFlow::default();
+                self.more_plugins = false;
                 self.go(View::Home);
                 self.setup_start();
             }
@@ -5645,39 +5680,44 @@ impl App {
     /// picks a source, or opens a picked one's sign-in.
     fn welcome_key(&mut self, k: KeyEvent) {
         let signing = self.welcome.page == WelcomePage::SigningIn;
-        let lines = if signing { self.welcome.picked.len() } else { self.welcome_sources().len() };
+        let (_, rows) = self.welcome_lines();
+        let lines = rows.len();
         let at = self.login.choice.at;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.login.choice.by(-1, lines + 1),
             KeyCode::Down | KeyCode::Char('j') => self.login.choice.by(1, lines + 1),
             KeyCode::Enter | KeyCode::Char(' ') if at == lines => self.welcome_on(WelcomeEvent::Continue),
-            KeyCode::Enter | KeyCode::Char(' ') => self.welcome_line(at),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(row) = rows.into_iter().nth(at) {
+                    self.welcome_line(row);
+                }
+            }
             KeyCode::Char('c') => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Char('r') if !signing => self.overlay = Some(crate::settings_view::backup_asked(true)),
             KeyCode::Char('d') if !signing => self.pair_open(),
             KeyCode::Char('p') if !signing => self.plugins_alone(Alone::Plugins),
             KeyCode::Esc if signing => self.welcome_on(WelcomeEvent::Back),
+            KeyCode::Esc if self.more_plugins => {
+                self.more_plugins = false;
+                if let Some(i) = rows.iter().position(|row| matches!(row, WelcomeLine::More { .. })) {
+                    self.login.choice.at = i;
+                }
+            }
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             _ => self.dirty = false,
         }
     }
 
-    /// The welcome's line `at`: a source picked or dropped, or on the sign-ins, a picked one's form.
-    fn welcome_line(&mut self, at: usize) {
-        match self.welcome.page {
-            WelcomePage::Picking => {
-                if let Some(source) = self.welcome_sources().into_iter().nth(at) {
-                    self.welcome_on(WelcomeEvent::Toggled { source });
-                }
+    /// Activate the row as drawn. A picked source opens its form on the sign-in page.
+    fn welcome_line(&mut self, row: WelcomeLine) {
+        match (&self.welcome.page, row) {
+            (WelcomePage::Picking, WelcomeLine::Source(source)) => self.welcome_on(WelcomeEvent::Toggled { source }),
+            (WelcomePage::Picking, WelcomeLine::More { .. }) => self.more_plugins = !self.more_plugins,
+            (WelcomePage::Picking, WelcomeLine::Retry(_)) => self.cmds.push(Cmd::Plugin(PluginCmd::Look)),
+            (WelcomePage::SigningIn, WelcomeLine::Source(WelcomeSource::Kind { kind })) if !self.welcome.added.contains(&kind) => {
+                self.provider_chosen(kind);
             }
-            WelcomePage::SigningIn => {
-                if let Some(WelcomeSource::Kind { kind }) = self.welcome.picked.get(at).cloned() {
-                    if !self.welcome.added.contains(&kind) {
-                        self.provider_chosen(kind);
-                    }
-                }
-            }
-            WelcomePage::Installing { .. } | WelcomePage::Done => {}
+            _ => {}
         }
     }
 
@@ -6129,11 +6169,6 @@ impl App {
                                         self.cmds.push(Cmd::Load(Req::FilteredHome(filter)));
                                     }
                                     None
-                                }
-                                Target::OnboardEq => {
-                                    let (cmd, confirm) = crate::onboard::picked(&value, self.onboard.as_ref());
-                                    self.cmds.extend(cmd);
-                                    confirm
                                 }
                                 Target::PluginMenu => {
                                     let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
@@ -6745,11 +6780,6 @@ impl App {
                     _ => {}
                 }
             }
-            Action::OnboardEq if self.focus == Focus::Main && self.view == View::Equalizer => {
-                if let Some(menu) = crate::onboard::menu(self.onboard.as_ref()) {
-                    self.overlay = Some(menu);
-                }
-            }
             Action::Remove if self.focus == Focus::Main && self.view == View::Equalizer => {
                 if let Some(crate::settings_view::EqRow::Band(i)) = crate::settings_view::eq_rows(&self.prefs).get(self.eq_sel.at) {
                     self.cmds.push(Cmd::Sound(SoundToolCmd::RemoveBand(*i as u32)));
@@ -6827,8 +6857,10 @@ impl App {
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
             Action::Clear if self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() => self.stop_all_downloads(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
+            Action::RestoreQueue if self.queue_in_focus() => self.previous_queue(Cmd::RestoreQueue),
+            Action::DismissQueue if self.queue_in_focus() => self.previous_queue(Cmd::DismissQueue),
             Action::QueueSetting(i) if self.queue_in_focus() => self.queue_setting(i),
-            Action::Clear | Action::Keep | Action::QueueSetting(_) => self.dirty = false,
+            Action::Clear | Action::Keep | Action::RestoreQueue | Action::DismissQueue | Action::QueueSetting(_) => self.dirty = false,
             Action::MoveUp | Action::MoveDown if self.on_settings() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
                 Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
                 None => match self.settings.move_here(a == Action::MoveUp) {
@@ -8252,6 +8284,14 @@ impl App {
         }
     }
 
+    /// Does `what` with the queue played before the one shown, while it is on offer.
+    fn previous_queue(&mut self, what: fn(i64) -> Cmd) {
+        match self.queue.as_ref().and_then(|q| q.previous.as_ref()) {
+            Some(p) => self.cmds.push(what(p.id)),
+            None => self.dirty = false,
+        }
+    }
+
     /// The queue's songs in play order go into a playlist picked next, where the queue offers it.
     fn keep_queue(&mut self) {
         let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| Song::clone(s))).collect()).unwrap_or_default();
@@ -9124,6 +9164,8 @@ impl App {
             Button::Clear => self.clear_queue(),
             Button::JamAnswer(yes) => self.jam_answer(yes),
             Button::Keep => self.keep_queue(),
+            Button::RestoreQueue => self.previous_queue(Cmd::RestoreQueue),
+            Button::DismissQueue => self.previous_queue(Cmd::DismissQueue),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
             Button::DevicePage(i) => self.device_page_open(i),

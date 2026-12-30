@@ -151,6 +151,8 @@ class Say(private val r: Resources) {
     val undo: String = r.getString(R.string.undo)
     fun queueRemoved(title: String): String = r.getString(R.string.queue_removed, title)
     fun queueCleared(n: Int): String = r.getQuantityString(R.plurals.queue_cleared, n, n)
+    val queuePrevious: String = r.getString(R.string.queue_previous)
+    val queueRestore: String = r.getString(R.string.queue_restore)
     fun coversFailed(n: Int): String = r.getQuantityString(R.plurals.settings_covers_failed, n, n)
     val cancel: String = r.getString(R.string.cancel)
     val done: String = r.getString(R.string.done)
@@ -599,7 +601,7 @@ class Say(private val r: Resources) {
             "lyrics" -> R.string.plugins_kind_lyrics
             "automix" -> R.string.plugins_kind_automix
             "scrobbler" -> R.string.plugins_kind_scrobbler
-            "device-control", "onboard-eq" -> R.string.plugins_kind_devices
+            "device-control" -> R.string.plugins_kind_devices
             "slots" -> R.string.plugins_kind_slots
             "deciders" -> R.string.plugins_kind_deciders
             "preparation" -> R.string.plugins_kind_preparation
@@ -619,8 +621,6 @@ class Say(private val r: Resources) {
         },
         r.getString(R.string.plugins_may_pipes).takeIf { c.pipes.isNotEmpty() },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
-        r.getString(R.string.plugins_may_usb).takeIf { c.usb },
-        r.getString(R.string.plugins_may_usb_save).takeIf { c.usbWrites },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
         r.getString(R.string.plugins_may_sound).takeIf { "sound-stage" in c.points },
         c.overrides.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_change, it.joinToString(", ")) },
@@ -701,8 +701,14 @@ class Say(private val r: Resources) {
     val pluginFromFile: String get() = r.getString(R.string.plugins_from_file)
     val pluginUnsigned: String get() = r.getString(R.string.plugins_unsigned)
     val providerChoose: String get() = r.getString(R.string.provider_choose)
-    val welcomeTitle: String get() = r.getString(R.string.welcome_title)
     val welcomeWhere: String get() = r.getString(R.string.welcome_where)
+    val welcomeLibrary: String get() = r.getString(R.string.welcome_library)
+    val welcomeNavidrome: String get() = r.getString(R.string.welcome_navidrome)
+    val welcomeNavidromeAbout: String get() = r.getString(R.string.welcome_navidrome_about)
+    val welcomeYouTube: String get() = r.getString(R.string.welcome_youtube)
+    val welcomeSoundCloud: String get() = r.getString(R.string.welcome_soundcloud)
+    val welcomeMore: String get() = r.getString(R.string.welcome_more)
+    val welcomeChecking: String get() = r.getString(R.string.welcome_checking)
     val restoreBackup: String get() = r.getString(R.string.settings_restore)
     val setupSkip: String get() = r.getString(R.string.setup_skip)
     val setupBack: String get() = r.getString(R.string.setup_back)
@@ -1570,7 +1576,6 @@ class Say(private val r: Resources) {
         ).joinToString(" · ")
     /** An output's name with its battery: "WH-1000XM5 · 80%". */
     fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name, level.toInt())
-    val allowUsb: String get() = r.getString(R.string.plugins_allow_usb)
     val allowBluetooth: String get() = r.getString(R.string.plugins_allow_bluetooth)
 
     /** The words under a device's name in its sheet. */
