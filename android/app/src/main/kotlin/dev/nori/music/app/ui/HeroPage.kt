@@ -434,7 +434,7 @@ private fun AlbumCaption(captions: AlbumCaptions, modifier: Modifier) {
     val look = LocalLook.current
     val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
     val measurer = rememberTextMeasurer()
-    var open by remember(captions) { mutableStateOf(false) }
+    var open by rememberKept(captions) { false }
     BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
         val width = constraints.maxWidth
         val compact = style.copy(fontSize = 12.sp, letterSpacing = 0.sp)

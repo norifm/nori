@@ -65,6 +65,7 @@ import dev.nori.music.ffi.settings.ServerKind
 @Composable
 fun SignInFlow(vm: SettingsViewModel, open: ServerKind) {
     val ui by vm.account.collectAsStateWithLifecycle()
+    HoldsUi(ui.flow.shown is dev.nori.music.ffi.SignInShown.Page || ui.flow.shown is dev.nori.music.ffi.SignInShown.Code)
     // The account's own kind: an edit page looks at a profile apart from the one open.
     val kind = ui.apart ?: open
     val providers by vm.providers.collectAsStateWithLifecycle()

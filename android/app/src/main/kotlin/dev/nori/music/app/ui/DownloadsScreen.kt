@@ -415,8 +415,8 @@ internal fun LibraryDownloadsMenu(actions: ActionsViewModel) {
     val nav = LocalNav.current
     val current by actions.libraryDownloads.collectAsStateWithLifecycle()
     val state = current ?: return
-    var menu by remember(state.profile) { mutableStateOf(false) }
-    var review by remember(state) { mutableStateOf(false) }
+    var menu by rememberKept(state.profile) { false }
+    var review by rememberKept(state) { false }
     val title = words(R.string.library_downloads)
     Box {
         GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.testTag("downloads-more"), quiet = true) { menu = true }
@@ -443,8 +443,8 @@ private fun LibraryDownloadsSheet(actions: ActionsViewModel, state: ActionsViewM
         LibraryDownload.SIGN_IN -> R.string.settings_download_sign_in
         LibraryDownload.UNSUPPORTED -> R.string.settings_download_unsupported
     })
-    var review by remember(state) { mutableStateOf<ActionsViewModel.LibraryReview?>(null) }
-    var automatic by remember(state) { mutableStateOf(state.automatic) }
+    var review by rememberKept<ActionsViewModel.LibraryReview?>(state) { null }
+    var automatic by rememberKept(state) { state.automatic }
     LaunchedEffect(state) {
         if (available) review = actions.reviewLibraryDownloads(state.profile)
     }
@@ -496,7 +496,7 @@ fun DownloadsScreen(actions: ActionsViewModel) {
     val plain = AppMotion.reduce
     val nav = LocalNav.current
     val cover = { id: String? -> actions.cover(id, CoverSize.ROW) }
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by rememberKept { false }
     val s = sections
     val unfinished = remember(s) { s?.let { dev.nori.music.ffi.transfers.downloadsUnfinished(it).toInt() } ?: 0 }
     // Whether stopping everything asks first is the core's (`stop_all_asks`).

@@ -123,6 +123,7 @@ fun SupportScreen(vm: SupportViewModel) {
     val asking by vm.asking.collectAsStateWithLifecycle()
     val choice by vm.choice.collectAsStateWithLifecycle()
     val paying by vm.paying.collectAsStateWithLifecycle()
+    HoldsUi(paying is Paying.Starting || paying is Paying.Take)
     // Each time the page comes back (from the sheet, the browser, another app), it asks what was paid.
     LifecycleResumeEffect(Unit) { vm.refresh(); onPauseOrDispose {} }
 
@@ -145,8 +146,8 @@ fun SupportScreen(vm: SupportViewModel) {
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val scope = rememberCoroutineScope()
-    var pickingCurrency by remember { mutableStateOf(false) }
-    var seeingMonthly by remember { mutableStateOf(false) }
+    var pickingCurrency by rememberKept { false }
+    var seeingMonthly by rememberKept { false }
     // Each tap on Other asks for the keyboard again, also when Other is already chosen.
     var askedOther by remember { mutableIntStateOf(0) }
     // The currency sheet rises once the keyboard is down. A sheet is a window of its own: put up while the
@@ -164,10 +165,10 @@ fun SupportScreen(vm: SupportViewModel) {
     // A seal that comes while the page is open is thanked for, the newest when several come at once. The
     // book keeps its empty place while [thanked]; the thanks shows while [thanking], a little longer, so the
     // book has drawn the seal in its place before the thanks' window goes.
-    var thanked by remember { mutableStateOf<Int?>(null) }
-    var thanking by remember { mutableStateOf<Int?>(null) }
-    var seen by remember { mutableIntStateOf(-1) }
-    var landed by remember { mutableStateOf(false) }
+    var thanked by rememberKept<Int?> { null }
+    var thanking by rememberKept<Int?> { null }
+    var seen by rememberKept { -1 }
+    var landed by rememberKept { false }
     val slot = remember { Slot() }
     var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
     LaunchedEffect(stamps.size) {

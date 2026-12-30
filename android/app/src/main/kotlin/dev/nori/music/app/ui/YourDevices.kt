@@ -79,9 +79,9 @@ fun YourDevices(settings: SettingsViewModel) {
         PillButton(say.syncPair, Iconoir.Plus, { asks.launch { if (draft.keep(vm, v)) nav.go("pair-device") } }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
     } else {
         val scope = rememberCoroutineScope()
-        var renaming by remember { mutableStateOf<Seen?>(null) }
-        var removing by remember { mutableStateOf<Seen?>(null) }
-        var failed by remember { mutableStateOf(false) }
+        var renaming by rememberKept<Seen?> { null }
+        var removing by rememberKept<Seen?> { null }
+        var failed by rememberKept { false }
         GroupLabel(say.syncSectionDevices)
         GroupCard(Modifier.testTag("your-devices")) {
             val pencil: @Composable RowScope.() -> Unit = {
@@ -129,7 +129,7 @@ fun YourDevices(settings: SettingsViewModel) {
     }
     if (v.paired && v.devices.isNotEmpty()) {
         val scope = rememberCoroutineScope()
-        var resetting by remember { mutableStateOf<String?>(null) }
+        var resetting by rememberKept<String?> { null }
         GroupCard(Modifier.padding(top = 8.dp)) {
             GroupRow(say.syncReset, { scope.launch { resetting = vm.resetNotice()?.let { say.syncResetText } } }, Modifier.testTag("reset-pairing"), icon = Iconoir.LogOut, divider = false)
         }
@@ -333,12 +333,13 @@ private fun NeededPlugins(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) 
  */
 @Composable
 fun PairDevice(done: () -> Unit = LocalNav.current::back) {
+    HoldsUi()
     val vm: SyncViewModel = viewModel()
     val tell = LocalMessages.current
     val step by vm.step.collectAsStateWithLifecycle()
     val role by vm.role.collectAsStateWithLifecycle()
     val nearby by vm.nearby.collectAsStateWithLifecycle()
-    val draft = remember { mutableStateOf("") }
+    val draft = rememberKept(secret = true) { "" }
     LaunchedEffect(vm) { vm.opened() }
     // Devices waiting nearby are looked for only while this screen is open.
     androidx.compose.runtime.DisposableEffect(vm) {
@@ -388,7 +389,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             val words = pairScan()
             val ready = step == PairStep.Idle || step is PairStep.Refused
             val focus = LocalFocusManager.current
-            var typing by remember { mutableStateOf(false) }
+            var typing by rememberKept { false }
             if (networkReady && (ready || step == PairStep.Starting)) {
                 Scan(words, onFound = { vm.take(it, Came.CAMERA) }, resume = if (typing) ({ focus.clearFocus() }) else null, busy = !ready)
                 Spacer(Modifier.height(Space.row))
@@ -652,7 +653,7 @@ fun AddressAsked(form: SavedServer?, close: () -> Unit, save: (SavedServer) -> U
 fun SyncProfileSwitch(saved: SavedServer?, on: Boolean, onForm: (Boolean) -> Unit) {
     val vm: SyncViewModel = viewModel()
     val v by vm.view.collectAsStateWithLifecycle()
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberKept { false }
     Toggle(say.syncProfile, "", on, key = "sync-profile", divider = false) { next ->
         when {
             saved == null -> onForm(next)

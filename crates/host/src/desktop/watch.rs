@@ -2,13 +2,17 @@
 //! ([`nori_core::recovery`]).
 //!
 //! [`watched`]: the app run under a watcher, a process of the same binary that starts it, waits, and starts
-//! it again when it crashes. The watcher only waits on its child: no thread, no timer.
+//! it again when it crashes. The watcher only waits on its child: no thread, no timer. On Linux the app is a
+//! fork of it, so the two share the program's relocated pointers, megabytes that a second start of the binary
+//! writes again.
 //!
 //! [`restart_on_crash`]: on macOS the desktop app starts itself again in its own process instead (exec
 //! from the crash's signal), as Launch Services hands an app's events (the files and links it opens) to
 //! the process it started, which would be a watcher.
 
-use std::process::{Command, ExitStatus};
+#[cfg(any(test, not(target_os = "linux")))]
+use std::process::Command;
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -22,30 +26,16 @@ const CRASHES: usize = 3;
 const WITHIN: Duration = Duration::from_secs(120);
 
 /// In the watcher, runs the app until it ends other than by a crash and returns the code to end with,
-/// calling `after_crash` after each crash (the terminal's settings put back); in the app, None.
+/// calling `after_crash` after each crash (the terminal's settings put back); in the app, None. Called
+/// before the process has a second thread, as a fork keeps only the one that called.
 pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
     if std::env::var_os(WATCHED).is_some() {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
     let mut crashes: Vec<Instant> = Vec::new();
     loop {
-        let mut app = Command::new(&exe);
-        #[cfg(windows)]
-        app.env("NORI_WATCHER_PID", std::process::id().to_string());
-        app.args(std::env::args_os().skip(1)).env(WATCHED, crashes.len().to_string());
-        #[cfg(target_os = "linux")]
-        // SAFETY: only an async-signal-safe call between fork and exec.
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            // The app ends with its watcher, as when a script ends the process it started.
-            app.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        // A watcher that cannot start the app runs it itself.
-        let status = app.status().ok()?;
+        // In the app; and a watcher that cannot start the app runs it itself.
+        let status = run_app(crashes.len())?;
         if !crashed(&status) {
             // Ended from outside (`kill`, out of memory), it put nothing back itself.
             #[cfg(unix)]
@@ -62,6 +52,46 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
             return Some(status.code().unwrap_or(1));
         }
     }
+}
+
+/// Runs the app as a child, told it was started again `restarts` times, and returns how it ended; None in the
+/// app itself, and when no child can be made.
+#[cfg(target_os = "linux")]
+fn run_app(restarts: usize) -> Option<ExitStatus> {
+    // SAFETY: the process has one thread (`watched`), so the child can go on as the app.
+    match unsafe { libc::fork() } {
+        -1 => None,
+        0 => {
+            // The app ends with its watcher, as when a script ends the process it started.
+            // SAFETY: plain integers.
+            unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
+            std::env::set_var(WATCHED, restarts.to_string());
+            None
+        }
+        app => {
+            let mut status = 0;
+            loop {
+                // SAFETY: `status` outlives the call, and `app` is this process's child.
+                if unsafe { libc::waitpid(app, &mut status, 0) } == app {
+                    return Some(std::os::unix::process::ExitStatusExt::from_raw(status));
+                }
+                if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    // Its end can't be known: ended as the app is.
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+/// Runs the app as a child, told it was started again `restarts` times, and returns how it ended; None when
+/// it can't be started.
+#[cfg(not(target_os = "linux"))]
+fn run_app(restarts: usize) -> Option<ExitStatus> {
+    let mut app = Command::new(std::env::current_exe().ok()?);
+    #[cfg(windows)]
+    app.env("NORI_WATCHER_PID", std::process::id().to_string());
+    app.args(std::env::args_os().skip(1)).env(WATCHED, restarts.to_string()).status().ok()
 }
 
 /// Has the signals that end the app (`kill`, the session's end, the terminal closed, Ctrl+C) say so in the
@@ -813,26 +843,30 @@ mod tests {
         const CRASH_FIRST: &str = "NORI_WATCH_CRASH_FIRST";
         const LOG: &str = "NORI_WATCH_LOG";
         if let Some(log) = std::env::var_os(LOG) {
-            if std::env::var_os(WATCHED).is_some() {
-                let run = restarts();
-                let mut runs = std::fs::read_to_string(&log).unwrap_or_default();
-                runs.push_str(&format!("{run}\n"));
-                std::fs::write(&log, runs).unwrap();
-                let crash_until: u32 = std::env::var(CRASH_FIRST).unwrap().parse().unwrap();
-                if run < crash_until {
-                    if run == 0 {
-                        panic!("on purpose");
-                    }
-                    std::process::abort();
-                }
-                std::process::exit(7);
-            }
             let restored = log.to_string_lossy().into_owned() + ".restored";
             let mut after_crash = || {
                 let times = std::fs::read_to_string(&restored).unwrap_or_default();
                 std::fs::write(&restored, times + "x").unwrap();
             };
-            std::process::exit(watched(&mut after_crash).expect("the watcher"));
+            if std::env::var_os(WATCHED).is_none() {
+                if let Some(code) = watched(&mut after_crash) {
+                    std::process::exit(code);
+                }
+            }
+            // The app: a process of its own, or on Linux the watcher's fork.
+            let run = restarts();
+            let mut runs = std::fs::read_to_string(&log).unwrap_or_default();
+            runs.push_str(&format!("{run}\n"));
+            std::fs::write(&log, runs).unwrap();
+            let crash_until: u32 = std::env::var(CRASH_FIRST).unwrap().parse().unwrap();
+            if run < crash_until {
+                if run == 0 {
+                    // As a panic ends the app.
+                    std::process::exit(101);
+                }
+                std::process::abort();
+            }
+            std::process::exit(7);
         }
         for (crash_first, want_runs, want_code) in [(0, "0\n", Some(7)), (2, "0\n1\n2\n", Some(7)), (5, "0\n1\n2\n", None)] {
             let dir = nori_testdir::TempDir::new("host-watch");

@@ -89,6 +89,11 @@ def cross_macos(workspace, output, target_platform, jobs, package_only, target_d
     run(sys.executable, ROOT / "tools/host-release/check.py", "--checksums-only", output, env=environment)
 
 
+def clients(system):
+    """The programs built: on Linux the GTK windows are one of their own (crates/gtk)."""
+    return ("nori-cli", "nori-desktop") + (("nori-gtk",) if system == "linux" else ())
+
+
 def test_linux(workspace, jobs, environment):
     """The Mac's code is tested by the release's workspace tests; Linux's own (MPRIS, ALSA, X11) only here."""
     extra = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
@@ -174,7 +179,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
             extra_config = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
             run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, "--profile", "dist", f"-j{jobs}", *cargo_target,
-                "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+                *(part for client in clients(system) for part in ("-p", client)), cwd=workspace, env=environment)
         except BaseException:
             if flatpak_prep is not None:
                 flatpak_prep.terminate()
@@ -188,7 +193,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     if flatpak_prep is not None and flatpak_prep.wait() != 0:
         raise subprocess.CalledProcessError(flatpak_prep.returncode, flatpak_prep.args)
     if compile_into is not None:
-        for client in ("nori-cli", "nori-desktop"):
+        for client in clients(system):
             name = client + (".exe" if system == "windows" else "")
             shutil.copy2(built / name, Path(compile_into) / name)
         return

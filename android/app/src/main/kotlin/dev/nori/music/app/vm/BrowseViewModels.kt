@@ -657,9 +657,9 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
     private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.ALBUMS))
     /** The order runs against its own way (picked again); listed from the index, as the server cannot. */
     val reversed: StateFlow<Boolean> = _reversed
-    private val _favorites = MutableStateFlow(false)
+    private val _favorites = MutableStateFlow(handle[FAVORITES] ?: false)
     val favorites: StateFlow<Boolean> = _favorites
-    private val _filter = MutableStateFlow(emptyLibraryFilter())
+    private val _filter = MutableStateFlow(filterFrom(handle[FILTER]))
     val filter: StateFlow<LibraryFilter> = _filter
     private val _facets = MutableStateFlow<LibraryFacets?>(null)
     val facets: StateFlow<LibraryFacets?> = _facets
@@ -713,11 +713,12 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         reset()
     }
 
-    fun setFavorites(on: Boolean) { _favorites.value = on; reset() }
+    fun setFavorites(on: Boolean) { _favorites.value = on; handle[FAVORITES] = on; reset() }
 
     fun setFilter(next: LibraryFilter) {
         if (next == _filter.value) return
         _filter.value = next
+        handle[FILTER] = filterKept(next)
         reset()
     }
 
@@ -1210,6 +1211,20 @@ class DownloadedPlaylistViewModel(app: Application) : PlaylistViewModel(app) {
         .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.loadPlaylist(id, at) }
 }
 
+/** What a Library list's Filter and Favorites are saved under, past the end of the process. */
+private const val FILTER = "list.filter"
+private const val FAVORITES = "list.favorites"
+
+/** [f] as Android saves it; its Find has a place of its own. */
+internal fun filterKept(f: LibraryFilter): ArrayList<String?> =
+    arrayListOf(f.genre, f.yearFrom.toString(), f.yearTo.toString(), f.grouping, f.mood, f.compilation?.toString(), f.releaseType)
+
+/** The filter [filterKept] kept as [kept]; none for none, or for another version's. */
+internal fun filterFrom(kept: List<String?>?): LibraryFilter {
+    if (kept?.size != 7) return emptyLibraryFilter()
+    return LibraryFilter(kept[0], kept[1]?.toUIntOrNull() ?: 0u, kept[2]?.toUIntOrNull() ?: 0u, kept[3], kept[4], kept[5]?.toBooleanStrictOrNull(), kept[6], "")
+}
+
 /** The arguments a Library list's view model is made with on a genre's page (`genre_scope`). */
 const val SCOPE_GENRE = "scope.genre"
 /** The arguments a Library list's view model is made with on a decade's page, its first year (`decade_scope`). */
@@ -1272,9 +1287,9 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
     private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.SONGS))
     /** The order runs against its own way (picked again). */
     val reversed: StateFlow<Boolean> = _reversed
-    private val _starred = MutableStateFlow(false)
+    private val _starred = MutableStateFlow(handle[FAVORITES] ?: false)
     val starredOnly: StateFlow<Boolean> = _starred
-    private val _filter = MutableStateFlow(emptyLibraryFilter())
+    private val _filter = MutableStateFlow(filterFrom(handle[FILTER]))
     val filter: StateFlow<LibraryFilter> = _filter
     private val _facets = MutableStateFlow<LibraryFacets?>(null)
     val facets: StateFlow<LibraryFacets?> = _facets
@@ -1332,10 +1347,11 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
         nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
         reset()
     }
-    fun setStarredOnly(on: Boolean) { _starred.value = on; reset() }
+    fun setStarredOnly(on: Boolean) { _starred.value = on; handle[FAVORITES] = on; reset() }
     fun setFilter(next: LibraryFilter) {
         if (next == _filter.value) return
         _filter.value = next
+        handle[FILTER] = filterKept(next)
         reset()
     }
     fun clearFilter() = setFilter(emptyLibraryFilter())
@@ -1402,8 +1418,8 @@ class FoldersViewModel(app: Application) : NoriViewModel(app) {
 
 data class FolderUi(val directory: Directory, val folders: List<Artist>, val rows: List<UInt>?)
 
-class FolderViewModel(app: Application) : DetailViewModel<FolderUi>(app) {
-    val find = MutableStateFlow("")
+class FolderViewModel(app: Application, handle: androidx.lifecycle.SavedStateHandle) : DetailViewModel<FolderUi>(app) {
+    val find: MutableStateFlow<String> = handle.getMutableStateFlow("folder.find", "")
     private val _order = MutableStateFlow(SortPick(0u, false))
     val order: StateFlow<SortPick> = _order
 

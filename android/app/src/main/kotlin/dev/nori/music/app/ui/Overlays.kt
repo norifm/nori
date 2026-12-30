@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,9 +164,12 @@ fun <T : Any> NoriDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         AppStatusBar()
-        val shownAt = remember { Animatable(0f) }
+        // Back on a screen that was let go of, it stands there as it was left.
+        var arrived by rememberSaveable { mutableStateOf(false) }
+        val shownAt = remember { Animatable(if (arrived) 1f else 0f) }
         LaunchedEffect(open) {
             // The dialog's composition is the window's own; run on the app's clock whatever it inherited.
+            if (open) arrived = true
             withContext(AppMotion) {
                 if (style == DialogStyle.Bare) shownAt.snapTo(if (open) 1f else 0f)
                 else shownAt.animateTo(if (open) 1f else 0f, if (open) AppMotion.show() else AppMotion.fadeOut())
@@ -478,8 +482,10 @@ fun <T : Any> NoriBar(value: T?, modifier: Modifier = Modifier, content: @Compos
     SideEffect { if (value != null && held !== value) held = value }
     val shown = value ?: held ?: return
     val open = value != null
-    val shownAt = remember { Animatable(0f) }
+    var arrived by rememberSaveable { mutableStateOf(false) }
+    val shownAt = remember { Animatable(if (arrived && open) 1f else 0f) }
     LaunchedEffect(open) {
+        arrived = open
         withContext(AppMotion) { shownAt.animateTo(if (open) 1f else 0f, if (open) AppMotion.show() else AppMotion.fadeOut()) }
         if (!open) held = null
     }

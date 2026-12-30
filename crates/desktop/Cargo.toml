@@ -38,20 +38,23 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 # Phase-preserving wheel events use Slint's backend API.
 i-slint-core = { version = "=1.19.1", default-features = false }
 i-slint-renderer-skia = { version = "=1.19.1", default-features = false, features = ["unstable-wgpu-30"] }
-# compositor.rs: winit window and events, pollster for GPU setup, arboard for the clipboard
+# compositor.rs: winit window and events, arboard for the clipboard
 # (smithay-clipboard on Wayland).
 winit = "0.30"
 # Slint's wgpu, with WGSL for glass.wgsl.
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
-pollster = "1"
 # Slint's Skia version, for measuring lyric text in sung.rs.
 skia-safe = "0.157.0"
 arboard = { version = "3", default-features = false }
-# The system's folder picker, for a local profile's folders (GTK's on Linux, which the sign-in window
-# links already).
-rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 # A plugin's moving cover (motion.rs): H.264 in software, built from source.
 openh264 = "0.9"
+
+# The sign-in page and the system's pickers; on Linux both are GTK's and in nori-gtk (crates/gtk).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+nori-sign-in-page = { path = "../sign-in-page" }
+rfd = { version = "0.18", default-features = false }
+# Waits for the GPU's setup and for a picker.
+pollster = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", default-features = false }

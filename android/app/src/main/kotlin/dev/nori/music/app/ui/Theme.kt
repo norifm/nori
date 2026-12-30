@@ -16,7 +16,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.nori.music.ffi.look.Palette
+import dev.nori.music.ffi.settings.ThemeSeason
 import dev.nori.music.ffi.settings.StoredPrefs
+import dev.nori.music.ffi.settings.ThemeMode
 
 /**
  * The season's theme (nori_look::theme): its palette in light, dark or Midnight black, the calendar's on the
@@ -25,20 +27,20 @@ import dev.nori.music.ffi.settings.StoredPrefs
  * its own ([look], asked off the main thread; null keeps the season's).
  */
 @Composable
-fun NoriTheme(prefs: StoredPrefs, look: suspend (Palette, Boolean) -> Palette? = { _, _ -> null }, content: @Composable () -> Unit) {
+fun NoriTheme(season: ThemeSeason, theme: ThemeMode, look: suspend (Palette, Boolean) -> Palette? = { _, _ -> null }, content: @Composable () -> Unit) {
     val system = isSystemInDarkTheme()
     // Light, dark or the phone's: the core's rule (nori_look::theme::is_dark), the same for every screen.
-    val dark = remember(prefs.theme, system) { dev.nori.music.ffi.settings.themeIsDark(prefs.theme, system) }
+    val dark = remember(theme, system) { dev.nori.music.ffi.settings.themeIsDark(theme, system) }
     var today by remember { mutableStateOf(Today.now()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         Today.now().let { if (it != today) today = it }
         onPauseOrDispose {}
     }
-    var worn by remember(dark, prefs.season, prefs.theme, today) { mutableStateOf<Palette?>(null) }
-    LaunchedEffect(dark, prefs.season, prefs.theme, today) { worn = look(paletteOf(prefs, dark, today), dark) }
-    val scheme = remember(dark, prefs.season, prefs.theme, today, worn) { schemeOf(prefs, dark, today, worn) }
-    val papers = remember(prefs.season, prefs.theme, dark, today) {
-        Papers(paletteOf(prefs, false, today), paletteOf(prefs, true, today), dark, dev.nori.music.ffi.settings.coversTintPages(prefs.theme))
+    var worn by rememberKept<Palette?>(dark, season, theme, today) { null }
+    LaunchedEffect(dark, season, theme, today) { worn = look(paletteOf(season, theme, dark, today), dark) }
+    val scheme = remember(dark, season, theme, today, worn) { schemeOf(season, theme, dark, today, worn) }
+    val papers = remember(season, theme, dark, today) {
+        Papers(paletteOf(season, theme, false, today), paletteOf(season, theme, true, today), dark, dev.nori.music.ffi.settings.coversTintPages(theme))
     }
     // Everything dressed in the theme's own colors - the plates behind the buttons, the chrome, the
     // status bar - worked out once per scheme in Rust (nori_look::dress) and only looked up after.
@@ -102,8 +104,8 @@ data class Today(val month: Int, val day: Int, val southern: Boolean) {
 }
 
 /** The season's palette on [today], the calendar's when following (the core's `season_palette`). */
-internal fun paletteOf(prefs: StoredPrefs, dark: Boolean, today: Today): Palette =
-    dev.nori.music.ffi.settings.seasonPalette(prefs.season, prefs.theme, dark, today.month.toUInt(), today.day.toUInt(), today.southern)
+internal fun paletteOf(season: ThemeSeason, theme: ThemeMode, dark: Boolean, today: Today): Palette =
+    dev.nori.music.ffi.settings.seasonPalette(season, theme, dark, today.month.toUInt(), today.day.toUInt(), today.southern)
 
 /** The theme's accent for a light page and for a dark one, for the widgets' covers (nori_look::dress::accented). */
 @androidx.compose.runtime.Immutable
@@ -122,11 +124,11 @@ data class Papers(val light: Palette, val dark: Palette, val darkTheme: Boolean,
 val LocalPapers = staticCompositionLocalOf<Papers> { error("no NoriTheme") }
 
 fun accentsOf(prefs: StoredPrefs, today: Today = Today.now()): Accents =
-    Accents(paletteOf(prefs, false, today).accent.toInt(), paletteOf(prefs, true, today).accent.toInt())
+    Accents(paletteOf(prefs.season, prefs.theme, false, today).accent.toInt(), paletteOf(prefs.season, prefs.theme, true, today).accent.toInt())
 
 /** The scheme the app wears, from the season's palette or [worn] in its place. Outside composition too, for the home-screen widgets. */
-fun schemeOf(prefs: StoredPrefs, dark: Boolean, today: Today = Today.now(), worn: Palette? = null): ColorScheme {
-    val r = dev.nori.music.ffi.look.roles(worn ?: paletteOf(prefs, dark, today))
+fun schemeOf(season: ThemeSeason, theme: ThemeMode, dark: Boolean, today: Today = Today.now(), worn: Palette? = null): ColorScheme {
+    val r = dev.nori.music.ffi.look.roles(worn ?: paletteOf(season, theme, dark, today))
     fun c(v: UInt) = Color(v.toInt())
     val bg = c(r.background)
     val ink = c(r.onBackground)

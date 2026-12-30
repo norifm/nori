@@ -131,6 +131,11 @@ class PlaybackService : MediaLibraryService() {
          */
         @Volatile var sessionPlayer: Player? = null
             private set
+        private val _held = kotlinx.coroutines.flow.MutableStateFlow(false)
+        /** The service is in the foreground with its card: it keeps the process, and whatever screen is still in it. */
+        val held: kotlinx.coroutines.flow.StateFlow<Boolean> = _held
+        /** The app was swiped away in Recents (its screen may already be gone). Main thread. */
+        var onTaskRemoved: () -> Unit = {}
         /**
          * The player the session shows, in this process: what a controller asks of it is copied there and back,
          * song by song, on the main thread, which a long queue is spared. Null with no service. Main thread.
@@ -472,6 +477,7 @@ class PlaybackService : MediaLibraryService() {
      * it shows included. Music playing here goes on.
      */
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        Companion.onTaskRemoved()
         if (shown === controls && player.playingBeforeQueue) return
         // Stop and an output failure can both leave playWhenReady set on an idle player.
         val state = shown.playbackState
@@ -596,7 +602,9 @@ class PlaybackService : MediaLibraryService() {
         engaged = startInForegroundRequired
         nori.remotes.notified(engaged)
         showRoute()
-        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && (player.following || inForeground())))
+        val foreground = startInForegroundRequired || (closable() && (player.following || inForeground()))
+        _held.value = foreground
+        return super.onUpdateNotificationAsync(session, foreground)
     }
 
     // NONE still reports an inactive service. We never request it as a foreground type.
@@ -616,6 +624,7 @@ class PlaybackService : MediaLibraryService() {
         nori.plugins.currentMoment = null
         nori.widgets.onPlaced = null
         sessionPlayer = null
+        _held.value = false
         skips = null
         near = null
         keepBeforePairing = null

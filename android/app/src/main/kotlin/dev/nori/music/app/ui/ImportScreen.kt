@@ -42,10 +42,11 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     val load by vm.ui.collectAsStateWithLifecycle()
     val tell = LocalMessages.current
     LaunchedEffect(vm) { vm.failures.collect { tell(say.pageFailure(it)) } }
-    var reviewing by remember { mutableStateOf<Int?>(null) }
-    var naming by remember { mutableStateOf(false) }
+    var reviewing by rememberKept<Int?> { null }
+    var naming by rememberKept { false }
     // The playlist being made: the review stays until it is.
     val sending = vm.sending.collectAsStateWithLifecycle().value != null
+    HoldsUi(sending)
     val scope = rememberCoroutineScope()
     val send: (suspend () -> Boolean) -> Unit = { done -> scope.launch { if (done()) nav.back() } }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
@@ -120,8 +121,8 @@ private const val STAND_INS_HEIGHT = 0.6f
 /** What may stand in for [entry]'s song: the profile's search, its words changeable, and leaving the song out. */
 @Composable
 private fun StandIns(entry: M3uEntry, vm: ImportViewModel, onChoose: (Song?) -> Unit) {
-    var query by remember(entry) { mutableStateOf(dev.nori.music.ffi.library.importQuery(entry)) }
-    var asked by remember(entry) { mutableStateOf(query) }
+    var query by rememberKept(entry) { dev.nori.music.ffi.library.importQuery(entry) }
+    var asked by rememberKept(entry) { query }
     var found by remember(entry) { mutableStateOf<List<Song>?>(null) }
     LaunchedEffect(entry, asked) {
         found = null

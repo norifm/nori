@@ -16,7 +16,7 @@ flatpak run --user --filesystem="$work" --filesystem="$PWD:ro" org.flatpak.Build
 flatpak run --user --filesystem="$work:ro" --command=flatpak-builder-lint org.flatpak.Builder \
   builddir "$work/build"
 # The build saw the SDK's libraries; users only get the runtime's.
-for bin in nori-desktop nori-cli; do
+for bin in nori-desktop nori-cli nori-gtk; do
   libraries="$(flatpak run --user --filesystem="$work:ro" --command=ldd org.gnome.Platform//51 "$work/build/files/bin/$bin")"
   if grep "not found" <<<"$libraries"; then
     echo "$bin needs libraries the runtime lacks" >&2

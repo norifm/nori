@@ -11,6 +11,16 @@ use std::num::NonZeroUsize;
 
 const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
+/// NORI: A font manager that only opens fonts given as data. A system one on Linux reads fontconfig's
+/// configuration and font list again, a megabyte beside the copy fontique chose the font from.
+pub fn data_font_manager() -> skia_safe::FontMgr {
+    #[cfg(target_os = "linux")]
+    if let Some(empty) = skia_safe::FontMgr::custom_empty() {
+        return empty;
+    }
+    skia_safe::FontMgr::new()
+}
+
 pub struct FontCache {
     font_mgr: skia_safe::FontMgr,
     // Use HashedBlob in key to keep strong reference to font data blob,
@@ -21,7 +31,7 @@ pub struct FontCache {
 
 impl Default for FontCache {
     fn default() -> Self {
-        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
+        Self { font_mgr: data_font_manager(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
     }
 }
 

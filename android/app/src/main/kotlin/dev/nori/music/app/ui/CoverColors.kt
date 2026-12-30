@@ -49,6 +49,15 @@ private val dyedPages = object : LruCache<DyedKey, PagePalette>(2 * 1024 * 1024)
         1024 + (value.wash?.let { it.width * it.height * 4 } ?: 0)
 }
 
+/** What stays of [CoverPalette.cache] and [dyedPages] once the screen is gone: the last few covers, those it comes back on. */
+private const val LAST_FEW = 4 * (1024 + 128 * 128 * 4)
+
+/** The screen is gone: only the colors it comes back on stay. */
+internal fun letGoOfCoverColors() {
+    CoverPalette.cache.trimToSize(LAST_FEW)
+    dyedPages.trimToSize(LAST_FEW)
+}
+
 /** By the cover's [CoverLoader.key], so its colours outlast a change of the server's address. */
 private fun paletteKey(context: android.content.Context, url: String) = CoverLoader.get(context).key(url).toString()
 
@@ -136,6 +145,12 @@ fun rememberCoverTint(url: String?): CoverTint {
     val dyedKey = key?.let { DyedKey(it, papers) }
     var made by remember(key) { mutableStateOf<Pair<DyedKey, PagePalette>?>(null) }
     val cached = dyedKey?.let(dyedPages::get)
+    // Back on a screen that was let go of, its first frame wears these colors (FirstFrame), from the device alone.
+    val frame = LocalFirstFrame.current
+    if (dyedKey != null && cached == null && frame.holding) LaunchedEffect(dyedKey) {
+        val done = frame.waitFor()
+        try { warmCoverPage(context, url!!, papers); made = dyedPages.get(dyedKey)?.let { dyedKey to it } } finally { done() }
+    }
     LaunchedEffect(dyedKey, base) {
         if (dyedKey == null || base == null || dyedPages.get(dyedKey) != null) return@LaunchedEffect
         val page = withContext(Dispatchers.Default) { base.dyed(papers) }

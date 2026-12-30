@@ -22,6 +22,7 @@ nori_testdir::count_allocations!();
 
 mod covers;
 mod dsp;
+mod heap;
 mod heard;
 mod look;
 mod measure;
@@ -59,9 +60,10 @@ macro_rules! native {
 }
 pub(crate) use native;
 
-static CLASSES: [&Class; 17] = [
+static CLASSES: [&Class; 18] = [
     &covers::CLASS,
     &dsp::CLASS,
+    &heap::CLASS,
     &heard::HEARD,
     &heard::PLAYHEAD,
     &look::COVER,

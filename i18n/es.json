@@ -906,6 +906,7 @@
     "Couldn’t load this page.": "No se pudo cargar esta página.",
     "Couldn’t make the link": "No se pudo crear el enlace",
     "Couldn’t open the browser. Copy the link to open it yourself.": "No se pudo abrir el navegador. Copia el enlace y ábrelo tú.",
+    "Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.": "No se pudo abrir el selector de archivos: falta nori-gtk o no se inició. Reinstala nori.",
     "Couldn’t play this track.": "No se pudo reproducir esta pista.",
     "Couldn’t reach %1$@. Nothing changed.": "No se pudo conectar con %1$@. No cambió nada.",
     "Couldn’t reach %1$s. Nothing changed.": "No se pudo conectar con %1$s. No cambió nada.",

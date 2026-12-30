@@ -79,6 +79,7 @@ import kotlin.math.sin
  */
 @Composable
 fun WelcomePages(vm: SettingsViewModel, launchRoute: MutableState<LaunchRoute?>? = null) {
+    HoldsUi()
     var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // Before the first profile opens there is no navigation stack to handle a pairing link.
     LaunchedEffect(launchRoute?.value) {
@@ -262,7 +263,7 @@ private fun WelcomePair(pairing: Boolean, close: () -> Unit) {
 @Composable
 private fun WelcomeRestore(vm: SettingsViewModel) {
     val backup by vm.backup.collectAsStateWithLifecycle()
-    var file by remember { mutableStateOf<android.net.Uri?>(null) }
+    var file by rememberKept<android.net.Uri?> { null }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) file = uri }
     NoriDialog(file, { file = null }) { uri ->
         BackupPasswordDialog(true, { file = null }) { password, plugins -> vm.restoreBackup(uri, password, plugins); file = null }
@@ -283,6 +284,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
  */
 @Composable
 fun SetupPages(vm: SettingsViewModel, setup: SetupUi) {
+    HoldsUi()
     androidx.activity.compose.BackHandler(setup.at > 0) { vm.setupBack() }
     Surface(Modifier.fillMaxSize().keepsRemote().testTag("setup")) {
         Column(Modifier.systemBarsPadding()) {

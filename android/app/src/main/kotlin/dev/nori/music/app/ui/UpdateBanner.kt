@@ -65,7 +65,7 @@ private fun BannerCard(vm: SettingsViewModel, s: Updates.State) {
         is Updates.State.Failed -> s.update
         else -> return
     }
-    var open by remember(update.version) { mutableStateOf(false) }
+    var open by rememberKept(update.version) { false }
     Surface(
         Modifier.fillMaxWidth(),
         shape = TileShape,

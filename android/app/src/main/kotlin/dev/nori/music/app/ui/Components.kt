@@ -164,7 +164,7 @@ private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp,
     val here = cover.image != null
     LaunchedEffect(cover, here) {
         if (!here || fade.value == 1f) return@LaunchedEffect
-        fade.animateTo(1f, AppMotion.fadeIn())
+        if (cover.fromMemory) fade.snapTo(1f) else fade.animateTo(1f, AppMotion.fadeIn())
     }
     Box(
         // Without a size it fills what it is given.

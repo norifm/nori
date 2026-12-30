@@ -210,7 +210,7 @@ private val PICKED = 56.dp
 fun ProfileButton(vm: SettingsViewModel, onManage: () -> Unit) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val profile = prefs.servers.firstOrNull { it.id == prefs.activeServerId } ?: return
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     val label = profileLabel(vm, profile)
     val profiles = say.profiles
     Box(
@@ -541,7 +541,7 @@ private fun MemberHandle(id: String, at: Int, height: Float, drag: QueueDrag, mo
  */
 @Composable
 fun ProfilePlaces(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () -> Unit) {
-    var asking by remember { mutableStateOf<ProfileMove?>(null) }
+    var asking by rememberKept<ProfileMove?> { null }
     ProfileMoveAsk(vm, asking) { asking = it }
     NoriSheet(profile != null, onDismiss) {
         val moving = profile ?: return@NoriSheet

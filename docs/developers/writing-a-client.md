@@ -136,7 +136,7 @@ The core supplies the approval URL and code through `SignInEvent::CodeShown`. Th
 copies the URL while the core checks the code. A browser launch failure leaves the code active.
 
 The desktop and terminal apps run the embedded sign-in page in a child process
-(`crates/sign-in-window`). The child signals when the web view is ready. If it exits before then,
+(`crates/sign-in-window`; on Linux the program `nori-gtk`). The child signals when the web view is ready. If it exits before then,
 the client offers cookie paste and keeps the original sign-in URL available to copy.
 
 ### A login the server stops taking
