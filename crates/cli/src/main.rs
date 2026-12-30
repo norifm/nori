@@ -10,6 +10,7 @@ mod keys;
 mod lyrics;
 mod menu;
 mod pairing;
+mod onboard;
 mod runner;
 mod script;
 mod settings_view;

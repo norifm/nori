@@ -3,8 +3,10 @@ package dev.nori.music.app
 import android.app.Application
 import dev.nori.music.Nori
 import dev.nori.music.logged
+import dev.nori.music.plugins.AppUsb
+import dev.nori.music.plugins.PluginUsbProvider
 
-class NoriApp : Application() {
+class NoriApp : Application(), PluginUsbProvider by AppUsb {
     override fun onCreate() {
         super.onCreate()
         dev.nori.music.data.CoverLoader.trackActivities(this)

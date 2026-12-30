@@ -17,6 +17,10 @@ path = "tests/main.rs"
 default = ["desktop"]
 # `Session::open_on`: a session whose engine runs on a test's virtual clock, for the clients' tests.
 testing = ["nori-engine/testing"]
+# A simulated USB device for trying a plugin: NORI_FAKE_USB is where it listens, NORI_FAKE_OUTPUT the output it
+# plays as (nori_plugins::testing::SocketUsb). Never in a release.
+fake-usb = ["usb-hid", "nori-plugins/testing"]
+usb-hid = ["desktop", "dep:hidapi"]
 # The plugin host a session tells what plays: the desktop, the terminal and the iPhone.
 plugins = ["dep:nori-plugins", "nori-core/plugins", "nori-engine/plugins", "dep:bytes", "dep:tokio", "dep:tokio-tungstenite", "dep:url", "futures-util/sink"]
 # MPRIS media controls, the cpal sound card and ureq's HTTP: the terminal and desktop clients. The iOS
@@ -39,6 +43,9 @@ nori-http = { path = "../http", optional = true }
 # Nearby devices for remote control (nori-remote lan.rs); started only while it is on.
 mdns-sd = { version = "0.21", optional = true, default-features = false }
 nori-remote = { path = "../remote" }
+# Plugins' USB HID (usb.rs): pure Rust on Linux (hidraw, no libudev) and Windows, hidapi's C file over IOKit
+# on macOS, where an open device stays shared with the system and other apps.
+hidapi = { version = "2.6", optional = true, default-features = false, features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"] }
 # Plugins, on the desktop and terminal (desktop.rs).
 nori-plugins = { path = "../plugins", optional = true }
 # A receiver's two WebSockets. nori-plugins enables rustls's ring provider.

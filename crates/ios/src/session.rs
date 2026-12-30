@@ -182,7 +182,7 @@ fn deliver_one(said: Said) {
         Said::Working => return report(crate::phone::REPORT_WORKING, 0, 0, ""),
         Said::Syncing => return report(crate::phone::REPORT_SYNCING, 0, 0, ""),
         // The state events say what these do to the music; the app draws nothing of them.
-        Said::Engine(Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) => return,
+        Said::Engine(Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) | Said::OnboardEq(_) => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -291,7 +291,7 @@ fn pack(said: Said) -> Packed {
         Said::Starred => p.kind = REPORT_STARRED,
         Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
-        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing => {}
+        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
         Said::AnalysisOffer(o) => {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;

@@ -25,6 +25,7 @@ mod lan;
 mod lyrics;
 mod manifest;
 mod notification;
+mod onboard_eq;
 mod package;
 mod pipes;
 mod prepare;
@@ -43,6 +44,7 @@ mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod timers;
+mod usb;
 mod view;
 mod wake;
 mod worker;
@@ -62,6 +64,7 @@ pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
 pub use cast::{Card, Cards, Media, ResolvedStream, Service, SongBytes, TxtEntry};
+pub use usb::{UsbDevice, UsbFailure, UsbHid, UsbModel};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
@@ -71,7 +74,7 @@ pub use lan::PeerWaits;
 pub use sink::{Encoding, Lead, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, WakeEvent, API, POINTS};
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, Equalizer, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, UsbFilter, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
@@ -109,15 +112,18 @@ pub struct Installed {
     pub crashed: bool,
 }
 
+// Keep old installs visible for removal without reactivating them when the bridge returns.
+const RETIRED_DAC: &str = "fm.nori.usb-dac";
+
 impl Installed {
-    // Retired interfaces cannot be restored by retrying an API update every hour.
+    // Only an API mismatch warrants hourly retries. The retired plugin has no replacement.
     fn needs_api_update(&self) -> bool {
         !nori_plugin_index::section::runs(self.manifest.api)
     }
 
-    /// Built for this API without requiring retired device access.
+    /// Supported by this host and still allowed to run.
     pub fn runs_here(&self) -> bool {
-        !self.manifest.retired_device && !self.needs_api_update()
+        self.manifest.id != RETIRED_DAC && !self.needs_api_update()
     }
 
     fn hears_songs(&self) -> bool {
@@ -216,6 +222,8 @@ pub struct Plugins {
     stuck_looked_ms: std::sync::atomic::AtomicI64,
     /// The platform's Bluetooth, the devices connected and the links plugins hold.
     pub(crate) radio: Arc<bluetooth::Radio>,
+    /// The platform's USB and the device a plugin has open.
+    pub(crate) usb: Arc<usb::Bus>,
     /// Which plugin controls which connected device.
     pub(crate) controls: Arc<devices::Controls>,
     /// Whether the platform watches devices connecting (while an enabled plugin reaches devices, or
@@ -257,6 +265,10 @@ pub struct Plugins {
     buttons: notification::Decided,
     /// nori's own casters (DLNA, Chromecast), over the same LAN as a plugin's cast.
     casters: casters::Casters,
+    /// The playing device's own equalizer, once a client asked for it.
+    onboard: std::sync::OnceLock<Arc<nori_devices::onboard_eq::controller::OnboardEq>>,
+    /// A cast has the music, not the output.
+    casting: std::sync::atomic::AtomicBool,
     /// Moves as what plugins put on Home does ([`Plugins::home_rev`]).
     home_rev: std::sync::atomic::AtomicU64,
 }
@@ -339,6 +351,7 @@ impl Plugins {
             checked_ms: Mutex::new(index.checked_ms),
             stuck_looked_ms: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
             radio: Arc::default(),
+            usb: Arc::default(),
             controls: Arc::default(),
             watching: Mutex::new(false),
             bluetooth_outputs: Default::default(),
@@ -360,6 +373,8 @@ impl Plugins {
             paused: Mutex::new(paused),
             buttons: Default::default(),
             casters: Default::default(),
+            onboard: Default::default(),
+            casting: Default::default(),
             home_rev: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
@@ -412,7 +427,7 @@ impl Plugins {
     /// read after `made` ([`pipes::Open::now`]).
     fn shared(&self, id: &str, made: u64) -> runtime::Shared {
         let pipes = pipes::Reach::new(&self.pipes, id, self.folder(id), made);
-        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
+        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), usb: self.usb.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
     }
 
     /// How the open profile's songs are found by id.
@@ -670,8 +685,8 @@ impl Plugins {
         }
     }
 
-    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, and its pipes, closed before
-    /// this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
+    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, its USB device, and its pipes, closed
+    /// before this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
     /// from it in this nori: turning it off, removing, installing, restoring or allowing it, and the switch
     /// over every plugin, all stop it here.
     pub(crate) fn stop(&self, id: &str) {
@@ -692,6 +707,7 @@ impl Plugins {
             stop();
         }
         self.lan.forget(id);
+        self.usb.let_go(id);
         self.pipes.close(id, at);
         changed
     }
@@ -825,7 +841,7 @@ impl Plugins {
     /// What the enabled plugins lay over the settings.
     pub(crate) fn layer(&self) -> nori_settings::overrides::Layer {
         let preparing = self.preparing().map(|p| nori_player::stage::Prepares(Arc::downgrade(&p)));
-        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing }
+        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing, onboard_eq: self.bypassed() }
     }
 
     /// What the enabled plugins make of songs as the player reads them; None while none hears songs.

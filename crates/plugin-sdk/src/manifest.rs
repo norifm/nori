@@ -221,6 +221,63 @@ impl DeviceFilter {
     }
 }
 
+/// A USB device whose HID interface it speaks to (`usb-hid`). nori opens only a device matching one, and
+/// sends it only reports that start as its `reads` do.
+#[derive(Clone, Copy)]
+pub struct UsbFilter {
+    pub vendor: u16,
+    pub product: u16,
+    /// The number of the HID interface its reports go to.
+    pub interface: u8,
+    /// How each report that only asks starts, from its report ID on, in hex: `"07 bb 0b"`. `??` stands for
+    /// any byte. Each names two bytes or more.
+    pub reads: &'static [&'static str],
+    /// How each report that changes what the device plays starts. nori sends one only within
+    /// `onboard-eq.write`, in a save the user confirmed. Empty: the plugin only reads.
+    pub writes: &'static [&'static str],
+    /// Alternative storage commands. With `sequence`, nori allows up to four ordered starts,
+    /// each at most once in `onboard-eq.store`. Empty for hardware that commits writes immediately.
+    pub stores: &'static [&'static str],
+    /// Extra queries for the device's settings.
+    pub queries: &'static [&'static str],
+    /// Commands allowed only on a tap of the plugin's `usb_apply` action row.
+    pub controls: &'static [&'static str],
+    /// The listed stores form an ordered sequence instead of alternative ways to store.
+    pub sequence: bool,
+}
+
+impl UsbFilter {
+    /// A device to read alone.
+    pub const fn new(vendor: u16, product: u16, interface: u8, reads: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { vendor, product, interface, reads, writes: &[], stores: &[], queries: &[], controls: &[], sequence: false }
+    }
+
+    /// One nori may also save to.
+    pub const fn saved(self, writes: &'static [&'static str], stores: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { writes, stores, ..self }
+    }
+}
+
+/// How an output with an equalizer of its own is connected.
+#[derive(Clone, Copy)]
+pub enum EqualizerPort {
+    Usb,
+    Bluetooth,
+}
+
+/// A device whose own equalizer the plugin speaks for (`onboard-eq`). nori knows it by its output's name,
+/// before anything of the plugin runs.
+#[derive(Clone, Copy)]
+pub struct Equalizer {
+    /// The plugin's own key for it, handed to each `onboard-eq` call.
+    pub id: &'static str,
+    /// As nori shows it.
+    pub name: &'static str,
+    pub port: EqualizerPort,
+    /// The names its output may have in the system, `*` for any run of characters, ignoring case.
+    pub outputs: &'static [&'static str],
+}
+
 /// A song's public address: one whose id starts with `ids` is shared as `url`, its `{id}` the rest of the
 /// song's id.
 #[derive(Clone, Copy)]
@@ -295,11 +352,15 @@ pub struct Manifest {
     pub sign_in_copy: SignInCopy,
     /// How a jam's guest gets a provider's songs.
     pub guest_streams: GuestStreams,
+    /// The USB devices it speaks HID to (`usb-hid`).
+    pub usb: &'static [UsbFilter],
+    /// The devices whose own equalizer it speaks for (`onboard-eq`).
+    pub equalizers: &'static [Equalizer],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], shelves: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], shelves: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], equalizers: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
     }
 }
 
@@ -544,8 +605,48 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
     }
     // How it travels: its sign-in to the person's other devices, its songs to a jam's guests.
     o = o.byte(m.sign_in_copy as u8).byte(m.guest_streams as u8);
-    // API 10 keeps three empty device tables before shelves and Search.
-    o.u16(0).u16(0).u16(0).strs(m.shelves).byte((searches > 0) as u8)
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        o = o.u16(u.vendor as usize).u16(u.product as usize).byte(u.interface).strs(u.reads);
+        k += 1;
+    }
+    // Each USB filter's writes and stores, in its order.
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        o = o.strs(m.usb[k].writes).strs(m.usb[k].stores);
+        k += 1;
+    }
+    o = o.u16(m.equalizers.len());
+    k = 0;
+    while k < m.equalizers.len() {
+        let e = &m.equalizers[k];
+        o = o.str(e.id).str(e.name).byte(e.port as u8).strs(e.outputs);
+        k += 1;
+    }
+    // Older hosts stop after the shelves. Store the extra commands in filter order.
+    o = o.strs(m.shelves).byte((searches > 0) as u8);
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        if u.sequence || !u.queries.is_empty() || !u.controls.is_empty() {
+            break;
+        }
+        k += 1;
+    }
+    if k == m.usb.len() {
+        return o;
+    }
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        o = o.strs(u.queries).strs(u.controls).byte(u.sequence as u8);
+        k += 1;
+    }
+    o
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

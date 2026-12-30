@@ -568,6 +568,7 @@
 "It wasn’t allowed. Get a new code and try again." = "Nie zezwolono. Pobierz nowy kod i spróbuj ponownie.";
 "Item" = "Element";
 "Its Bluetooth features don’t work on an iPhone." = "Jej funkcje Bluetooth nie działają na iPhonie.";
+"Its USB features don’t work on an iPhone." = "Jej funkcje USB nie działają na iPhonie.";
 "Its downloads stay on this iPhone until you add it again." = "Jego pobrane zostają na tym iPhonie, dopóki nie dodasz go ponownie.";
 "Its link no longer shows this playlist" = "Link nie pokazuje już tej playlisty";
 "Its own settings go with it." = "Jej ustawienia znikną razem z nią.";

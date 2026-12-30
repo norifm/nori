@@ -31,8 +31,10 @@ use std::cell::RefCell;
 pub mod manifest;
 
 pub use exports::nori::plugin::*;
-pub use manifest::{Asset, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuAction, Permission, Place, Row, RowKind, SignInCopy, Slot, SongLink, Wake};
-pub use nori::plugin::{assets, audio_out, bluetooth, cache, cast, discovery, home_filters, http, lan_serve, log, media, notices, parts, pipes, rows, session, settings, sign_in, sockets, store, subsonic, timers, types, wake};
+pub use manifest::{Asset, Category, DeviceFilter, Equalizer, EqualizerPort, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuAction, Permission, Place, Row, RowKind, SignInCopy, Slot, SongLink, UsbFilter, Wake};
+pub use nori::plugin::{
+    assets, audio_out, bluetooth, cache, cast, discovery, home_filters, http, lan_serve, log, media, notices, parts, pipes, rows, session, settings, sign_in, sockets, store, subsonic, timers, types, usb_hid, usb_reports, wake,
+};
 
 include!(concat!(env!("OUT_DIR"), "/points.rs"));
 

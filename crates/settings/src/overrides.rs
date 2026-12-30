@@ -9,13 +9,15 @@ use nori_player::stage::{Prepares, StageSpec};
 use crate::settings::{set_by_name, StoredPrefs};
 
 /// What the enabled plugins lay over nori's settings: their overrides (key and value as text, in the
-/// plugins' order), their sound stages, and what they make of songs as they are read. Empty with
-/// none enabled.
+/// plugins' order), their sound stages, what they make of songs as they are read, and whether a device one
+/// speaks for has the equalizer. Empty with none enabled.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
     pub overrides: Vec<(String, String)>,
     pub stages: Vec<StageSpec>,
     pub preparing: Option<Prepares>,
+    /// The equalizer runs on the playing device: nori leaves its own out.
+    pub onboard_eq: bool,
 }
 
 /// The values with no setting, as the engine and the planner read them.

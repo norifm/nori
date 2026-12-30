@@ -2,6 +2,9 @@
 //! and jam rules apply, as for a press), and the engine's events become the player's moments the plugin
 //! host tells its hooks of.
 
+use std::sync::Arc;
+
+use nori_core::onboard_eq::controller::OnboardEq;
 use nori_engine::{Event, State};
 use nori_plugins::{Control, Moment, Repeat};
 
@@ -49,6 +52,26 @@ impl Handle {
     pub fn output_picker(&self, open: bool) {
         if let Some(p) = &self.plugins {
             p.output_picker(open);
+        }
+    }
+
+    /// The equalizer of the device playing, which a plugin speaks for. None in a client that didn't make one.
+    pub fn onboard(&self) -> Option<Arc<OnboardEq>> {
+        self.plugins.as_ref()?.onboard().cloned()
+    }
+
+    /// Music goes to `output` (its key) now.
+    pub(crate) fn onboard_route(&self, output: &str) {
+        let Some(eq) = self.onboard() else { return };
+        #[cfg(feature = "fake-usb")]
+        let output = &std::env::var("NORI_FAKE_OUTPUT").unwrap_or_else(|_| output.into());
+        eq.route(output.to_string());
+    }
+
+    /// Fits the equalizer as it is set now to the device playing. Nothing is sent to it.
+    pub fn onboard_preview(&self) {
+        if let (Some(eq), Some(prefs)) = (self.onboard(), self.core.session.settings.current()) {
+            eq.preview(nori_core::settings::prefs_sound(prefs));
         }
     }
 

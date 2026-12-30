@@ -360,6 +360,9 @@ impl Worker {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
                         // What it started and never took is no first call's.
                         store.data_mut().started.call_ended();
+                        if !manifest.usb.is_empty() {
+                            store.data().usb.call_ended(&manifest.id);
+                        }
                     }
                     Ok(Running { store, plugin })
                 };
@@ -646,7 +649,11 @@ impl Worker {
 fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R>) -> Option<R> {
     let r = running.as_mut()?;
     let called = f(&mut r.store, &r.plugin);
-    r.store.data_mut().started.call_ended();
+    let host = r.store.data_mut();
+    host.started.call_ended();
+    if !host.manifest.usb.is_empty() {
+        host.usb.call_ended(&host.id);
+    }
     match called {
         Ok(v) => Some(v),
         Err(e) => {

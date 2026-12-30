@@ -21,8 +21,19 @@ wasmtime::component::bindgen!({
         "nori:plugin/pipes.pipe": crate::pipes::Pipe,
         "nori:plugin/bluetooth.rfcomm": crate::bluetooth::Rfcomm,
         "nori:plugin/bluetooth.gatt": crate::bluetooth::Gatt,
+        "nori:plugin/usb-hid.connection": crate::usb::Connection,
     },
 });
+
+/// The extension point added under API 10 (`wit/`'s `equalizer` world), found only in a plugin naming it.
+pub mod equalizer {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/equalizer",
+        path: "../../wit",
+        with: { "nori:plugin/types": crate::runtime::nori::plugin::types },
+    });
+    pub use exports::nori::plugin::onboard_eq as wit;
+}
 
 pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
@@ -79,6 +90,10 @@ impl Exports {
     pub(crate) fn instantiate(store: &mut Store<Host>, component: &Component, linker: &Linker<Host>) -> wasmtime::Result<Exports> {
         let instance = linker.instantiate(&mut *store, component)?;
         let plugin = Plugin::new(&mut *store, &instance)?;
+        if store.data().manifest.extends("onboard-eq") {
+            let equalizer = equalizer::Equalizer::new(&mut *store, &instance)?;
+            store.data_mut().equalizer = Some(Arc::new(equalizer));
+        }
         let extends = store.data().manifest.extends("account");
         let id = extends.then(|| instance.get_export_index(&mut *store, None, ACCOUNT)).flatten().and_then(|account| instance.get_export_index(&mut *store, Some(&account), "id"));
         let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
@@ -118,7 +133,7 @@ impl std::ops::Deref for Exports {
 }
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
-pub const LINKED: [&str; 23] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
+pub const LINKED: [&str; 25] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "usb-hid", "usb-reports", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
 
 /// Fuel for one call that isn't a sound stage's (about a few seconds of work).
 pub(crate) const CALL_FUEL: u64 = 20_000_000_000;
@@ -320,10 +335,14 @@ pub struct Host {
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
+    /// The platform's USB, shared with the plugin host.
+    pub(crate) usb: Arc<crate::usb::Bus>,
     /// What the plugins hold on the LAN.
     pub(crate) lan: Arc<crate::lan::Lan>,
     /// What its pipes may reach, and those it holds open among the plugins'.
     pub(crate) pipes: crate::pipes::Reach,
+    /// Its `onboard-eq` export, for a plugin naming it.
+    pub(crate) equalizer: Option<Arc<equalizer::Equalizer>>,
     /// Its folder.
     pub(crate) dir: std::path::PathBuf,
     pub(crate) cache: crate::cache::Cache,
@@ -353,6 +372,7 @@ pub(crate) struct Shared {
     pub(crate) side: Arc<dyn Side>,
     pub(crate) transport: crate::Transported,
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
+    pub(crate) usb: Arc<crate::usb::Bus>,
     pub(crate) lan: Arc<crate::lan::Lan>,
     /// What the plugin's pipes may reach.
     pub(crate) pipes: crate::pipes::Reach,
@@ -363,7 +383,7 @@ pub(crate) struct Shared {
 /// marked by `mark`. Its store, cache and pipes reach only what that install may: none once another
 /// install is in its folder.
 pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: crate::safe::Mark, code: crate::package::Code) -> Store<Host> {
-    let Shared { side, transport, radio, lan, mut pipes, plugins } = shared;
+    let Shared { side, transport, radio, usb, lan, mut pipes, plugins } = shared;
     let kept = store::Store::of_install(dir, code.installed.clone());
     pipes.code = Some(code);
     let host = Host {
@@ -385,7 +405,9 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         only_reads: false,
         table: Default::default(),
         radio,
+        usb,
         lan,
+        equalizer: None,
         dir: dir.to_path_buf(),
         plugins,
     };
@@ -472,6 +494,8 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::sockets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::pipes::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::bluetooth::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::usb_hid::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::usb_reports::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::discovery::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::lan_serve::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::audio_out::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;

@@ -65,8 +65,15 @@ terminal apps. Disable it for iPhone and web.
 - Use `nori-output-cpal` for audio and `nori-http` for HTTP.
 - `nori-mpris` integrates with MPRIS on Linux, Now Playing on macOS and system media
   controls on Windows. The desktop feature also provides mDNS, the plugin host and
-  Bluetooth on supported platforms.
+  Bluetooth and USB on supported platforms.
 - `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
+
+### A device's own equalizer
+
+Make the controller once with `Plugins::onboard_eq` and call `OnboardEq::route` each time the output changes.
+Draw the `OnboardView` it hands your listener at the top of the equalizer. Hide nori's own editor while
+`on_device` is set. Call `refresh` as the equalizer opens. Ask the listener to confirm before `save`.
+nori's own equalizer needs nothing from the client: it leaves the engine's settings with the plugins' layer.
 
 ### Data folders and single instances
 

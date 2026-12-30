@@ -26,7 +26,7 @@ testing = []
 # Plugins run in Wasmtime's Pulley interpreter instead of as native code: iOS runs no code made on the device
 # (docs/developers/iphone.md).
 interpreted = ["wasmtime/pulley"]
-ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
+ffi = ["dep:uniffi", "nori-devices/ffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
@@ -39,6 +39,8 @@ nori-net = { path = "../net" }
 nori-plugin-index = { path = "../plugin-index" }
 nori-player = { path = "../player" }
 nori-settings = { path = "../settings" }
+# The equalizers devices have of their own, which plugins speak for (onboard_eq.rs).
+nori-devices = { path = "../devices" }
 # The AutoMix seams plugins fill (mixing.rs).
 nori-automix = { path = "../automix" }
 # A plugin's lyrics service runs in nori's race.

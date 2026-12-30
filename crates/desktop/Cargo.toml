@@ -10,7 +10,11 @@ name = "nori-desktop"
 path = "src/main.rs"
 
 [features]
+default = ["usb-hid"]
+usb-hid = ["nori-host/usb-hid"]
 test-control = ["dep:png"]
+# A simulated USB device for trying a plugin (nori-host). Never in a release.
+fake-usb = ["nori-host/fake-usb"]
 
 [dependencies]
 ring = "0.17"
