@@ -3300,7 +3300,7 @@ fn a_devices_page_leaves_it_or_connects_to_it() {
     a.update_devices(|d| d.list[0].state.as_mut().unwrap().playing = false);
     assert!(draw(&mut a, 160, 30).contains("Your own queue comes back"));
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Disconnect));
+    assert_eq!(a.cmds.pop(), Some(Cmd::Disconnect("desk".into())));
     assert!(a.overlay.is_none() && a.full);
 
     // Left playing: Enter picks it, `m` and the arrow open its page.

@@ -3764,30 +3764,29 @@ impl Remote {
         out
     }
 
-    /// Leaves the device controlled here playing: this one has its own player again, with the queue it had
-    /// before. Neither follows the other anymore, until either is connected to the other ([`Remote::connect`],
+    /// Leaves device `device`, controlled here, playing: this one has its own player again, with the queue it had
+    /// before. Nothing happens when another one is controlled by now. Neither follows the other anymore, until either is connected to the other ([`Remote::connect`],
     /// [`Remote::pick`]) or takes its music. A jam goes on where it is hosted: nothing happens while there is one.
-    pub fn disconnect(self: Arc<Self>) {
-        let Some(id) = ({ let i = self.inner.lock(); i.active.mirror().map(|m| m.id.clone()).filter(|id| i.can_leave(id, self.now())) }) else { return };
+    pub fn disconnect(self: Arc<Self>, device: String) {
+        let Some(id) = ({ let i = self.inner.lock(); i.active.mirror().map(|m| m.id.clone()).filter(|id| *id == device && i.can_leave(id, self.now())) }) else { return };
         self.choose_apart(&id, true);
         self.set_active(None, Becomes::Followed);
         self.end_foresight();
         self.shown.changed();
     }
 
-    /// Controls device `device`, which goes on with what it plays; music playing here pauses. One that plays
-    /// nothing is picked ([`Remote::pick`]).
+    /// Controls device `device`, which goes on with what it plays; music playing here pauses. One that stopped
+    /// meanwhile is left alone: picking it ([`Remote::pick`]) would send it the queue here.
     pub fn connect(self: Arc<Self>, device: String) {
-        let follows = {
+        {
             let mut i = self.inner.lock();
+            if i.page_of(&device, self.now()) != Some(DevicePage::Connect) || i.active.taking().is_some() {
+                return;
+            }
             // Another device picked before is not to take over once its profile is open.
             i.switching = None;
-            i.plays(&device) && !i.jams() && i.active.taking().is_none()
-        };
-        self.choose_apart(&device, false);
-        if !follows {
-            return self.pick(Some(device));
         }
+        self.choose_apart(&device, false);
         self.clone().set_discovering(false);
         // As handing it a queue does: mirrored before the pause here can be told.
         self.set_active(Some(device), Becomes::Followed);

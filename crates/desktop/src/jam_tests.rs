@@ -441,7 +441,7 @@ fn a_devices_page_stands_in_the_lists_place() {
     let log = said.clone();
     ui.on_pick_device(move |id| log.borrow_mut().push(format!("pick {id}")));
     let log = said.clone();
-    ui.on_disconnect_device(move || log.borrow_mut().push("disconnect".into()));
+    ui.on_disconnect_device(move |id| log.borrow_mut().push(format!("disconnect {id}")));
     let log = said.clone();
     ui.on_connect_device(move |id| log.borrow_mut().push(format!("connect {id}")));
     r.shot("device-controlled");
@@ -458,7 +458,7 @@ fn a_devices_page_stands_in_the_lists_place() {
     r.settle();
     click(&r, "Disconnect");
     r.settle();
-    assert_eq!(said.take(), ["disconnect"]);
+    assert_eq!(said.take(), ["disconnect mac"]);
     assert!(!shown(&r, "Disconnect"), "back to the list");
 
     // Left playing, its row picks it and its arrow opens the page.

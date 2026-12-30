@@ -531,10 +531,10 @@ fn remote(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
             None => "remote no such device".into(),
         },
         ["disconnect"] => {
-            if !r.devices().iter().any(|d| d.page == Some(nori_core::remote::DevicePage::Disconnect)) {
+            let Some(d) = r.devices().into_iter().find(|d| d.page == Some(nori_core::remote::DevicePage::Disconnect)) else {
                 return "remote nothing to disconnect".into();
-            }
-            r.clone().disconnect();
+            };
+            r.clone().disconnect(d.id);
             "remote disconnected".into()
         }
         _ => format!("unknown: {HELP}"),

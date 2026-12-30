@@ -56,7 +56,7 @@
       </div>
       {#if opened.page === "Disconnect"}
         <PanelRow icon="link-slash" title={W.disconnect} sub={opened.playing ? W.keepsPlaying : W.queueComesBack} id="device-disconnect"
-          onclick={() => { page = ""; void remote.disconnect(); }} />
+          onclick={() => { const id = page; page = ""; void remote.disconnect(id); }} />
       {:else}
         <PanelRow icon="link" title={W.welcomeConnect} sub={W.controlThere} id="device-connect"
           onclick={() => { const id = page; page = ""; void remote.connect(id); }} />

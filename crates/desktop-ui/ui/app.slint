@@ -10629,7 +10629,7 @@ component DevicesView inherits Rectangle {
     // The device whose page stands in the list's place; no id: none.
     in-out property <DeviceRow> page;
     in property <image> cover;
-    callback disconnect();
+    callback disconnect(string);
     callback connect(string);
     if root.page.id != "": DevicePageView {
         x: 10px;
@@ -10638,7 +10638,7 @@ component DevicesView inherits Rectangle {
         cover: root.cover;
         back => { root.page = {}; }
         act => {
-            if root.page.page == DevicePage.disconnect { root.disconnect(); }
+            if root.page.page == DevicePage.disconnect { root.disconnect(root.page.id); }
             else { root.connect(root.page.id); }
             root.page = {};
         }
@@ -13939,7 +13939,7 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices;
     // A device row was clicked: the music moves there ("" for this computer).
     callback pick-device(string);
-    callback disconnect-device();
+    callback disconnect-device(string);
     callback connect-device(string);
     // "Playing on <device>" while another device plays: the player shows and controls it.
     in property <string> playing-on;
@@ -19588,7 +19588,7 @@ export component AppWindow inherits Window {
                     pick(id) => { root.pick-device(id); }
                     page <=> root.output-page;
                     cover: root.art(root.output-page.art, 0, root.covers-rev);
-                    disconnect => { root.disconnect-device(); }
+                    disconnect(id) => { root.disconnect-device(id); }
                     connect(id) => { root.connect-device(id); }
                     join-jam => { root.join-open = true; }
                     jams: root.join-nearby;
@@ -20449,7 +20449,7 @@ export component AppWindow inherits Window {
                 pick(id) => { root.pick-device(id); }
                 page <=> root.output-page;
                 cover: root.art(root.output-page.art, 0, root.covers-rev);
-                disconnect => { root.disconnect-device(); }
+                disconnect(id) => { root.disconnect-device(id); }
                 connect(id) => { root.connect-device(id); }
                 join-jam => { root.join-open = true; }
                 jams: root.join-nearby;

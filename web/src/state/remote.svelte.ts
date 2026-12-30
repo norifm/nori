@@ -71,9 +71,9 @@ class Remote {
     await this.move("pick", id);
   }
 
-  /** Leaves the device controlled here playing. */
-  disconnect() {
-    return this.move("disconnect");
+  /** Leaves device `id`, controlled here, playing. */
+  disconnect(id: string) {
+    return this.move("disconnect", id);
   }
 
   /** Controls device `id`, which goes on with what it plays. */

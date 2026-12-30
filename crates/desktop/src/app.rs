@@ -2939,9 +2939,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.full_seen = full;
     });
     on!(ui.on_pick_device, h, |a, id| a.pick_device(id.to_string()));
-    on!(ui.on_disconnect_device, h, |a| {
+    on!(ui.on_disconnect_device, h, |a, id| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.disconnect();
+            r.disconnect(id.to_string());
         }
     });
     on!(ui.on_connect_device, h, |a, id| {

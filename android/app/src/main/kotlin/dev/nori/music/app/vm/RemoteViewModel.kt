@@ -126,7 +126,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     fun pick(device: String?) = remotes.pick(device)
 
     /** Leaves the device controlled here playing, and shows this phone's own player again. */
-    fun disconnect() = remotes.disconnect()
+    fun disconnect(device: String) = remotes.disconnect(device)
 
     /** Controls [device] without replacing what it plays. */
     fun connect(device: String) = remotes.connect(device)

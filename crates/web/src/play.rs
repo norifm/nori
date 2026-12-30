@@ -1372,10 +1372,10 @@ impl Nori {
         }
     }
 
-    /// Leaves the device controlled here playing, and gives this browser its own queue back.
-    pub fn disconnect(&self) {
+    /// Leaves device `id`, controlled here, playing, and gives this browser its own queue back.
+    pub fn disconnect(&self, id: String) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
-            r.disconnect();
+            r.disconnect(id);
         }
     }
 

@@ -468,8 +468,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     fun pick(device: String?) = work { current()?.pick(device) }
 
-    /** Leaves the mirrored device playing; this phone has its own player and queue back, paused. */
-    fun disconnect() = work { current()?.disconnect() }
+    /** Leaves [device], mirrored here, playing; this phone has its own player and queue back, paused. */
+    fun disconnect(device: String) = work { current()?.disconnect(device) }
 
     /** Controls [device], which goes on with what it plays; music here pauses. */
     fun connect(device: String) = work { current()?.connect(device) }

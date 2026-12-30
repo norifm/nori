@@ -2489,7 +2489,9 @@ fn a_device_disconnected_plays_on_and_neither_follows_the_other_until_connected(
     let (desk_id, phone_id) = (desk.remote.id(), phone.remote.id());
     assert_eq!(page(&phone, &desk_id), Some(DevicePage::Disconnect));
 
-    phone.remote.clone().disconnect();
+    phone.remote.clone().disconnect("another".into());
+    assert!(phone.remote.active().is_some(), "tapped for a device that is not the one controlled anymore");
+    phone.remote.clone().disconnect(desk_id.clone());
     assert!(phone.remote.active().is_none());
     assert_eq!(page(&phone, &desk_id), Some(DevicePage::Connect));
     phone.remote.clone().discover_active(false);
@@ -2505,6 +2507,12 @@ fn a_device_disconnected_plays_on_and_neither_follows_the_other_until_connected(
     relay.sim.pass(Duration::from_secs(30));
     assert!(desk.remote.active().is_none());
 
+    // Connect tapped as the desk just stopped: it is not sent the phone's music.
+    phone.until("the desk paused", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.state.as_ref().is_some_and(|s| !s.playing)));
+    phone.remote.clone().connect(desk_id.clone());
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(phone.remote.active().is_none() && desk.ops.try_recv().is_err());
+
     // Back home, while both play: the phone controls the desk, whose queue stays.
     desk.remote.clone().played(Playing { playing: true, position_ms: 9_000, index: Some(0), ..Default::default() });
     phone.until("the desk playing", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.now.is_some()));
@@ -2519,13 +2527,13 @@ fn a_device_disconnected_plays_on_and_neither_follows_the_other_until_connected(
     assert!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()) == ["run1", "run2"], "its own queue waits here");
 
     // Disconnected and connected in one go, before the desk's word is back: connected it stays.
-    phone.remote.clone().disconnect();
+    phone.remote.clone().disconnect(desk_id.clone());
     phone.remote.clone().connect(desk_id.clone());
     relay.sim.pass(Duration::from_secs(30));
     assert!(phone.remote.active().is_some() && page(&phone, &desk_id) == Some(DevicePage::Disconnect));
 
     // Disconnected again, and connected from the other side this time.
-    phone.remote.clone().disconnect();
+    phone.remote.clone().disconnect(desk_id.clone());
     desk.remote.clone().played(Playing { playing: false, position_ms: 9_500, index: Some(0), ..Default::default() });
     phone.remote.clone().played(Playing { playing: true, position_ms: 7_000, index: Some(0), ..Default::default() });
     desk.until("the phone playing", |r| r.devices().into_iter().find(|d| d.id == phone_id && d.now.is_some()));
@@ -2547,7 +2555,7 @@ fn devices_stay_disconnected_after_a_restart() {
     phone.remote.clone().serve(true);
     phone.remote.clone().discover_active(true);
     phone.until("the desk followed", |r| r.active());
-    phone.remote.clone().disconnect();
+    phone.remote.clone().disconnect(desk.remote.id());
     relay.sim.settle();
     phone.remote.clone().stop();
     phone.core.session.settings.writer.flush();

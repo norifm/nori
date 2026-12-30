@@ -53,8 +53,8 @@ impl Aparts {
         let news = match self.of(id) {
             // Two choices made at once, neither knowing of the other: apart, on both.
             Some(m) => t.n > m.n || t.n == m.n && t.on && !m.on,
-            // Connected is how two devices start.
-            None => t.on,
+            // Kept when it says connected too: an older word may still follow it.
+            None => true,
         };
         if news {
             self.put(Apart { id: id.into(), ..t.clone() });
@@ -88,6 +88,9 @@ mod tests {
         assert!(!a.heard("b", None) && !a.heard("b", said(&b, "a").as_ref()) && !a.has("b"));
         assert!(b.heard("a", said(&a, "b").as_ref()) && !b.has("a"));
         assert!(!b.heard("a", first.as_ref()) && !b.has("a"));
+        // To a device that never heard the first choice, the second comes first.
+        let mut late = Aparts::default();
+        assert!(late.heard("a", said(&a, "b").as_ref()) && !late.heard("a", first.as_ref()) && !late.has("a"));
         // The other one's turn, and then both at once.
         assert!(b.choose("a", true, said(&a, "b").as_ref()) && a.heard("b", said(&b, "a").as_ref()) && a.has("b"));
         assert!(a.choose("b", false, None) && b.choose("a", false, None));

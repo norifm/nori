@@ -310,7 +310,7 @@ pub enum Cmd {
     /// Moves the music to this device, or here (None).
     Pick(Option<String>),
     /// Leaves the device controlled here playing.
-    Disconnect,
+    Disconnect(String),
     /// Controls this device, which goes on with what it plays.
     Connect(String),
     /// The music goes to this speaker, through the device reaching it.
@@ -500,7 +500,7 @@ impl Cmd {
             Cmd::Images(on) => format!("images {on}"),
             Cmd::Device(d) => format!("device {d}"),
             Cmd::Pick(d) => format!("play on {d:?}"),
-            Cmd::Disconnect => "disconnect".into(),
+            Cmd::Disconnect(_) => "disconnect".into(),
             Cmd::Connect(d) => format!("connect to {d}"),
             Cmd::CastOn(o) => format!("cast on {} through {}", o.output.name, o.via),
             Cmd::JamStart => "start a jam".into(),
@@ -4067,7 +4067,12 @@ impl App {
         });
         let waited = matches!(d.rows().get(d.sel.at), Some(DeviceRow::Knock(_) | DeviceRow::Ask(_)));
         d.order = d.places().order;
+        let drawn: Vec<String> = d.list.iter().map(|d| d.id.clone()).collect();
         update(d);
+        // An arrow drawn for a device's place in the list is not to open the page of the one there now.
+        if !d.list.iter().map(|d| &d.id).eq(&drawn) {
+            self.hits.retain(|(_, h)| !matches!(h, Hit::Button(Button::DevicePage(_))));
+        }
         let page_gone = matches!(&self.overlay, Some(Overlay::DevicePage { id }) if d.with_page(id).is_none());
         if page_gone || (!d.local_audio() && matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. }))) {
             self.overlay = None;
@@ -6199,7 +6204,7 @@ impl App {
             Overlay::DevicePage { id } => match k.code {
                 KeyCode::Enter | KeyCode::Char('l') => {
                     let act = self.devices.with_page(id).and_then(|d| d.page).map(|page| match page {
-                        DevicePage::Disconnect => Cmd::Disconnect,
+                        DevicePage::Disconnect => Cmd::Disconnect(id.clone()),
                         DevicePage::Connect => Cmd::Connect(id.clone()),
                     });
                     self.cmds.extend(act);

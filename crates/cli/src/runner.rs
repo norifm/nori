@@ -1982,9 +1982,9 @@ impl Runner {
                     r.pick(device);
                 }
             }
-            Cmd::Disconnect => {
+            Cmd::Disconnect(device) => {
                 if let Some(r) = s.remote() {
-                    r.disconnect();
+                    r.disconnect(device);
                 }
             }
             Cmd::Connect(device) => {

@@ -467,7 +467,7 @@ struct DevicesSheet: View {
                 .accessibilityElement(children: .combine)
                 if output.page == "Disconnect" {
                     PlaceRow(title: Say.disconnect, glyph: Iconoir.linkSlash, detail: Say.disconnectDetail(playing: output.playing)) {
-                        nori_ios_remote_disconnect()
+                        nori_ios_remote_disconnect(output.text("id"))
                         page = nil
                     }
                 } else {

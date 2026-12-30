@@ -243,12 +243,16 @@ pub unsafe extern "C" fn nori_ios_remote_pick(id: *const c_char) {
     })
 }
 
-/// Leaves the device controlled here playing, and gives this iPhone its own queue back.
+/// Leaves device `id`, controlled here, playing, and gives this iPhone its own queue back.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8.
 #[no_mangle]
-pub extern "C" fn nori_ios_remote_disconnect() {
+pub unsafe extern "C" fn nori_ios_remote_disconnect(id: *const c_char) {
     nori_core::door::door(|| {
+        let id = c_text(id);
         if let Some(r) = remote() {
-            r.disconnect();
+            r.disconnect(id);
         }
     })
 }

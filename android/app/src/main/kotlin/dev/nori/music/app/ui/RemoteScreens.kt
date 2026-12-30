@@ -226,7 +226,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                         ControlledDevicePage(plugins, shownDevice)
                     } else if (shownRemote != null) {
                         // Back on the list, the result is in sight, as when a device is picked there.
-                        RemotePage(shownRemote.first, { player.cover(it, CoverSize.ROW) }, { page = RoomPage.Main; vm.disconnect() }) {
+                        RemotePage(shownRemote.first, { player.cover(it, CoverSize.ROW) }, { page = RoomPage.Main; vm.disconnect(shownRemote.first.id) }) {
                             page = RoomPage.Main
                             vm.connect(shownRemote.first.id)
                         }
