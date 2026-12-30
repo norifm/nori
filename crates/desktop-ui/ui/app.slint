@@ -19587,7 +19587,7 @@ export component AppWindow inherits Window {
                     }
                     pick(id) => { root.pick-device(id); }
                     page <=> root.output-page;
-                    cover: root.art(root.output-page.art, 0, root.covers-rev);
+                    cover: root.output-page.art == "" ? @image-url("") : root.art(root.output-page.art, 0, root.covers-rev);
                     disconnect(id) => { root.disconnect-device(id); }
                     connect(id) => { root.connect-device(id); }
                     join-jam => { root.join-open = true; }
@@ -20448,7 +20448,7 @@ export component AppWindow inherits Window {
                 }
                 pick(id) => { root.pick-device(id); }
                 page <=> root.output-page;
-                cover: root.art(root.output-page.art, 0, root.covers-rev);
+                cover: root.output-page.art == "" ? @image-url("") : root.art(root.output-page.art, 0, root.covers-rev);
                 disconnect(id) => { root.disconnect-device(id); }
                 connect(id) => { root.connect-device(id); }
                 join-jam => { root.join-open = true; }

@@ -55,6 +55,8 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.RemoteViewModel
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Refusal
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** A device's glyph. */
 internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
@@ -262,7 +264,8 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                             "nori.chromecast" -> "Chromecast"
                             else -> cards.firstOrNull { it.id == id }?.name ?: id
                         }
-                        val own by player.state.collectAsStateWithLifecycle()
+                        // Its title alone: the sheet is not to be drawn again for whatever else the player says.
+                        val own by remember(player) { player.state.map { s -> s.current?.takeIf { s.playing }?.title }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
                         // Bind actions and labels now: rows fading out can outlive their source list.
                         val rows = places.rows.mapNotNull { row ->
                             val i = row.index.toInt()
@@ -273,7 +276,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                                     detail = (if (row.active && here == null) {
                                         if (route.glyph != dev.nori.music.ffi.devices.OutputGlyph.PHONE) say.outputName(route.port, route.name) else null
                                     } else null) ?: when (row.detail) {
-                                        PlaceDetail.PLAYING -> own.current?.takeIf { own.playing }?.let { words(R.string.devices_playing, say.title(it.title)) }
+                                        PlaceDetail.PLAYING -> own?.let { words(R.string.devices_playing, say.title(it)) }
                                         PlaceDetail.BRING -> words(R.string.devices_bring)
                                         else -> null
                                     },

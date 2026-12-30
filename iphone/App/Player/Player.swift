@@ -384,7 +384,8 @@ struct DevicesSheet: View {
         let rows = (snapshot["rows"] as? [[String: Any]] ?? []).map(OutputPlace.init)
         // It goes with its device, or once there is nothing to do on it.
         let opened = rows.first { $0.page != nil && $0.text("id") == page }
-        let sync = SyncState.read()
+        // Only the list shows where sync stands.
+        let sync = opened == nil ? SyncState.read() : SyncState(d: [:])
         let showJam = now.jam || hosted.on || Setting.value("remoteControl") != "false"
         VStack(spacing: 0) {
             if let next {
