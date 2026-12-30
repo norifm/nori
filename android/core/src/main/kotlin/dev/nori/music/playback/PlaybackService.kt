@@ -1215,7 +1215,9 @@ class PlaybackService : MediaLibraryService() {
                 val items = q?.let { withContext(Dispatchers.Default) { resumed(it).toMutableList() } }
                 if (holder !== h || h.core !== core || player.receiving || nori.remotes.mirror.value != null) return@launch
                 val playedOut = playbackState == Player.STATE_ENDED
-                if (q == null || items.isNullOrEmpty() || !core.previousSwap(id, heard(), place())) {
+                val entry = heard()
+                val continues = core.previousContinues(entry)
+                if (q == null || items.isNullOrEmpty() || !core.previousSwap(id, entry, place())) {
                     // No longer on offer: the page stops offering it.
                     onQueueSet?.invoke()
                     return@launch
@@ -1224,7 +1226,7 @@ class PlaybackService : MediaLibraryService() {
                 if (playedOut) player.pause()
                 val at = q.index.toInt()
                 // Both queues are on the same song after a tap on the one playing in a list: it goes on.
-                val goesOn = !playedOut && currentMediaItem?.key == items[at].key
+                val goesOn = continues && !playedOut && currentMediaItem?.key == items[at].key
                 if (goesOn) items[at] = items[at].kept()
                 nori.session.playlistRepeat(q.repeat)
                 super.setRepeatMode(q.repeat.toInt())

@@ -50,6 +50,7 @@ struct KeptQueue {
     started: bool,
     /// Restore the previous queue without reapplying shuffle or reloading a completed page.
     exact: bool,
+    list: Option<crate::follow::SongList>,
     given: Option<Vec<ItemKey>>,
 }
 
@@ -117,9 +118,12 @@ impl Queue {
         }
         // Songs taken out of a page that had come whole don't join it again.
         if kept.exact {
+            self.from_list = kept.list;
             self.follows = self.origin.clone().zip(kept.given).map(|(origin, given)| crate::follow::Follow {
                 origin, given, queue: self.origin_gen, list: None,
             });
+        } else if kept.list.is_some() {
+            self.from_list = kept.list;
         }
         kept.exact
     }
@@ -307,10 +311,10 @@ impl Session {
 
     /// Kept queue `songs` is about to be set again. `started`: by songs added by hand, which carry no mark.
     /// On an exact restore only an unfinished page resumes, after the songs originally `given`.
-    pub fn queue_kept(&self, songs: &[Song], started: bool, exact: bool, given: Option<Vec<ItemKey>>) {
+    pub fn queue_kept(&self, songs: &[Song], started: bool, exact: bool, list: Option<crate::follow::SongList>, given: Option<Vec<ItemKey>>) {
         use nori_model::Keyed;
         let ends = songs.first().zip(songs.last());
-        self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, exact, given });
+        self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, exact, list, given });
     }
 
     /// The play order the queue had before [`Session::replacing`], while it is still the same list.

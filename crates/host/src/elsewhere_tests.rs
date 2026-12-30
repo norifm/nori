@@ -583,6 +583,17 @@ fn a_replaced_queue_plays_on_where_it_was() {
     restore(&d);
     assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3));
     assert_eq!((d.s.engine.status().position_now(), d.s.engine.status().state), (at, State::Paused));
+
+    // A separate play of the same song has its own position.
+    d.s.play(vec![song("old")], 0, false, None);
+    assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("old"))));
+    d.s.play(vec![song("a")], 0, false, None);
+    assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("a"))));
+    d.s.halt();
+    assert!(d.time.until(Duration::from_secs(5), waits_at_a));
+    assert!(d.s.engine.status().position_now() < at);
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3 && waits_at_a() && d.s.engine.status().position_now() == at));
     d.s.close();
 }
 

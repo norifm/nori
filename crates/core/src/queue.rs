@@ -78,9 +78,9 @@ impl Core {
             },
             None => None,
         };
-        let settled = || {
+        let settled = |written| {
             if let Some(pending) = queue.previous.as_ref().filter(|_| previous.is_some()) {
-                self.previous_written(pending);
+                if written { self.previous_written(pending) } else { self.previous_superseded(pending) }
             }
         };
         if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
@@ -89,10 +89,13 @@ impl Core {
             let tx = db.unchecked_transaction()?;
             if save_place(&tx, index, position, &s.stamp, &s.stamp)? {
                 if let Some(previous) = &previous {
-                    previous.write(&tx)?;
+                    if !previous.write(&tx)? {
+                        settled(false);
+                        return Ok(());
+                    }
                 }
                 tx.commit()?;
-                settled();
+                settled(true);
                 return Ok(());
             }
         }
@@ -112,8 +115,9 @@ impl Core {
         let (index, position) = s.place(queue.index, position_ms);
         let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
         let list = whole.list(&s, index, position);
-        let (stamp, rows) = self.write_queue(list, &songs, saved.as_ref(), previous.as_ref())?;
-        settled();
+        let written = self.write_queue(list, &songs, saved.as_ref(), previous.as_ref())?;
+        settled(written.is_some());
+        let Some((stamp, rows)) = written else { return Ok(()) };
         (s.stamp, s.songs) = (stamp, songs.into_iter().zip(rows).collect());
         *saved = Some(s);
         Ok(())
@@ -121,7 +125,7 @@ impl Core {
 
     /// Stores `list` over `songs` in one transaction: over `was`, when it is still what is stored, only the
     /// songs that differ from its. `previous`: the change to the queue played before it, with it. Returns the stamp written and the row each song has.
-    pub(crate) fn write_queue(&self, mut list: QueueList, songs: &[Arc<Song>], was: Option<&SavedQueue>, previous: Option<&PreviousRows>) -> crate::Result<(String, Vec<u32>)> {
+    pub(crate) fn write_queue(&self, mut list: QueueList, songs: &[Arc<Song>], was: Option<&SavedQueue>, previous: Option<&PreviousRows>) -> crate::Result<Option<(String, Vec<u32>)>> {
         // The records are put into words before the database is held.
         let mut change = RowChange::between(was.map_or(&[], |w| &w.songs), songs)?;
         list.stamp = nori_remote::new_id();
@@ -152,10 +156,10 @@ impl Core {
         list.rows = runs(&change.rows);
         nori_db::kv_put(&tx, "queue", &json(&list)?)?;
         if let Some(previous) = previous {
-            previous.write(&tx)?;
+            if !previous.write(&tx)? { return Ok(None) }
         }
         tx.commit()?;
-        Ok((list.stamp, change.rows))
+        Ok(Some((list.stamp, change.rows)))
     }
 
     /// `q` as it can be restored: without the songs of sources since removed.
@@ -194,10 +198,8 @@ impl Core {
 
     fn kept_metadata(&self, r: Restorable, exact: bool) -> crate::PlayQueue {
         // Set again, the queue follows its songs list as before it was saved.
-        if let Some(list) = r.list.and_then(|l| l.of_queue(&r.queue.songs)) {
-            self.session.songs_listed(list);
-        }
-        self.session.queue_kept(&r.queue.songs, r.started, exact, r.given.map(|ids| ids.iter().map(|s| crate::ItemKey::from_text(s)).collect()));
+        let list = r.list.and_then(|l| l.of_queue(&r.queue.songs));
+        self.session.queue_kept(&r.queue.songs, r.started, exact, list, r.given.map(|ids| ids.iter().map(|s| crate::ItemKey::from_text(s)).collect()));
         r.queue
     }
 

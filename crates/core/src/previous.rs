@@ -31,6 +31,8 @@ const SONGS: &str = "queue_previous_songs";
 pub(crate) struct Previous {
     /// Whether the stored one was read, or another took its place.
     known: bool,
+    /// Last header this window read or wrote, including a write that finished during a swap.
+    stored: Option<(i64, bool)>,
     kept: Option<Kept>,
     /// A restore left it, rather than something else played.
     swapped: bool,
@@ -42,6 +44,8 @@ pub(crate) struct Previous {
 
 struct Kept {
     header: Header,
+    /// Only a live entry can play on across the swap. Sequences do not survive restart.
+    heard: Option<u64>,
     /// Until it is stored.
     body: Option<Arc<Replaced>>,
     /// When it was dismissed, for as long as that can be undone.
@@ -66,19 +70,23 @@ struct Header {
 pub(crate) struct Pending {
     /// The queue it replaced: a save of that one was taken too early to go with it.
     replaced: Option<QueueAt>,
+    /// A swap or header edit is valid only over the offer that was read.
+    conditional: bool,
     header: Option<Header>,
     body: Option<Arc<Replaced>>,
 }
 
 /// [`Pending`] put into words before the database is held.
 pub(crate) struct PreviousRows {
+    account: Option<String>,
     header: Option<String>,
     songs: Option<String>,
-    expected: Option<i64>,
+    expected: Option<(i64, bool)>,
 }
 
 struct Replaced {
     at_ms: i64,
+    heard: Option<u64>,
     queue: QueueTaken,
     position_ms: u64,
 }
@@ -109,22 +117,27 @@ impl Replaced {
 }
 
 impl PreviousRows {
-    pub(crate) fn write(&self, tx: &Connection) -> rusqlite::Result<()> {
-        let Some(header) = &self.header else {
-            nori_db::kv_delete(tx, HEADER)?;
-            return nori_db::kv_delete(tx, SONGS);
-        };
-        // Dismiss and Undo can only update the matching header, even with two app windows.
-        if let Some(id) = self.expected {
+    /// False rolls back both queues when a different window has replaced the offer or account.
+    pub(crate) fn write(&self, tx: &Connection) -> rusqlite::Result<bool> {
+        if self.account != nori_db::kv_get(tx, "server")? {
+            return Ok(false);
+        }
+        if let Some(expected) = self.expected {
             let current = nori_db::kv_get(tx, HEADER)?.and_then(|s| serde_json::from_str::<Header>(&s).ok());
-            if current.is_none_or(|h| h.at != id) {
-                return Ok(());
+            if current.map(|h| (h.at, h.dismissed)) != Some(expected) {
+                return Ok(false);
             }
         }
-        if let Some(songs) = &self.songs {
-            nori_db::kv_put(tx, SONGS, songs)?;
+        if let Some(header) = &self.header {
+            if let Some(songs) = &self.songs {
+                nori_db::kv_put(tx, SONGS, songs)?;
+            }
+            nori_db::kv_put(tx, HEADER, header)?;
+        } else {
+            nori_db::kv_delete(tx, HEADER)?;
+            nori_db::kv_delete(tx, SONGS)?;
         }
-        nori_db::kv_put(tx, HEADER, header)
+        Ok(true)
     }
 }
 
@@ -178,18 +191,19 @@ impl Core {
             queue.play_in(order);
         }
         let any = queue.songs().next().is_some();
-        any.then_some(Replaced { at_ms, queue, position_ms })
+        any.then_some(Replaced { at_ms, queue, position_ms, heard: heard.map(|(_, seq)| seq) })
     }
 
     fn keep_previous(&self, replaced: Option<Replaced>, swapped: bool) {
         // The songs of the one before go once the lock is let go of.
         let body = replaced.map(Arc::new);
-        let header = body.as_ref().map(|r| r.header());
+        let header = body.as_ref().map(|r| Header { account: self.queue_account.read().clone(), ..r.header() });
         let _before = {
             let mut previous = self.previous.lock();
-            let pending = Pending { replaced: body.as_ref().map(|r| r.queue.at), header: header.clone(), body: body.clone() };
-            let kept = header.map(|header| Kept { header, body, dismissed_ms: None });
-            std::mem::replace(&mut *previous, Previous { known: true, kept, swapped, pending: Some(Arc::new(pending)), loaded: None })
+            let stored = previous.stored;
+            let pending = Pending { conditional: swapped, replaced: body.as_ref().map(|r| r.queue.at), header: header.clone(), body: body.clone() };
+            let kept = header.map(|header| Kept { header, heard: body.as_ref().and_then(|b| b.heard), body, dismissed_ms: None });
+            std::mem::replace(&mut *previous, Previous { known: true, stored, kept, swapped, pending: Some(Arc::new(pending)), loaded: None })
         };
     }
 
@@ -262,7 +276,8 @@ impl Core {
         let mut previous = self.previous.lock();
         // A queue replaced while it was read is the previous one now.
         if !previous.known {
-            (previous.known, previous.kept) = (true, kept.map(|header| Kept { header, body: None, dismissed_ms: None }));
+            previous.stored = kept.as_ref().map(|h| (h.at, h.dismissed));
+            (previous.known, previous.kept) = (true, kept.map(|header| Kept { header, heard: None, body: None, dismissed_ms: None }));
         }
     }
 
@@ -272,7 +287,8 @@ impl Core {
         let Some(stored) = nori_db::kv_get(&db, HEADER)? else { return Ok(None) };
         let header: Header = serde_json::from_str(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
         if offered(header.at, now) && !header.dismissed && header.account == nori_db::kv_get(&db, "server")? {
-            return Ok(Some(header));
+            // Another window may have signed in since this one opened.
+            return Ok((header.account == *self.queue_account.read()).then_some(header));
         }
         // Only the one read: another app over the database can have stored its own since.
         db.execute(
@@ -289,28 +305,38 @@ impl Core {
 
     /// `pending` as it is stored, unless a newer change took its place or it is stored already.
     pub(crate) fn previous_rows(&self, pending: &Arc<Pending>) -> crate::Result<Option<PreviousRows>> {
-        if !self.previous.lock().pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, pending)) {
-            return Ok(None);
-        }
+        let expected = {
+            let previous = self.previous.lock();
+            if !previous.pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, pending)) {
+                return Ok(None);
+            }
+            previous.stored.filter(|_| pending.conditional)
+        };
         let songs = pending.body.as_ref().and_then(|r| {
             let (songs, list) = r.queue.stored_at(r.position_ms)?;
             Some(json(&StoredPrevious { at: r.at_ms, songs, list }))
         });
-        let header = match &pending.header {
-            Some(header) => Some(json(&Header { account: nori_db::kv_get(&self.db.lock(), "server")?, ..header.clone() })?),
-            None => None,
-        };
-        let expected = pending.header.as_ref().filter(|_| pending.body.is_none()).map(|h| h.at);
-        Ok(Some(PreviousRows { header, songs: songs.transpose()?, expected }))
+        let account = pending.header.as_ref().map_or_else(|| self.queue_account.read().clone(), |h| h.account.clone());
+        let header = pending.header.as_ref().map(json).transpose()?;
+        Ok(Some(PreviousRows { account, header, songs: songs.transpose()?, expected }))
     }
 
     /// `pending` was stored.
     pub(crate) fn previous_written(&self, pending: &Arc<Pending>) {
         let mut previous = self.previous.lock();
+        previous.stored = pending.header.as_ref().map(|h| (h.at, h.dismissed));
         if previous.pending.take_if(|p| Arc::ptr_eq(p, pending)).is_some() {
             if let Some(kept) = &mut previous.kept {
                 kept.body = None;
             }
+        }
+    }
+
+    /// A different window won the race to save its queue.
+    pub(crate) fn previous_superseded(&self, pending: &Arc<Pending>) {
+        let mut previous = self.previous.lock();
+        if previous.pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, pending)) {
+            *previous = Previous::default();
         }
     }
 
@@ -367,7 +393,7 @@ impl Core {
                 let db = self.db.lock();
                 let tx = db.unchecked_transaction()?;
                 let header = nori_db::kv_get(&tx, HEADER)?.and_then(|s| serde_json::from_str::<Header>(&s).ok());
-                if !header.is_some_and(|h| h.at == id && (!h.dismissed || undoing)) {
+                if !header.is_some_and(|h| h.at == id && h.account == *self.queue_account.read() && (!h.dismissed || undoing)) {
                     return Ok(None);
                 }
                 let Some(stored) = nori_db::kv_get(&tx, SONGS)? else { return Ok(None) };
@@ -388,11 +414,12 @@ impl Previous {
 
     /// Dismissed or not, as it is stored.
     fn dismissed(&mut self, at_ms: Option<i64>) {
+        let conditional = self.pending.as_ref().is_none_or(|p| p.conditional);
         let Some(kept) = &mut self.kept else { return };
         kept.dismissed_ms = at_ms;
         kept.header.dismissed = at_ms.is_some();
         let replaced = self.pending.as_ref().and_then(|p| p.replaced);
-        self.pending = Some(Arc::new(Pending { replaced, header: Some(kept.header.clone()), body: kept.body.clone() }));
+        self.pending = Some(Arc::new(Pending { conditional, replaced, header: Some(kept.header.clone()), body: kept.body.clone() }));
     }
 }
 
@@ -412,6 +439,12 @@ impl Core {
     /// [`Core::queue_replaced_at`], the audible entry named by its sequence alone (None: the current one).
     pub fn queue_replaced(&self, heard: Option<u64>, position_ms: u64, handed: Vec<ItemKey>) {
         self.queue_replaced_at(heard.map(by_sequence), position_ms, &handed);
+    }
+
+    /// A tap on the playing song keeps its entry. A later play of the same song has a new
+    /// sequence and must go back to the saved position.
+    pub fn previous_continues(&self, heard: Option<u64>) -> bool {
+        heard.is_some() && self.previous.lock().kept.as_ref().and_then(|k| k.heard) == heard
     }
 
     /// Reads the songs, order and place of previous queue `id` for [`Core::previous_swap`]; None when it is
@@ -872,7 +905,59 @@ mod tests {
         app.playlist_save(0).unwrap();
         assert!(other.previous_dismiss(id));
         other.playlist_save(0).unwrap();
-        assert_eq!(stored(&path).1, Some(1));
+        assert_eq!(stored(&path), (2, Some(1)));
+    }
+
+    #[test]
+    fn another_windows_dismissal_wins_over_a_prepared_restore() {
+        let dir = nori_testdir::TempDir::new("previous-prepared");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let (app, id) = replaced_in(&path);
+        let other = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        other.read_previous();
+        other.session.set(keys(&["b1"]), Some(0), false, None);
+        known(&other, &["b1"]);
+        assert!(app.previous_prepare(id).unwrap());
+        assert!(other.previous_dismiss(id));
+        other.playlist_save(0).unwrap();
+        // The player can finish installing what it already read. The writer must not overwrite
+        // another window's newer decision with that pair.
+        assert!(app.previous_swap(id, None, 0));
+        app.session.set(keys(&["a1", "x"]), Some(0), false, None);
+        app.playlist_save(0).unwrap();
+        assert_eq!(stored(&path), (1, None));
+    }
+
+    #[test]
+    fn a_pending_save_cannot_cross_accounts() {
+        let dir = nori_testdir::TempDir::new("previous-account");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let (app, _) = replaced_in(&path);
+        app.serves("ann").unwrap();
+        app.session.take(9, keys(&["x"]), vec![Hand::Last]);
+        play(&app, &["a1"], 0);
+        let other = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        other.serves("ben").unwrap();
+        app.playlist_save(0).unwrap();
+        assert_eq!(stored(&path), (0, None));
+    }
+
+    #[test]
+    fn a_completed_songs_list_does_not_refill_when_restored() {
+        let core = lined_up(&[]);
+        let from = PageOrigin::new(OriginKind::Songs, "");
+        let s = &core.session;
+        s.songs_listed(crate::follow::SongList {
+            first: ItemKey::own("a1"), last: (1, ItemKey::own("a2")), sort: "ARTIST".into(),
+            reversed: false, starred_only: false, filter: Default::default(),
+        });
+        s.set(keys(&["a1", "a2"]), Some(1), true, Some(from));
+        s.follow_joined(&s.follows().unwrap(), vec![Song::only_id("a3".into())]);
+        s.remove(2, 3);
+        s.take(9, keys(&["x"]), vec![Hand::Last]);
+        play(&core, &["b1"], 0);
+        restore(&core, 0).unwrap();
+        assert!(s.follows().is_none());
     }
 
     #[test]

@@ -320,6 +320,8 @@ pub struct Core {
     saved_queue: Mutex<Option<queue::SavedQueue>>,
     /// The queue played before this one, while it can be restored (previous.rs).
     previous: Mutex<previous::Previous>,
+    /// Account this window opened. A pending queue must never be saved as another window's account.
+    queue_account: RwLock<Option<String>>,
     /// What the server says it is, as its last answer naming itself said ([`Core::heard_from_server`]).
     server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
@@ -333,7 +335,7 @@ crosses_threads!(Core {
     artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
-    artist_twins, imports_updating, kinds, saved_queue, previous, server_said, lyrics_here, words,
+    artist_twins, imports_updating, kinds, saved_queue, previous, queue_account, server_said, lyrics_here, words,
     #[cfg(not(target_arch = "wasm32"))] favorites_version,
 });
 
@@ -439,6 +441,7 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
+        let queue_account = RwLock::new(db::kv_get(&db, "server")?);
         let kept_sync = transfers::kept_sync_lock(&db, &server);
         #[cfg(feature = "neural-beats")]
         automix::remove_downloaded_weights(&db_path);
@@ -491,6 +494,7 @@ impl Core {
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
             previous: Mutex::default(),
+            queue_account,
             server_said: Mutex::default(),
             lyrics_here: Default::default(),
             words: Default::default(),
@@ -742,11 +746,16 @@ impl Core {
         {
             let db = self.db.lock();
             if db::kv_get(&db, "server")?.as_deref() == Some(ident) {
+                if self.queue_account.read().as_deref() != Some(ident) {
+                    *self.queue_account.write() = Some(ident.into());
+                    self.forget_previous();
+                }
                 return Ok(());
             }
             db::clear_library(&db)?;
             db::kv_delete(&db, companions::KEPT)?;
             db::kv_put(&db, "server", ident)?;
+            *self.queue_account.write() = Some(ident.into());
         }
         // What this session made of the old library goes with it.
         self.kept.lock().clear();

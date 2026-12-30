@@ -1309,7 +1309,7 @@ impl Handle {
             }
             let (heard, ms, state, song) = me.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s), s.state, s.id.clone()));
             // During a mix the queue is already on the next song, and only its own entry stays.
-            let audible = heard.is_some_and(|(_, seq)| me.core.session.playlist(|p| p.current().is_some_and(|c| p.seqs()[c] == seq)));
+            let audible = me.core.previous_continues(heard.map(|(_, seq)| seq)) && heard.is_some_and(|(_, seq)| me.core.session.playlist(|p| p.current().is_some_and(|c| p.seqs()[c] == seq)));
             let Some(q) = read.then(|| me.core.previous_swap_at(id, heard, ms)).flatten() else {
                 drop(plays);
                 me.remotes.played(&me.engine);
