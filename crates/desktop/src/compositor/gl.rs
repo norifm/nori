@@ -498,6 +498,10 @@ impl Draw {
             )),
             glutin::config::ConfigTemplateBuilder::new()
                 .with_alpha_size(0)
+                // The layers are only put together in the window: glutin asks for a depth and a stencil
+                // buffer otherwise, as large as another frame.
+                .with_depth_size(0)
+                .with_stencil_size(0)
                 .compatible_with_native_window(
                     window.window_handle().map_err(|e| e.to_string())?.as_raw(),
                 ),
