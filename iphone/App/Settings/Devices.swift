@@ -167,7 +167,8 @@ struct YourDevicesPage: View {
             // The default, so Return saves.
             Button(Say.save) { _ = nori_ios_sync_rename_device(r.device, typed); nori.settingsChanged() }.keyboardShortcut(.defaultAction)
         } message: { _ in Text(Say.syncRenameNote) }
-        .onChange(of: typed) { if typed.count > 64 { typed = String(typed.prefix(64)) } }
+        // Counted as the core does, which would cut the rest without a word.
+        .onChange(of: typed) { if typed.unicodeScalars.count > 64 { typed = String(String.UnicodeScalarView(typed.unicodeScalars.prefix(64))) } }
     }
 
     /// A device's row, which renames it; `d` nil leaves it to be read only.
