@@ -13,6 +13,7 @@ struct Stream {
     path: PathBuf,
     pending: PathBuf,
     relative: String,
+    stem: String,
     journal: File,
     out: File,
     volume: u128,
@@ -35,16 +36,16 @@ fn digest(hash: &Sha256) -> String {
 }
 
 impl Stream {
-    fn create(folder: &Path, pending: &Path, path: PathBuf, relative: String, header: [u8; 16], total: Option<u64>) -> io::Result<Self> {
+    fn create(folder: &Path, pending: &Path, path: PathBuf, relative: String, header: [u8; 16], total: Option<u64>, stem: &str) -> io::Result<Self> {
         let volume = ensure_card(folder, pending.parent().unwrap())?;
         let token = random()?;
-        let stamp = format!("stream {} {} {volume:032x} {:032x} {:032x} {}", "-".repeat(SLOT), "-".repeat(SLOT),
+        let stamp = format!("stream {} {} {volume:032x} {:032x} {:032x} {} {stem}", "-".repeat(SLOT), "-".repeat(SLOT),
             u128::from_le_bytes(token), u128::from_le_bytes(header), total.unwrap_or(0));
         stage(pending, &stamp, &relative)?;
         let journal = File::options().write(true).open(pending)?;
         let out = File::options().read(true).write(true).create_new(true).open(&path)?;
         Ok(Self {
-            folder: folder.into(), path, pending: pending.into(), relative, journal, out, volume,
+            folder: folder.into(), path, pending: pending.into(), relative, stem: stem.into(), journal, out, volume,
             token, header, hash: Sha256::new(), written: 0, slot: 0, total, modified: None,
         })
     }
@@ -131,17 +132,52 @@ impl Stream {
         stage(&self.pending, &format!("{stamp} {hash}"), &self.relative)
     }
 
+    // Never put a real audio header on a visible partial. The private
+    // intermediate name is recoverable, but invisible to normal part scans.
+    fn park(mut self) -> io::Result<()> {
+        let temp = self.folder.join(format!(".pause-{:032x}", u128::from_le_bytes(self.token)));
+        let mut part = crate::store::Part::new(&self.folder, self.stem.clone());
+        part.set_length(self.total);
+        if part.path.try_exists()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if self.path != temp {
+            if temp.try_exists()? {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.check()?;
+            fs::rename(&self.path, &temp)?;
+            File::open(self.path.parent().unwrap())?.sync_all()?;
+            self.path = temp;
+        }
+        let folder = File::open(&self.folder)?;
+        folder.sync_all()?;
+        self.check()?;
+        self.out.write_all_at(&self.header, 0)?;
+        self.out.sync_all()?;
+        self.check()?;
+        fs::rename(self.path, part.path)?;
+        folder.sync_all()?;
+        fs::remove_file(self.pending)
+    }
+
     fn load(folder: &Path, pending: &Path, data: &str) -> io::Result<Option<(Self, bool)>> {
         let Some((stamp, relative)) = data.split_once('\n') else { return Ok(None) };
         let fields = stamp.split(' ').collect::<Vec<_>>();
-        let ["stream", a, b, volume, token, header, len] = fields.as_slice() else { return Ok(None) };
+        let ["stream", a, b, volume, token, header, len, stem] = fields.as_slice() else { return Ok(None) };
         let hex = |s: &str| u128::from_str_radix(s, 16);
         let (Ok(volume), Ok(token), Ok(header), Ok(len)) = (hex(volume), hex(token), hex(header), len.parse::<u64>()) else { return Ok(None) };
         if a.len() != SLOT || b.len() != SLOT || !stamp.is_ascii() || token == 0 {
             return Ok(None);
         }
+        let file = pending.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix('.')).ok_or(io::ErrorKind::InvalidData)?;
+        if !crate::store::part_of(file, &format!("{stem}.part")) || stem.contains(['/', '\\', ':']) || stem.len() <= file.len() {
+            return Ok(None);
+        }
         check_volume(folder, stamp)?;
-        let (path, _) = record_path(folder, data)?;
+        let temp = folder.join(format!(".pause-{token:032x}"));
+        let paused = temp.try_exists()?;
+        let path = if paused { temp } else { record_path(folder, data)?.0 };
         if !fs::symlink_metadata(&path)?.is_file() {
             return Ok(None);
         }
@@ -171,7 +207,7 @@ impl Stream {
         let done = slots.contains(&finished.as_str());
         let matched = if done { finished } else { format!("+{tail}{:032x}", 0) };
         let Some(slot) = slots.iter().position(|s| *s == matched) else { return Ok(None) };
-        if (!done && bytes != token) || identity(volume, &out.metadata()?)? != identity(volume, &meta)? {
+        if (!paused && !done && bytes != token) || identity(volume, &out.metadata()?)? != identity(volume, &meta)? {
             return Ok(None);
         }
         let mut writer = File::options().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
@@ -181,7 +217,7 @@ impl Stream {
         writer.seek(SeekFrom::Start(written))?;
         let journal = File::options().write(true).open(pending)?;
         let stream = Self {
-            folder: folder.into(), path, pending: pending.into(), relative: relative.into(), journal, out: writer,
+            folder: folder.into(), path, pending: pending.into(), relative: relative.into(), stem: (*stem).into(), journal, out: writer,
             volume, token, header, hash, written, slot: slot ^ 1, total: (len != 0).then_some(len), modified: Some(meta.modified()?),
         };
         stream.check()?;
@@ -207,15 +243,35 @@ pub(in crate::store) fn recover(folder: &Path, pending: &Path, request: Option<&
     let same = request.is_some_and(|key| data.lines().nth(4) == Some(&crate::store::file_name(key)));
     check_volume(folder, data.lines().next().unwrap())?;
     if same && !data.lines().next().unwrap().contains('!') {
-        return Ok(());
+        let token = data.split(' ').nth(4).and_then(|s| u128::from_str_radix(s, 16).ok());
+        let Some(token) = token else { return Ok(()) };
+        if !folder.join(format!(".pause-{token:032x}")).try_exists()? {
+            return Ok(());
+        }
     }
     if let Some((stream, done)) = restore(folder, pending, &data)? {
-        if same && done {
+        if stream.path.parent() == Some(folder) && request.is_some() {
+            stream.park()?;
+        } else if same && done {
             stream.complete(true)?;
         } else if !same {
             fs::remove_file(stream.path)?;
             fs::remove_file(pending)?;
         }
+    }
+    Ok(())
+}
+
+// A failed worker or an earlier process may have left a visible partial
+// before Stop removed its queue row. Keep its verified bytes for a retry.
+pub(in crate::store) fn pause_pending(folder: &Path, pending: &Path) -> io::Result<()> {
+    let data = match read_record(pending) {
+        Ok(data) if data.starts_with("stream ") => data,
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => return Ok(()),
+    };
+    if let Some((stream, false)) = restore(folder, pending, &data)? {
+        stream.park()?;
     }
     Ok(())
 }
@@ -227,6 +283,7 @@ pub(in crate::store) struct Card {
     record: PathBuf,
     pending: PathBuf,
     request: String,
+    stem: String,
     stream: Option<Stream>,
     layout: Option<(Vec<String>, Option<u64>)>,
     block: Vec<u8>,
@@ -256,7 +313,7 @@ impl Card {
             part.len = stream.total;
         }
         Ok(Some(Box::new(Self {
-            folder: folder.into(), record, pending, request: request.into(), stream, layout: None, block: Vec::with_capacity(BLOCK),
+            folder: folder.into(), record, pending, request: request.into(), stem: part.stem.clone(), stream, layout: None, block: Vec::with_capacity(BLOCK),
         })))
     }
 
@@ -305,7 +362,7 @@ impl Card {
             let header = self.block[..16].try_into().unwrap();
             for (path, relative) in candidates(&self.folder, &parts, Some(&self.request), File::sync_all)? {
                 if path.try_exists()? { continue }
-                match Stream::create(&self.folder, &self.pending, path, relative, header, total) {
+                match Stream::create(&self.folder, &self.pending, path, relative, header, total, &self.stem) {
                     Ok(stream) => {
                         self.stream = Some(stream);
                         break;
@@ -330,18 +387,7 @@ impl Card {
             return Ok(());
         }
         self.flush()?;
-        let data = read_record(&self.pending)?;
-        let Some((stream, false)) = restore(&self.folder, &self.pending, &data)? else { return Ok(()) };
-        // Same-volume rename into our private per-song namespace under
-        // the writer lock. A public destination always needs create_new.
-        if part.try_exists()? {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        stream.out.write_all_at(&stream.header, 0)?;
-        stream.out.sync_all()?;
-        stream.check()?;
-        fs::rename(&stream.path, part)?;
-        fs::remove_file(&self.pending)
+        pause_pending(&self.folder, &self.pending)
     }
 
     pub(in crate::store) fn finish(self) -> io::Result<()> {
@@ -362,7 +408,7 @@ mod tests {
         let records = index(&dir, &folder);
         let mut card = Card {
             folder, record: records.join("song"), pending: records.join(".song"),
-            request: "1 opus".into(), stream: None, layout: None, block: Vec::new(),
+            request: "1 opus".into(), stem: "song.opus".into(), stream: None, layout: None, block: Vec::new(),
         };
         let mut bytes = vec![37; 65539];
         bytes[..4].copy_from_slice(b"OggS");
@@ -481,5 +527,57 @@ mod tests {
         card.write(b"tail", None, |_| panic!()).unwrap();
         assert!(card.flush().is_err());
         assert_eq!(fs::read(path).unwrap(), b"my file");
+    }
+
+    #[test]
+    fn interrupted_stop_can_finish_after_the_private_rename_or_header_write() {
+        for header_restored in [false, true] {
+            let dir = nori_testdir::TempDir::new("card-park");
+            let mut card = start(&dir);
+            let stream = card.stream.take().unwrap();
+            let temp = card.folder.join(format!(".pause-{:032x}", u128::from_le_bytes(stream.token)));
+            fs::rename(&stream.path, &temp).unwrap();
+            if header_restored {
+                stream.out.write_all_at(&stream.header, 0).unwrap();
+            }
+            drop(stream);
+            assert!(!recover_download(&dir.join("music"), &card.folder, "song", "1 opus").unwrap());
+            assert!(!temp.exists() && !card.pending.exists());
+            let bytes = fs::read(card.folder.join("song.opus.part")).unwrap();
+            assert_eq!(bytes.len(), 65539);
+            assert_eq!(&bytes[..4], b"OggS");
+        }
+    }
+
+    #[test]
+    fn another_card_does_not_block_or_repeat_deferred_removals() {
+        use crate::store::{Settings, Store};
+        let dir = nori_testdir::TempDir::new("card-swapped");
+        let settings = Settings::new();
+        settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        let store = Store::open_for(dir.join("music"), settings.clone()).unwrap();
+        settings.edit_by_name("downloadFolder", &dir.to_string_lossy()).unwrap();
+        let card = start(&dir);
+        let folder = card.folder.clone();
+        let marker = folder.join(".volume");
+        let original = fs::read(&marker).unwrap();
+        card.finish().unwrap();
+        fs::write(&marker, [1; 16]).unwrap();
+        for name in ["before", "z-after"] {
+            fs::write(folder.join(name), b"delete").unwrap();
+        }
+        let key = folder.to_string_lossy();
+        settings.defer_download_removals(&key, vec!["before".into(), "song".into(), "z-after".into()]).unwrap();
+        drop(store.download_writing("new").unwrap());
+        assert_eq!(settings.pending_download_removals(&key).unwrap(), ["song"]);
+        for name in ["before", "z-after"] {
+            assert!(!folder.join(name).exists());
+        }
+        fs::write(folder.join("before"), b"new").unwrap();
+        fs::write(&marker, original).unwrap();
+        drop(store.download_writing("new").unwrap());
+        assert!(settings.pending_download_removals(&key).unwrap().is_empty());
+        assert_eq!(fs::read(folder.join("before")).unwrap(), b"new");
+        assert!(!dir.join("Band/Album/Track.opus").exists());
     }
 }

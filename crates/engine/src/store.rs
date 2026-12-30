@@ -549,6 +549,32 @@ impl Store {
         visible::publish(&self.dir, part, &file_name(name), None, request, layout)
     }
 
+    #[cfg(all(feature = "core", any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn stopped_transfers(self: &Arc<Self>, core: &Arc<nori_core::Core>, ids: &[ItemKey]) -> Option<std::thread::JoinHandle<()>> {
+        let dirs = self.download_dirs();
+        if ids.is_empty() || dirs.others.is_empty() {
+            return None;
+        }
+        let (store, core, ids) = (self.clone(), core.clone(), ids.to_vec());
+        std::thread::Builder::new().name("nori-stop".into()).spawn(move || {
+            for id in ids {
+                let name = core.download_name(&id);
+                let file = file_name(&name);
+                let Ok(_lock) = writing(&store.dir, &name) else { continue };
+                // A new request may already own the path.
+                if !matches!(core.download_queue_state(&id), Ok(None)) {
+                    continue;
+                }
+                for folder in dirs.all().filter(|d| d.parent() != Some(&store.dir)) {
+                    let pending = visible::index(&store.dir, folder).join(format!(".{file}"));
+                    if let Err(e) = visible::exfat::stream::pause_pending(folder, &pending) {
+                        nori_core::alog::info(&format!("stopping download: {e}"));
+                    }
+                }
+            }
+        }).ok()
+    }
+
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
     /// song, whichever session or view of its profile asks, in this process or another. Waits while
     /// another writes it. The lock goes with the process that held it; its empty file stays, read by
@@ -737,7 +763,18 @@ impl Store {
             if !names.is_empty() {
                 match Self::remove_in(dir, None, [folder], &names) {
                     // Another card at this mount point must not block unrelated songs.
-                    Err(e) if e.kind() == io::ErrorKind::NotConnected => continue,
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                        // Only acknowledge the entries belonging to this card, even
+                        // when a previous batch already removed some of them.
+                        for name in &names {
+                            match Self::remove_in(dir, None, [folder], std::slice::from_ref(name)) {
+                                Err(e) if e.kind() == io::ErrorKind::NotConnected => continue,
+                                result => result?,
+                            }
+                            settings.downloads_deleted(&path, vec![name.clone()]).map_err(io::Error::other)?;
+                        }
+                        continue;
+                    }
                     result => result?,
                 }
                 settings.downloads_deleted(&path, names).map_err(io::Error::other)?;

@@ -988,7 +988,13 @@ impl Downloader {
     /// Stops fetching `ids`, whose rows are already gone: one arriving is called off, its part kept for a
     /// later try; the others are no longer in the queue.
     pub fn stop(&self, ids: &[ItemKey]) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let stopped = self.store.stopped_transfers(self.core(), ids);
         let mut w = self.work.lock();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(thread) = stopped {
+            w.threads.push(thread);
+        }
         for id in ids {
             w.mobile.remove(id);
         }
