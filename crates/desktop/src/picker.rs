@@ -13,19 +13,19 @@ pub struct NoPicker;
 /// What the user chose; None when they closed the picker.
 pub type Picked = Result<Option<PathBuf>, NoPicker>;
 
-/// A folder the user chooses, starting in `start`.
-pub fn folder(start: Option<&Path>) -> Picked {
-    system::pick(system::Ask::Folder, start, None, None)
+/// A folder the user chooses, starting in `start`, under `title` or the system's own.
+pub fn folder(title: Option<&str>, start: Option<&Path>) -> Picked {
+    system::pick(system::Ask::Folder, title, start, None, None)
 }
 
-/// A file the user chooses.
-pub fn file(only: Option<Only>) -> Picked {
-    system::pick(system::Ask::File, None, None, only)
+/// A file the user chooses, under `title` or the system's own.
+pub fn file(title: Option<&str>, only: Option<Only>) -> Picked {
+    system::pick(system::Ask::File, title, None, None, only)
 }
 
 /// Where the user wants a file saved, offered as `name`.
 pub fn save(name: &str, only: Only) -> Picked {
-    system::pick(system::Ask::Save, None, Some(name), Some(only))
+    system::pick(system::Ask::Save, None, None, Some(name), Some(only))
 }
 
 /// Says `text` in an error box, until it is closed.
@@ -43,9 +43,12 @@ mod system {
 
     pub enum Ask { Folder, File, Save }
 
-    pub fn pick(ask: Ask, start: Option<&Path>, name: Option<&str>, only: Option<Only>) -> Picked {
+    pub fn pick(ask: Ask, title: Option<&str>, start: Option<&Path>, name: Option<&str>, only: Option<Only>) -> Picked {
         let mut window = Command::new(nori_sign_in_window::program().ok_or(NoPicker)?);
         window.arg(match ask { Ask::Folder => "--folder", Ask::File => "--file", Ask::Save => "--save" });
+        if let Some(title) = title {
+            window.args(["--title", title]);
+        }
         if let Some(start) = start {
             window.arg("--in").arg(start);
         }
@@ -89,8 +92,11 @@ mod system {
 
     pub enum Ask { Folder, File, Save }
 
-    pub fn pick(ask: Ask, start: Option<&Path>, name: Option<&str>, only: Option<Only>) -> Picked {
+    pub fn pick(ask: Ask, title: Option<&str>, start: Option<&Path>, name: Option<&str>, only: Option<Only>) -> Picked {
         let mut dialog = rfd::AsyncFileDialog::new();
+        if let Some(title) = title {
+            dialog = dialog.set_title(title);
+        }
         if let Some(start) = start {
             dialog = dialog.set_directory(start);
         }

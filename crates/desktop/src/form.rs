@@ -304,7 +304,7 @@ fn folder_place(folder: &str) -> String {
 pub fn pick_folder(picked: impl FnOnce(crate::picker::Picked) + Send + 'static) {
     let start = nori_core::local::music_folder();
     nori_host::spawn("nori-pick-folder", move || {
-        picked(crate::picker::folder(start.as_deref().map(Path::new)));
+        picked(crate::picker::folder(None, start.as_deref().map(Path::new)));
     });
 }
 

@@ -20,6 +20,7 @@ fn main() {
     let text = |args: &mut dyn Iterator<Item = std::ffi::OsString>| args.next().unwrap_or_default().to_string_lossy().into_owned();
     while let Some(option) = args.next() {
         match option.to_str() {
+            Some("--title") => dialog = dialog.set_title(text(&mut args)),
             Some("--in") => dialog = dialog.set_directory(args.next().unwrap_or_default()),
             Some("--name") => dialog = dialog.set_file_name(text(&mut args)),
             Some("--only") => {
@@ -50,7 +51,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn usage() -> ! {
-    eprintln!("nori's own windows, started by nori: --sign-in TITLE ADDRESS [PROXY] | --folder|--file|--save [--in FOLDER] [--name NAME] [--only NAME KIND,KIND] | --error --text TEXT");
+    eprintln!("nori's own windows, started by nori: --sign-in TITLE ADDRESS [PROXY] | --folder|--file|--save [--title TITLE] [--in FOLDER] [--name NAME] [--only NAME KIND,KIND] | --error --text TEXT");
     std::process::exit(2)
 }
 

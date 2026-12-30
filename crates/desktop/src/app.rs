@@ -7511,7 +7511,7 @@ impl App {
     fn import_playlist_file(&self) {
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-file", move || {
-            let Some(file) = tx.picked(crate::picker::file(None)) else { return };
+            let Some(file) = tx.picked(crate::picker::file(None, None)) else { return };
             let lists = nori_host::read_picked(&file).map(|bytes| nori_core::m3u::playlist_file_at(&file, bytes)).unwrap_or_default();
             tx.send(Msg::ImportFile(lists));
         });
@@ -9054,14 +9054,13 @@ impl App {
             PluginAct::Install | PluginAct::InstallFolder => {
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-preview", move || {
-                    let dialog = rfd::AsyncFileDialog::new();
                     let picked = if act == PluginAct::InstallFolder {
-                        pollster::block_on(dialog.set_title(tr("Install from folder")).pick_folder())
+                        crate::picker::folder(Some(tr("Install from folder")), None)
                     } else {
-                        pollster::block_on(dialog.set_title(tr("Install from file")).add_filter("nori", &["noriplugin"]).pick_file())
+                        crate::picker::file(Some(tr("Install from file")), Some(("nori", &["noriplugin"])))
                     };
-                    let Some(file) = picked else { return };
-                    let preview = match file.path().to_str() {
+                    let Some(file) = tx.picked(picked) else { return };
+                    let preview = match file.to_str() {
                         Some(path) => host.preview_file(path.into(), crate::i18n_gen::language().into()),
                         None => Err(nori_plugins::Refusal::Unreadable("Non-UTF-8 plugin path".into())),
                     };
@@ -13206,7 +13205,7 @@ fn artist_card(a: &nori_core::Artist) -> Card {
 }
 
 fn pick_picture() -> crate::picker::Picked {
-    crate::picker::file(Some((crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"])))
+    crate::picker::file(None, Some((crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"])))
 }
 
 fn card_playlist(c: &Card) -> nori_core::Playlist {
