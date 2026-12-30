@@ -3927,7 +3927,8 @@ mod tests {
             let song = [tone_at(4_000, f.rate, 1.59), tone_at(-4_000, f.rate, 0.2), tone_at(4_000, f.rate, 6.21)].concat();
             feed_in(&mut e, &mut d, &mut h, &song, f, 8_000_000);
             assert!(e.play_to_end_of_stream(&mut d, &mut h));
-            assert_eq!(e.loop_in.capacity(), cap);
+            // Never grown while it played, and let go of once the mix is over.
+            assert!([0, cap].contains(&e.loop_in.capacity()));
             d.position = e.flight.mixed_end_us;
             e.position_us(&mut d, &mut h, true);
             let r = h.trace.records().next().unwrap();
