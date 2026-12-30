@@ -852,6 +852,7 @@
     "Couldn’t load this page.": "無法載入此頁面。",
     "Couldn’t make the link": "無法產生連結",
     "Couldn’t open the browser. Copy the link to open it yourself.": "無法開啟瀏覽器。請複製連結自行開啟。",
+    "Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.": "無法開啟檔案選擇器：nori-gtk 遺失或未能啟動。請重新安裝 nori。",
     "Couldn’t play this track.": "無法播放此曲目。",
     "Couldn’t reach %1$@. Nothing changed.": "無法連線到 %1$@。未做任何變更。",
     "Couldn’t reach %1$s. Nothing changed.": "無法連線到 %1$s。未做任何變更。",

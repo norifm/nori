@@ -2116,6 +2116,11 @@ pub fn browser_unavailable() -> &'static str {
     tr("Couldn’t open the browser. Copy the link to open it yourself.")
 }
 
+/// No file or folder picker opened (Linux: its program is missing or does not start).
+pub fn no_picker() -> &'static str {
+    tr("Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.")
+}
+
 /// Why the sign-in window did not open, over the pasting it falls back to.
 pub fn no_sign_in_window(why: nori_sign_in_window::NoWindow) -> &'static str {
     match why {

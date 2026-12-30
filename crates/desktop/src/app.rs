@@ -3142,17 +3142,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_option_opened, h, |a, field| a.on_form(|f, ui, _| f.opened(ui, field)));
     on!(ui.on_cert_saved, h, |a, path, password| a.on_form(|f, ui, data| f.cert_saved(ui, data, &path, password.into())));
     on!(ui.on_cert_removed, h, |a| a.on_form(|f, ui, _| f.cert_removed(ui)));
-    ui.on_folder_add({
-        let ui = ui.as_weak();
-        move || {
-            if let Some(ui) = ui.upgrade() {
-                let ui = ui.as_weak();
-                crate::form::pick_folder(move |picked| {
-                    let Some(path) = picked else { return };
-                    let _ = ui.upgrade_in_event_loop(move |ui| ui.invoke_folder_picked(path.to_string_lossy().as_ref().into()));
-                });
-            }
-        }
+    on!(ui.on_folder_add, h, |a| {
+        let (ui, tx) = (a.ui().as_weak(), a.tx.clone());
+        crate::form::pick_folder(move |picked| {
+            let Some(path) = tx.picked(picked) else { return };
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.invoke_folder_picked(path.to_string_lossy().as_ref().into()));
+        });
     });
     on!(ui.on_folder_picked, h, |a, folder| a.on_form(|f, ui, _| f.folder_added(ui, folder.into())));
     on!(ui.on_folder_removed, h, |a, at| a.on_form(|f, ui, _| f.folder_removed(ui, at.max(0) as usize)));
@@ -5345,7 +5340,7 @@ impl App {
                 };
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-export-file", move || {
-                    let Some(file) = crate::picker::save("playlist.m3u8", ("M3U", &["m3u8", "m3u"])) else { return };
+                    let Some(file) = tx.picked(crate::picker::save("playlist.m3u8", ("M3U", &["m3u8", "m3u"]))) else { return };
                     if let Err(e) = std::fs::write(file, text) {
                         tx.send(Msg::Note { text: e.to_string(), error: true });
                     }
@@ -7516,7 +7511,7 @@ impl App {
     fn import_playlist_file(&self) {
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-file", move || {
-            let Some(file) = crate::picker::file(None) else { return };
+            let Some(file) = tx.picked(crate::picker::file(None)) else { return };
             let lists = nori_host::read_picked(&file).map(|bytes| nori_core::m3u::playlist_file_at(&file, bytes)).unwrap_or_default();
             tx.send(Msg::ImportFile(lists));
         });
@@ -10210,7 +10205,7 @@ impl App {
             Msg::PicturePicked { id, picked } => self.picture_picked(&id, picked),
             Msg::DownloadFolderPicked(picked) => {
                 self.download_location_change = None;
-                if let Some(parent) = picked {
+                if let Some(parent) = self.tx.picked(picked) {
                     self.check_download_location(Some(parent));
                 }
             }
@@ -12086,7 +12081,7 @@ impl App {
         ui.set_picking_cover(true);
         let (tx, serial) = (self.tx.clone(), self.playlist_editor);
         nori_host::spawn("nori-playlist-picture", move || {
-            let Some(file) = pick_picture() else { return tx.send(Msg::PlaylistPicture(serial, None)) };
+            let Some(file) = tx.picked(pick_picture()) else { return tx.send(Msg::PlaylistPicture(serial, None)) };
             let picked = nori_covers::picture::picked_file(&file).and_then(nori_covers::picture::playlist_picture).and_then(|png| {
                 let pixels = nori_covers::Decoder::new().decode(&png, 144, 144, nori_covers::Alpha::Straight).map_err(|_| nori_covers::PictureError::Unreadable)?;
                 Ok(session::PlaylistPicture { png, pixels })
@@ -12101,7 +12096,7 @@ impl App {
         let data = self.root.data().to_path_buf();
         let tx = self.tx.clone();
         nori_host::spawn("nori-picture", move || {
-            let Some(file) = pick_picture() else { return };
+            let Some(file) = tx.picked(pick_picture()) else { return };
             tx.send(Msg::PicturePicked { picked: nori_covers::profile_picture_file_kept(&data, &id, &file), id });
         });
     }
@@ -13210,7 +13205,7 @@ fn artist_card(a: &nori_core::Artist) -> Card {
     Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, ..Default::default() }
 }
 
-fn pick_picture() -> Option<PathBuf> {
+fn pick_picture() -> crate::picker::Picked {
     crate::picker::file(Some((crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"])))
 }
 
