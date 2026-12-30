@@ -3014,7 +3014,7 @@ fn device(id: &str, name: &str, kind: nori_core::remote::wire::DeviceKind, playi
     use nori_core::remote::wire::{DeviceState, Entry};
     let state = playing.map(|title| DeviceState { playing: true, index: Some(0), entries: vec![Entry { title: title.into(), artist: "Artist".into(), ..Default::default() }], ..Default::default() });
     let now = state.as_ref().and_then(|s| s.entries.first().cloned());
-    nori_core::remote::RemoteDevice { id: id.into(), name: name.into(), kind, state, now, age_ms: 0, nearby: true, refused: None, elsewhere: false }
+    nori_core::remote::RemoteDevice { id: id.into(), name: name.into(), kind, state, now, age_ms: 0, nearby: true, refused: None, elsewhere: false, page: None }
 }
 
 /// A hosted jam with two listeners and two requests, the first a provider's song.
@@ -3272,6 +3272,66 @@ fn devices_panel() {
     click(&mut a, r.x + 2, r.y);
     click(&mut a, r.x + 2, r.y);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("pixel".into()))));
+}
+
+#[test]
+fn a_devices_page_leaves_it_or_connects_to_it() {
+    use nori_core::remote::{wire::DeviceKind, DevicePage};
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.list = vec![device("desk", "Desk", DeviceKind::Desktop, Some("Wish")), device("pixel", "Pixel", DeviceKind::Phone, None)];
+    a.devices.list[0].page = Some(DevicePage::Disconnect);
+    a.devices.active = Some(("desk".into(), "Desk".into()));
+    key(&mut a, KeyCode::Char('C'));
+    let s = draw(&mut a, 160, 30);
+    let row = |s: &str, name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
+    assert!(row(&s, "This computer").contains("Move the music here"), "{s}");
+    assert!(row(&s, "✓ Desk").contains('›') && !row(&s, "Pixel").contains('›'), "{s}");
+    assert!(s.contains("Playing Wish"), "the device controlled says its song:\n{s}");
+
+    // Enter on the device controlled opens its page; Esc goes back to the list.
+    key(&mut a, KeyCode::Enter);
+    let s = draw(&mut a, 160, 30);
+    dump("device-page", &s);
+    in_order(&s, &["Desk", "Wish", "Artist", "Disconnect", "Keeps playing there"]);
+    assert!(!s.contains("Pixel") && a.cmds.is_empty(), "{s}");
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none() && a.full && a.panel == Panel::Devices);
+    key(&mut a, KeyCode::Enter);
+    a.update_devices(|d| d.list[0].state.as_mut().unwrap().playing = false);
+    assert!(draw(&mut a, 160, 30).contains("Your own queue comes back"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Disconnect("desk".into())));
+    assert!(a.overlay.is_none() && a.full);
+
+    // Left playing: Enter picks it, `m` and the arrow open its page.
+    a.update_devices(|d| {
+        d.active = None;
+        d.list[0] = device("desk", "Desk", DeviceKind::Desktop, Some("Wish"));
+        d.list[0].page = Some(DevicePage::Connect);
+    });
+    a.heard(Some(song("s1", "Bloom", 200)));
+    a.now = crate::app::Now { state: State::Playing, at: moment(), ..Default::default() };
+    let s = draw(&mut a, 160, 30);
+    assert!(row(&s, "✓ This computer").contains("Playing Bloom ›"), "music on two devices, each says its own:\n{s}");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Pick(Some("desk".into()))));
+    key(&mut a, KeyCode::Char('m'));
+    assert!(draw(&mut a, 160, 30).contains("Control what plays there"));
+    key(&mut a, KeyCode::Esc);
+    draw(&mut a, 160, 30);
+    let r = hit_rect(&a, Hit::Button(crate::app::Button::DevicePage(0)));
+    click(&mut a, r.x + 2, r.y);
+    draw(&mut a, 160, 30);
+    let r = hit_rect(&a, Hit::Row(ListRef::Picker, 0));
+    click(&mut a, r.x + 2, r.y);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Connect("desk".into())));
+
+    // The device stops, and with it goes its page.
+    key(&mut a, KeyCode::Char('m'));
+    assert!(a.overlay.is_some());
+    a.update_devices(|d| d.list[0].page = None);
+    assert!(a.overlay.is_none(), "back to the list");
 }
 
 #[test]

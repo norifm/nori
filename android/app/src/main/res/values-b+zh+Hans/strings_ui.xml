@@ -1021,6 +1021,12 @@
     <string name="devices_via">通过 %1$s</string>
     <string name="devices_playing_on">正在 %1$s 上播放</string>
     <string name="devices_playing_here">正在此处播放</string>
+    <string name="devices_bring">将音乐转到这里</string>
+    <string name="devices_options">%1$s 的选项</string>
+    <string name="devices_disconnect">断开连接</string>
+    <string name="devices_disconnect_playing">那边会继续播放</string>
+    <string name="devices_disconnect_paused">恢复你自己的播放队列</string>
+    <string name="devices_connect_detail">控制那边的播放</string>
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
     <string name="devices_other_source">该设备从其他来源播放。</string>
     <string name="devices_device_files">请将两台设备连接到同一网络</string>

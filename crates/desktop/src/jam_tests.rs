@@ -430,6 +430,60 @@ fn output_menu_preserves_the_panel_and_rows() {
     assert_eq!(*picks.borrow(), [""], "playing elsewhere, the row brings the music back");
 }
 
+#[test]
+fn a_devices_page_stands_in_the_lists_place() {
+    let r = jam_rig(1050., 780., false);
+    let ui = &r.ui;
+    let desk = crate::DeviceRow { name: "Studio Mac".into(), id: "mac".into(), active: true, line: "Playing Wish".into(), page: crate::DevicePage::Disconnect, playing: true, song: "Wish".into(), artist: "Gus".into(), ..Default::default() };
+    let here = crate::DeviceRow { name: "This computer".into(), line: "Move the music here".into(), ..Default::default() };
+    ui.set_devices(model(vec![here.clone(), desk.clone()]));
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = said.clone();
+    ui.on_pick_device(move |id| log.borrow_mut().push(format!("pick {id}")));
+    let log = said.clone();
+    ui.on_disconnect_device(move |id| log.borrow_mut().push(format!("disconnect {id}")));
+    let log = said.clone();
+    ui.on_connect_device(move |id| log.borrow_mut().push(format!("connect {id}")));
+    r.shot("device-controlled");
+    assert!(shown(&r, "Move the music here") && shown(&r, "Playing Wish"));
+
+    // The whole row of the device controlled opens its page.
+    click(&r, "Studio Mac");
+    r.shot("device-page-disconnect");
+    assert!(shown(&r, "Disconnect") && shown(&r, "Keeps playing there") && shown(&r, "Gus"));
+    click(&r, "Back");
+    r.settle();
+    assert!(!shown(&r, "Disconnect") && ui.get_inspector() == Panel::Devices && said.borrow().is_empty());
+    click(&r, "Options for Studio Mac");
+    r.settle();
+    click(&r, "Disconnect");
+    r.settle();
+    assert_eq!(said.take(), ["disconnect mac"]);
+    assert!(!shown(&r, "Disconnect"), "back to the list");
+
+    // Left playing, its row picks it and its arrow opens the page.
+    ui.set_devices(model(vec![crate::DeviceRow { active: true, line: "Playing Bloom".into(), ..here }, crate::DeviceRow { active: false, page: crate::DevicePage::Connect, ..desk }]));
+    r.shot("device-apart");
+    click(&r, "Studio Mac");
+    r.settle();
+    assert_eq!(said.take(), ["pick mac"]);
+    click(&r, "Options for Studio Mac");
+    r.shot("device-page-connect");
+    assert!(shown(&r, "Control what plays there"));
+    click(&r, "Connect");
+    r.settle();
+    assert_eq!(said.take(), ["connect mac"]);
+
+    // Closed with a page open, the panel opens on the list again.
+    click(&r, "Options for Studio Mac");
+    r.settle();
+    ui.set_inspector(Panel::None);
+    r.settle();
+    ui.set_inspector(Panel::Devices);
+    r.settle();
+    assert!(!shown(&r, "Connect") && ui.get_output_page().id.is_empty());
+}
+
 /// The outputs are read again as their menu opens: one gone or come meanwhile leaves no empty rows and none cut off.
 #[test]
 fn an_open_output_menu_fits_the_outputs_read_again() {

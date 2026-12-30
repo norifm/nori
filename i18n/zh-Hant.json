@@ -3296,6 +3296,13 @@
     "Could not open the folder picker.": "無法開啟資料夾選擇器。",
     "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "其他 App 可以看到這些檔案。nori 會管理這些檔案，並在你移除下載項目時將其刪除。",
     "Use folder": "使用此資料夾",
-    "Shown on all your devices. Leave empty to use the device’s own name.": "顯示在你的所有裝置上。留空則使用裝置自己的名稱。"
+    "Shown on all your devices. Leave empty to use the device’s own name.": "顯示在你的所有裝置上。留空則使用裝置自己的名稱。",
+    "Disconnect": "中斷連線",
+    "Keeps playing there": "那邊會繼續播放",
+    "Your own queue comes back": "恢復你自己的播放佇列",
+    "Control what plays there": "控制那邊的播放",
+    "Move the music here": "將音樂移到這裡",
+    "Options for %1$s": "%1$s 的選項",
+    "Options for %@": "%@ 的選項"
   }
 }

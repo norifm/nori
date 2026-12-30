@@ -1098,6 +1098,14 @@
     <string name="devices_via">Through %1$s</string>
     <string name="devices_playing_on">Playing on %1$s</string>
     <string name="devices_playing_here">Playing here</string>
+    <!-- Under this device's row while another one plays: picking it brings the music here. -->
+    <string name="devices_bring">Move the music here</string>
+    <!-- The arrow on a playing device's row, and the page it opens. "Connect" there is the string of that name. -->
+    <string name="devices_options">Options for %1$s</string>
+    <string name="devices_disconnect">Disconnect</string>
+    <string name="devices_disconnect_playing">Keeps playing there</string>
+    <string name="devices_disconnect_paused">Your own queue comes back</string>
+    <string name="devices_connect_detail">Control what plays there</string>
     <string name="devices_stale">The queue changed there. Try again.</string>
     <string name="devices_other_source">That device plays from another source.</string>
     <string name="devices_device_files">Connect both devices to the same network</string>

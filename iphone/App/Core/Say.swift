@@ -1126,6 +1126,11 @@ enum Say {
     static var thisIPhone: String { L("This iPhone") }
     static var volume: String { L("Volume") }
     static func playingOn(_ device: String) -> String { LF("Playing on %@", device) }
+    static func deviceOptions(_ device: String) -> String { LF("Options for %@", device) }
+    static var moveHere: String { L("Move the music here") }
+    static var disconnect: String { L("Disconnect") }
+    static func disconnectDetail(playing: Bool) -> String { playing ? L("Keeps playing there") : L("Your own queue comes back") }
+    static var connectDetail: String { L("Control what plays there") }
 
     // Jams, from the desktop's words.rs (jam_*).
     static var jamGuest: String { L("Jam") }

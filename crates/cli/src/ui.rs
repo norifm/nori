@@ -364,8 +364,8 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     if !(app.full && app.panel == Panel::Devices) {
         jam_call(f, area, app, &t);
     }
-    // In the player the output picker takes the place of Devices, leaving the song visible.
-    if !(app.full && app.panel == Panel::Devices && app.choosing_output()) {
+    // In the player the output picker and a device's page take the place of Devices, leaving the song visible.
+    if !(app.full && app.panel == Panel::Devices && app.over_devices()) {
         overlay(f, area, app, &t);
     }
     if let Some(j) = app.devices.jam.as_ref().filter(|j| j.peer_prompt) {
@@ -541,6 +541,9 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
     if app.choosing_output() {
         return h::DEVICE_CHOICE;
     }
+    if matches!(app.overlay, Some(Overlay::DevicePage { .. })) {
+        return h::DEVICE_LINK;
+    }
     if app.view == View::Search && app.search.editing && !app.full {
         return h::TYPING;
     }
@@ -552,6 +555,11 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
                 Some(DeviceRow::Offline) => h::DEVICE_SWITCH,
                 Some(DeviceRow::Here) if app.devices.picks_output() => h::DEVICE_OPEN,
                 Some(DeviceRow::Manage | DeviceRow::Pair | DeviceRow::Controlled(_)) => h::DEVICE_OPEN,
+                Some(DeviceRow::Device(_)) => match app.devices.page_selected() {
+                    Some(i) if app.devices.controls_at(i) => h::DEVICE_OPEN,
+                    Some(_) => h::DEVICE_MENU,
+                    None => h::DEVICES,
+                },
                 _ => h::DEVICES,
             },
             Panel::Playing => h::PLAYING,
@@ -2376,6 +2384,7 @@ fn output_note() -> &'static str {
 
 /// Local sound, playback destinations, pairing and Jam actions.
 fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
+    use nori_core::places::PlaceDetail;
     if let Some(Overlay::Picker { target: Target::Device, title, options, sel }) = &mut app.overlay {
         text(f, area, title, bold().fg(t.ink));
         let body = below(area, 1);
@@ -2399,6 +2408,21 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         }
         return;
     }
+    if let Some(Overlay::DevicePage { id }) = &app.overlay {
+        let Some((d, page)) = app.devices.with_page(id).and_then(|d| Some((d, d.page?))) else { return };
+        text(f, area, &d.name, bold().fg(t.ink));
+        let body = below(area, 1);
+        if let Some(song) = &d.now {
+            text(f, body, &song.title, Style::default().fg(t.ink));
+            text(f, below(body, 1), &song.artist, t.dim());
+        }
+        let (what, then) = crate::text::device_page(page, d.state.as_ref().is_some_and(|s| s.playing));
+        let act = below(body, 3);
+        let row = Rect { height: act.height.min(1), ..act };
+        list(f, row, &mut Sel::default(), 1, ListRef::Picker, &mut app.hits, t, focused, &|_, w| Line::from(Span::styled(fit(&format!("  {what}"), w).into_owned(), bold().fg(t.ink))));
+        text(f, below(act, 1), &format!("  {then}"), t.dim());
+        return;
+    }
     app.devices.width = area.width;
     let places = app.devices.places();
     let rows = app.devices.rows_for(&places);
@@ -2410,7 +2434,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let App { devices, hits, .. } = app;
     let d = &*devices;
     let plugin = |kind, i, id: &str| {
-        if places.rows.iter().any(|r| r.kind == kind && r.index as usize == i && r.detail == nori_core::places::PlaceDetail::Plugin) {
+        if places.rows.iter().any(|r| r.kind == kind && r.index as usize == i && r.detail == PlaceDetail::Plugin) {
             match id {
                 "nori.dlna" | "community.dlna" => "DLNA".to_string(),
                 "nori.chromecast" => "Chromecast".to_string(),
@@ -2430,9 +2454,16 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Offline => Line::from(vec![tick(app.effective.offline_mode), name(tr("Offline mode"), app.effective.offline_mode)]),
         DeviceRow::Here => {
             let (title, here) = (crate::text::this_computer(), d.local_audio());
-            let value = if d.picks_output() {
-                format!("{} ›", fit(&app.settings.own.device, w.saturating_sub(title.width() + 5)))
-            } else { String::new() };
+            let detail = places.rows.iter().find(|r| r.kind == nori_core::places::PlaceKind::Here).map(|r| r.detail);
+            let own = &app.settings.own.device;
+            let line = match (detail, &app.song) {
+                (Some(PlaceDetail::Bring), _) => crate::text::move_here().into(),
+                (Some(PlaceDetail::Playing), Some(s)) if own.is_empty() && app.now.state == State::Playing => crate::text::playing_song(&s.title),
+                _ if d.picks_output() => own.clone(),
+                _ => String::new(),
+            };
+            let line = fit(&line, w.saturating_sub(title.width() + 5));
+            let value = if d.picks_output() { format!("{line} ›") } else { line.into_owned() };
             spread(vec![tick(here), name(title, here)], Span::styled(value, t.dim()), w)
         }
         DeviceRow::Cast => {
@@ -2444,7 +2475,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Device(k) => {
             let x = &d.list[k];
             let on = active == Some(x.id.as_str());
-            Line::from(vec![tick(on), name(&x.name, on)])
+            spread(vec![tick(on), name(&x.name, on)], Span::styled(if x.page.is_some() { "›" } else { "" }, t.dim()), w)
         }
         DeviceRow::Detail(k, detail) => {
             let x = &d.list[k];
@@ -2501,6 +2532,14 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
     });
+    // The arrow opens the device's page; the rest of its row moves the music there.
+    for (n, row) in rows.iter().skip(sel.top).take(body.height as usize).enumerate() {
+        if let DeviceRow::Device(k) = *row {
+            if d.list[k].page.is_some() {
+                hits.push((Rect { x: body.x + body.width.saturating_sub(3), y: body.y + n as u16, width: 3, height: 1 }, Hit::Button(Button::DevicePage(k))));
+            }
+        }
+    }
     devices.sel = sel;
     let mut y = body.y + body.height + 1;
     let notes = [(devices.jam_start == Some(nori_core::remote::JamStart::Unsupported), crate::text::jam_unsupported())];
@@ -3843,6 +3882,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 });
             }
         }
+        // Drawn in the devices' place.
+        Overlay::DevicePage { .. } => {}
         Overlay::JamSettings => {
             let r = centred(area, 64, 10);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);

@@ -294,6 +294,7 @@
 "Continue from other devices" = "Proponuj kolejkę z innych urządzeń";
 "Continue on %@" = "Kontynuuj w %@";
 "Control playback and the queue" = "Sterować odtwarzaniem i kolejką";
+"Control what plays there" = "Steruj tym, co tam gra";
 "Copied request" = "Skopiowane żądanie";
 "Copy" = "Kopiuj";
 "Copy Code" = "Kopiuj kod";
@@ -372,6 +373,7 @@
 "Disc %lld · %@" = "Płyta %lld · %@";
 "Discard" = "Odrzuć";
 "Discard changes?" = "Odrzucić zmiany?";
+"Disconnect" = "Rozłącz";
 "Discover" = "Odkrywaj";
 "Display" = "Wyświetlanie";
 "Display and sources" = "Wyświetlanie i źródła";
@@ -595,6 +597,7 @@
 "Keep there" = "Zachowaj tam";
 "Keep this version" = "Zachowaj tę wersję";
 "Keep up to %1$@ of cache" = "Limit pamięci podręcznej: %1$@";
+"Keeps playing there" = "Tam gra dalej";
 "Kind" = "Rodzaj";
 "KuGou" = "KuGou";
 "LRCLIB" = "LRCLIB";
@@ -710,6 +713,7 @@
 "Motion" = "Ruch";
 "Move down" = "W dół";
 "Move out of group" = "Przenieś poza grupę";
+"Move the music here" = "Przenieś muzykę tutaj";
 "Move to group" = "Przenieś do grupy";
 "Move up" = "W górę";
 "Music on your Jellyfin server" = "Muzyka z Twojego serwera Jellyfin";
@@ -869,6 +873,7 @@
 "Open, written and timed by listeners. Many songs word by word." = "Otwarte, pisane i synchronizowane przez słuchaczy. Wiele utworów słowo po słowie.";
 "Optional" = "Opcjonalnie";
 "Optional. With a key, BetterLyrics also finds lyrics it hasn't stored yet." = "Opcjonalny. Z kluczem BetterLyrics znajdzie też teksty, których jeszcze nie ma.";
+"Options for %@" = "Opcje: %@";
 "Order" = "Kolejność";
 "Original" = "Oryginalna";
 "Original quality" = "Oryginalna jakość";
@@ -1513,6 +1518,7 @@
 "Your favorites and today’s mixes." = "Twoje ulubione i dzisiejsze miksy.";
 "Your monthly support is in another currency" = "Twoje wsparcie miesięczne jest w innej walucie";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "Twój klucz PaxSenix do tekstów ze Spotify i Musixmatch. Usługa włącza się po zapisaniu.";
+"Your own queue comes back" = "Wróci Twoja kolejka";
 "Your own server" = "Własny serwer";
 "Your picture" = "Twoje zdjęcie";
 "Your profiles are too large for the encrypted copy." = "Profile są za duże na zaszyfrowaną kopię.";

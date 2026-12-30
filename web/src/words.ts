@@ -1066,6 +1066,12 @@ export const W = localized({
   outputFailed: "Couldn’t switch audio output.",
   manageDevices: "Manage devices",
   devicePlaying: (title: string) => tf("Playing %1$s", title),
+  deviceOptions: (name: string) => tf("Options for %1$s", name),
+  moveHere: "Move the music here",
+  disconnect: "Disconnect",
+  keepsPlaying: "Keeps playing there",
+  queueComesBack: "Your own queue comes back",
+  controlThere: "Control what plays there",
   throughDevice: (name: string) => tf("Through %1$s", name),
   moreDevices: (count: number) => tf("%1$d more", count),
   /** A device's answer to the last thing asked of it, by `Refusal`. */

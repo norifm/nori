@@ -1724,6 +1724,8 @@ pub mod hints {
     pub const QUEUE: Hints = &[("enter", "play"), ("d", "remove"), ("c", "clear"), ("w", "save"), ("K J", "move"), ("s r", "shuffle, repeat"), ("tab", "panel"), ("esc", "back")];
     pub const LYRICS: Hints = &[("enter", "play from the line"), ("[ ]", "timing"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     pub const DEVICES: Hints = &[("enter", "play there"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
+    pub const DEVICE_MENU: Hints = &[("enter", "play there"), ("m", "menu"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
+    pub const DEVICE_LINK: Hints = &[("enter", "choose"), ("esc", "back")];
     pub const DEVICE_CHOICE: Hints = &[("↑ ↓", "choose"), ("enter", "switch"), ("esc", "back")];
     pub const DEVICE_OPEN: Hints = &[("enter", "open"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     pub const DEVICE_SWITCH: Hints = &[("enter", "switch"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
@@ -2499,11 +2501,15 @@ pub fn kind_words() -> KindWords {
     KindWords { phone: word(DeviceKind::Phone), desktop: word(DeviceKind::Desktop), terminal: word(DeviceKind::Terminal), guest: word(DeviceKind::Guest), tv: word(DeviceKind::Tv), browser: word(DeviceKind::Browser) }
 }
 
+pub fn playing_song(title: &str) -> String {
+    tr("Playing {title}").replace("{title}", title)
+}
+
 /// What a device of the account plays, or its answer to the last command when it said no.
 pub fn device_line(d: &RemoteDevice, detail: nori_core::places::PlaceDetail) -> String {
     use nori_core::places::PlaceDetail;
     match detail {
-        PlaceDetail::Playing => return tr("Playing {title}").replace("{title}", d.now.as_ref().map_or("", |e| &e.title)),
+        PlaceDetail::Playing => return playing_song(d.now.as_ref().map_or("", |e| &e.title)),
         PlaceDetail::Offline => return tr("Offline").into(),
         PlaceDetail::Refused => {}
         _ => return String::new(),
@@ -2521,6 +2527,20 @@ pub fn device_line(d: &RemoteDevice, detail: nori_core::places::PlaceDetail) -> 
         None => "",
     };
     refused.into()
+}
+
+/// The local device's line while another one is controlled.
+pub fn move_here() -> &'static str {
+    tr("Move the music here")
+}
+
+/// What a device's page does, and what comes of it.
+pub fn device_page(page: nori_core::remote::DevicePage, playing: bool) -> (&'static str, &'static str) {
+    use nori_core::remote::DevicePage;
+    match page {
+        DevicePage::Disconnect => (tr("Disconnect"), if playing { tr("Keeps playing there") } else { tr("Your own queue comes back") }),
+        DevicePage::Connect => (tr("Connect"), tr("Control what plays there")),
+    }
 }
 
 pub fn jam_start() -> &'static str {
@@ -3395,7 +3415,7 @@ mod tests {
             ..Default::default()
         };
         let wish = state(true).entries.pop();
-        let mut d = RemoteDevice { id: "d".into(), name: "Desk".into(), kind: DeviceKind::Desktop, state: Some(state(true)), now: wish.clone(), age_ms: 0, nearby: true, refused: None, elsewhere: false };
+        let mut d = RemoteDevice { id: "d".into(), name: "Desk".into(), kind: DeviceKind::Desktop, state: Some(state(true)), now: wish.clone(), age_ms: 0, nearby: true, refused: None, elsewhere: false, page: None };
         let device_line = |device: &RemoteDevice| {
             use nori_core::places::{places, PlaceList};
             let list = PlaceList { devices: vec![device.into()], ..Default::default() };

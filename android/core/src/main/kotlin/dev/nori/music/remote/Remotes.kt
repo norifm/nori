@@ -468,6 +468,12 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     fun pick(device: String?) = work { current()?.pick(device) }
 
+    /** Leaves [device], mirrored here, playing; this phone has its own player and queue back, paused. */
+    fun disconnect(device: String) = work { current()?.disconnect(device) }
+
+    /** Controls [device], which goes on with what it plays; music here pauses. */
+    fun connect(device: String) = work { current()?.connect(device) }
+
     /**
      * [op] for the device this phone mirrors. The answer is shown at once, as it is expected to come out
      * (the core's foresight), and the future completes once it is; the device's next state corrects it.

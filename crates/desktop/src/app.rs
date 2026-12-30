@@ -2939,6 +2939,16 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.full_seen = full;
     });
     on!(ui.on_pick_device, h, |a, id| a.pick_device(id.to_string()));
+    on!(ui.on_disconnect_device, h, |a, id| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.disconnect(id.to_string());
+        }
+    });
+    on!(ui.on_connect_device, h, |a, id| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.connect(id.to_string());
+        }
+    });
     let go = ui.global::<crate::Go>();
     on!(go.on_artist, h, |a, id, source| a.open_page(PageAsk::Artist(id.into(), source_of(&source))));
     on!(go.on_album, h, |a, id, source| a.open_page(PageAsk::Album(id.into(), source_of(&source))));
@@ -10727,8 +10737,16 @@ impl App {
                 }
             };
             let mut controls = String::new();
+            let mut shown = crate::DeviceRow::default();
             let (id, name, kind, line) = match row.kind {
-                PlaceKind::Here => (String::new(), words::this_computer().into(), 0, String::new()),
+                PlaceKind::Here => {
+                    let line = match (row.detail, &self.song) {
+                        (PlaceDetail::Bring, _) => words::move_here().into(),
+                        (PlaceDetail::Playing, Some(s)) if ui.get_playing() => words::playing_song(&s.title),
+                        _ => String::new(),
+                    };
+                    (String::new(), words::this_computer().into(), 0, line)
+                }
                 PlaceKind::Headphones => {
                     let d = self.output_device().expect("listed output");
                     controls = format!("device-open:{}", d.id);
@@ -10750,10 +10768,22 @@ impl App {
                 }
                 PlaceKind::Device => {
                     let d = &devices[i];
+                    if let Some(page) = d.page {
+                        shown.page = match page {
+                            nori_core::remote::DevicePage::Disconnect => crate::DevicePage::Disconnect,
+                            nori_core::remote::DevicePage::Connect => crate::DevicePage::Connect,
+                        };
+                        shown.playing = d.state.as_ref().is_some_and(|s| s.playing);
+                        if let Some(e) = &d.now {
+                            shown.song = e.title.as_str().into();
+                            shown.artist = e.artist.as_str().into();
+                            shown.art = e.cover_art.as_deref().unwrap_or_default().into();
+                        }
+                    }
                     (d.id.clone(), d.name.clone(), words::device_glyph(d.kind), words::device_line(d, row.detail))
                 }
             };
-            crate::DeviceRow { id: id.into(), name: name.into(), kind, line: line.into(), active: row.active, controls: controls.into() }
+            crate::DeviceRow { id: id.into(), name: name.into(), kind, line: line.into(), active: row.active, controls: controls.into(), ..shown }
         }).collect();
         devices_set(&ui, rows);
     }
@@ -12490,6 +12520,7 @@ impl App {
         // Copy the queue only when it changed.
         let queue = s.queue_stale(self.queue.as_ref()).then(|| s.queue_shown(self.queue.as_ref()));
         let playing = now.playing;
+        let mut row_stale = ui.get_playing() != playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
         let marks = now.mix_marks();
@@ -12507,6 +12538,11 @@ impl App {
         });
         if queue.is_some() || announced || now.song.as_ref().map(nori_core::Keyed::key) != self.heard {
             self.song_shown(now.song.clone());
+            row_stale = true;
+        }
+        // This computer's row names its song.
+        if row_stale && devices_open(&ui) {
+            self.devices_shown();
         }
         // Music started, or the player came to show the offered song: Home lets the offer go.
         if self.offer.shown().is_some() && !self.offer.still(self.heard.clone(), playing) {
@@ -13348,6 +13384,11 @@ fn devices_open(ui: &AppWindow) -> bool {
 }
 
 fn devices_set(ui: &AppWindow, rows: Vec<crate::DeviceRow>) {
+    let open = ui.get_output_page().id;
+    if !open.is_empty() {
+        // The device gone, or without a page now: back to the list.
+        ui.set_output_page(rows.iter().find(|r| r.id == open && r.page != crate::DevicePage::None).cloned().unwrap_or_default());
+    }
     show_in(ui.get_devices(), rows, |m| ui.set_devices(m));
 }
 
@@ -21688,6 +21729,22 @@ pub(crate) mod tests {
         assert!(model == ui.get_devices(), "a disconnected device leaves the existing picker");
         assert_eq!(model.row_count(), 1);
         assert_eq!(model.row_data(0), Some(here));
+    }
+
+    #[test]
+    fn a_device_without_a_page_closes_the_one_open() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = window();
+        let desk = crate::DeviceRow { id: "desk".into(), name: "Desk".into(), page: crate::DevicePage::Connect, playing: true, song: "Wish".into(), ..Default::default() };
+        ui.set_output_page(desk.clone());
+        let next = crate::DeviceRow { song: "Bloom".into(), ..desk.clone() };
+        devices_set(&ui, vec![next.clone()]);
+        assert_eq!(ui.get_output_page(), next, "the page follows its device");
+        devices_set(&ui, vec![crate::DeviceRow { page: crate::DevicePage::None, ..desk.clone() }]);
+        assert!(ui.get_output_page().id.is_empty());
+        ui.set_output_page(desk);
+        devices_set(&ui, vec![]);
+        assert!(ui.get_output_page().id.is_empty());
     }
 
     /// A playlist with no songs says so under its head, and its Play does nothing; once it has a song, Play
