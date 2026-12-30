@@ -294,6 +294,7 @@
 "Continue from other devices" = "从其他设备继续";
 "Continue on %@" = "在 %@ 上继续";
 "Control playback and the queue" = "控制播放和播放队列";
+"Control what plays there" = "控制那边的播放";
 "Copied request" = "已复制的请求";
 "Copy" = "复制";
 "Copy Code" = "复制代码";
@@ -372,6 +373,7 @@
 "Disc %lld · %@" = "碟 %lld · %@";
 "Discard" = "放弃";
 "Discard changes?" = "放弃更改？";
+"Disconnect" = "断开连接";
 "Discover" = "发现";
 "Display" = "显示";
 "Display and sources" = "显示和来源";
@@ -595,6 +597,7 @@
 "Keep there" = "在其他设备上保留";
 "Keep this version" = "保留此版本";
 "Keep up to %1$@ of cache" = "最多保留 %1$@ 缓存";
+"Keeps playing there" = "那边会继续播放";
 "Kind" = "类型";
 "KuGou" = "酷狗";
 "LRCLIB" = "LRCLIB";
@@ -710,6 +713,7 @@
 "Motion" = "动画";
 "Move down" = "下移";
 "Move out of group" = "移出群组";
+"Move the music here" = "将音乐转到这里";
 "Move to group" = "移到群组";
 "Move up" = "上移";
 "Music on your Jellyfin server" = "Jellyfin 服务器上的音乐";
@@ -869,6 +873,7 @@
 "Open, written and timed by listeners. Many songs word by word." = "开放，由听众撰写和对时。许多歌曲为逐字。";
 "Optional" = "可选";
 "Optional. With a key, BetterLyrics also finds lyrics it hasn't stored yet." = "可选。有密钥时，BetterLyrics 也能找到尚未收录的歌词。";
+"Options for %@" = "%@ 的选项";
 "Order" = "顺序";
 "Original" = "原始";
 "Original quality" = "原始音质";
@@ -1513,6 +1518,7 @@
 "Your favorites and today’s mixes." = "你的收藏和今日合辑。";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一种货币";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "你自己的 PaxSenix 密钥，用于其 Spotify 和 Musixmatch 歌词。保存后即启用该服务。";
+"Your own queue comes back" = "恢复你自己的播放队列";
 "Your own server" = "自己的服务器";
 "Your picture" = "你的图片";
 "Your profiles are too large for the encrypted copy." = "你的档案过大，无法保存加密副本。";

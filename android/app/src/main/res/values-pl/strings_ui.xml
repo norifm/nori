@@ -1084,6 +1084,12 @@
     <string name="devices_via">Przez %1$s</string>
     <string name="devices_playing_on">Gra na %1$s</string>
     <string name="devices_playing_here">Gra tutaj</string>
+    <string name="devices_bring">Przenieś muzykę tutaj</string>
+    <string name="devices_options">Opcje: %1$s</string>
+    <string name="devices_disconnect">Rozłącz</string>
+    <string name="devices_disconnect_playing">Tam gra dalej</string>
+    <string name="devices_disconnect_paused">Wróci Twoja kolejka</string>
+    <string name="devices_connect_detail">Steruj tym, co tam gra</string>
     <string name="devices_stale">Kolejka na drugim urządzeniu się zmieniła. Spróbuj ponownie.</string>
     <string name="devices_other_source">To urządzenie gra z innego źródła.</string>
     <string name="devices_device_files">Połącz oba urządzenia z tą samą siecią</string>

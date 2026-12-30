@@ -3458,6 +3458,13 @@
     "Could not open the folder picker.": "Nie udało się otworzyć okna wyboru folderu.",
     "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "Inne aplikacje mogą zobaczyć te pliki. nori zarządza nimi i usuwa je, gdy usuwasz pobrane utwory.",
     "Use folder": "Użyj folderu",
-    "Shown on all your devices. Leave empty to use the device’s own name.": "Widoczna na wszystkich Twoich urządzeniach. Zostaw puste, aby użyć własnej nazwy urządzenia."
+    "Shown on all your devices. Leave empty to use the device’s own name.": "Widoczna na wszystkich Twoich urządzeniach. Zostaw puste, aby użyć własnej nazwy urządzenia.",
+    "Disconnect": "Rozłącz",
+    "Keeps playing there": "Tam gra dalej",
+    "Your own queue comes back": "Wróci Twoja kolejka",
+    "Control what plays there": "Steruj tym, co tam gra",
+    "Move the music here": "Przenieś muzykę tutaj",
+    "Options for %1$s": "Opcje: %1$s",
+    "Options for %@": "Opcje: %@"
   }
 }
