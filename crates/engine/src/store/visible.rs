@@ -14,7 +14,7 @@ pub(super) fn index(dir: &Path, folder: &Path) -> PathBuf {
     use std::fmt::Write;
     let mut path = dir.join("download-paths");
     for chunk in folder.as_os_str().as_encoded_bytes().chunks(100) {
-        let mut part = String::new();
+        let mut part = String::with_capacity(chunk.len() * 2);
         for byte in chunk {
             write!(part, "{byte:02x}").unwrap();
         }
@@ -78,13 +78,21 @@ pub(super) fn directory(path: &Path, create: bool) -> io::Result<bool> {
 
 /// Reject traversal, linked directories, and files replaced by the user.
 pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
+    read_record(folder, record).map(|(path, meta, _)| (path, meta))
+}
+
+fn read_record(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata, Option<String>)> {
     let mut data = String::new();
     File::open(record)?.take(1024).read_to_string(&mut data)?;
     if data.len() == 1024 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let fields = data.split('\n').collect::<Vec<_>>();
-    let [expected, artist, album, title] = fields.as_slice() else { return Err(io::ErrorKind::InvalidData.into()) };
+    let (expected, artist, album, title, request) = match fields.as_slice() {
+        [expected, artist, album, title] => (expected, artist, album, title, None),
+        [expected, artist, album, title, request] => (expected, artist, album, title, Some(request.to_string())),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
     for part in [artist, album, title] {
         if Path::new(part).file_name() != Some(std::ffi::OsStr::new(part)) || part.contains(['/', '\\', ':']) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -99,7 +107,7 @@ pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::
     if !meta.is_file() || stamp(&meta, &path)? != *expected {
         return Err(io::ErrorKind::NotFound.into());
     }
-    Ok((path, meta))
+    Ok((path, meta, request))
 }
 
 pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
@@ -116,7 +124,9 @@ pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
 fn remove_record(folder: &Path, record: &Path) -> io::Result<()> {
     match resolve(folder, record) {
         Ok((path, _)) => fs::remove_file(path)?,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        // The card may have disappeared after the caller checked it. Keep
+        // the private record so a deferred removal can locate the file.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) && folder.is_dir() => {}
         Err(e) => return Err(e),
     }
     match fs::remove_file(record) {
@@ -175,7 +185,104 @@ fn stable_inodes(source: &File) -> bool {
     }
 }
 
+// F_BARRIERFSYNC orders earlier writes ahead of later writes on this
+// volume without draining the drive. Moves still do a full sync before
+// removing the source. Never treat a real I/O error as lack of support.
+#[cfg(target_os = "macos")]
+pub(super) fn order_write(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the file stays open and F_BARRIERFSYNC takes no argument.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EINVAL | libc::EOPNOTSUPP) => file.sync_all(),
+        _ => Err(error),
+    }
+}
+
+// A crash can happen on either side of the index rename. A previous
+// download or another encoding can own the same path without satisfying this request.
+pub(super) fn recover_download(dir: &Path, folder: &Path, file: &str, request: &str) -> io::Result<bool> {
+    let records = index(dir, folder);
+    let promoted = promote_pending(folder, &records, file, None)?;
+    #[cfg(not(unix))]
+    let _ = promoted;
+    match read_record(folder, &records.join(file)) {
+        Ok((_, _, key)) if key == Some(super::file_name(request)) => {
+            #[cfg(unix)]
+            if !promoted {
+                File::open(records)?.sync_all()?;
+            }
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn recover_pending(dir: &Path, folder: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
+    if folder.parent() == Some(dir) {
+        return Ok(false);
+    }
+    promote_pending(folder, &index(dir, folder), file, original)
+}
+
+fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
+    let temp = records.join(format!(".{file}"));
+    match resolve(folder, &temp) {
+        Ok((path, meta)) => {
+            // The original may have changed since an interrupted move. Only
+            // this recovery path needs to compare bytes before deleting it.
+            if let Some(original) = original {
+                verify_copy(original, &path)?;
+            }
+            #[cfg(unix)]
+            File::open(path.parent().unwrap())?.sync_all()?;
+            // A crash between hard-link publication and index promotion
+            // can leave a second name for the same bytes in staging.
+            let staging = folder.join(format!(".move-{file}"));
+            match fs::symlink_metadata(&staging) {
+                Ok(other) if other.is_file() && stamp(&other, &staging)? == stamp(&meta, &path)? => fs::remove_file(staging)?,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            fs::rename(&temp, records.join(file))?;
+            #[cfg(unix)]
+            File::open(records)?.sync_all()?;
+            Ok(true)
+        }
+        // Interrupted record writes and unclaimed filenames can be retried.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
+    let mut source = File::open(original)?;
+    let mut destination = File::open(copy)?;
+    let mut a = vec![0; 64 * 1024];
+    let mut b = vec![0; a.len()];
+    loop {
+        let n = source.read(&mut a)?;
+        if n == 0 && destination.read(&mut b[..1])? == 0 {
+            return Ok(());
+        }
+        destination.read_exact(&mut b[..n])?;
+        if n == 0 || a[..n] != b[..n] {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "download changed during move"));
+        }
+    }
+}
+
 pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+    publish(dir, part, file, None, layout)
+}
+
+pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
     let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if folder.parent() == Some(dir) {
         return fs::rename(part, folder.join(file));
@@ -186,27 +293,26 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
     }
     let record = records.join(file);
     let temp = records.join(format!(".{file}"));
-    // A crash can leave the audio published before either the index rename
-    // or the download row settles. Only reuse a record matching the file.
-    for candidate in [&record, &temp] {
-        match resolve(folder, candidate) {
-            Ok((_path, _)) => {
-                if candidate == &temp {
-                    #[cfg(unix)]
-                    File::open(_path.parent().unwrap())?.sync_all()?;
-                    fs::rename(&temp, &record)?;
-                }
-                #[cfg(unix)]
-                File::open(&records)?.sync_all()?;
-                return match fs::remove_file(part) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    result => result,
-                };
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
-            Err(e) if candidate == &temp && e.kind() == io::ErrorKind::InvalidData => {}
-            Err(e) => return Err(e),
+    // A crash may leave a published track before the download row settles.
+    let published = match read_record(folder, &record) {
+        Ok((_, _, key)) if request.is_some() && key != request.map(super::file_name) => {
+            // The new bytes have arrived. Revalidate ownership before retiring the old copy.
+            remove_record(folder, &record)?;
+            false
         }
+        Ok(_) => {
+            #[cfg(unix)]
+            File::open(&records)?.sync_all()?;
+            true
+        }
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => promote_pending(folder, &records, file, None)?,
+        Err(e) => return Err(e),
+    };
+    if published {
+        return match fs::remove_file(part) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
     }
     let mut bytes = Vec::with_capacity(4096);
     let source = File::open(part)?;
@@ -221,17 +327,35 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
     };
     let [artist, album, title] = parts.as_slice() else { return Err(io::ErrorKind::InvalidInput.into()) };
     let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
+    let metadata = source.metadata()?;
+    // The ordering guarantee ends at the volume boundary. Keep full
+    // syncs when the private index and the chosen folder are on different drives.
+    #[cfg(target_os = "macos")]
+    let same_volume = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.dev() == records.metadata()?.dev()
+    };
+    let sync_step = |file: &File| {
+        #[cfg(target_os = "macos")]
+        if same_volume {
+            return order_write(file);
+        }
+        file.sync_all()
+    };
     let artist_dir = root(folder)?.join(artist);
     if directory(&artist_dir, true)? {
         #[cfg(unix)]
-        File::open(root(folder)?)?.sync_all()?;
+        sync_step(&File::open(root(folder)?)?)?;
     }
     let album_dir = artist_dir.join(album);
     if directory(&album_dir, true)? {
         #[cfg(unix)]
-        File::open(&artist_dir)?.sync_all()?;
+        sync_step(&File::open(&artist_dir)?)?;
     }
-    let before = match stamp(&source.metadata()?, part) {
+    // A directory sync alone does not write the audio data to the device.
+    #[cfg(unix)]
+    sync_step(&source)?;
+    let before = match stamp(&metadata, part) {
         Ok(identity) => identity,
         // A filesystem without usable file IDs cannot safely own visible files.
         #[cfg(windows)]
@@ -249,8 +373,17 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
         }
         let stage = |identity: &str| -> io::Result<()> {
             let mut out = File::create(&temp)?;
-            write!(out, "{identity}\n{artist}\n{album}\n{name}")?;
-            out.sync_all()
+            let mut data = format!("{identity}\n{artist}\n{album}\n{name}");
+            if let Some(request) = request {
+                data.push('\n');
+                data.push_str(&super::file_name(request));
+            }
+            out.write_all(data.as_bytes())?;
+            sync_step(&out)?;
+            // Recovery needs the pending directory entry as well as its contents.
+            #[cfg(unix)]
+            sync_step(&File::open(&records)?)?;
+            Ok(())
         };
         stage(&before)?;
         let linked = match rename_exclusive(part, &path) {
@@ -273,7 +406,7 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
                 stage(&after)?;
             }
             #[cfg(unix)]
-            File::open(&album_dir)?.sync_all()?;
+            sync_step(&File::open(&album_dir)?)?;
             fs::rename(&temp, &record)
         };
         if let Err(e) = save() {
@@ -289,7 +422,7 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
             return Err(e);
         }
         #[cfg(unix)]
-        File::open(&records)?.sync_all()?;
+        sync_step(&File::open(&records)?)?;
         if linked {
             fs::remove_file(part)?;
         }
@@ -340,6 +473,54 @@ mod tests {
         fs::write(&part, b"fLaC").unwrap();
         finish(&dir, &part, "new", track).unwrap();
         assert!(d.join("Band/Album/Track.flac").is_file());
+    }
+
+    #[test]
+    fn unplug_during_removal_keeps_the_record_for_the_returning_drive() {
+        let d = nori_testdir::TempDir::new("download-unplug");
+        let dir = d.join("music");
+        let card = d.join("card");
+        fs::create_dir(&card).unwrap();
+        let folder = prepare_download_folder(&dir, &card).unwrap();
+        let part = folder.join("song.part");
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        fs::rename(&card, d.join("away")).unwrap();
+        assert!(remove(&dir, &folder, "song").is_err());
+        assert!(index(&dir, &folder).join("song").exists());
+        fs::rename(d.join("away"), &card).unwrap();
+        remove(&dir, &folder, "song").unwrap();
+        assert!(!card.join("Band/Album/Track.flac").exists());
+    }
+
+    #[test]
+    fn recovering_a_linked_move_releases_only_the_staging_link() {
+        let d = nori_testdir::TempDir::new("download-link-recovery");
+        let dir = d.join("music");
+        let folder = prepare_download_folder(&dir, &d).unwrap();
+        let original = dir.join("original");
+        fs::write(&original, b"fLaC").unwrap();
+        let part = folder.join("song.part");
+        let staging = folder.join(".move-song");
+        let records = index(&dir, &folder);
+        for linked in [true, false] {
+            fs::copy(&original, &part).unwrap();
+            finish(&dir, &part, "song", track).unwrap();
+            let path = d.join("Band/Album/Track.flac");
+            if linked {
+                fs::hard_link(&path, &staging).unwrap();
+            } else {
+                fs::write(&staging, b"mine").unwrap();
+            }
+            fs::rename(records.join("song"), records.join(".song")).unwrap();
+            assert!(recover_pending(&dir, &folder, "song", Some(&original)).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), b"fLaC");
+            remove(&dir, &folder, "song").unwrap();
+            assert_eq!(staging.exists(), !linked);
+            if !linked {
+                assert_eq!(fs::read(&staging).unwrap(), b"mine");
+            }
+        }
     }
 
     #[test]

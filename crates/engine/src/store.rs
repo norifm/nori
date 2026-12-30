@@ -298,7 +298,8 @@ fn stage_move(mut from: File, temp: &Path) -> io::Result<()> {
             if to.metadata()?.len() != source.len() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            return to.sync_all();
+            // The destination directory gets a full sync before removing the source.
+            return visible::order_write(&to);
         }
     }
     let mut to = File::create_new(temp)?;
@@ -429,10 +430,16 @@ impl Store {
         Ok(part)
     }
 
+    #[cfg(feature = "core")]
+    pub(crate) fn recover_download(&self, name: &str, parent: &str, request: &str) -> io::Result<bool> {
+        let folder = download_folder(&self.dir, Path::new(parent));
+        visible::recover_download(&self.dir, &folder, &file_name(name), request)
+    }
+
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
-    pub(crate) fn finish_download(&self, part: &Path, name: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-        visible::finish(&self.dir, part, &file_name(name), layout)
+    pub(crate) fn finish_download(&self, part: &Path, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        visible::publish(&self.dir, part, &file_name(name), request, layout)
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -480,9 +487,11 @@ impl Store {
                 File::open(&dirs.selected)?.sync_all()?;
                 Ok(())
             };
-            if let Err(e) = copy() {
-                let _ = fs::remove_file(temp);
-                return Err(e);
+            if !visible::recover_pending(dir, &dirs.selected, &file, Some(&source))? {
+                if let Err(e) = copy() {
+                    let _ = fs::remove_file(temp);
+                    return Err(e);
+                }
             }
             if source == folder.join(&file) {
                 fs::remove_file(source)?;
@@ -1131,7 +1140,7 @@ mod tests {
         assert_eq!(resume().unwrap_err().kind(), io::ErrorKind::NotFound);
         fs::rename(&away, &card).unwrap();
         assert_eq!(resume().unwrap(), part);
-        s.finish_download(&part, "b", |_| None).unwrap();
+        s.finish_download(&part, "b", Some("request"), |_| None).unwrap();
         let reopened = store();
         assert_eq!(reopened.download_path("c"), original.join("c"));
         assert_eq!(reopened.downloaded("b"), Some(card.join("b")));
@@ -1161,7 +1170,7 @@ mod tests {
         settings.edit_by_name("downloadFolder", card.to_str().unwrap()).unwrap();
         let part = store.download_part("a", "flac");
         fs::write(&part, b"fLaC").unwrap();
-        let finish = || store.finish_download(&part, "a", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()]));
+        let finish = || store.finish_download(&part, "a", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()]));
         link("Band");
         assert!(finish().is_err());
         assert!(!music.join("Album").exists());
@@ -1175,6 +1184,34 @@ mod tests {
         assert!(path.exists());
         Store::open_for(music, settings).unwrap();
         assert!(!path.exists());
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn an_interrupted_move_recovers_a_published_track_without_staging_another_copy() {
+        let d = dir("move-published");
+        let settings = Settings::new();
+        settings.open(&d.join("app.db").to_string_lossy()).unwrap();
+        let store = Store::open_for(d.join("music"), settings.clone()).unwrap();
+        let original = store.download_path("song");
+        fs::write(&original, b"fLaC").unwrap();
+        let folder = prepare_download_folder(&store.dir, &d).unwrap();
+        settings.edit_by_name("downloadFolder", d.path().to_str().unwrap()).unwrap();
+        let part = folder.join("song.part");
+        fs::copy(&original, &part).unwrap();
+        store.finish_download(&part, "song", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
+        let records = visible::index(&store.dir, &folder);
+        fs::rename(records.join("song"), records.join(".song")).unwrap();
+        fs::write(&original, b"edit").unwrap();
+        assert_eq!(Store::move_downloads(&store.dir, &settings, &["song".into()]).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&original).unwrap(), b"edit");
+        fs::write(&original, b"fLaC").unwrap();
+        // The published file must suffice even when staging is unavailable.
+        fs::create_dir(folder.join(".move-song")).unwrap();
+        Store::move_downloads(&store.dir, &settings, &["song".into()]).unwrap();
+        assert!(!original.exists());
+        assert_eq!(store.downloaded("song"), Some(d.join("Band/Album/Track.flac")));
+        assert!(folder.join(".move-song").is_dir());
     }
 
     #[cfg(feature = "core")]
@@ -1212,7 +1249,7 @@ mod tests {
         let folder = prepare_download_folder(&store.dir, &d).unwrap();
         let part = folder.join("song.part");
         fs::write(&part, b"fLaC").unwrap();
-        store.finish_download(&part, "song", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
+        store.finish_download(&part, "song", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
         settings.edit_by_name("downloadFolder", d.path().to_str().unwrap()).unwrap();
         let path = store.downloaded("song").unwrap();
         let mut external = File::options().write(true).open(&path).unwrap();

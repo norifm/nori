@@ -1273,10 +1273,19 @@ impl Downloader {
         // song is written by one of them, and the other takes it as done once its row says it finished.
         // Only the row says so: a file of the same name may be another account's song.
         let writing = self.store.download_writing(&name).map_err(storage)?;
-        if core.download_finished(id).map_err(|e| (Failure::Storage, e.to_string()))? {
-            return Ok(writing);
-        }
+        let queued = match core.download_queue_state(id).map_err(|e| (Failure::Storage, e.to_string()))? {
+            Some((true, _)) => return Ok(writing),
+            Some((false, ts)) => ts,
+            None => return Err((Failure::Other, "Stopped".into())),
+        };
+        let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
+        let request_key = folder.as_ref().map(|_| format!("{queued} {target}"));
+        if let (Some(parent), Some(key)) = (&folder, &request_key) {
+            if self.store.recover_download(&name, parent, key).map_err(storage)? {
+                return Ok(writing);
+            }
+        }
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
         let (parts, approved) = {
             let mut w = self.work.lock();
@@ -1310,7 +1319,6 @@ impl Downloader {
         let paths = previous.as_ref().map_or(parts.as_slice(), |p| std::slice::from_ref(&p.path));
         let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), paths).map_err(storage)?;
         let part = previous.insert(part);
-        let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         self.work.lock().asked_at.insert(id.source.clone(), url.clone());
         core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
@@ -1351,7 +1359,7 @@ impl Downloader {
                     continue;
                 }
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return self.store.finish_download(&part.path, &name, |prefix| core.download_layout(id, prefix)).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return self.store.finish_download(&part.path, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.
                 Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
                     restart = true;
@@ -1415,7 +1423,7 @@ impl Downloader {
                 if let Some(mut file) = file {
                     file.flush().map_err(storage)?;
                 }
-                let kept = self.store.finish_download(&part.path, &name, |prefix| core.download_layout(id, prefix)).map_err(storage);
+                let kept = self.store.finish_download(&part.path, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }
