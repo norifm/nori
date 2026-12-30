@@ -540,6 +540,16 @@ pub struct ProfileSource {
     pub shared: String,
 }
 
+/// Whether this device and `id`, another of the user's, leave each other's playback alone, as this one last
+/// chose or heard. Of two choices the one with the higher `n` counts, on both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct Apart {
+    pub id: String,
+    pub n: u64,
+    pub on: bool,
+}
+
 // A pause is a short ramp plus any output delay. Ignore a corrupt duration rather
 // than keeping a paused guest playing for minutes if the final state is lost.
 fn pause_tail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -661,6 +671,9 @@ pub struct DeviceState {
     /// or from an older device.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub page: Option<PageOrigin>,
+    /// The devices disconnected from this one, for the user's own devices.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<Apart>,
 }
 
 /// A song's lyrics as the device playing it shows them: the words it picked and their timing.

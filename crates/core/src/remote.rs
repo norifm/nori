@@ -34,9 +34,10 @@ use nori_player::transitions::engine_plan;
 use nori_player::types::TransitionPlan;
 use crate::library::MarkOrigin;
 use crate::race::LyricsPick;
-use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamChange, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
+use nori_remote::wire::{Along, Answer, Apart, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamChange, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
 
+mod apart;
 mod files;
 mod jam_note;
 mod kept_jam;
@@ -257,6 +258,18 @@ pub struct RemoteDevice {
     pub refused: Option<Refusal>,
     /// Another profile is open there: picking it, or handing it the music, opens this one there first.
     pub elsewhere: bool,
+    /// What its page in a picker offers; None: it has no page.
+    pub page: Option<DevicePage>,
+}
+
+/// What another device's page in a picker does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum DevicePage {
+    /// This device controls it, and can leave it playing ([`Remote::disconnect`]).
+    Disconnect,
+    /// It plays on its own, and can be controlled from here ([`Remote::connect`]).
+    Connect,
 }
 
 /// A speaker or such another device casts to, as a picker lists it.
@@ -2221,6 +2234,8 @@ struct Inner {
     /// through the group's room) is answered without being carried out twice.
     taken: VecDeque<(Obeyed, Outcome)>,
     active: Active,
+    /// The devices disconnected from this one.
+    apart: apart::Aparts,
     /// The queue of the device last mirrored, which went without the playback coming here.
     kept: Option<KeptQueue>,
     /// A task lets the mirrored device's foresights go as they end ([`Remote::end_foresight`]).
@@ -2650,6 +2665,25 @@ impl Inner {
     /// or in the group's room.
     fn listed(&self, id: &str) -> bool {
         self.peers.iter().map(|p| &p.member).chain(&self.group).any(|m| m.id == id && m.state.is_some())
+    }
+
+    /// What device `id` last said of being disconnected from this one, `me`.
+    fn said_apart(&self, id: &str, me: &str) -> Option<Apart> {
+        self.state_of(id)?.0.apart.iter().find(|a| a.id == me).cloned()
+    }
+
+    /// Whether device `id`, mirrored here, can be left playing: not while a jam or a queue is on its way
+    /// between the two.
+    fn can_leave(&self, id: &str) -> bool {
+        !self.jams() && !self.hosts_jam(id) && self.active.taking().is_none() && self.handed_at_rev.is_none()
+    }
+
+    /// What device `id`'s page offers.
+    fn page_of(&self, id: &str) -> Option<DevicePage> {
+        match self.active.mirror().is_some_and(|m| m.id == id) {
+            true => self.can_leave(id).then_some(DevicePage::Disconnect),
+            false => (self.plays(id) && !self.jams() && !self.hosts_jam(id)).then_some(DevicePage::Connect),
+        }
     }
 
     /// Whether device `id` plays, as last heard.
@@ -3276,6 +3310,11 @@ impl Remote {
             if self.switch_first(d, AfterSwitch::Pick { cast }) {
                 return;
             }
+            // Disconnected, it plays its own: picked, that is not to be replaced.
+            if !cast && { let i = self.inner.lock(); i.apart.has(d) && i.plays(d) } {
+                return self.connect(d.to_string());
+            }
+            self.choose_apart(d, false);
         }
         self.clone().set_discovering(false);
         // Picked here again while the queue asked for is on its way: asked anew, the device would hand
@@ -3326,6 +3365,51 @@ impl Remote {
         }
         if cancelled {
             self.keep_polling();
+        }
+    }
+
+    /// Keeps whether device `id` is disconnected from this one, and tells it.
+    fn choose_apart(self: &Arc<Self>, id: &str, on: bool) {
+        let changed = {
+            let mut i = self.inner.lock();
+            let theirs = i.said_apart(id, &self.id);
+            let changed = i.apart.choose(id, on, theirs.as_ref());
+            if changed {
+                i.apart.save(&self.client.core.session.settings);
+            }
+            changed
+        };
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// Takes what the other devices say of being disconnected from this one.
+    fn hear_apart(self: &Arc<Self>) {
+        let (changed, leaves) = {
+            let mut i = self.inner.lock();
+            // Nearly always nobody is: every state heard comes through here.
+            if i.apart.0.is_empty() && !i.peers.iter().map(|p| &p.member).chain(&i.group).any(|m| m.state.as_ref().is_some_and(|s| !s.apart.is_empty())) {
+                return;
+            }
+            let ids: Vec<String> = i.peers.iter().map(|p| &p.member).chain(&i.group).filter(|m| m.state.is_some()).map(|m| m.id.clone()).collect();
+            let mut changed = false;
+            for id in ids {
+                let theirs = i.said_apart(&id, &self.id);
+                changed |= i.apart.heard(&id, theirs.as_ref());
+            }
+            if changed {
+                i.apart.save(&self.client.core.session.settings);
+            }
+            let leaves = changed && i.active.mirror().is_some_and(|m| i.apart.has(&m.id) && i.can_leave(&m.id));
+            (changed, leaves)
+        };
+        if leaves {
+            self.set_active(None, Becomes::Followed);
+        }
+        if changed {
+            self.publish();
+            self.shown.changed();
         }
     }
 
@@ -3661,7 +3745,7 @@ impl Remote {
         let i = self.inner.lock();
         let active = i.active.mirror().map(|m| m.id.as_str());
         let song = |m: &Member| m.state.as_ref().filter(|s| s.playing || active == Some(m.id.as_str())).and_then(|s| s.entries.iter().find(|e| Some(e.index) == s.index).cloned());
-        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: self.listed_name(&i, &m.id, m.name.clone()), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false };
+        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: self.listed_name(&i, &m.id, m.name.clone()), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false, page: i.page_of(&m.id) };
         let mut out: Vec<RemoteDevice> = Vec::new();
         for id in i.peers.iter().map(|p| p.member.id.as_str()).chain(i.group.iter().map(|m| m.id.as_str())) {
             let Some((m, received)) = i.heard_of(id).filter(|(m, _)| m.state.is_some() && !out.iter().any(|d| d.id == m.id)) else { continue };
@@ -3670,10 +3754,42 @@ impl Remote {
         }
         for (device, m, _) in elsewhere {
             if !i.routes.contains_key(&m.id) && !out.iter().any(|d| d.id == m.id) {
-                out.push(RemoteDevice { refused: i.refused.get(&m.id).copied(), id: m.id, name: self.group.as_ref().and_then(|g| g.name_given(&device)).unwrap_or(m.name), kind: m.kind, state: None, now: None, age_ms: 0, nearby: false, elsewhere: true });
+                out.push(RemoteDevice { refused: i.refused.get(&m.id).copied(), id: m.id, name: self.group.as_ref().and_then(|g| g.name_given(&device)).unwrap_or(m.name), kind: m.kind, state: None, now: None, age_ms: 0, nearby: false, elsewhere: true, page: None });
             }
         }
         out
+    }
+
+    /// Leaves the device controlled here playing: this one has its own player again, with the queue it had
+    /// before. Neither follows the other anymore, until either is connected to the other ([`Remote::connect`],
+    /// [`Remote::pick`]) or takes its music. A jam goes on where it is hosted: nothing happens while there is one.
+    pub fn disconnect(self: Arc<Self>) {
+        let Some(id) = ({ let i = self.inner.lock(); i.active.mirror().map(|m| m.id.clone()).filter(|id| i.can_leave(id)) }) else { return };
+        self.choose_apart(&id, true);
+        self.set_active(None, Becomes::Followed);
+        self.end_foresight();
+        self.shown.changed();
+    }
+
+    /// Controls device `device`, which goes on with what it plays; music playing here pauses. One that plays
+    /// nothing is picked ([`Remote::pick`]).
+    pub fn connect(self: Arc<Self>, device: String) {
+        let (follows, playing) = {
+            let i = self.inner.lock();
+            (i.plays(&device) && !i.jams() && i.active.taking().is_none(), i.playing.playing)
+        };
+        self.choose_apart(&device, false);
+        if !follows {
+            return self.pick(Some(device));
+        }
+        self.clone().set_discovering(false);
+        // As handing it a queue does: mirrored before the pause here can be told.
+        self.set_active(Some(device), Becomes::Followed);
+        if playing {
+            self.player.apply(Op::Pause);
+        }
+        self.player.stop_cast();
+        self.shown.changed();
     }
 
     /// Sends `op` to device `device`; its answer shows in [`Remote::devices`]. Sent to the mirrored
@@ -5015,7 +5131,8 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), announcing: Mutex::default(), browses: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let apart = apart::Aparts::load(settings);
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { apart, next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), announcing: Mutex::default(), browses: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
@@ -6098,6 +6215,7 @@ impl Remote {
     fn follow_active(self: &Arc<Self>) {
         // Other devices' states arrived: a lyrics view following one looks again.
         self.client.core.lyrics_moved();
+        self.hear_apart();
         let restored = self.inner.lock().refused_transfer(self.now(), &self.client.core.session);
         if let Some(resume) = restored {
             if resume {
@@ -6127,7 +6245,7 @@ impl Remote {
                 i.peers.iter().map(|p| &p.member).chain(&i.group)
                     // Keep an existing mirror through a drop, but start a new one only if we can reach the player.
                     .filter(|m| !i.away.contains_key(&m.id) || i.link_to(&m.id).is_some())
-                    .find(|m| i.state_of(&m.id).is_some_and(|(s, _)| s.playing && s.index.is_some() && !i.before_handing_here(&self.id, &m.id, s)))
+                    .find(|m| !i.apart.has(&m.id) && i.state_of(&m.id).is_some_and(|(s, _)| s.playing && s.index.is_some() && !i.before_handing_here(&self.id, &m.id, s)))
                     .map(|m| m.id.clone())
             } else {
                 None
@@ -6172,6 +6290,7 @@ impl Remote {
             // While its playback comes here (asked for, or handed and not yet in the player), the device's
             // state saying it handed it here shows as the queue playing here, not as a pause on the way.
             let coming = i.active.taking().is_some() || i.handed_at_rev.is_some();
+            let stays: Vec<String> = i.apart.0.iter().filter(|a| a.on).map(|a| a.id.clone()).collect();
             let m = i.active.mirror_mut().expect("mirrored");
             if let (Some((st, _)), Some(last)) = (&heard, m.last()) {
                 liked = liked_since(last, st);
@@ -6182,7 +6301,7 @@ impl Remote {
                     // It may have started or stopped playing: the time keeper looks again.
                     self.timing.notify();
                     let newer = m.handed_at.is_none_or(|h| (st.instance, st.seq) > h);
-                    st.handed_to.filter(|to| *to != me && *to != id && newer)
+                    st.handed_to.filter(|to| *to != me && *to != id && newer && !stays.contains(to))
                 }
                 _ => None,
             };
@@ -7138,6 +7257,7 @@ impl Remote {
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
             page: self.client.core.session.origin(),
+            apart: i.apart.0.clone(),
         };
         let now = self.now();
         let elapsed = i.since_played_ms(now);
@@ -7573,6 +7693,9 @@ impl Remote {
             let gone: Vec<String> = i.routes.iter().filter(|(_, d)| *d == device).map(|(id, _)| id.clone()).collect();
             if for_good {
                 gone.iter().for_each(|id| i.forget_far(id));
+                if gone.iter().filter(|id| i.apart.forget(id)).count() > 0 {
+                    i.apart.save(&self.client.core.session.settings);
+                }
             } else {
                 let listed: Vec<String> = gone.iter().filter(|id| i.group.iter().any(|m| m.id == **id)).cloned().collect();
                 i.set_away(listed, self.now());
@@ -8013,7 +8136,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
+    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page, apart } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -8054,6 +8177,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *entries == now.entries
         && *lyrics == now.lyrics
         && *page == now.page
+        && *apart == now.apart
 }
 
 /// Whether jam state `now` is `last` with only its mix's position run on, `ran(rate)` ms at the mix's rate.
@@ -8143,7 +8267,7 @@ mod tests {
     fn each_output_shows_once_through_the_device_playing_and_none_this_one_reaches() {
         use nori_remote::wire::CastOutput;
         let speaker = |id: &str| CastOutput { plugin: "p".into(), id: id.into(), name: id.to_uppercase(), look: Default::default() };
-        let device = |id: &str, outputs: Vec<CastOutput>| RemoteDevice { id: id.into(), name: id.to_uppercase(), kind: DeviceKind::Phone, state: Some(DeviceState { outputs, ..Default::default() }), now: None, age_ms: 0, nearby: true, refused: None, elsewhere: false };
+        let device = |id: &str, outputs: Vec<CastOutput>| RemoteDevice { id: id.into(), name: id.to_uppercase(), kind: DeviceKind::Phone, state: Some(DeviceState { outputs, ..Default::default() }), now: None, age_ms: 0, nearby: true, refused: None, elsewhere: false, page: None };
         let devices = [device("a", vec![speaker("kitchen"), speaker("hall")]), device("b", vec![speaker("kitchen"), speaker("bath")]), device("c", vec![speaker("own")])];
         let list = |active| reached(&[speaker("own")], &devices, active).into_iter().map(|r| (r.output.id, r.device)).collect::<Vec<_>>();
         let pair = |o: &str, d: &str| (o.to_string(), d.to_string());
@@ -10373,7 +10497,7 @@ mod tests {
             (&[("Living room", Tv, "dd44"), ("Living room", Phone, "ee55")], &["Living room (TV)", "Living room (phone)"]),
         ];
         for (devices, want) in cases {
-            let listed = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: false }).collect();
+            let listed = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: false, page: None }).collect();
             assert_eq!(device_names(listed, me.clone(), words.clone()), *want);
             let group = devices.iter().map(|&(name, kind, id)| nori_sync::Seen { device: id.into(), name: name.into(), kind, last_ms: 0, online: false, own_name: name.into(), chosen_name: None }).collect();
             assert_eq!(group_devices(group, me.clone(), words.clone()).into_iter().map(|d| d.name).collect::<Vec<_>>(), *want);

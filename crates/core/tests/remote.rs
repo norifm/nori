@@ -14,7 +14,7 @@ use std::time::Duration;
 use nori_core::client::{Client, NetProfile, Starrable};
 use nori_core::library::StarsShown;
 use nori_core::providers::LibraryWait;
-use nori_core::remote::{jam_join, Controls, JamCall, Press, JamGuests, JamJoin, JamStart, JamView, Discovery, Follower, JamAudio, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
+use nori_core::remote::{DevicePage, jam_join, Controls, JamCall, Press, JamGuests, JamJoin, JamStart, JamView, Discovery, Follower, JamAudio, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
 use nori_core::race::{LyricsPick, LyricsShown};
@@ -2468,6 +2468,91 @@ fn active_discovery_follows_the_playing_device() {
     assert_eq!((mirror.id, mirror.at, mirror.playing), (desk.remote.id(), Some(1), true));
     assert!(desk.ops.try_recv().is_err(), "discovering does not replace the desktop's queue");
     assert!(phone.ops.try_recv().is_err(), "discovering does not play the saved queue locally");
+    relay.close();
+}
+
+/// The house plays on and the phone goes its own way, whichever of the two looks for music, until one is
+/// connected to the other again; neither queue is lost to the other.
+#[test]
+fn a_device_disconnected_plays_on_and_neither_follows_the_other_until_connected() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["h1", "h2"], 0);
+    desk.remote.clone().serve(true);
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.queued(&["own"]);
+    phone.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    phone.remote.clone().discover_active(true);
+    phone.until("the desk followed", |r| r.active());
+    let page = |d: &Device, id: &str| d.remote.devices().into_iter().find(|x| x.id == id).and_then(|x| x.page);
+    let (desk_id, phone_id) = (desk.remote.id(), phone.remote.id());
+    assert_eq!(page(&phone, &desk_id), Some(DevicePage::Disconnect));
+
+    phone.remote.clone().disconnect();
+    assert!(phone.remote.active().is_none());
+    assert_eq!(page(&phone, &desk_id), Some(DevicePage::Connect));
+    phone.remote.clone().discover_active(false);
+    phone.remote.clone().discover_active(true);
+    relay.sim.pass(Duration::from_secs(30));
+    assert!(phone.remote.active().is_none(), "opened again, the app leaves the desk alone");
+    assert!(desk.ops.try_recv().is_err(), "the desk was told nothing");
+
+    // Both play. The desk's music ends with nori on its screen: it does not take up the phone's.
+    phone.playing(&["run1", "run2"], 0);
+    desk.remote.clone().discover_active(true);
+    desk.remote.clone().played(Playing { playing: false, position_ms: 9_000, index: Some(0), ..Default::default() });
+    relay.sim.pass(Duration::from_secs(30));
+    assert!(desk.remote.active().is_none());
+
+    // Back home, while both play: the phone controls the desk, whose queue stays.
+    desk.remote.clone().played(Playing { playing: true, position_ms: 9_000, index: Some(0), ..Default::default() });
+    phone.until("the desk playing", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.now.is_some()));
+    phone.remote.clone().pick(Some(desk_id.clone()));
+    let mirror = phone.until("the desk again", |r| r.active());
+    assert_eq!(mirror.rows.iter().map(|r| r.song.id.as_str()).collect::<Vec<_>>(), ["h1", "h2"]);
+    assert_eq!(phone.told(), Op::Pause);
+    phone.remote.clone().played(Playing { playing: false, position_ms: 6_000, ..Default::default() });
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(phone.remote.active().is_some(), "its own pause changes nothing");
+    assert!(desk.ops.try_recv().is_err(), "nothing replaced the house's queue");
+    assert!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()) == ["run1", "run2"], "its own queue waits here");
+
+    // Disconnected again, and connected from the other side this time.
+    phone.remote.clone().disconnect();
+    desk.remote.clone().played(Playing { playing: false, position_ms: 9_500, index: Some(0), ..Default::default() });
+    phone.remote.clone().played(Playing { playing: true, position_ms: 7_000, index: Some(0), ..Default::default() });
+    desk.until("the phone playing", |r| r.devices().into_iter().find(|d| d.id == phone_id && d.now.is_some()));
+    assert_eq!(page(&desk, &phone_id), Some(DevicePage::Connect));
+    desk.remote.clone().connect(phone_id);
+    desk.until("the phone controlled", |r| r.active());
+    relay.close();
+}
+
+/// Disconnecting holds after the app started again, and on a device that was away when it was chosen.
+#[test]
+fn devices_stay_disconnected_after_a_restart() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-apart");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["h1"], 0);
+    desk.remote.clone().serve(true);
+    let phone = Device::kept(&relay, &dir, DeviceKind::Phone, "Phone");
+    phone.remote.clone().serve(true);
+    phone.remote.clone().discover_active(true);
+    phone.until("the desk followed", |r| r.active());
+    phone.remote.clone().disconnect();
+    relay.sim.settle();
+    phone.remote.clone().stop();
+    phone.core.session.settings.writer.flush();
+    drop(phone);
+    let phone = Device::kept(&relay, &dir, DeviceKind::Phone, "Phone");
+    phone.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    phone.remote.clone().discover_active(true);
+    phone.until("the desk listed", |r| r.devices().into_iter().find(|d| d.now.is_some()));
+    relay.sim.pass(Duration::from_secs(30));
+    assert!(phone.remote.active().is_none());
     relay.close();
 }
 

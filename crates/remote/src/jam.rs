@@ -312,6 +312,7 @@ impl GuestStreams {
 /// Apply this to a copy so paired controllers still see the host's devices and favorites.
 pub fn for_guest(state: &mut DeviceState) {
     state.outputs.clear();
+    state.apart.clear();
     state.sources.clear();
     state.library.clear();
     state.library_sources.clear();

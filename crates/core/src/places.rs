@@ -20,6 +20,8 @@ pub enum PlaceDetail {
     Refused,
     Offline,
     Playing,
+    /// The local device, while another one is controlled: picking it moves the music here.
+    Bring,
     Through,
     Plugin,
 }
@@ -128,7 +130,10 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
         let detail = match kind {
             Device if input.refused => Detail::Refused,
             Device if input.offline => Detail::Offline,
-            Device if !active && input.playing => Detail::Playing,
+            Device if input.playing => Detail::Playing,
+            // With music on two devices, each says its own.
+            Here if !guest && active && list.devices.iter().any(|d| d.playing) => Detail::Playing,
+            Here if !active && list.devices.iter().any(|d| d.playing && list.active.as_ref() == Some(&d.id)) => Detail::Bring,
             Reached => Detail::Through,
             Cast | Target if entries.iter().filter(|e| e.2.name == input.name).nth(1).is_some() => Detail::Plugin,
             _ => Detail::None,
