@@ -336,6 +336,60 @@ pub fn downloads_by_profile(c: &rusqlite::Connection) -> crate::Result<Vec<Profi
     Ok(out)
 }
 
+// The settings connection can open before the first profile creates the table.
+fn have_downloads(c: &rusqlite::Connection) -> crate::Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='downloads')", [], |r| r.get(0))?)
+}
+
+/// Include transfers with a pinned destination, even if none have finished yet.
+pub fn movable_download_count(c: &rusqlite::Connection) -> crate::Result<u64> {
+    if !have_downloads(c)? {
+        return Ok(0);
+    }
+    Ok(c.query_row("SELECT count(*) FROM downloads WHERE done=1 OR partial_folder IS NOT NULL", [], |r| r.get::<_, i64>(0))? as u64)
+}
+
+/// Reopen after a crash or a missing drive. An empty path denotes private storage.
+pub fn pending_download_moves(c: &rusqlite::Connection, path: &str) -> crate::Result<Vec<String>> {
+    if !have_downloads(c)? {
+        return Ok(Vec::new());
+    }
+    let mut st = c.prepare_cached("SELECT server,id,named FROM downloads WHERE move_folder=?1 AND done=1 ORDER BY server,ts DESC")?;
+    let rows = st.query_map([path], |r| Ok(stored_name(&r.get::<_, String>(1)?, &r.get::<_, String>(0)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Check a single completion after waiting for another location change.
+pub fn download_move_requested(c: &rusqlite::Connection, path: &str, name: &str) -> crate::Result<bool> {
+    let key = ItemKey::from_text(name);
+    let exists = if let Some(owner) = key.source {
+        c.prepare_cached("SELECT EXISTS(SELECT 1 FROM downloads WHERE server=?1 AND id=?2 AND named=1 AND move_folder=?3 AND done=1)")?
+            .query_row((owner, key.id, path), |r| r.get(0))?
+    } else {
+        c.prepare_cached("SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND coalesce(named,0)=0 AND move_folder=?2 AND done=1)")?
+            .query_row((key.id, path), |r| r.get(0))?
+    };
+    Ok(exists)
+}
+
+/// A delayed acknowledgment must never clear a newer request for another folder.
+pub fn finish_download_moves(c: &mut rusqlite::Connection, path: &str, names: &[String]) -> crate::Result<()> {
+    if names.is_empty() || !have_downloads(c)? {
+        return Ok(());
+    }
+    let tx = c.transaction()?;
+    for name in names {
+        let key = ItemKey::from_text(name);
+        if let Some(owner) = key.source {
+            tx.prepare_cached("UPDATE downloads SET move_folder=NULL WHERE server=?1 AND id=?2 AND named=1 AND move_folder=?3 AND done=1")?.execute((owner, key.id, path))?;
+        } else {
+            tx.prepare_cached("UPDATE downloads SET move_folder=NULL WHERE id=?1 AND coalesce(named,0)=0 AND move_folder=?2 AND done=1")?.execute((key.id, path))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Core {
     fn ask_for_songs(&self, songs: &[crate::Song], free_bytes: Option<u64>) -> Option<DownloadAsk> {
         let kbps = self.download_kbps();
@@ -399,16 +453,29 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
+    pub fn has_movable_downloads(&self) -> crate::Result<bool> {
+        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE done=1 OR partial_folder IS NOT NULL)", [], |r| r.get(0))?)
+    }
+
+    pub fn pending_download_moves(&self, path: String) -> crate::Result<Vec<String>> {
+        pending_download_moves(&self.db.lock(), &path)
+    }
+
+    pub fn finish_download_moves(&self, path: String, names: Vec<String>) -> crate::Result<()> {
+        finish_download_moves(&mut self.db.lock(), &path, &names)
+    }
+
     /// The folder a transfer started in, even when that drive is absent on retry.
     pub fn download_destination(&self, id: ItemKey) -> crate::Result<Option<String>> {
-        let selected = self.session.settings.prefs(|p| p.download_folders.selected.clone());
-        let (source, song) = crate::db::key_params(&id);
-        let c = self.db.lock();
-        let mut start = c.prepare_cached(concat!(
-            "UPDATE downloads SET partial_folder=coalesce(partial_folder, ?3) WHERE ", crate::db::of_key!(),
-            " AND done=0 RETURNING nullif(partial_folder, '')"
-        ))?;
-        Ok(start.query_row(rusqlite::params![source, song, selected.as_deref().unwrap_or_default()], |r| r.get(0))?)
+        self.session.settings.with_download_folder(|folder| {
+            let (source, song) = crate::db::key_params(&id);
+            let c = self.db.lock();
+            let mut start = c.prepare_cached(concat!(
+                "UPDATE downloads SET partial_folder=coalesce(partial_folder, ?3) WHERE ", crate::db::of_key!(),
+                " AND done=0 RETURNING nullif(partial_folder, '')"
+            ))?;
+            Ok(start.query_row(rusqlite::params![source, song, folder.unwrap_or_default()], |r| r.get(0))?)
+        })
     }
 
     /// Finished albums, artists, loose songs, all songs and kept playlists, in newest-download order.
@@ -655,6 +722,13 @@ impl Core {
 
     /// Records settled downloads in order: finished, or removed (`finished` false). One transaction.
     pub fn download_settle(&self, ids: Vec<ItemKey>, finished: Vec<bool>) -> crate::Result<()> {
+        self.download_settle_for_move(ids, finished).map(drop)
+    }
+
+    /// Return only newly finished files that need a local move. The request
+    /// stays on the row until the platform confirms publication.
+    pub fn download_settle_for_move(&self, ids: Vec<ItemKey>, finished: Vec<bool>) -> crate::Result<Vec<String>> {
+        let mut moves = Vec::new();
         // Read first: the in-memory table is asked per list row and must not wait for the statements.
         let mut state: HashMap<&ItemKey, HeldState> = {
             let held = self.downloads.held();
@@ -664,14 +738,19 @@ impl Core {
             let mut c = self.db.lock();
             let tx = c.transaction()?;
             {
-                let mut done = tx.prepare_cached(concat!("UPDATE downloads SET done=1, partial_folder=NULL WHERE ", crate::db::of_key!()))?;
+                let mut done = tx.prepare_cached(concat!("UPDATE downloads SET done=1, partial_folder=NULL WHERE ", crate::db::of_key!(), " RETURNING move_folder, server, named"))?;
                 let mut delete = tx.prepare_cached(concat!("DELETE FROM downloads WHERE ", crate::db::of_key!()))?;
                 for (id, f) in ids.iter().zip(&finished) {
                     let now = state.get_mut(id).expect("read above");
                     match (*now, *f) {
                         (HeldState::Absent, _) | (HeldState::Done, true) => {}
                         (_, true) => {
-                            done.execute(crate::db::key_params(id))?;
+                            let mut rows = done.query(crate::db::key_params(id))?;
+                            if let Some(row) = rows.next()? {
+                                if let Some(path) = row.get::<_, Option<String>>(0)? {
+                                    moves.push((path, stored_name(&id.id, &row.get::<_, String>(1)?, row.get(2)?)));
+                                }
+                            }
                             *now = HeldState::Done;
                         }
                         (_, false) => {
@@ -691,7 +770,12 @@ impl Core {
                 held.removed(id);
             }
         }
-        Ok(())
+        drop(held);
+        if moves.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = self.session.settings.prefs(|p| p.download_folders.selected.clone().unwrap_or_default());
+        Ok(moves.into_iter().filter_map(|(path, name)| (path == target).then_some(name)).collect())
     }
 }
 
@@ -1235,6 +1319,60 @@ mod tests {
         c.download_queue(vec![song("a"), song("b")]).unwrap();
         assert_eq!(c.download_destination(ItemKey::own("a")).unwrap(), Some(card));
         assert_eq!(c.download_destination(ItemKey::own("b")).unwrap(), None);
+    }
+
+    #[test]
+    fn download_move_survives_restart_and_a_later_choice_wins() {
+        let dir = nori_testdir::TempDir::new("download-move");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let card = dir.join("card").to_string_lossy().into_owned();
+        let open = || {
+            let c = Core::new(path.clone(), "profile".into(), Default::default()).unwrap();
+            c.session.settings.open(&path).unwrap();
+            c
+        };
+        let c = open();
+        c.download_queue(vec![song("started"), song("waiting")]).unwrap();
+        assert!(!c.has_movable_downloads().unwrap());
+        let started = ItemKey::own("started");
+        let waiting = ItemKey::own("waiting");
+        assert_eq!(c.download_destination(started.clone()).unwrap(), None);
+        assert!(c.has_movable_downloads().unwrap());
+        c.session.settings.select_download_folder(&card, true).unwrap().unwrap();
+        assert!(c.pending_download_moves(card.clone()).unwrap().is_empty());
+        drop(c);
+
+        let c = open();
+        assert_eq!(c.download_destination(started.clone()).unwrap(), None);
+        assert_eq!(c.download_destination(waiting.clone()).unwrap(), Some(card.clone()));
+        let ready = c.download_settle_for_move(vec![started.clone(), waiting.clone()], vec![true, true]).unwrap();
+        assert_eq!(ready, [c.download_name(&started)]);
+        drop(c);
+
+        let c = open();
+        assert_eq!(c.pending_download_moves(card.clone()).unwrap(), ready);
+        c.session.settings.select_download_folder("", true).unwrap().unwrap();
+        c.finish_download_moves(card.clone(), ready).unwrap();
+        assert_eq!(c.pending_download_moves(String::new()).unwrap().len(), 2);
+        c.session.settings.select_download_folder(&card, false).unwrap().unwrap();
+        assert!(c.pending_download_moves(String::new()).unwrap().is_empty());
+        assert!(c.pending_download_moves(card).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_download_move_plan_does_not_change_the_setting() {
+        let dir = nori_testdir::TempDir::new("download-move-failed");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let card = dir.join("card").to_string_lossy().into_owned();
+        let c = Core::new(path.clone(), "profile".into(), Default::default()).unwrap();
+        c.session.settings.open(&path).unwrap();
+        c.download_queue(vec![song("a")]).unwrap();
+        let a = ItemKey::own("a");
+        c.download_destination(a.clone()).unwrap();
+        c.db.lock().execute_batch("CREATE TRIGGER reject_move BEFORE UPDATE OF move_folder ON downloads BEGIN SELECT RAISE(ABORT, 'no room'); END;").unwrap();
+        assert!(c.session.settings.select_download_folder(&card, true).is_err());
+        assert_eq!(c.session.settings.prefs(|p| p.download_folders.selected.clone()), None);
+        assert!(c.download_settle_for_move(vec![a], vec![true]).unwrap().is_empty());
     }
 
     #[test]

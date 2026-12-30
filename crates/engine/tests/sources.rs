@@ -525,6 +525,8 @@ fn downloads_saved_by_1_2_1_play_after_the_update() {
 /// what is asked while one is out of reach is counted.
 #[derive(Default)]
 struct Roaming {
+    /// A recognizable audio file for tests that save to a visible folder.
+    audio: Option<Vec<u8>>,
     /// Hosts nothing reaches now.
     unreached: Mutex<Vec<&'static str>>,
     /// The device has no network.
@@ -591,17 +593,80 @@ impl ByteSource for Roaming {
         if id.starts_with("missing") {
             return Err(nori_engine::OpenError::Status(404));
         }
-        let mut song = roaming_song(&id);
+        let mut song = self.audio.clone().unwrap_or_else(|| roaming_song(&id));
+        let len = song.len() as u64;
         if let Some(at) = self.breaks.lock().take() {
             song.truncate(at);
         }
         let mut c = Cursor::new(song);
         c.set_position(from);
-        Ok(Body { start: from, len: Some(ROAMING_LEN as u64), reader: Box::new(c) })
+        Ok(Body { start: from, len: Some(len), reader: Box::new(c) })
     }
 
     fn network_gone(&self, _url: &str) -> bool {
         self.gone.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn changing_folders_during_a_download_moves_only_the_finished_song() {
+    for (case, interrupted, move_files) in [("active", false, true), ("interrupted", true, true), ("keep", true, false)] {
+        let dir = nori_testdir::TempDir::new("sources-change-folder");
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let (core, client) = profile(&db, "nd");
+        let settings = core.session.settings.clone();
+        settings.open(&db).unwrap();
+        let music = dir.join("music");
+        let card = dir.join("card");
+        std::fs::create_dir(&card).unwrap();
+        nori_engine::store::prepare_download_folder(&music, &card).unwrap();
+        let store = Store::open_for(music, settings.clone()).unwrap();
+        let id = ItemKey::own("1");
+        let visible = card.join("Band").join("Album").join("One.wav");
+        let song = Song { id: "1".into(), artist: "Band".into(), album: "Album".into(), title: "One".into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() };
+        core.download_queue(vec![song]).unwrap();
+        let name = core.download_name(&id);
+        let original = store.download_path(&name);
+        let audio = tone(440.0);
+        let half = audio.len() / 2;
+        let net = Arc::new(Roaming { audio: Some(audio.clone()), ..Default::default() });
+        let d = Downloader::new(client.clone(), net.clone(), store.clone(), Analyses::of(client));
+        let change_folder = {
+            let core = core.clone();
+            move || {
+                let path = card.to_str().unwrap();
+                settings.select_download_folder(path, move_files).unwrap().unwrap();
+                assert!(core.pending_download_moves(path.to_owned()).unwrap().is_empty(), "{case}: still unfinished");
+            }
+        };
+        let mut requests = vec![("1".to_owned(), 0)];
+        if interrupted {
+            *net.breaks.lock() = Some(half);
+            let offline = net.clone();
+            *net.meanwhile.lock() = Some(Box::new(move || offline.lose("music.test")));
+            d.start(1);
+            d.wait();
+            assert!(d.waiting());
+            let q = nori_core::settings::StoredPrefs::default().download;
+            let part = store.download_part(&name, &format!("{}{}", q.bit_rate.max(0), q.format));
+            assert!(std::fs::read(&part).unwrap() == audio[..half], "{case}: saved first half");
+            change_folder();
+            net.regain();
+            assert!(d.network_back());
+            d.wait();
+            assert!(!part.exists(), "{case}: old partial remains");
+            requests.push(("1".to_owned(), half as u64));
+        } else {
+            *net.meanwhile.lock() = Some(Box::new(change_folder));
+            d.start(1);
+            d.wait();
+        }
+        assert_eq!(*net.served.lock(), requests, "{case}");
+        assert_eq!(core.transfers().held().state(&id), HeldState::Done, "{case}");
+        let (saved, absent) = if move_files { (visible, original) } else { (original, visible) };
+        assert_eq!(store.downloaded(&name).as_ref(), Some(&saved), "{case}");
+        assert!(std::fs::read(saved).unwrap() == audio, "{case}: complete song");
+        assert!(!absent.exists(), "{case}: unexpected second copy");
     }
 }
 

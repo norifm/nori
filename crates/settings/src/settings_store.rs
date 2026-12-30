@@ -422,6 +422,9 @@ pub struct Settings {
     kept: RwLock<Option<SettingsStore>>,
     /// Prevents output changes while a backup reads or restores the current sound and its profile.
     output_change: Mutex<()>,
+    /// Order transfer starts with a folder selection without holding the
+    /// settings read lock while a download waits for a database writer.
+    download_start: RwLock<()>,
     /// Where the settings' writes run, and other app database writes off the caller's thread.
     pub writer: Writer,
     /// What enabled plugins lay over the settings; never stored.
@@ -461,6 +464,12 @@ fn removal_prefix(folder: &str) -> String {
 }
 
 impl Settings {
+    pub fn with_download_folder<R>(&self, start: impl FnOnce(Option<&str>) -> R) -> R {
+        let _starting = self.download_start.read();
+        let folder = self.prefs(|p| p.download_folders.selected.clone());
+        start(folder.as_deref())
+    }
+
     fn change_removals(&self, folder: &str, names: &[String], sql: &str) -> nori_model::Result<()> {
         let Some(db) = self.app_db() else { return Ok(()) };
         let mut db = db.lock();
@@ -507,6 +516,28 @@ impl Settings {
     /// from; None before they are open. What nori does reads [`Settings::effective`].
     pub fn current(&self) -> Option<StoredPrefs> {
         self.with_prefs(StoredPrefs::clone)
+    }
+
+    /// Commit the new location and the user's Move or Keep choice together.
+    /// No file I/O starts until both can be recovered after a restart.
+    pub fn select_download_folder(&self, path: &str, move_existing: bool) -> nori_model::Result<Option<SettingChange>> {
+        self.writer.flush();
+        let _changing = self.download_start.write();
+        self.write(|kept| {
+            let Some(store) = kept.as_mut().filter(|s| s.at == s.asked) else { return Ok(None) };
+            let Some(change) = set_by_name(&store.prefs, "downloadFolder", path) else { return Ok(None) };
+            store.write_now(change.prefs, |tx| {
+                // App settings can open before the first profile creates the table.
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='downloads')", [], |r| r.get::<_, bool>(0))? {
+                    if move_existing {
+                        tx.execute("UPDATE downloads SET move_folder=?1 WHERE done=1 OR partial_folder IS NOT NULL", [path])?;
+                    } else {
+                        tx.execute("UPDATE downloads SET move_folder=NULL WHERE move_folder IS NOT NULL", [])?;
+                    }
+                }
+                Ok(())
+            }).map(Some)
+        })
     }
 
     /// Before moving files, make sure the app can find both locations after a restart.

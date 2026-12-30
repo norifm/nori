@@ -15546,7 +15546,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
 
         let warning = "Other apps can see these files. nori manages them and deletes them when you remove the downloads.";
-        let detail = "This includes completed downloads from all profiles. Downloads in progress will finish where they started.";
+        let detail = "This includes all profiles. Downloads in progress will move once they finish.";
         ui.set_download_location_folder("/Music/Offline".into());
         for button in ["Cancel", "Use folder"] {
             ui.set_download_location_open(true);

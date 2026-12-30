@@ -2649,7 +2649,7 @@
     "This group will be removed from all your devices. Its profiles will stay in nori.": "This group will be removed from all your devices. Its profiles will stay in nori.",
     "This help": "This help",
     "This iPhone": "This iPhone",
-    "This includes completed downloads from all profiles. Downloads in progress will finish where they started.": "This includes completed downloads from all profiles. Downloads in progress will finish where they started.",
+    "This includes all profiles. Downloads in progress will move once they finish.": "This includes all profiles. Downloads in progress will move once they finish.",
     "This isn't a .p12 certificate with its key.": "This isn't a .p12 certificate with its key.",
     "This isn’t a .p12 certificate with its key.": "This isn’t a .p12 certificate with its key.",
     "This isn’t a nori pairing code.": "This isn’t a nori pairing code.",

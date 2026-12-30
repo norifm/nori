@@ -2601,7 +2601,7 @@
     "This file isn’t a nori plugin.": "Este archivo no es un plugin de nori.",
     "This help": "Esta ayuda",
     "This iPhone": "Este iPhone",
-    "This includes completed downloads from all profiles. Downloads in progress will finish where they started.": "Incluye las descargas completadas de todos los perfiles. Las que estén en curso terminarán donde empezaron.",
+    "This includes all profiles. Downloads in progress will move once they finish.": "Incluye todos los perfiles. Las descargas en curso se moverán cuando terminen.",
     "This isn't a .p12 certificate with its key.": "No es un certificado .p12 con su clave.",
     "This isn’t a .p12 certificate with its key.": "No es un certificado .p12 con su clave.",
     "This isn’t a nori pairing code.": "Esto no es un código de vinculación de nori.",

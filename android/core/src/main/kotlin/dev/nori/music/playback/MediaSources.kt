@@ -231,6 +231,76 @@ internal fun CacheSpan.syncDownloadFile(): File {
     return saved
 }
 
+@UnstableApi
+private fun Cache.completeFiles(key: String, requireRecordedLength: Boolean): List<File>? {
+    val spans = getCachedSpans(key)
+    val length = spans.sumOf { it.length }
+    val expected = ContentMetadata.getContentLength(getContentMetadata(key))
+    if (length <= 0 || expected > length || !isCached(key, 0, length)) return null
+    if (requireRecordedLength && expected != length) return null
+    return spans.map { span ->
+        span.file?.takeIf { it.length() == span.length }
+            ?: if (requireRecordedLength) return null else throw IOException("Missing download file")
+    }
+}
+
+@UnstableApi
+internal fun preferredDownloadCache(key: String, caches: List<Cache>): Cache? {
+    var first: Cache? = null
+    for (cache in caches) {
+        if (cache.getCachedBytes(key, 0, Long.MAX_VALUE) <= 0) continue
+        if (first == null) first = cache
+        else {
+            if (first.completeFiles(key, true) != null) return first
+            if (cache.completeFiles(key, true) != null) return cache
+        }
+    }
+    return first
+}
+
+@UnstableApi
+internal fun verifiedMoveFiles(
+    key: String, sources: List<Cache>, target: Cache?, publicFile: File?, publicFolder: File?,
+): List<File> {
+    // removeResource deletes one span at a time. Only a committed destination can
+    // justify removing the remaining spans after an interrupted cleanup.
+    val committed = if (target != null) target in sources && target.completeFiles(key, true) != null
+        else publicFile != null && publicFolder != null && publicFile.length() > 0 &&
+            publicFile.parentFile?.parentFile?.parentFile == publicFolder // folder/artist/album/song
+    val copies = mutableListOf<List<File>>()
+    for (source in sources) {
+        val files = source.completeFiles(key, false)
+        if (files != null) copies.add(files)
+        else if (!committed || source === target) throw IOException("Incomplete download")
+    }
+    if (publicFile != null) copies.add(listOf(publicFile))
+    verifyDownloadCopies(copies)
+    return copies.firstOrNull() ?: throw IOException("Download unavailable")
+}
+
+/** After a crash the same song can occupy two caches with different span boundaries. */
+internal fun verifyDownloadCopies(copies: List<List<File>>) {
+    if (copies.size < 2) return
+    val length = copies.first().sumOf { it.length() }
+    if (copies.any { copy -> copy.sumOf { it.length() } != length }) throw IOException("Conflicting download copies")
+    val buffer = ByteArray(64 * 1024)
+    fun fingerprint(files: List<File>): ByteArray {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for (file in files) file.inputStream().use { input ->
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest()
+    }
+    val expected = fingerprint(copies.first())
+    for (files in copies.drop(1)) {
+        if (!expected.contentEquals(fingerprint(files))) throw IOException("Conflicting download copies")
+    }
+}
+
 /**
  * Where audio bytes come from, in order: a finished download, the rolling
  * stream cache, the network. Both caches are keyed by song id and quality, never
@@ -346,7 +416,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     internal fun downloadTarget(key: String, folder: String?): Cache? {
         val folders = settings.value.downloadFolders
         if (folders.selected == null && folders.previous.isEmpty()) return local
-        caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }?.let { return it }
+        preferredDownloadCache(key, caches())?.let { return it }
         return cards[folder ?: return local]
     }
 
@@ -396,56 +466,60 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     }
 
     /** Copy only local, finished bytes. Leave the source available until the new copy is durable. */
-    internal fun moveDownloads(path: String, names: List<String>, owner: dev.nori.music.ffi.Core, progress: (Int) -> Unit) {
-        var missing = false
+    internal fun moveDownloads(
+        path: String, names: List<String>, owner: dev.nori.music.ffi.Core, progress: (Int) -> Unit,
+    ): List<String> {
+        val finished = mutableListOf<String>()
+        val directory = downloadDir ?: return finished
+        val publicFolder = directory.takeIf { path.startsWith("content://") }
         for ((index, name) in names.withIndex()) {
-            synchronized(moving) {
-                val key = dev.nori.music.ffi.net.downloadKey(name)
-                val source = caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }
-                val publicFile = publicStore?.file(key)
-                val tree = path.startsWith("content://")
-                val target = when {
-                    tree -> null
-                    path.isEmpty() -> local
-                    else -> cards[path] ?: throw IOException("Download storage unavailable")
-                }
-                when {
-                    source == null && publicFile == null -> missing = true
-                    target != null && target === source -> {
-                        // A previous move may have committed the destination just before process death.
-                        if (publicFile != null) {
-                            val length = publicFile.length()
-                            if (completeFiles(key, target).sumOf { it.length() } != length) throw IOException("Incomplete copy")
-                            finishCopy(target, key, length)
-                            publicDownloads.remove(key)
-                        }
+            if (settings.value.downloadFolders.selected.orEmpty() != path) break
+            val moved = try {
+                synchronized(moving) {
+                    val key = dev.nori.music.ffi.net.downloadKey(name)
+                    val target = when {
+                        path.startsWith("content://") -> null
+                        path.isEmpty() -> local
+                        else -> cards[path] ?: return finished
                     }
-                    else -> {
-                        val files = if (publicFile != null) listOf(publicFile) else completeFiles(key, checkNotNull(source))
-                        if (target == null) {
-                            publicDownloads.move(key, path, files) { owner.movedDownloadLayout(name, it) }
-                        } else {
-                            moveDownload(key, files, target)
-                            if (publicFile != null) publicDownloads.remove(key)
-                        }
-                        source?.removeResource(key)
+                    val sources = caches().distinct().filter { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }
+                    val publicFile = publicStore?.file(key)
+                    if (target != null && publicFile == null && sources.singleOrNull() === target &&
+                        target.completeFiles(key, true) != null) return@synchronized
+                    val files = verifiedMoveFiles(key, sources, target, publicFile, publicFolder)
+                    val inPlace = if (target != null) target in sources
+                        else publicFile != null && publicFile.parentFile?.parentFile?.parentFile == publicFolder
+                    // A missing destination or a full card stops the batch. Otherwise every
+                    // remaining song could fill the same space and discard the partial copy.
+                    if (!inPlace) {
+                        val existing = generateSequence(directory) { it.parentFile }.firstOrNull { it.isDirectory }
+                        if (existing != null && existing.usableSpace < files.sumOf { it.length() }) return finished
                     }
+                    if (target == null) {
+                        publicDownloads.move(key, path, files) { owner.movedDownloadLayout(name, it) }
+                    } else {
+                        // A restart may find the committed target before metadata sync or source deletion.
+                        if (target in sources) finishCopy(target, key, files.sumOf { it.length() })
+                        else moveDownload(key, files, target)
+                        if (publicFile != null) publicDownloads.remove(key)
+                    }
+                    for (source in sources) if (source !== target) source.removeResource(key)
                 }
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("move downloaded song", e)
+                if (generateSequence<Throwable>(e) { it.cause }.any {
+                        it is android.system.ErrnoException && it.errno == OsConstants.ENOSPC ||
+                            it.message?.contains("ENOSPC") == true
+                    } || downloadDir == null) return finished
+                false
             }
+            if (moved) finished.add(name)
             progress(index + 1)
         }
-        if (missing) throw IOException("Some downloads are unavailable")
-    }
-
-    private fun completeFiles(key: String, source: Cache): List<File> {
-        val spans = source.getCachedSpans(key)
-        val length = spans.sumOf { it.length }
-        if (length <= 0 || !source.isCached(key, 0, length)) throw IOException("Incomplete download")
-        val expected = ContentMetadata.getContentLength(source.getContentMetadata(key))
-        if (expected > length) throw IOException("Incomplete download")
-        return spans.map { span ->
-            span.file?.takeIf { it.length() == span.length } ?: throw IOException("Missing download file")
-        }
+        return finished
     }
 
     private fun moveDownload(key: String, files: List<File>, target: Cache) {

@@ -4,6 +4,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod exfat;
+
 fn root(folder: &Path) -> io::Result<&Path> {
     folder.parent().and_then(Path::parent).ok_or(io::ErrorKind::InvalidInput.into())
 }
@@ -76,21 +79,26 @@ pub(super) fn directory(path: &Path, create: bool) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Reject traversal, linked directories, and files replaced by the user.
+/// Library scans and playback check the path and metadata only. Operations
+/// that could discard data also verify the contents on exFAT.
 pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
-    read_record(folder, record).map(|(path, meta, _)| (path, meta))
+    resolve_record(folder, record, false, None).map(|(path, meta, _, _)| (path, meta))
 }
 
-fn read_record(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata, Option<String>)> {
+fn read_record(record: &Path) -> io::Result<String> {
     let mut data = String::new();
-    File::open(record)?.take(1024).read_to_string(&mut data)?;
-    if data.len() == 1024 {
+    File::open(record)?.take(2048).read_to_string(&mut data)?;
+    if data.len() == 2048 {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(data)
+}
+
+fn record_path(folder: &Path, data: &str) -> io::Result<(PathBuf, Option<String>)> {
     let fields = data.split('\n').collect::<Vec<_>>();
-    let (expected, artist, album, title, request) = match fields.as_slice() {
-        [expected, artist, album, title] => (expected, artist, album, title, None),
-        [expected, artist, album, title, request] => (expected, artist, album, title, Some(request.to_string())),
+    let (artist, album, title, request) = match fields.as_slice() {
+        [_, artist, album, title] => (artist, album, title, None),
+        [_, artist, album, title, request] => (artist, album, title, Some(request.to_string())),
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };
     for part in [artist, album, title] {
@@ -103,17 +111,58 @@ fn read_record(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadat
     path.push(album);
     directory(&path, false)?;
     path.push(title);
+    Ok((path, request))
+}
+
+fn resolve_record(folder: &Path, record: &Path, verify: bool, original: Option<&Path>) -> io::Result<(PathBuf, fs::Metadata, bool, Option<String>)> {
+    let data = read_record(record)?;
+    let (expected, _) = data.split_once('\n').ok_or(io::ErrorKind::InvalidData)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if verify {
+        exfat::check_volume(folder, expected)?;
+    }
+    let (path, request) = record_path(folder, &data)?;
     let meta = fs::symlink_metadata(&path)?;
-    if !meta.is_file() || stamp(&meta, &path)? != *expected {
+    if !meta.is_file() {
         return Err(io::ErrorKind::NotFound.into());
     }
-    Ok((path, meta, request))
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if verify && expected.starts_with("copy ") {
+        let file = record.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix('.')).ok_or(io::ErrorKind::InvalidData)?;
+        let relative = &data[expected.len() + 1..];
+        if exfat::recover(folder, file, original, &path, expected, |stamp| exfat::stage(record, stamp, relative))? {
+            return Ok((path, meta, true, request));
+        }
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = original;
+    let exfat = expected.starts_with("exfat ");
+    let matches = if exfat {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            exfat::matches(folder, &path, &meta, expected, verify)?
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = verify;
+            false
+        }
+    } else {
+        stamp(&meta, &path)? == expected
+    };
+    if !matches {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok((path, meta, exfat, request))
 }
 
 pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
     let records = index(dir, folder);
     remove_record(folder, &records.join(file))?;
     let pending = records.join(format!(".{file}"));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    exfat::stream::recover(folder, &pending, None)?;
     match remove_record(folder, &pending) {
         // Interrupted writes can leave a partial record with no published file.
         Err(e) if e.kind() == io::ErrorKind::InvalidData => fs::remove_file(pending),
@@ -122,8 +171,8 @@ pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
 }
 
 fn remove_record(folder: &Path, record: &Path) -> io::Result<()> {
-    match resolve(folder, record) {
-        Ok((path, _)) => fs::remove_file(path)?,
+    match resolve_record(folder, record, true, None) {
+        Ok((path, _, _, _)) => fs::remove_file(path)?,
         // The card may have disappeared after the caller checked it. Keep
         // the private record so a deferred removal can locate the file.
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) && folder.is_dir() => {}
@@ -159,16 +208,22 @@ fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 // FAT drivers synthesize inode numbers that can change after a remount.
-// Keep these downloads in staging, where the storage key is the filename.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn stable_inodes(source: &File) -> bool {
+enum Publication {
+    Private,
+    Exclusive,
+    Exfat,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publication(source: &File) -> Publication {
     use std::mem::MaybeUninit;
     use std::os::fd::AsRawFd;
     let mut info = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the supplied buffer on success.
     let info = unsafe {
         if libc::fstatfs(source.as_raw_fd(), info.as_mut_ptr()) != 0 {
-            return false;
+            return Publication::Private;
         }
         info.assume_init()
     };
@@ -176,12 +231,22 @@ fn stable_inodes(source: &File) -> bool {
     {
         const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
         const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
-        !matches!(info.f_type as u32, MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC)
+        match info.f_type as u32 {
+            MSDOS_SUPER_MAGIC => Publication::Private,
+            EXFAT_SUPER_MAGIC => Publication::Exfat,
+            _ => Publication::Exclusive,
+        }
     }
     #[cfg(target_os = "macos")]
     {
         let name = info.f_fstypename.map(|c| c as u8);
-        !name.starts_with(b"msdos\0") && !name.starts_with(b"exfat\0")
+        if name.starts_with(b"msdos\0") {
+            Publication::Private
+        } else if name.starts_with(b"exfat\0") {
+            Publication::Exfat
+        } else {
+            Publication::Exclusive
+        }
     }
 }
 
@@ -206,11 +271,13 @@ pub(super) fn order_write(file: &File) -> io::Result<()> {
 // download or another encoding can own the same path without satisfying this request.
 pub(super) fn recover_download(dir: &Path, folder: &Path, file: &str, request: &str) -> io::Result<bool> {
     let records = index(dir, folder);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    exfat::stream::recover(folder, &records.join(format!(".{file}")), Some(request))?;
     let promoted = promote_pending(folder, &records, file, None)?;
     #[cfg(not(unix))]
     let _ = promoted;
-    match read_record(folder, &records.join(file)) {
-        Ok((_, _, key)) if key == Some(super::file_name(request)) => {
+    match resolve_record(folder, &records.join(file), true, None) {
+        Ok((_, _, _, key)) if key == Some(super::file_name(request)) => {
             #[cfg(unix)]
             if !promoted {
                 File::open(records)?.sync_all()?;
@@ -227,13 +294,16 @@ pub(super) fn recover_pending(dir: &Path, folder: &Path, file: &str, original: O
     if folder.parent() == Some(dir) {
         return Ok(false);
     }
-    promote_pending(folder, &index(dir, folder), file, original)
+    match promote_pending(folder, &index(dir, folder), file, original) {
+        Err(e) if e.kind() == io::ErrorKind::NotConnected && original.is_none() => Ok(false),
+        result => result,
+    }
 }
 
 fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
     let temp = records.join(format!(".{file}"));
-    match resolve(folder, &temp) {
-        Ok((path, meta)) => {
+    match resolve_record(folder, &temp, true, original) {
+        Ok((path, meta, exfat, _)) => {
             // The original may have changed since an interrupted move. Only
             // this recovery path needs to compare bytes before deleting it.
             if let Some(original) = original {
@@ -241,11 +311,15 @@ fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&
             }
             #[cfg(unix)]
             File::open(path.parent().unwrap())?.sync_all()?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if exfat {
+                exfat::release_staging(folder, file, &path, meta.len())?;
+            }
             // A crash between hard-link publication and index promotion
             // can leave a second name for the same bytes in staging.
             let staging = folder.join(format!(".move-{file}"));
             match fs::symlink_metadata(&staging) {
-                Ok(other) if other.is_file() && stamp(&other, &staging)? == stamp(&meta, &path)? => fs::remove_file(staging)?,
+                Ok(other) if !exfat && other.is_file() && stamp(&other, &staging)? == stamp(&meta, &path)? => fs::remove_file(staging)?,
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
@@ -256,12 +330,13 @@ fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&
             Ok(true)
         }
         // Interrupted record writes and unclaimed filenames can be retried.
+
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData) => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
+pub(super) fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
     let mut source = File::open(original)?;
     let mut destination = File::open(copy)?;
     let mut a = vec![0; 64 * 1024];
@@ -279,23 +354,58 @@ fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
 }
 
 pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-    publish(dir, part, file, None, layout)
+    publish(dir, part, file, None, None, layout)
 }
 
-pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+pub(super) fn finish_move(dir: &Path, part: &Path, file: &str, from: File, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+    // A move already has a durable original. On exFAT copy straight from it
+    // into the exclusively created file, without another full copy on the card.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if folder.parent() != Some(dir) && matches!(publication(&File::open(folder)?), Publication::Exfat) && index(dir, folder).try_exists()? {
+            return publish(dir, part, file, Some(from), None, layout);
+        }
+    }
+    super::stage_move(from, part)?;
+    finish(dir, part, file, layout)
+}
+
+fn candidates<'a>(folder: &Path, parts: &'a [String], request: Option<&str>, _sync_step: impl Fn(&File) -> io::Result<()>) -> io::Result<impl Iterator<Item = (PathBuf, String)> + 'a> {
+    let [artist, album, title] = parts else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
+    let artist_dir = root(folder)?.join(artist);
+    if directory(&artist_dir, true)? {
+        #[cfg(unix)]
+        _sync_step(&File::open(root(folder)?)?)?;
+    }
+    let album_dir = artist_dir.join(album);
+    if directory(&album_dir, true)? {
+        #[cfg(unix)]
+        _sync_step(&File::open(&artist_dir)?)?;
+    }
+    let prefix = format!("{artist}\n{album}\n");
+    let suffix = request.map_or_else(String::new, |key| format!("\n{}", super::file_name(key)));
+    Ok((1..=9999).map(move |n| {
+        let name = if n == 1 { title.clone() } else { format!("{stem} ({n}).{ext}") };
+        (album_dir.join(&name), format!("{prefix}{name}{suffix}"))
+    }))
+}
+
+pub(super) fn publish(dir: &Path, part: &Path, file: &str, original: Option<File>, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
     let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if folder.parent() == Some(dir) {
         return fs::rename(part, folder.join(file));
     }
     let records = index(dir, folder);
-    if !records.try_exists()? {
+    if original.is_none() && !records.try_exists()? {
         return fs::rename(part, folder.join(file));
     }
     let record = records.join(file);
     let temp = records.join(format!(".{file}"));
     // A crash may leave a published track before the download row settles.
-    let published = match read_record(folder, &record) {
-        Ok((_, _, key)) if request.is_some() && key != request.map(super::file_name) => {
+    let published = match resolve_record(folder, &record, true, None) {
+        Ok((_, _, _, key)) if request.is_some() && key != request.map(super::file_name) => {
             // The new bytes have arrived. Revalidate ownership before retiring the old copy.
             remove_record(folder, &record)?;
             false
@@ -309,31 +419,43 @@ pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>
         Err(e) => return Err(e),
     };
     if published {
+        if original.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         return match fs::remove_file(part) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         };
     }
     let mut bytes = Vec::with_capacity(4096);
-    let source = File::open(part)?;
+    let direct = original.is_some();
+    let mut source = match original {
+        Some(file) => file,
+        None => File::open(part)?,
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !stable_inodes(&source) {
+    let publication = if direct { Publication::Exfat } else { publication(&source) };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(publication, Publication::Private) {
         return fs::rename(part, folder.join(file));
     }
     (&source).take(4096).read_to_end(&mut bytes)?;
     let Some(parts) = layout(bytes) else {
         // Keep unknown formats playable in the original private store.
+        if direct {
+            use std::io::Seek;
+            source.rewind()?;
+            super::stage_move(source, part)?;
+        }
         return fs::rename(part, folder.join(file));
     };
-    let [artist, album, title] = parts.as_slice() else { return Err(io::ErrorKind::InvalidInput.into()) };
-    let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
     let metadata = source.metadata()?;
     // The ordering guarantee ends at the volume boundary. Keep full
     // syncs when the private index and the chosen folder are on different drives.
     #[cfg(target_os = "macos")]
     let same_volume = {
         use std::os::unix::fs::MetadataExt;
-        metadata.dev() == records.metadata()?.dev()
+        !direct && metadata.dev() == records.metadata()?.dev()
     };
     let sync_step = |file: &File| {
         #[cfg(target_os = "macos")]
@@ -342,18 +464,13 @@ pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>
         }
         file.sync_all()
     };
-    let artist_dir = root(folder)?.join(artist);
-    if directory(&artist_dir, true)? {
-        #[cfg(unix)]
-        sync_step(&File::open(root(folder)?)?)?;
+    let names = candidates(folder, &parts, request, sync_step)?;
+    // Only the renamed file needs flushing here. exFAT syncs its new copy.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(publication, Publication::Exclusive) {
+        sync_step(&source)?;
     }
-    let album_dir = artist_dir.join(album);
-    if directory(&album_dir, true)? {
-        #[cfg(unix)]
-        sync_step(&File::open(&artist_dir)?)?;
-    }
-    // A directory sync alone does not write the audio data to the device.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     sync_step(&source)?;
     let before = match stamp(&metadata, part) {
         Ok(identity) => identity,
@@ -363,28 +480,35 @@ pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>
         #[cfg(not(windows))]
         Err(e) => return Err(e),
     };
-    for n in 1..=9999 {
-        let name = if n == 1 { title.clone() } else { format!("{stem} ({n}).{ext}") };
-        let path = album_dir.join(&name);
-        // Avoid writing a pending record for an obvious collision. Publication
-        // itself still has to be exclusive if another writer races this check.
+    for (path, relative) in names {
         if path.try_exists()? {
             continue;
         }
+        #[cfg(unix)]
+        let album_dir = path.parent().unwrap();
         let stage = |identity: &str| -> io::Result<()> {
             let mut out = File::create(&temp)?;
-            let mut data = format!("{identity}\n{artist}\n{album}\n{name}");
-            if let Some(request) = request {
-                data.push('\n');
-                data.push_str(&super::file_name(request));
-            }
-            out.write_all(data.as_bytes())?;
+            out.write_all(format!("{identity}\n{relative}").as_bytes())?;
             sync_step(&out)?;
             // Recovery needs the pending directory entry as well as its contents.
             #[cfg(unix)]
             sync_step(&File::open(&records)?)?;
             Ok(())
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(publication, Publication::Exfat) {
+            if !exfat::publish(&source, folder, &path, &temp, &relative, |stamp| exfat::stage(&temp, stamp, &relative))? {
+                continue;
+            }
+            File::open(album_dir)?.sync_all()?;
+            // After this point recovery can finish using the pending record
+            // alone. Do not leave a second copy behind a committed record.
+            if !direct {
+                fs::remove_file(part)?;
+            }
+            fs::rename(&temp, &record)?;
+            return File::open(&records)?.sync_all();
+        }
         stage(&before)?;
         let linked = match rename_exclusive(part, &path) {
             Ok(()) => false,
@@ -406,7 +530,7 @@ pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>
                 stage(&after)?;
             }
             #[cfg(unix)]
-            sync_step(&File::open(&album_dir)?)?;
+            sync_step(&File::open(album_dir)?)?;
             fs::rename(&temp, &record)
         };
         if let Err(e) = save() {

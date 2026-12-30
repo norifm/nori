@@ -282,10 +282,11 @@ measure how well the app aligns lyrics and how often two voices compete.
 `DownloadFolders` keeps the destination for new downloads and the earlier locations on this device.
 The app also checks its original folder. Backups omit these paths. The stream cache stays in its own folder.
 
-When the location changes, you can leave completed downloads in place or move them across all profiles.
-The core records the folder of an unfinished transfer in `downloads.partial_folder` so it can resume
-on the same drive. The app saves both locations before it moves any files.
-It checks each copy before it deletes the original, so a failed move leaves the songs playable.
+When you change locations, Move includes started and completed downloads across all profiles.
+An interrupted transfer resumes in `downloads.partial_folder`. The app commits the new setting
+and each requested `move_folder` together. Only finished files move. The request stays on the row
+until the destination is durable, so restarting can retry it without another server request.
+Keep in place cancels outstanding moves. Songs still waiting to start use the new location.
 
 Android keeps private downloads in a Media3 cache per volume. On Android 11 and later, a local
 folder under Music or Download can instead hold regular audio files. The picker identifies the
@@ -294,11 +295,17 @@ it after syncing the bytes. Its private index maps each download key to a URI an
 The app checks for external changes when it returns to the foreground. A missing volume preserves
 the association. Removing a public download also removes the managed audio file.
 
-Desktop and terminal stage partial downloads separately under `.nori-downloads`. A new folder
+Desktop and terminal normally stage partial downloads under `.nori-downloads`. A new folder
 selection enables visible audio files in that folder. Existing selections keep the previous
 layout until reselected. The store keeps private files for unknown formats and filesystems
 where it cannot publish safely. A private record identifies each visible file so removal can
-skip files the user replaced.
+skip files the user replaced. On macOS and Linux, exFAT file IDs can change after a remount.
+The store checks a card marker and file metadata for playback, and verifies a SHA-256 digest
+before removal. Fresh exFAT downloads write directly to an exclusively created track. Its
+name can appear in the folder while downloading. The player sees it only after the store
+restores the audio header and commits the record. A stopped transfer returns to staging.
+Finishing a staged part or replacing an existing track can temporarily require space for
+another copy. Moves copy directly from the old location.
 For private downloads, `Settings` records removals from absent drives in `app_kv`.
 Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
 measure storage or start a download.

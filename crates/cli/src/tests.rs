@@ -1215,8 +1215,9 @@ fn the_download_folder_can_be_chosen_and_reset() {
         assert!(!dialog.contains("Other apps can see"), "{dialog}");
         for words in [
             "Move existing downloads?",
-            "This includes completed downloads from all profiles.",
-            "Downloads in progress will finish where they started.",
+            "This includes all profiles.",
+            "Downloads in progress will move",
+            "once they finish.",
             "Keep in place",
             "Move downloads",
         ] {
@@ -1272,7 +1273,7 @@ fn the_download_folder_warning_precedes_keep_and_move() {
         dump("download-folder-custom-move", &dialog);
         assert_download_folder_warning(&draw(&mut a, 80, 9));
         assert_download_folder_warning(&dialog);
-        for words in ["Move existing downloads?", "This includes completed downloads from all profiles.", "where they started.", "Keep in place", "Move downloads"] {
+        for words in ["Move existing downloads?", "This includes all profiles.", "once they finish.", "Keep in place", "Move downloads"] {
             assert!(dialog.contains(words), "{dialog}");
         }
         assert_eq!(a.cmds.len(), before, "wait for confirmation");

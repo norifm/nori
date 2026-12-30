@@ -133,9 +133,115 @@ impl Part {
     #[cfg(feature = "core")]
     pub(crate) fn anew(&mut self, len: Option<u64>) {
         let _ = fs::remove_file(&self.path);
+        self.set_length(len);
+    }
+
+    #[cfg(feature = "core")]
+    fn set_length(&mut self, len: Option<u64>) {
         let end = len.map_or_else(String::new, |l| format!("-{l}"));
         self.path.set_file_name(format!("{}{end}{PART}", self.stem));
         self.len = len;
+    }
+}
+
+/// A single response can be split across several range requests. Keep
+/// buffered bytes and their logical offset together across those requests.
+#[cfg(feature = "core")]
+pub(crate) struct DownloadWriter<'a> {
+    pub part: &'a mut Part,
+    file: Option<File>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    card: Option<Box<visible::exfat::stream::Card>>,
+}
+
+#[cfg(feature = "core")]
+impl<'a> DownloadWriter<'a> {
+    pub fn new(_store: &Store, part: &'a mut Part, _name: &str, _request: Option<&str>) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            card: _request.map(|key| visible::exfat::stream::Card::open(&_store.dir, part, _name, key)).transpose()?.flatten(),
+            part, file: None,
+        })
+    }
+
+    pub fn size(&self) -> io::Result<u64> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &self.card {
+            return Ok(card.size());
+        }
+        match fs::metadata(&self.part.path) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn begin(&mut self, append: bool, len: Option<u64>) -> io::Result<()> {
+        self.file = None;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if !append {
+                card.restart()?;
+                self.part.len = len;
+            }
+            return Ok(());
+        }
+        if !append {
+            self.part.anew(len);
+        }
+        self.file = Some(File::options().create(true).write(true).append(append).truncate(!append).open(&self.part.path)?);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn fallback(&mut self, bytes: Vec<u8>) -> io::Result<()> {
+        self.card = None;
+        self.begin(false, self.part.len)?;
+        self.file.as_mut().unwrap().write_all(&bytes)
+    }
+
+    pub fn write(&mut self, bytes: &[u8], _layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.write(bytes, self.part.len, _layout)? {
+                self.fallback(prefix)?;
+            }
+            return Ok(());
+        }
+        self.file.as_mut().unwrap().write_all(bytes)
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.flush()? {
+                self.fallback(prefix)?;
+            }
+        }
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+
+    // Stop removes the queue row. Preserve its bytes like an ordinary part,
+    // without leaving a token-headed track visible in the music folder.
+    pub fn pause(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card.take() {
+            self.part.set_length(self.part.len);
+            card.pause(&self.part.path)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, store: &Store, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        self.flush()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card {
+            return card.finish();
+        }
+        store.finish_download(&self.part.path, name, request, layout)
     }
 }
 
@@ -321,6 +427,7 @@ impl Store {
         let limit = settings.prefs(|p| p.cache_mb.max(0) as u64 * 1024 * 1024);
         let store = Store::opened(dir, limit, Arc::default(), Some(settings))?;
         store.finish_removals();
+        store.retry_moves();
         Ok(store)
     }
 
@@ -439,7 +546,33 @@ impl Store {
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
     pub(crate) fn finish_download(&self, part: &Path, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-        visible::publish(&self.dir, part, &file_name(name), request, layout)
+        visible::publish(&self.dir, part, &file_name(name), None, request, layout)
+    }
+
+    #[cfg(all(feature = "core", any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn stopped_transfers(self: &Arc<Self>, core: &Arc<nori_core::Core>, ids: &[ItemKey]) -> Option<std::thread::JoinHandle<()>> {
+        let dirs = self.download_dirs();
+        if ids.is_empty() || dirs.others.is_empty() {
+            return None;
+        }
+        let (store, core, ids) = (self.clone(), core.clone(), ids.to_vec());
+        std::thread::Builder::new().name("nori-stop".into()).spawn(move || {
+            for id in ids {
+                let name = core.download_name(&id);
+                let file = file_name(&name);
+                let Ok(_lock) = writing(&store.dir, &name) else { continue };
+                // A new request may already own the path.
+                if !matches!(core.download_queue_state(&id), Ok(None)) {
+                    continue;
+                }
+                for folder in dirs.all().filter(|d| d.parent() != Some(&store.dir)) {
+                    let pending = visible::index(&store.dir, folder).join(format!(".{file}"));
+                    if let Err(e) = visible::exfat::stream::pause_pending(folder, &pending) {
+                        nori_core::alog::info(&format!("stopping download: {e}"));
+                    }
+                }
+            }
+        }).ok()
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -454,52 +587,142 @@ impl Store {
         writing(&self.dir, name)
     }
 
+    #[cfg(feature = "core")]
+    fn move_lock(dir: &Path) -> io::Result<File> {
+        fs::create_dir_all(dir)?;
+        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("moves.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// Serialize a new selection with recovery and workers from every open profile.
+    #[cfg(feature = "core")]
+    pub fn change_download_folder(dir: &Path, settings: &Settings, path: &str, move_existing: bool) -> io::Result<()> {
+        let _lock = Self::move_lock(dir)?;
+        settings.select_download_folder(path, move_existing).map_err(io::Error::other)?.ok_or(io::ErrorKind::InvalidInput)?;
+        if !move_existing {
+            return Ok(());
+        }
+        let db = settings.app_db().ok_or(io::ErrorKind::NotConnected)?;
+        let names = nori_core::transfers::pending_download_moves(&db.lock(), path).map_err(io::Error::other)?;
+        Self::move_downloads(dir, settings, &names)
+    }
+
+    #[cfg(feature = "core")]
+    fn retry_moves(self: &Arc<Self>) {
+        let Some(settings) = &self.settings else { return };
+        if !settings.prefs(|p| p.download_folders.selected.is_some() || !p.download_folders.previous.is_empty()) {
+            return;
+        }
+        let Some(db) = settings.app_db() else { return };
+        let pending = db.lock().query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE move_folder IS NOT NULL AND done=1)", [], |r| r.get::<_, bool>(0));
+        if matches!(pending, Ok(true)) {
+            let store = self.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = store.resume_moves(None) {
+                    nori_core::alog::info(&format!("resuming download moves: {e}"));
+                }
+            });
+        }
+    }
+
+    #[cfg(feature = "core")]
+    pub(crate) fn resume_moves(&self, finished: Option<&String>) -> io::Result<()> {
+        let Some(settings) = &self.settings else { return Ok(()) };
+        let _lock = Self::move_lock(&self.dir)?;
+        let path = settings.prefs(|p| p.download_folders.selected.clone().unwrap_or_default());
+        let db = settings.app_db().ok_or(io::ErrorKind::NotConnected)?;
+        if let Some(name) = finished {
+            if nori_core::transfers::download_move_requested(&db.lock(), &path, name).map_err(io::Error::other)? {
+                Self::move_downloads(&self.dir, settings, std::slice::from_ref(name))?;
+            }
+        } else {
+            let names = nori_core::transfers::pending_download_moves(&db.lock(), &path).map_err(io::Error::other)?;
+            Self::move_downloads(&self.dir, settings, &names)?;
+        }
+        Ok(())
+    }
+
     /// Move completed songs under the same per-song lock as downloads and removals.
     #[cfg(feature = "core")]
     pub fn move_downloads(dir: &Path, settings: &Settings, names: &[String]) -> io::Result<()> {
-        let dirs = settings.prefs(|p| DownloadDirs::for_device(dir, &p.download_folders));
+        if names.is_empty() {
+            return Ok(());
+        }
+        let (dirs, path) = settings.prefs(|p| (DownloadDirs::for_device(dir, &p.download_folders), p.download_folders.selected.clone().unwrap_or_default()));
         Self::clean_drives(dir, settings, &dirs)?;
-        let mut missing = false;
-        for name in names {
-            let _writing = writing(dir, name)?;
-            let file = file_name(name);
-            if finished_file(dir, &dirs.selected, &file).is_some() {
-                continue;
-            }
-            let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
-                missing = true;
-                continue;
-            };
-            // Publish only a complete file. A failed copy leaves the original playable.
-            let temp = dirs.selected.join(format!(".move-{file}"));
-            let copy = || -> io::Result<()> {
-                let from = File::open(&source)?;
-                if temp.try_exists()? {
-                    fs::remove_file(&temp)?;
-                }
-                stage_move(from, &temp)?;
-                visible::finish(dir, &temp, &file, |prefix| {
-                    let db = settings.app_db()?;
-                    let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
-                    layout
-                })?;
-                #[cfg(unix)]
-                File::open(&dirs.selected)?.sync_all()?;
-                Ok(())
-            };
-            if !visible::recover_pending(dir, &dirs.selected, &file, Some(&source))? {
-                if let Err(e) = copy() {
-                    let _ = fs::remove_file(temp);
-                    return Err(e);
+        let mut failure = None;
+        let mut moved = Vec::new();
+        for batch in names.chunks(64) {
+            let mut stop = false;
+            for name in batch {
+                match Self::move_one(dir, settings, &dirs, name) {
+                    Ok(()) => moved.push(name.clone()),
+                    Err(e) => {
+                        stop = e.kind() == io::ErrorKind::StorageFull || !dirs.selected.is_dir();
+                        failure.get_or_insert(e);
+                        if stop {
+                            break;
+                        }
+                    }
                 }
             }
-            if source == folder.join(&file) {
-                fs::remove_file(source)?;
-            } else {
-                visible::remove(dir, folder, &file)?;
+            if let Some(db) = settings.app_db() {
+                nori_core::transfers::finish_download_moves(&mut db.lock(), &path, &moved).map_err(io::Error::other)?;
+            }
+            moved.clear();
+            if stop {
+                break;
             }
         }
-        if missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+        failure.map_or(Ok(()), Err)
+    }
+
+    #[cfg(feature = "core")]
+    fn move_one(dir: &Path, settings: &Settings, dirs: &DownloadDirs, name: &str) -> io::Result<()> {
+        let _writing = writing(dir, name)?;
+        let file = file_name(name);
+        let target = finished_file(dir, &dirs.selected, &file);
+        let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
+            return target.map(|_| ()).ok_or(io::ErrorKind::NotFound.into());
+        };
+        // Publish only a complete file. A failed copy leaves the original playable.
+        let temp = dirs.selected.join(format!(".move-{file}"));
+        let copy = || -> io::Result<()> {
+            let from = File::open(&source)?;
+            if temp.try_exists()? {
+                fs::remove_file(&temp)?;
+            }
+            visible::finish_move(dir, &temp, &file, from, |prefix| {
+                let db = settings.app_db()?;
+                let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
+                layout
+            })?;
+            #[cfg(unix)]
+            File::open(&dirs.selected)?.sync_all()?;
+            Ok(())
+        };
+        if let Some((path, _)) = target {
+            // Publication committed just before an interruption. Only retire
+            // the old copy when it still agrees with the complete destination.
+            if source.canonicalize()? == path.canonicalize()? {
+                return Ok(());
+            }
+            visible::verify_copy(&source, &path)?;
+            #[cfg(unix)]
+            File::open(path.parent().unwrap())?.sync_all()?;
+        } else if !visible::recover_pending(dir, &dirs.selected, &file, Some(&source))? {
+            if let Err(e) = copy() {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
+        }
+        if source == folder.join(&file) {
+            fs::remove_file(source)?;
+        } else {
+            visible::remove(dir, folder, &file)?;
+        }
+        Ok(())
     }
 
     /// Delete each drive's copies. Keep the names for drives that are away.
@@ -538,7 +761,22 @@ impl Store {
             lock.lock()?;
             let names = pending()?;
             if !names.is_empty() {
-                Self::remove_in(dir, None, [folder], &names)?;
+                match Self::remove_in(dir, None, [folder], &names) {
+                    // Another card at this mount point must not block unrelated songs.
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                        // Only acknowledge the entries belonging to this card, even
+                        // when a previous batch already removed some of them.
+                        for name in &names {
+                            match Self::remove_in(dir, None, [folder], std::slice::from_ref(name)) {
+                                Err(e) if e.kind() == io::ErrorKind::NotConnected => continue,
+                                result => result?,
+                            }
+                            settings.downloads_deleted(&path, vec![name.clone()]).map_err(io::Error::other)?;
+                        }
+                        continue;
+                    }
+                    result => result?,
+                }
                 settings.downloads_deleted(&path, names).map_err(io::Error::other)?;
             }
         }
@@ -1212,6 +1450,34 @@ mod tests {
         assert!(!original.exists());
         assert_eq!(store.downloaded("song"), Some(d.join("Band/Album/Track.flac")));
         assert!(folder.join(".move-song").is_dir());
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn a_committed_download_move_can_finish_after_a_restart() {
+        let d = dir("move-committed");
+        let settings = Settings::new();
+        let path = d.join("app.db").to_string_lossy().into_owned();
+        settings.open(&path).unwrap();
+        let db = nori_core::db::open(&path, "a").unwrap();
+        db.execute_batch("INSERT INTO downloads(server,id,ts,named,done) VALUES('a','song',0,0,1)").unwrap();
+        let store = Store::open_for(d.join("music"), settings.clone()).unwrap();
+        let original = store.download_path("song");
+        fs::write(&original, b"finished").unwrap();
+        let card = prepare_download_staging(&store.dir, &d).unwrap();
+        let target = d.path().to_str().unwrap();
+        settings.select_download_folder(target, true).unwrap().unwrap();
+        let copy = card.join("song");
+        fs::write(&copy, b"conflict").unwrap();
+        assert!(store.resume_moves(None).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"finished");
+        assert_eq!(fs::read(&copy).unwrap(), b"conflict");
+        assert_eq!(nori_core::transfers::pending_download_moves(&db, target).unwrap(), ["song"]);
+        fs::write(&copy, b"finished").unwrap();
+        store.resume_moves(None).unwrap();
+        assert!(!original.exists());
+        assert_eq!(fs::read(copy).unwrap(), b"finished");
+        assert!(nori_core::transfers::pending_download_moves(&db, target).unwrap().is_empty());
     }
 
     #[cfg(feature = "core")]

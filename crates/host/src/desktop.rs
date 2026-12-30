@@ -146,25 +146,12 @@ impl Root {
         Ok(prefs)
     }
 
-    fn completed_downloads(&self) -> std::io::Result<Vec<String>> {
-        // The queue's weak connection can expire when another profile's account sheet closes.
-        // The app connection still sees every profile's downloads.
-        let Some(db) = self.app.settings.app_db() else { return Ok(Vec::new()) };
-        let db = db.lock();
-        // The downloads table first appears when a profile opens.
-        let has_table = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='downloads')";
-        if !db.query_row(has_table, [], |r| r.get::<_, bool>(0)).map_err(std::io::Error::other)? {
-            return Ok(Vec::new());
-        }
-        let profiles = nori_core::transfers::downloads_by_profile(&db).map_err(std::io::Error::other)?;
-        drop(db);
-        Ok(profiles.into_iter().flat_map(|p| p.files).collect())
-    }
-
     /// Check the destination before asking about existing downloads.
     pub fn download_location(&self, parent: Option<&Path>) -> std::io::Result<u64> {
         self.check_download_folder(parent)?;
-        Ok(self.completed_downloads()?.len() as u64)
+        let Some(db) = self.app.settings.app_db() else { return Ok(0) };
+        let db = db.lock();
+        nori_core::transfers::movable_download_count(&db).map_err(std::io::Error::other)
     }
 
     fn check_download_folder(&self, parent: Option<&Path>) -> std::io::Result<()> {
@@ -192,19 +179,10 @@ impl Root {
             Some(p) => p.to_str().ok_or(io::ErrorKind::InvalidInput)?,
             None => "",
         };
-        let names = if move_existing { self.completed_downloads()? } else { Vec::new() };
         if let Some(parent) = parent {
             nori_engine::store::prepare_download_folder(&crate::music_dir(&self.data), parent)?;
         }
-        let settings = &self.app.settings;
-        settings.edit_by_name("downloadFolder", path).ok_or(io::ErrorKind::InvalidInput)?;
-        if !names.is_empty() {
-            if !settings.download_location_saved() {
-                return Err(io::Error::other("could not save the download location"));
-            }
-            nori_engine::Store::move_downloads(&crate::music_dir(&self.data), settings, &names)?;
-        }
-        Ok(())
+        nori_engine::Store::change_download_folder(&crate::music_dir(&self.data), &self.app.settings, path, move_existing)
     }
 
     /// Saved profile `id` showing the picture in the file at `from` on its circle, made square and kept
@@ -850,8 +828,14 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 mod tests {
     use super::*;
 
+    fn completed_downloads(root: &Root) -> Vec<String> {
+        let db = root.app.settings.app_db().unwrap();
+        let profiles = nori_core::transfers::downloads_by_profile(&db.lock()).unwrap();
+        profiles.into_iter().flat_map(|p| p.files).collect()
+    }
+
     #[test]
-    fn changing_location_moves_only_completed_downloads_when_asked() {
+    fn changing_location_moves_completed_downloads_and_leaves_the_queue_alone() {
         let home = nori_testdir::TempDir::new("change-location");
         let root = Root::new(home.path());
         root.open_settings().unwrap();
@@ -860,7 +844,7 @@ mod tests {
         let db = Arc::new(parking_lot::Mutex::new(db));
         root.app.db.set(&db);
         let store = nori_engine::Store::open_for(crate::music_dir(home.path()), root.app.settings.clone()).unwrap();
-        let names = root.completed_downloads().unwrap();
+        let names = completed_downloads(&root);
         assert_eq!(names.len(), 2);
         for name in &names {
             std::fs::write(store.download_path(name), name).unwrap();
@@ -900,7 +884,7 @@ mod tests {
             ('a','1',0,1,1,'Artist','Album','Track'),('b','1',0,1,1,'Artist','Album','Track')").unwrap();
         drop(db);
         let store = nori_engine::Store::open_for(crate::music_dir(home.path()), root.app.settings.clone()).unwrap();
-        let names = root.completed_downloads().unwrap();
+        let names = completed_downloads(&root);
         let card = home.join("card");
         std::fs::create_dir(&card).unwrap();
         for name in &names {
