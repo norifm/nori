@@ -67,6 +67,7 @@ import dev.nori.music.app.BuildConfig
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
 import dev.nori.music.downloads.DownloadMove
+import dev.nori.music.app.vm.SettingOption
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
@@ -258,13 +259,27 @@ private fun SeasonPicker(row: SettingRow.Seasons, onChange: (String) -> Unit) {
 private const val DIMMED = 0.38f
 
 @Composable
-private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) -> Unit) {
+private fun Choice(
+    row: SettingRow.Choice, divider: Boolean,
+    extra: (@Composable (close: () -> Unit) -> Unit)? = null,
+    onChange: (SettingOption) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     GroupRow(
         row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled || row.subtitle != null) 1f else DIMMED),
         value = row.shown, subtitle = row.subtitle, chevron = row.subtitle == null, divider = divider, wrapTitle = true,
-        trailing = { NoriPopover(open, { open = false }) { row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o.value); open = false } } } },
+        trailing = {
+            NoriPopover(open, { open = false }) {
+                row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o); open = false } }
+                extra?.invoke { open = false }
+            }
+        },
     )
+}
+
+private object LocalDownloadTree : ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context: android.content.Context, input: android.net.Uri?): Intent =
+        super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
 @Composable
@@ -275,29 +290,66 @@ private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice
     var change by remember { mutableStateOf<DownloadLocationChange?>(null) }
     val status = move
     val canChoose = row.enabled && !checking && status !is DownloadMove.Running
-    Choice(row.copy(enabled = canChoose), divider = divider && status == null) { path ->
-        if (path != row.selected && !checking) {
-            checking = true
-            scope.launch {
-                try {
-                    change = vm.prepareDownloadLocation(path)
-                } finally {
-                    checking = false
-                }
+    fun choose(path: String, label: String?) {
+        if (path == row.selected || checking) return
+        checking = true
+        scope.launch {
+            try {
+                change = vm.prepareDownloadLocation(path, label)
+            } finally {
+                checking = false
             }
         }
     }
-    NoriDialog(change, { change = null }) { (path, files) ->
-        AlertCard(
-            title = { Text(stringResource(R.string.settings_move_downloads_title)) },
-            text = { Text(stringResource(R.string.settings_move_downloads_detail)) },
-            dismissButton = {
-                TextAction(stringResource(R.string.settings_keep_downloads_in_place), { vm.changeDownloadLocation(path); change = null })
-            },
-            confirmButton = {
-                TextAction(stringResource(R.string.settings_move_downloads), { vm.changeDownloadLocation(path, files); change = null })
-            },
-        )
+
+    val picker = rememberLauncherForActivityResult(LocalDownloadTree) { tree -> tree?.let { choose(it.toString(), null) } }
+    val tell = LocalMessages.current
+    val unavailable = stringResource(R.string.settings_picker_unavailable)
+    fun openPicker() {
+        if (dev.nori.music.logged("open download folder picker") { picker.launch(null) } == null) tell(unavailable)
+    }
+    Choice(row.copy(enabled = canChoose), divider = divider && status == null, extra = { close ->
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            PopoverItem(stringResource(R.string.settings_choose_folder)) {
+                close()
+                openPicker()
+            }
+        }
+    }) { choose(it.value, it.label) }
+
+    NoriDialog(change, { change = null }) { pending ->
+        when (pending) {
+            DownloadLocationChange.Unsupported -> AlertCard(
+                title = { Text(stringResource(R.string.settings_download_folder)) },
+                text = { Text(stringResource(R.string.settings_choose_local_folder)) },
+                dismissButton = { TextAction(stringResource(R.string.cancel), { change = null }) },
+                confirmButton = { TextAction(stringResource(R.string.settings_choose_folder), { change = null; openPicker() }) },
+            )
+            is DownloadLocationChange.Keep -> AlertCard(
+                title = { Text(pending.label, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                text = {
+                    Text(stringResource(R.string.settings_public_downloads), Modifier.verticalScroll(rememberScrollState()))
+                },
+                dismissButton = { TextAction(stringResource(R.string.cancel), { change = null }) },
+                confirmButton = {
+                    TextAction(stringResource(R.string.settings_use_folder), { vm.changeDownloadLocation(pending.path, publicLabel = pending.label); change = null })
+                },
+            )
+            is DownloadLocationChange.Move -> AlertCard(
+                title = { Text(stringResource(R.string.settings_move_downloads_title)) },
+                text = {
+                    val detail = stringResource(R.string.settings_move_downloads_detail)
+                    val warning = pending.publicLabel?.let { it + "\n\n" + stringResource(R.string.settings_public_downloads) + "\n\n" }.orEmpty()
+                    Text(warning + detail, Modifier.verticalScroll(rememberScrollState()))
+                },
+                dismissButton = {
+                    TextAction(stringResource(R.string.settings_keep_downloads_in_place), { vm.changeDownloadLocation(pending.path, publicLabel = pending.publicLabel); change = null })
+                },
+                confirmButton = {
+                    TextAction(stringResource(R.string.settings_move_downloads), { vm.changeDownloadLocation(pending.path, pending.files, pending.publicLabel); change = null })
+                },
+            )
+        }
     }
     if (status != null) {
         val scheme = MaterialTheme.colorScheme
@@ -490,7 +542,7 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
     val facts by vm.settingsFacts.collectAsStateWithLifecycle()
     // The page's facts, fetched while it is open: the songs AutoMix measured, what is stored on the
     // phone, the server's music folders.
-    if (id == "data" && LocalPageOnTop.current) LifecycleStartEffect(vm, p.activeServerId) {
+    if (id == "data" && LocalPageOnTop.current) LifecycleStartEffect(vm, p.activeServerId, p.downloadFolders) {
         val storage = vm.watchStorage()
         onStopOrDispose { storage.cancel() }
     }
@@ -805,7 +857,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     if (on && row.name == "playOnBluetooth" && !bluetoothAllowed()) askBluetooth.launch(android.Manifest.permission.BLUETOOTH_CONNECT) else vm.set(row.name, on.toString())
                 }
                 is SettingRow.Choice -> if (row.name == "downloadFolder") DownloadLocationChoice(vm, row, divider)
-                    else Choice(row, divider) { v -> vm.set(row.name, v) }
+                    else Choice(row, divider) { vm.set(row.name, it.value) }
                 is SettingRow.ChipChoice -> ChipChoice(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.Flags -> Flags(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.Note -> Text(row.text, Modifier.padding(horizontal = GROUP_INSET, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

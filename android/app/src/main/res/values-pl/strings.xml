@@ -269,6 +269,11 @@
     <string name="settings_quality_original">Oryginalna</string>
     <string name="settings_download_folder">Miejsce pobierania</string>
     <string name="settings_hint_download_folder">Lokalizacja, pamięć, karta SD</string>
+    <string name="settings_choose_folder">Wybierz folder…</string>
+    <string name="settings_picker_unavailable">Nie udało się otworzyć okna wyboru folderu.</string>
+    <string name="settings_choose_local_folder">Wybierz podfolder w Music lub Download na tym urządzeniu lub na karcie SD.</string>
+    <string name="settings_public_downloads">Inne aplikacje mogą zobaczyć te pliki. nori zarządza nimi i usuwa je, gdy usuwasz pobrane utwory.</string>
+    <string name="settings_use_folder">Użyj folderu</string>
     <string name="settings_internal_storage">Pamięć wewnętrzna</string>
     <string name="settings_storage_unavailable">Pamięć niedostępna</string>
     <string name="settings_move_downloads_title">Przenieść obecne pobrane?</string>

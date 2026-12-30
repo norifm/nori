@@ -251,6 +251,11 @@
     <string name="settings_quality_original">原始</string>
     <string name="settings_download_folder">下载位置</string>
     <string name="settings_hint_download_folder">位置、存储、SD 卡</string>
+    <string name="settings_choose_folder">选择文件夹…</string>
+    <string name="settings_picker_unavailable">无法打开文件夹选择器。</string>
+    <string name="settings_choose_local_folder">请选择此设备或 SD 卡上 Music 或 Download 下的子文件夹。</string>
+    <string name="settings_public_downloads">其他应用可以看到这些文件。nori 会管理这些文件，并在你移除下载时将其删除。</string>
+    <string name="settings_use_folder">使用此文件夹</string>
     <string name="settings_internal_storage">内部存储</string>
     <string name="settings_storage_unavailable">存储不可用</string>
     <string name="settings_move_downloads_title">移动现有下载？</string>

@@ -3289,6 +3289,10 @@
     "Use P2P": "使用 P2P",
     "Use P2P for this Jam?": "在本次 Jam 中使用 P2P？",
     "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "请使用权限受限的独立账号。需要 HTTPS。获准加入 Jam 的人退出后仍可使用此账号。要撤销访问权限，请在服务器上停用来宾账号。",
-    "nori checks for share links when a listener needs one.": "当听众需要分享链接时，nori 会检查服务器是否支持。"
+    "nori checks for share links when a listener needs one.": "当听众需要分享链接时，nori 会检查服务器是否支持。",
+    "Choose a subfolder of Music or Download on this device or an SD card.": "请选择此设备或 SD 卡上 Music 或 Download 下的子文件夹。",
+    "Could not open the folder picker.": "无法打开文件夹选择器。",
+    "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "其他应用可以看到这些文件。nori 会管理这些文件，并在你移除下载时将其删除。",
+    "Use folder": "使用此文件夹"
   }
 }

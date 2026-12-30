@@ -257,6 +257,11 @@
     <string name="settings_quality_original">Original</string>
     <string name="settings_download_folder">Ubicación de descargas</string>
     <string name="settings_hint_download_folder">Ubicación, almacenamiento, tarjeta SD</string>
+    <string name="settings_choose_folder">Elegir carpeta…</string>
+    <string name="settings_picker_unavailable">No se pudo abrir el selector de carpetas.</string>
+    <string name="settings_choose_local_folder">Elige una subcarpeta de Music o Download en este dispositivo o en una tarjeta SD.</string>
+    <string name="settings_public_downloads">Otras apps pueden ver estos archivos. nori los gestiona y los borra cuando eliminas las descargas.</string>
+    <string name="settings_use_folder">Usar carpeta</string>
     <string name="settings_internal_storage">Almacenamiento interno</string>
     <string name="settings_storage_unavailable">Almacenamiento no disponible</string>
     <string name="settings_move_downloads_title">¿Mover las descargas existentes?</string>

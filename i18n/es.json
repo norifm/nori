@@ -3343,6 +3343,10 @@
     "Use P2P": "Usar P2P",
     "Use P2P for this Jam?": "¿Usar P2P en esta Jam?",
     "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "Usa una cuenta aparte con permisos limitados. Se requiere HTTPS. Los invitados pueden seguir usando el acceso después de salir de la Jam. Para revocarlo, desactiva la cuenta de invitado en el servidor.",
-    "nori checks for share links when a listener needs one.": "nori comprueba si se pueden compartir enlaces cuando un oyente necesita uno."
+    "nori checks for share links when a listener needs one.": "nori comprueba si se pueden compartir enlaces cuando un oyente necesita uno.",
+    "Choose a subfolder of Music or Download on this device or an SD card.": "Elige una subcarpeta de Music o Download en este dispositivo o en una tarjeta SD.",
+    "Could not open the folder picker.": "No se pudo abrir el selector de carpetas.",
+    "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "Otras apps pueden ver estos archivos. nori los gestiona y los borra cuando eliminas las descargas.",
+    "Use folder": "Usar carpeta"
   }
 }
