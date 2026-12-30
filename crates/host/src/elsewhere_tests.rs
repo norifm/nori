@@ -501,13 +501,22 @@ impl Discovery for Browsing {
 fn a_remote_made_out_of_sight_starts_out_of_sight() {
     let dir = nori_testdir::TempDir::new("host-hidden-remote");
     let settings = Settings::new();
+    let profile = SavedServer { id: "desk".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
     let mut p = settings.open(&db_path(dir.path())).unwrap();
     (p.remote_control, p.auto_fill, p.third_party_lookups) = (false, None, false);
+    (p.sync, p.servers, p.active_server_id) = (true, vec![profile.clone()], profile.id.clone());
     settings.put(p);
+    // Another device to look for: alone, it never looks.
+    let other_dir = nori_testdir::TempDir::new("host-hidden-remote-other");
+    let other = Settings::new();
+    let mut p = other.open(&db_path(other_dir.path())).unwrap();
+    p.sync = true;
+    other.put(p);
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("hidden-remote-sync").unwrap()));
+    let syncs = nori_sync::hub::grouped(&hub, &sim, &[&settings, &other]);
     let queue = Arc::new(nori_core::queue::Session::new(settings));
     let browsing = Arc::new(Browsing::default());
-    let profile = SavedServer { id: "desk".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
-    let open = Open { http: Patient::new(), discovery: Some(browsing.clone()), tasks: Standing::new(), ..test_open(queue, dir.path(), profile, Box::new(Card::new())) };
+    let open = Open { http: Patient::new(), discovery: Some(browsing.clone()), tasks: Standing::new(), sync: Some(syncs[0].clone()), ..test_open(queue, dir.path(), profile, Box::new(Card::new())) };
     let s = Session::open_on(open, Virtual::default()).unwrap();
     s.in_sight(false);
     s.setting("remoteControl", "true").expect("a setting");

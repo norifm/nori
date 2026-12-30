@@ -1583,7 +1583,7 @@ impl Handle {
         }
         let remote = self.remotes.get().unwrap_or_else(|| {
             #[cfg(feature = "desktop")]
-            let mdns = self.discovery.is_none().then(crate::remote::Mdns::start).flatten();
+            let mdns = self.discovery.is_none().then(crate::remote::Mdns::new);
             #[cfg(feature = "desktop")]
             let discovery = self.discovery.clone().or_else(|| mdns.clone().map(|m| m as Arc<dyn nori_core::remote::Discovery>));
             #[cfg(not(feature = "desktop"))]

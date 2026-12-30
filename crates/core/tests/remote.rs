@@ -3259,6 +3259,7 @@ fn library_discovery_follows_the_foreground_while_playing() {
     let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    let _desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     phone.remote.clone().serve(true);
     phone.playing(&["s1"], 0);
     assert!(announced.1.load(Ordering::Relaxed), "a playing client can find peers for favorite updates");
@@ -7418,6 +7419,41 @@ fn receiving_a_profile_broadcast_does_not_repeat_it_to_the_room() {
     println!("profile edit, LAN requests with three players online: {online}, with one offline: {disconnected}");
     assert!(forwarded, "the only device that can reach the tablet forwarded the edit");
     assert!(only_editor && (2..=4).contains(&online), "only the editor asks both doors, with at most one answer each");
+}
+
+/// A device alone in its group opens no door, announces nothing and looks for nobody, whatever it plays;
+/// the moment another pairs, it does all three. What it played meanwhile is what the other hears.
+#[test]
+fn a_door_opens_and_is_looked_for_only_once_another_device_paired() {
+    let relay = Relay::new();
+    let announced = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    phone.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    phone.playing(&["s1", "s2"], 0);
+    relay.sim.settle();
+    assert!(announced.0.lock().is_none(), "no door");
+    assert!(!announced.1.load(Ordering::Relaxed), "nobody looked for");
+    let at = |volume: u8| Playing { playing: true, volume: Some(volume), ..Default::default() };
+    phone.remote.clone().played(at(41));
+
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let door = announced.0.lock().clone().expect("the door announced");
+    assert!(announced.1.load(Ordering::Relaxed), "others looked for");
+    relay.offline(&[&phone, &desk]);
+    let heard = |volume: u8| {
+        desk.remote.clone().watch(true);
+        desk.remote.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], door.port, door.txt.clone());
+        desk.until("the phone's volume at its door", |r| r.devices().into_iter().find(|d| d.nearby && d.state.as_ref().is_some_and(|s| s.volume == Some(volume))));
+        desk.remote.clone().watch(false);
+        relay.sim.pass(Duration::from_secs(60));
+    };
+    heard(41);
+    // Changed again with the desk's picker closed.
+    phone.remote.clone().played(at(42));
+    phone.remote.clone().played(at(43));
+    heard(43);
+    relay.close();
 }
 
 /// Two of my devices on one network sync their profiles through the door while the sync server

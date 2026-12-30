@@ -363,6 +363,11 @@ fn run(t: &mut Table, n: usize) {
     let page = crate::PlaylistDetail { songs: songs.clone(), ..Default::default() };
     t.row("playlist: overlay", || c.overlaid(&read, Page::PlaylistPage { v: page.clone() }));
     t.row("playlist: clone alone", || page.clone());
+
+    // Most of a library is never played: the mixes of what was go by the songs played.
+    core.db.lock().execute("DELETE FROM song_stats WHERE song_id NOT IN (SELECT song_id FROM song_stats ORDER BY last_played_ms DESC LIMIT 1000)", []).unwrap();
+    t.row("mixes: top, 1000 played", || nori_library::mixes::top(&core.db.lock(), 50, now).unwrap());
+    t.row("mixes: quick picks, 1000 played", || nori_library::mixes::quick_picks(&core.db.lock(), 50, 7, now).unwrap());
 }
 
 #[test]

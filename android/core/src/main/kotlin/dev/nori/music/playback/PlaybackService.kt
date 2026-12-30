@@ -78,6 +78,8 @@ class PlaybackService : MediaLibraryService() {
         /** A song handed over at most this far from where it already plays here goes on, rather than jump. */
         private const val GOES_ON_MS = 1_500L
         const val CMD_TUNING = "nori.tuning"
+        /** The notification's and lock screen's cover, pixels a side. */
+        private const val SESSION_ART = 512
         /**
          * The notification's and lock screen's heart: favourite the current song, or unfavourite it. Two commands,
          * not one toggle: a tap does what the button it was on showed, and the system's media controls, which
@@ -368,9 +370,9 @@ class PlaybackService : MediaLibraryService() {
         }
         session = MediaLibrarySession.Builder(this, controls, callback)
             // Notification and lock-screen art: same connection pool as everything else, last bitmap kept, decoded no larger than needed.
-            // The queue's covers are the app's own content addresses (CarArt), which a car can open too; the
-            // server's are fetched by the provider through the same pool.
-            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, nori.sources.network)).setMaximumOutputDimension(512).build()))
+            // The queue's covers are the app's own content addresses (CarArt), which a car can open too; here they
+            // come from the app's covers without the provider (CoverBitmaps).
+            .setBitmapLoader(CacheBitmapLoader(CoverBitmaps(this, scope, SESSION_ART, DataSourceBitmapLoader.Builder(this).setDataSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, nori.sources.network)).setMaximumOutputDimension(SESSION_ART).build())))
             // Controllers extrapolate the playhead themselves; a broadcast every few seconds is a wake-up for nothing.
             .setPeriodicPositionUpdateEnabled(false)
             // What a long press on a row offers in the car (CarTree).
