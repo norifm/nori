@@ -219,7 +219,8 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                     Box(Modifier.weight(1f).padding(top = 8.dp)) { SheetTitle(title) }
                 }
                 // Let the list grow with discovery. Only scroll once the title and footer leave no more room.
-                val body = if (compact) Modifier else Modifier.weight(1f, fill = p != RoomPage.Main).then(scrolling)
+                // Another device's page is two rows: filled, it would stand taller than the list it came from.
+                val body = if (compact) Modifier else Modifier.weight(1f, fill = p != RoomPage.Main && p !is RoomPage.Remote).then(scrolling)
                 Column(body.padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
                     if (shownDevice != null) {
                         ControlledDevicePage(plugins, shownDevice)
