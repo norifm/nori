@@ -1,8 +1,8 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
   // The queue in play order: what played (dimmed), the song heard, what plays next. A click plays a
-  // song, its button beside takes it out, and a song still to come is dragged anywhere on its row to
-  // another place in play order. As the desktop's, rows glide to where a move or
+  // song, its button beside takes it out, and a song is dragged anywhere on its row to another place among
+  // those still to come, one that has played too. As the desktop's, rows glide to where a move or
   // the next song puts them, and come and go folding.
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -208,6 +208,16 @@
     card.addEventListener("pointerup", up);
     card.addEventListener("pointercancel", up);
   };
+  /** The song heard stays where it is, its card over it and "Playing next" under it. */
+  const fixed = () => {
+    const row = playing();
+    return row ? {
+      at: current,
+      row,
+      over: list?.querySelector<HTMLElement>('[data-rides="over"]'),
+      under: list?.querySelector<HTMLElement>('[data-rides="under"]'),
+    } : null;
+  };
   const move = (from: number, to: number) => player.control("move_song", from, to);
 </script>
 
@@ -240,7 +250,7 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:near.watch use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true, long: () => (near.long ? { first: current + 1, count: after } : null), hold: (at) => near.hold(at === null ? null : items.findIndex((item) => item.q && item.at === at)) }}>
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:near.watch use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true, long: () => (near.long ? { first: 0, count: rows.length } : null), fixed, hold: (at) => near.hold(at === null ? null : items.findIndex((item) => item.q && item.at === at)) }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
   {#key shuffled}{#key whole}
@@ -262,7 +272,8 @@
         class:current={q && at === current}
         aria-current={q && at === current ? "true" : undefined}
         class:past={q && at < current}
-        data-row={q && n?.reorderable && at > current ? "" : undefined}
+        data-row={q && n?.reorderable ? "" : undefined}
+        data-rides={!q && !p.gap && item.key !== "history" ? (item.previous ? "over" : "under") : undefined}
         data-at={q ? at : undefined}
       >
         {#if q}
@@ -536,7 +547,7 @@
     color: var(--accent);
     font-weight: 600;
   }
-  .row.past {
+  .row.past:not(:global(.held)) {
     opacity: 0.5;
   }
   .row:global(.held) {
@@ -751,7 +762,7 @@
       padding: 7px 4px 7px var(--art-inset);
       border-radius: 15px;
     }
-    .row.past {
+    .row.past:not(:global(.held)) {
       opacity: 0.45;
     }
     .title {

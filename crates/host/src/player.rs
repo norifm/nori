@@ -318,7 +318,7 @@ impl Handle {
     fn now_here(&self) -> Now {
         let (repeat, shuffle, len) = self.core.session.playlist(|p| (p.repeat(), p.lit(), p.len() as u32));
         let held = self.remote().is_some_and(|r| r.play_held());
-        let (now, id, file_quality, announced) = self.engine.status_with(|st| {
+        let (mut now, seq, id, file_quality, announced) = self.engine.status_with(|st| {
             let now = Now {
                 state: if held { State::Playing } else { st.state },
                 playing: held || st.state == State::Playing,
@@ -339,8 +339,9 @@ impl Handle {
                 device: None,
                 jam: false,
             };
-            (now, st.id.clone(), st.file_quality.clone(), st.announced.clone())
+            (now, st.seq, st.id.clone(), st.file_quality.clone(), st.announced.clone())
         });
+        now.index = self.entry_at((now.index, seq));
         let song = id.and_then(|id| self.core.session.song(&id)).map(|s| {
             if let Some(on_air) = announced.and_then(|a| self.core.on_air(nori_core::Keyed::key(&s), Some(a.title), a.picture)) {
                 on_air
@@ -395,7 +396,19 @@ impl Handle {
 
     /// The song heard, which during a mix is not yet the queue's current one (`current`).
     fn heard_index(&self, current: i32) -> i32 {
-        self.engine.status_with(|s| s.index).map_or(current, |i| i as i32)
+        self.heard_at().map_or(current, |i| i as i32)
+    }
+
+    /// Where the song heard is in the queue as it is now. The engine takes an edit a moment later, and
+    /// until then its own index is the song's place before it.
+    pub(crate) fn heard_at(&self) -> Option<usize> {
+        self.entry_at(self.engine.status_with(|s| (s.index, s.seq)))
+    }
+
+    /// Where the entry the engine gave as `(index, seq)` is now; its index if it is gone or was only asked for.
+    fn entry_at(&self, (index, seq): (Option<usize>, Option<u64>)) -> Option<usize> {
+        let (Some(i), Some(seq)) = (index, seq) else { return index };
+        self.core.session.playlist(|p| if p.seqs().get(i) == Some(&seq) { Some(i) } else { p.index_of(seq).or(index) })
     }
 }
 

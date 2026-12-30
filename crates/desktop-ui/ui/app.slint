@@ -8744,6 +8744,8 @@ component QueueView inherits Rectangle {
     property <length> edge-step: !root.dragging || root.edge-band <= 0px ? 0px
         : root.drag-y < root.edge-band && root.drag-to > root.playing-row + 1 && queue-scroll.content-y < 0px
             ? -9px * min(1, (root.edge-band - root.drag-y) / root.edge-band)
+        : root.drag-y < root.edge-band && root.from-played && root.drag-dy > 0px && queue-scroll.content-y < 0px
+            ? -9px * min(1, (root.edge-band - root.drag-y) / root.edge-band)
         : root.drag-y > list-box.height - root.edge-band && root.drag-to < root.queue.length - 1 && !root.at-end()
             ? 9px * min(1, (root.drag-y - list-box.height + root.edge-band) / root.edge-band) : 0px;
     Timer {
@@ -8777,7 +8779,7 @@ component QueueView inherits Rectangle {
             }
         }
     }
-    property <bool> valid-drag: root.editable && root.drag-from > root.playing-row
+    property <bool> valid-drag: root.editable && root.drag-from != root.playing-row
         && root.drag-from >= 0 && root.drag-from < root.queue.length && root.queue[root.drag-from].index == root.drag-index;
     changed valid-drag => { if !root.valid-drag { root.cancel-drag(); } }
     property <bool> dragging: false;
@@ -8801,8 +8803,14 @@ component QueueView inherits Rectangle {
     pure function edge(top: length, h: length) -> float {
         return clamp(1 + top / 20px, 0, 1) * clamp((queue-scroll.visible-height - top - h / 2) / 64px, 0, 1);
     }
-    // Songs land after the one playing.
-    property <int> drag-to: root.drag-from < 0 ? -1 : max(root.playing-row + 1, min(root.queue.length - 1, root.drag-from + round(root.drag-dy / 54px)));
+    // Songs land after the one playing. One already played goes past it, and what stands around it (the card over
+    // it, the caption under it), into its place, which is right after it once it moved up a row; or it stays home.
+    property <bool> from-played: root.drag-from >= 0 && root.drag-from < root.playing-row;
+    property <length> played-gap: root.from-played ? 34px + (root.previous != "" ? 62px : 0px) : 0px;
+    property <int> drag-to: root.drag-from < 0 ? -1
+        : root.from-played ? (root.drag-dy < (root.playing-row - root.drag-from - 0.5) * 54px ? root.drag-from
+            : clamp(root.drag-from + round((root.drag-dy - root.played-gap) / 54px), root.playing-row, root.queue.length - 1))
+        : max(root.playing-row + 1, min(root.queue.length - 1, root.drag-from + round(root.drag-dy / 54px)));
     // Center 18px glyphs on the same inset as the song artwork.
     property <length> action-size: 32px;
     property <length> artwork-inset: (self.action-size - 18px) / 2;
@@ -8946,6 +8954,10 @@ component QueueView inherits Rectangle {
                         // Where a drag puts this row: the dragged one under the pointer, those it passes a row aside.
                         property <length> shift: root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? -54px
                             : root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? 54px : 0;
+                        // What stands around the song playing goes up with it: its card, and the caption of the row after.
+                        property <length> around: !root.from-played || root.drag-to == root.drag-from ? 0px
+                            : s.playing || i == root.playing-row + 1 ? -54px : 0px;
+                        animate around { duration: 160ms; enabled: root.drag-from >= 0 && !Motion.reduced; easing: ease-out; }
                         // Once the model has moved, the drag offsets must disappear on the next paint.
                         animate shift { duration: 160ms; enabled: root.drag-from >= 0 && !Motion.reduced; easing: ease-out; }
                         // Opened once: the list makes a row again each time it scrolls back into sight.
@@ -8980,7 +8992,7 @@ component QueueView inherits Rectangle {
                         if i > 0 && qrow.caption != "" && root.from != "": Text {
                             x: parent.width - self.width - 2 * root.artwork-inset;
                             width: min(self.preferred-width, parent.width / 2);
-                            y: 10px;
+                            y: 10px + qrow.around;
                             height: 20px;
                             text: root.next;
                             font-size: 12px;
@@ -8992,14 +9004,14 @@ component QueueView inherits Rectangle {
                         }
                         if qrow.caption != "": Caption {
                             x: 2 * root.artwork-inset;
-                            y: 10px;
+                            y: 10px + (i > 0 ? qrow.around : 0px);
                             height: 20px;
                             text: qrow.caption;
                             vertical-alignment: center;
                             opacity: root.edge(qrow.top + self.y, self.height);
                         }
                         if qrow.card-h > 0px: PreviousQueue {
-                            y: qrow.caption-h;
+                            y: qrow.caption-h + qrow.around;
                             height: 56px;
                             inset: root.artwork-inset;
                             songs: root.previous;
@@ -9025,7 +9037,7 @@ component QueueView inherits Rectangle {
                             opacity: i == root.drag-from && (root.dragging || root.dropping) ? 0
                                 : (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
                             // The row's content inside it, so the row stays hovered over its links and buttons.
-                            // A click plays it. A song still to come is dragged to another place: pressed, it follows the
+                            // A click plays it. Any but the one playing is dragged to another place: pressed, it follows the
                             // pointer once it has moved a few pixels, and lands on the row it is let go over. A click comes
                             // before the release's pointer event, so a drag is still `dragging` there.
                             qt := TouchArea {
@@ -9038,7 +9050,7 @@ component QueueView inherits Rectangle {
                                     if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                                         root.menu(s, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                     }
-                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.editable && !root.dropping && !s.played && !s.playing {
+                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.editable && !root.dropping && !s.playing {
                                         root.drag-index = s.index;
                                         root.drag-from = i;
                                         root.drag-scroll = queue-scroll.content-y;
@@ -9082,7 +9094,7 @@ component QueueView inherits Rectangle {
         height: list-box.height;
         clip: true;
         Rectangle {
-            property <length> landing: root.drag-top + queue-scroll.content-y - root.drag-scroll + (root.drag-to - root.drag-from) * 54px;
+            property <length> landing: root.drag-top + queue-scroll.content-y - root.drag-scroll + (root.drag-to - root.drag-from) * 54px + root.played-gap;
             y: root.dropping ? self.landing : root.held-top;
             animate y { duration: 120ms; enabled: root.dropping && !Motion.reduced; easing: ease-out; }
             height: 54px;

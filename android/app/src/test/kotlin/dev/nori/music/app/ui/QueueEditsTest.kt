@@ -103,6 +103,27 @@ class QueueEditsTest {
         assertEquals(listOf(0f, 0f, 100f, 0f, 0f), (0..4).map { d.step(it) })
     }
 
+    @Test fun `a song already played goes back among those to come, or stays where it was`() {
+        // Row 3 plays, 40 px of captions in its item: rows 0..2 have played, 4 and 5 are to come.
+        val d = QueueDrag().apply { rowHeight = 100f; nowHeight = 140f; size = 6; first = 4; from = 1 }
+        assertFalse(d.moveBy(-50f))
+        assertEquals("it has nowhere to go up there", 0f, d.offset.floatValue, 0f)
+        assertFalse(d.moveBy(140f))
+        assertEquals("nor among the songs played", listOf(0f, 0f, 0f), (2..4).map { d.step(it) })
+        assertTrue(d.moveBy(30f))
+        assertEquals("right after the song playing, which moves up", 3, d.target())
+        assertEquals(listOf(0f, -100f, -100f, 0f, 0f), listOf(0, 2, 3, 4, 5).map { d.step(it) })
+        assertEquals(240f, d.rest(1, 3), 0f)
+        assertTrue(d.moveBy(130f))
+        assertEquals(4, d.target())
+        assertEquals(340f, d.rest(1, 4), 0f)
+        d.moveBy(10_000f)
+        assertEquals(440f, d.offset.floatValue, 0f)
+        assertEquals(5, d.target())
+        assertTrue(d.moveBy(-10_000f))
+        assertEquals(1, d.target())
+    }
+
     @Test fun `the undo offers the last song taken out, once`() {
         val u = QueueUndo<String>()
         assertNull(u.undo())

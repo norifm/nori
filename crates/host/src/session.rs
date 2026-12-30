@@ -3032,7 +3032,7 @@ impl Handle {
 
     /// Removes the song at list index `index` here; if it was playing, the next one takes its place.
     pub(crate) fn remove_here(&self, index: usize) {
-        let (current, playing) = self.engine.status_with(|s| (s.index, s.state == State::Playing));
+        let (current, playing) = (self.heard_at(), self.engine.status_with(|s| s.state == State::Playing));
         let change = self.core.session.remove(index as u32, index as u32 + 1);
         self.edited();
         if let (true, Some(at)) = (current == Some(index), change.at) {

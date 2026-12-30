@@ -330,6 +330,22 @@ fn a_paused_seek_to_the_next_song_waits_for_play() {
     s.close();
 }
 
+/// The player takes an edit a moment later: the queue shown right after it still marks the song heard.
+#[cfg(feature = "desktop")]
+#[test]
+fn an_edit_before_the_song_heard_keeps_its_mark() {
+    let dir = nori_testdir::TempDir::new("host-edit-mark");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    s.play([&songs[..2], &songs[..2]].concat(), 2, false, None);
+    assert!(time.until(Duration::from_secs(3), || card.secs() >= 0.5));
+    s.core.session.move_range(0, 1, 3);
+    assert_eq!(s.engine.status().index, Some(2), "not taken yet");
+    assert_eq!((s.now().index, s.queue_shown(None).heard()), (Some(1), Some(1)));
+    s.close();
+}
+
 #[cfg(feature = "desktop")]
 #[test]
 fn a_paused_seek_before_crossfade_takeover_skips_from_the_song_shown() {

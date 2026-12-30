@@ -3329,6 +3329,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
     val queueNow by rememberUpdatedState(state.queue)
     drag.size = state.queue.size
     // A song is dropped only among those still to come: not above the song playing, nor into what has played.
+    // One from the history goes back among them too.
     drag.first = now + 1
     // When the song playing changes, the list goes with it, the new song to the top, as long as the list
     // was resting on the song that had been playing (or at its end, where it could go no further); a
@@ -3459,6 +3460,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                 if (plain || drag.from == null) stepping.snapTo(aside)
                 else stepping.animateTo(aside, AppMotion.settle())
             }
+            // From the press to the queue that has it: a song from the history is no longer drawn as played.
+            val carried by remember(key) { derivedStateOf { drag.from == place } }
             val back = undo.returning?.takeIf { it.key == key }
             // A row put back by the undo comes in from the side it left by, and does not fade as well.
             val swipe = remember { SwipeState().apply { if (back != null && !plain && back.side != 0f) offset.floatValue = back.side * listWidth } }
@@ -3492,6 +3495,9 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                         fadeOutSpec = null,
                     )
                     .zIndex(if (held) 1f else 0f)
+                    // A song from the history lands under "Playing next": the song playing makes room with all it carries.
+                    .then(if (at != now) Modifier else Modifier.onSizeChanged { drag.nowHeight = it.height.toFloat() }
+                        .graphicsLayer { translationY = if (drag.from == null) 0f else stepping.value })
                     .then(if (held) Modifier.onPlaced { drag.placedTop = it.positionInParent().y } else Modifier),
             ) {
                 // Over the song playing, and in its item as "Playing next" is: it goes along to the next song.
@@ -3505,7 +3511,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                         .graphicsLayer {
                             // Once the drag is over the rows are where they were drawn: no step is left over.
                             translationY = when {
-                                drag.from == null -> 0f
+                                drag.from == null || at == now -> 0f
                                 drag.from == place -> drag.translation
                                 else -> stepping.value
                             }
@@ -3526,12 +3532,17 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                     SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize().padding(horizontal = QUEUE_LIFT_ROOM), swipeColours, reveal = true, inset = 12.dp)
                     val seen = remember { RowPlace() }
                     val links = if (edits) rememberRowLinks() else null
-                    val move = if (!reorderable || at <= now) Modifier else {
+                    val move = if (!reorderable || at == now) Modifier else {
                         val container = LocalPinnableContainer.current
                         val up = say.moveUp
                         val down = say.moveDown
+                        val next = say.menuPlayNext
                         Modifier.semantics {
                             customActions = buildList {
+                                if (at < now) {
+                                    add(CustomAccessibilityAction(next) { vm.move(i, order[now]); true })
+                                    return@buildList
+                                }
                                 if (at > now + 1) add(CustomAccessibilityAction(up) { vm.move(i, order[at - 1]); true })
                                 if (at < order.lastIndex) add(CustomAccessibilityAction(down) { vm.move(i, order[at + 1]); true })
                             }
@@ -3577,7 +3588,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                                     val speed = queueScrollSpeed(finger, list.layoutInfo.viewportSize.height.toFloat(), drag.rowHeight)
                                     val slot = drag.target() ?: return 0f
                                     return when {
-                                        speed < 0 && slot > drag.first && list.canScrollBackward -> speed
+                                        speed < 0 && (if (at < drag.first) drag.offset.floatValue > 0f else slot > drag.first) && list.canScrollBackward -> speed
                                         speed > 0 && slot < drag.size - 1 && list.canScrollForward -> speed
                                         else -> 0f
                                     }
@@ -3613,7 +3624,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                                 } finally {
                                     scrolling?.cancel()
                                     scope.launch {
-                                        val rest = (target - at) * drag.rowHeight
+                                        val rest = drag.rest(at, target)
                                         lift.cancel()
                                         if (!plain && (target != at || drag.scrolled == 0f)) {
                                             val start = drag.offset.floatValue
@@ -3640,7 +3651,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
                         Modifier.fillMaxWidth()
                             .touchedInSight(seen, null)
                             .remoteRow(links, into = i !in kept)
-                            .then(if (played) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
+                            .then(if (played && !carried) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
                             .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered)
                                 // The initial press and the lifted row share the same outline.
                                 .clip(RoundedCornerShape(Radius.cover + QUEUE_LIFT_ROOM))

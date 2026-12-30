@@ -2912,6 +2912,7 @@ pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Play
         position_ms: position_ms.max(0),
         rate: s.pace,
         index: s.index.map(|i| i as u32),
+        seq: s.seq,
         volume,
     }
 }

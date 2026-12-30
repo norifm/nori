@@ -360,6 +360,15 @@ final class PageModel {
         sections[at] = PageModel.shifted(sections[at], source, to)
     }
 
+    /// The same, from one part into another.
+    func shift(_ key: String, from source: Int, into other: String, at to: Int) {
+        guard let a = sections.firstIndex(where: { $0.key == key }), let b = sections.firstIndex(where: { $0.key == other }),
+              sections[a].items.indices.contains(source), to >= 0, to <= sections[b].items.count else { return }
+        var parts = sections
+        parts[b].items.insert(parts[a].items.remove(at: source), at: to)
+        sections = parts
+    }
+
     private static func shifted(_ s: Section, _ source: Int, _ to: Int) -> Section {
         guard s.items.indices.contains(source), s.items.indices.contains(to) else { return s }
         var items = s.items

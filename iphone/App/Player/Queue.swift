@@ -14,23 +14,33 @@ struct QueuePanel: View {
     private enum Taken { case song(String), cleared, previous(Int64) }
     private struct Undo { let words: String; let what: Taken; let id = UUID() }
 
-    /// The rows of what has played and of what plays next, made once per answer: a long queue has too many to make
+    /// The rows of what has played, the song playing and what plays next, made once per answer: a long queue has too many to make
     /// each time something else of the panel changes.
     @MainActor private final class Lines {
         private var edition = -1
-        private(set) var history: [RowLine] = [], next: [RowLine] = []
+        private(set) var all: [RowLine] = []
+        /// How many have played, and whether the row after them plays.
+        private(set) var played = 0, playing = false
+        /// Where what plays next starts.
+        var upcoming: Int { played + (playing ? 1 : 0) }
 
         func of(_ page: PageModel) -> Lines {
             let sections = page.sections
             guard edition != page.edition else { return self }
             edition = page.edition
-            let lines = { (key: String) in RowLine.all(sections.first { $0.key == key }?.items ?? [], own: true) }
-            (history, next) = (lines("history"), lines("next"))
+            let items = { (key: String) in sections.first { $0.key == key }?.items ?? [] }
+            let (history, now) = (items("history"), items("now").prefix(1))
+            all = RowLine.all(history + now + items("next"), own: true)
+            (played, playing) = (history.count, !now.isEmpty)
             return self
         }
     }
     @State private var kept = Lines()
     private var lines: Lines { kept.of(page) }
+    /// The row of the song playing, which the list scrolls to.
+    private var currentRow: String? { let lines = lines; return lines.playing ? lines.all[safe: lines.played]?.id : nil }
+
+    private func toCurrent(_ reader: ScrollViewProxy) { if let row = currentRow { reader.scrollTo(row, anchor: .top) } }
 
     private func part(_ key: String) -> [Item] { page.sections.first { $0.key == key }?.items ?? [] }
 
@@ -42,33 +52,8 @@ struct QueuePanel: View {
             ScrollViewReader { reader in
                 List {
                     SwiftUI.Group {
-                        if !part("history").isEmpty {
-                            caption(Say.history).padding(.top, 4).padding(.bottom, 6)
-                            ForEach(lines.history) { line in
-                                let item = line.item
-                                row(item, take: takes(item) ? { remove(item) } : nil).opacity(0.45).held(tap: { play(item) })
-                                    .modifier(RowSwipes(right: nil, left: takes(item) ? RowSwipe(glyph: Iconoir.minusCircle, words: Say.remove) { remove(item) } : nil, gone: true, reveal: true, inset: 12))
-                            }
-                        }
-                        if let item = part("now").first {
-                            VStack(spacing: 0) {
-                                // Clear of the list's fade once it rests at the top.
-                                VStack(spacing: 0) {
-                                    if !now.jam { previous }
-                                    row(item).held(tap: back)
-                                }
-                                .padding(.top, part("history").isEmpty ? 0 : 14)
-                                if !part("next").isEmpty {
-                                    HStack(spacing: 8) {
-                                        caption(Say.upNext)
-                                        if page.head["from"] is String, let remaining { Text(remaining).type(11, .semibold, .digits, most: 15).foregroundStyle(look.soft).lineLimit(1) }
-                                    }
-                                    .padding(.top, 14).padding(.bottom, 6)
-                                }
-                            }
-                            .id("now")
-                        }
-                        next
+                        if !part("history").isEmpty { caption(Say.history).padding(.top, 4).padding(.bottom, 6) }
+                        songs
                         Color.clear.frame(height: 64)
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: QueuePanel.side, bottom: 0, trailing: QueuePanel.side)).listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -91,7 +76,7 @@ struct QueuePanel: View {
                     // The song playing first, what has played above it. A list takes a place only once its rows are laid out.
                     Task {
                         for _ in 0..<30 {
-                            reader.scrollTo("now", anchor: .top)
+                            toCurrent(reader)
                             try? await Task.sleep(for: .milliseconds(16))
                             if part("history").isEmpty || place.scrolled > 0 { break }
                         }
@@ -104,9 +89,14 @@ struct QueuePanel: View {
                     tapped = nil
                     guard asked || rests, !dragged else { return }
                     rests = true
-                    withAnimation(Theme.shared.motion) { reader.scrollTo("now", anchor: .top) }
+                    withAnimation(Theme.shared.motion) { toCurrent(reader) }
                 }
-                .onChange(of: returns) { rests = true; withAnimation(Theme.shared.motion) { reader.scrollTo("now", anchor: .top) } }
+                // The song moves on before the rows are read again; the list follows once its row is the one playing.
+                .onChange(of: currentRow) { was, row in
+                    guard was != nil, row != nil, rests, !dragged else { return }
+                    withAnimation(Theme.shared.motion) { toCurrent(reader) }
+                }
+                .onChange(of: returns) { rests = true; withAnimation(Theme.shared.motion) { toCurrent(reader) } }
             }
             .mask {
                 VStack(spacing: 0) {
@@ -278,8 +268,9 @@ struct QueuePanel: View {
     }
 
     /// A song of the queue: the one playing has its cover darkened under its bars.
-    private func row(_ item: Item, take: (() -> Void)? = nil) -> some View {
-        let plays = item.key == Nori.shared.now.song?.key && item.index == Nori.shared.now.index
+    private func row(_ item: Item, current: Bool = false, take: (() -> Void)? = nil) -> some View {
+        // The rows and what plays are read apart: after an edit the song playing has a new index in one of them first.
+        let plays = item.key == Nori.shared.now.song?.key && (current || item.index == Nori.shared.now.index)
         return HStack(spacing: 0) {
             Cover(id: item.cover, side: 44)
                 .overlay { if plays { ZStack { RoundedRectangle(cornerRadius: Radius.cover, style: .continuous).fill(.black.opacity(0.4)); Playing(moving: Nori.shared.now.playing, over: true).foregroundStyle(.white).frame(width: 16, height: 16) } } }
@@ -305,23 +296,53 @@ struct QueuePanel: View {
     /// A jam guest's queue is the host's to change; anywhere else all but the song playing can go.
     private func takes(_ item: Item) -> Bool { !now.jam && !(page.head["kept"] as? [Int] ?? []).contains(item.index) }
 
-    @ViewBuilder private var next: some View {
-        let upcoming = part("next"), moves = page.head["reorderable"] as? Bool ?? false
-        ForEach(lines.next) { line in
-            let item = line.item
-            row(item, take: takes(item) ? { remove(item) } : nil).held(tap: { play(item) }, hold: nil)
-                .deleteDisabled(true)
-                .modifier(RowSwipes(right: nil, left: takes(item) ? RowSwipe(glyph: Iconoir.minusCircle, words: Say.remove) { remove(item) } : nil, gone: true, reveal: true, inset: 12))
+    /// The song playing, with its card over it and the caption of what plays next under it.
+    private func current(_ item: Item) -> some View {
+        VStack(spacing: 0) {
+            // Clear of the list's fade once it rests at the top.
+            VStack(spacing: 0) {
+                if !now.jam { previous }
+                row(item, current: true).held(tap: back)
+            }
+            .padding(.top, part("history").isEmpty ? 0 : 14)
+            if !part("next").isEmpty {
+                HStack(spacing: 8) {
+                    caption(Say.upNext)
+                    if page.head["from"] is String, let remaining { Text(remaining).type(11, .semibold, .digits, most: 15).foregroundStyle(look.soft).lineLimit(1) }
+                }
+                .padding(.top, 14).padding(.bottom, 6)
+            }
         }
-        .onMove(perform: moves ? { from, to in
-            guard let source = from.first, let dragged = upcoming[safe: source] else { return }
-            let at = to > source ? to - 1 : to
-            guard let target = upcoming[safe: at], at != source else { return }
-            // Where it was let go at once: a row waiting for the page would go back first.
-            page.shift("next", from: source, to: at)
-            nori_ios_move(Int32(dragged.index), Int32(target.index))
-            page.reload()
-        } : nil)
+    }
+
+    /// One run of rows, so that a song already played can be held and moved back among those to come.
+    @ViewBuilder private var songs: some View {
+        let lines = lines, moves = page.head["reorderable"] as? Bool ?? false
+        ForEach(lines.all) { line in
+            let item = line.item, playing = lines.playing && line.at == lines.played
+            SwiftUI.Group {
+                if playing { current(item) } else {
+                    row(item, take: takes(item) ? { remove(item) } : nil).opacity(line.at < lines.played ? 0.45 : 1).held(tap: { play(item) }, hold: nil)
+                        .modifier(RowSwipes(right: nil, left: takes(item) ? RowSwipe(glyph: Iconoir.minusCircle, words: Say.remove) { remove(item) } : nil, gone: true, reveal: true, inset: 12))
+                }
+            }
+            .deleteDisabled(true)
+            .moveDisabled(playing)
+        }
+        .onMove(perform: moves ? { from, to in if let source = from.first { move(source, to > source ? to - 1 : to) } } : nil)
+    }
+
+    /// Row `source` let go at `to`: among those to come. One already played takes the place of the song playing, which
+    /// is right after it once that moved up a row, or a later one; let go sooner, it stays where it was.
+    private func move(_ source: Int, _ to: Int) {
+        let lines = lines, played = lines.playing && source < lines.played
+        let at = played ? to : max(to, lines.upcoming)
+        guard at != source, !played || at >= lines.played, let dragged = lines.all[safe: source]?.item, let target = lines.all[safe: at]?.item else { return }
+        // Where it was let go at once: a row waiting for the page would go back first.
+        if played { page.shift("history", from: source, into: "next", at: at - lines.played) } else { page.shift("next", from: source - lines.upcoming, to: at - lines.upcoming) }
+        nori_ios_move(Int32(dragged.index), Int32(target.index))
+        Nori.shared.refresh()
+        page.reload()
     }
 
     private var now: Now { Nori.shared.now }
