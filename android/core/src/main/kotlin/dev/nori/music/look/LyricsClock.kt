@@ -14,8 +14,8 @@ import dev.nori.music.ffi.model.Lyrics
  * [close] frees it; a closed clock answers "nothing lit, never ask again".
  */
 class LyricsClock(lyrics: Lyrics, positionMs: Long) : AutoCloseable {
-    /** The moment on screen and the backing vocals sung there, left by [at] (`LyricsShown` in crates/android/src/look.rs). */
-    private val view = dev.nori.music.NativeView(16)
+    /** The moment on screen, the backing vocals sung there and the lines sung beside the lit one, left by [at] (`LyricsShown` in crates/android/src/look.rs). */
+    private val view = dev.nori.music.NativeView(80)
     private var h = dev.nori.music.ffi.lyrics.lyricsClock(lyrics, positionMs)
 
     /** Whether the lyrics carry per-word times, so the active line can fill in as it is sung. */
@@ -33,6 +33,12 @@ class LyricsClock(lyrics: Lyrics, positionMs: Long) : AutoCloseable {
 
     /** How far into the lit line's backing vocals the singing is, in UTF-16 units, at the moment the last [at] showed. */
     val atBackingSung: Float get() = view.buffer.getFloat(8)
+
+    /** The lines before the lit one still sung with it, for [isHeld], at the moment the last [at] showed. */
+    val atHeld: Int get() = view.buffer.getInt(12)
+
+    /** How far the line [before] the lit one (1 to 8), or its [backing] vocals, is sung at that moment. */
+    fun atHeldSung(before: Int, backing: Boolean): Float = if (before in 1..8) view.buffer.getFloat(8 + before * 8 + if (backing) 4 else 0) else 0f
 
     /** What is on screen now, as a frame. */
     fun shown(): Long = LyricsJni.shown(h)
@@ -77,6 +83,9 @@ class LyricsClock(lyrics: Lyrics, positionMs: Long) : AutoCloseable {
         fun still(step: Long): Boolean = (step ushr STILL_AT) and 1L == 1L
         /** Whether anything on screen changed. */
         fun redraw(step: Long): Boolean = (step ushr REDRAW_AT) and 1L == 1L
+
+        /** Whether [line] is still sung beside the lit line [active], by [atHeld] (`nori_look::lyrics::is_held`). */
+        fun isHeld(held: Int, line: Int, active: Int): Boolean = active - line in 1..8 && (held ushr (active - line - 1)) and 1 == 1
 
         /** How lit [line] is while [active] is sung (`nori_look::lyrics::line_strength`). Primitives only. */
         fun strength(synced: Boolean, line: Int, active: Int): Float = LyricsJni.strength(synced, line, active)

@@ -127,6 +127,17 @@ pub fn keeps_screen_on(asked: bool, shown: bool, playing: bool) -> bool {
     asked && shown && playing
 }
 
+/// A line sung less than this past the next one's start is over with it: a closing time rounded up, not two
+/// lines sung at once.
+pub const TOGETHER_MS: i64 = 300;
+/// How many lines before the lit one can still be sung with it ([`LyricClock::held`]).
+pub const MOST_HELD: usize = 8;
+
+/// Whether `line` is still sung beside the lit line `active`, by the bits of [`LyricClock::held`].
+pub fn is_held(held: u32, line: i32, active: i32) -> bool {
+    (1..=MOST_HELD as i32).contains(&(active - line)) && held >> (active - line - 1) & 1 == 1
+}
+
 /// Maximum lines, so `active` (up to one past the last) fits its [`Step::pack`] field.
 pub(crate) const MAX_LINES: usize = (1 << ACTIVE_BITS) - 2;
 
@@ -214,6 +225,8 @@ pub struct LyricTiming {
     backing_lens: Vec<u32>,
     backing_spans: Vec<(u32, u32)>,
     words: Vec<Word>,
+    /// Until when each line is sung beside those after it; 0 for one that is over as the next begins.
+    held_until: Vec<i64>,
     /// When the last line is over; None without lines.
     over_at: Option<i64>,
 }
@@ -228,9 +241,9 @@ impl LyricTiming {
         let mut backing_lens = Vec::new();
         let mut backing_spans = Vec::new();
         let mut words = Vec::new();
-        let mut last_end = 0;
+        let mut ends = Vec::new();
         for l in lines.into_iter().take(MAX_LINES) {
-            last_end = l.end_ms;
+            ends.push(l.end_ms);
             starts.push(l.start_ms);
             lens.push(l.len);
             let from = words.len() as u32;
@@ -243,13 +256,13 @@ impl LyricTiming {
         }
         let n = starts.len();
         // A last word ending at the next line's start and longer than any word is a guessed end (older
-        // cached lyrics): shorten it to an estimate.
+        // cached lyrics): shorten it to an estimate. One sung on past that start is a note held over the line.
         for i in 0..n.saturating_sub(1) {
             let next = starts[i + 1];
             for &(from, to) in [&spans[i], &backing_spans[i]] {
                 if let Some(w) = (from < to).then(|| &mut words[to as usize - 1]) {
                     let longest = word_ms_estimate(w.end.saturating_sub(w.start));
-                    if next > starts[i] && w.end_ms >= next && w.end_ms - w.start_ms > WORD_MS_MAX {
+                    if next > starts[i] && w.end_ms == next && w.end_ms - w.start_ms > WORD_MS_MAX {
                         w.end_ms = w.start_ms + longest;
                     }
                 }
@@ -278,14 +291,23 @@ impl LyricTiming {
             }
             switch_at.push(if i == 0 { at } else { at.max(switch_at[i - 1] + 1) });
         }
+        let held_until: Vec<i64> = (0..n)
+            .map(|i| {
+                let Some(&next) = starts.get(i + 1).filter(|_| lens[i] > 0) else { return 0 };
+                // Words that are not timed end where they were guessed to.
+                let end = sung_by(i).filter(|_| word_timed).unwrap_or(ends[i]);
+                if end > next.saturating_add(TOGETHER_MS) { end } else { 0 }
+            })
+            .collect();
         // The last line is over at its end (given or LAST_LINE_MS), after its words stop animating, and
         // never before it has been lit.
         let over_at = n.checked_sub(1).map(|last| {
             let sung = sung_by(last).map(|end| end + MOTION_TAIL_MS);
-            let end = if last_end > starts[last] { last_end } else { starts[last] + LAST_LINE_MS };
-            end.max(sung.unwrap_or(end)).max(switch_at[last] + 1)
+            let end = if ends[last] > starts[last] { ends[last] } else { starts[last] + LAST_LINE_MS };
+            let beside = held_until[last.saturating_sub(MOST_HELD)..].iter().copied().max().unwrap_or(0);
+            end.max(sung.unwrap_or(end)).max(beside).max(switch_at[last] + 1)
         });
-        LyricTiming { synced, word_timed, starts: LineStarts::new(starts), switch_at, glide, lens, spans, backing_lens, backing_spans, words, over_at }
+        LyricTiming { synced, word_timed, starts: LineStarts::new(starts), switch_at, glide, lens, spans, backing_lens, backing_spans, words, held_until, over_at }
     }
 
     pub fn synced(&self) -> bool {
@@ -317,8 +339,31 @@ impl LyricTiming {
         }
     }
 
-    /// The next switch after `t` (including the last line ending).
+    /// The lines before the lit one still sung at `t` (two singers, or a note held into the next line), which
+    /// stay lit beside it: bit `k` is the line `k + 1` before.
+    pub fn held(&self, t: i64) -> u32 {
+        if !self.synced || self.over(t) {
+            return 0;
+        }
+        let lit = (self.line_at(t) + 1) as usize;
+        let Some(start) = lit.checked_sub(1).and_then(|line| self.starts.start_ms(line)) else { return 0 };
+        // Over as the lit line begins, they are let go with the one before it.
+        let past = start.saturating_add(TOGETHER_MS);
+        (1..=MOST_HELD).filter(|k| lit > *k && self.held_until[lit - 1 - k] > past.max(t)).fold(0, |bits, k| bits | 1 << (k - 1))
+    }
+
+    fn held_lines(&self, t: i64) -> impl Iterator<Item = usize> + use<> {
+        let (held, lit) = (self.held(t), self.line_at(t));
+        (1..=MOST_HELD as i32).filter(move |k| held >> (k - 1) & 1 == 1).map(move |k| (lit - k) as usize)
+    }
+
+    /// The next change of what is lit after `t`: a line lit, one sung beside it let go, or the last ending.
     pub(crate) fn next_switch_after(&self, t: i64) -> Option<i64> {
+        let let_go = self.held_lines(t).map(|line| self.held_until[line]).min();
+        self.next_line_after(t).into_iter().chain(let_go).min()
+    }
+
+    fn next_line_after(&self, t: i64) -> Option<i64> {
         let next = (self.line_at(t) + 1) as usize;
         self.switch_at.get(next).copied().or_else(|| self.over_at.filter(|&at| next == self.starts.ms.len() && t < at))
     }
@@ -376,6 +421,7 @@ impl LyricTiming {
     /// line before it is: a line is left as its last word ends, which then settles beside the next line.
     pub fn moving(&self, t: i64) -> bool {
         self.sung_line(t).is_some_and(|line| self.stirs(line, t) || line.checked_sub(1).is_some_and(|before| self.stirs(before, t)))
+            || self.held_lines(t).any(|line| self.stirs(line, t))
     }
 
     /// Whether every word of `line` and its backing vocals is sung and at rest at `t`.
@@ -402,13 +448,17 @@ impl LyricTiming {
     /// next change starts on the line's timestamp (long-standing behaviour). With `lively`, animation
     /// counts as change.
     pub fn moved(&self, shown: i64, t: i64, sweep: bool, lively: bool) -> bool {
-        if !sweep || self.over(shown) != self.over(t) {
+        if !sweep || self.over(shown) != self.over(t) || self.held(shown) != self.held(t) {
             return true;
         }
         let Some(line) = self.sung_line(t) else { return true };
+        let filled = |line| {
+            (self.sung_offset(line, t) - self.sung_offset(line, shown)).abs() >= SWEEP_STEP
+                || (self.backing_sung(line, t) - self.backing_sung(line, shown)).abs() >= SWEEP_STEP
+        };
         self.sung_line(shown) != Some(line)
-            || (self.sung_offset(line, t) - self.sung_offset(line, shown)).abs() >= SWEEP_STEP
-            || (self.backing_sung(line, t) - self.backing_sung(line, shown)).abs() >= SWEEP_STEP
+            || filled(line)
+            || self.held_lines(t).any(filled)
             || (lively && (self.moving(t) || self.moving(shown)))
     }
 
@@ -423,14 +473,15 @@ impl LyricTiming {
                 }
                 let over = self.over_at.filter(|&at| at > t && line + 1 == self.starts.ms.len());
                 let mut next = self.starts.start_ms(line + 1).filter(|&s| s > t).or(over);
-                for &(from, to) in [self.spans.get(line), self.backing_spans.get(line)].into_iter().flatten() {
-                    for w in &self.words[from as usize..to as usize] {
-                        if t >= w.start_ms && t < w.end_ms {
-                            return None;
-                        }
-                        if w.start_ms > t {
-                            next = Some(next.map_or(w.start_ms, |n| n.min(w.start_ms)));
-                        }
+                for held in self.held_lines(t) {
+                    next = Some(next.map_or(self.held_until[held], |n| n.min(self.held_until[held])));
+                }
+                for w in self.held_lines(t).filter(|held| *held != line).chain([line]).flat_map(|line| self.words_of(line)) {
+                    if t >= w.start_ms && t < w.end_ms {
+                        return None;
+                    }
+                    if w.start_ms > t {
+                        next = Some(next.map_or(w.start_ms, |n| n.min(w.start_ms)));
                     }
                 }
                 next
@@ -520,6 +571,17 @@ impl LyricClock {
             Ok(line) if self.timing.synced => self.timing.backing_sung(line, t),
             _ => 0.0,
         }
+    }
+
+    /// [`LyricTiming::held`] at the displayed moment: the lines sung beside the lit one, for [`is_held`].
+    pub fn held(&self) -> u32 {
+        self.timing.held(self.shown.load(Relaxed))
+    }
+
+    /// How far `line` and its backing vocals are sung at the displayed moment.
+    pub fn sung_of(&self, line: usize) -> (f32, f32) {
+        let t = self.shown.load(Relaxed);
+        (self.timing.sung_offset(line, t), self.timing.backing_sung(line, t))
     }
 
     /// Shows `line` immediately and returns the seek position (its start minus offset and nudge). While
@@ -887,6 +949,40 @@ mod tests {
         let c = LyricClock::new(t, 0);
         c.advance(1800, true, true, false);
         assert_eq!((c.shown_ms(), c.backing_sung()), (1800, 2.0));
+    }
+
+    #[test]
+    fn lines_sung_at_once_are_lit_at_once() {
+        let line = |start_ms, words: Vec<Word>| Line { start_ms, len: 10, words, ..Default::default() };
+        // A duet: the second voice starts over the first, which goes on for a second.
+        let t = LyricTiming::new(true, true, vec![
+            line(1_000, vec![w(1_000, 2_000, 0, 5), w(2_000, 4_000, 5, 10)]),
+            line(3_000, vec![w(3_000, 3_500, 0, 5), w(5_000, 6_000, 5, 10)]),
+            line(6_200, vec![w(6_200, 7_000, 0, 10)]),
+            line(6_900, vec![w(6_900, 7_100, 0, 10)]),
+        ]);
+        assert_eq!((t.held(2_999), t.held(3_000), t.held(3_999), t.held(4_000)), (0, 1, 1, 0));
+        assert_eq!(t.held(6_950), 0, "100 ms past the next start is not two lines at once");
+        assert_eq!((t.sung_offset(0, 3_500), t.sung_offset(1, 3_250)), (8.75, 2.5), "each fills on its own");
+        assert!(t.moved(3_600, 3_640, true, false), "the first still fills after the second rests");
+        assert_eq!((t.quiet_ms(3_600, false), t.quiet_ms(4_000, false)), (None, Some(500)));
+        assert!(t.moved(3_999, 4_000, true, false), "let go");
+        assert!(is_held(1, 0, 1) && !is_held(1, 1, 1) && !is_held(1, 0, 2) && is_held(2, 0, 2) && !is_held(!0, 0, 9));
+        let c = LyricClock::new(t, 0);
+        c.advance(3_500, true, true, false);
+        assert_eq!((c.held(), c.sung_of(0)), (1, (8.75, 0.0)));
+
+        // Three lines at one time without word times: an original, its romanisation and its translation.
+        let same = |start_ms, end_ms| Line { start_ms, end_ms, len: 4, ..Default::default() };
+        let t = LyricTiming::new(true, false, vec![same(1_000, 5_000), same(1_000, 5_000), same(1_000, 5_000), same(5_000, 9_000)]);
+        assert_eq!((t.frame(3_000).active, t.held(3_000)), (2, 0b11));
+        assert_eq!(t.held(4_999), 0, "the next line leads its start");
+
+        // A line that ends after the last one keeps the lyrics from being over, and wakes them as it ends.
+        let t = LyricTiming::new(true, false, vec![same(1_000, 9_000), same(2_000, 4_000)]);
+        assert_eq!((t.frame(8_999).active, t.held(8_999), t.frame(9_000).active), (1, 1, 2));
+        let t = LyricTiming::new(true, false, vec![same(1_000, 4_000), same(2_000, 9_000)]);
+        assert_eq!((t.wait(3_900, false, false), t.held(3_900), t.held(4_000)), (101, 1, 0));
     }
 
     /// A line left as its last word ends has that word still raised: frames keep coming until it has settled,

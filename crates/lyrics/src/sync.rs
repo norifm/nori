@@ -155,8 +155,16 @@ fn words(line: &LyricLine, timed: bool) -> impl Iterator<Item = VocalSpan> + '_ 
         .map(|w| VocalSpan { start_ms: w.start_ms, end_ms: w.end_ms })
 }
 
+/// The backing vocals that answer `line` as its last word is sung or after it: a voice still to be heard out,
+/// unlike those under the lead.
+fn answer(line: &LyricLine, timed: bool) -> impl Iterator<Item = VocalSpan> + '_ {
+    let last = words(line, timed).map(|w| w.start_ms).max();
+    line.backing_words.iter().filter(move |w| w.end_ms > w.start_ms && last.is_some_and(|last| w.start_ms >= last))
+        .map(|w| VocalSpan { start_ms: w.start_ms, end_ms: w.end_ms })
+}
+
 fn estimated_length_ms(line: &LyricLine) -> i64 {
-    let chars = line.text.chars().filter(|c| c.is_alphanumeric()).count() as f64;
+    let chars = line.text.chars().chain(line.backing.chars()).filter(|c| c.is_alphanumeric()).count() as f64;
     ((chars * SECS_PER_CHAR).clamp(SPAN_MIN_S, SPAN_MAX_S) * 1000.0).round() as i64
 }
 
@@ -174,7 +182,7 @@ pub fn sung_phrases(l: &Lyrics, timing: nori_model::LyricsTiming) -> VocalPhrase
         && lines.last().is_some_and(|x| x.end_ms.saturating_sub(x.start_ms) == crate::formats::LAST_LINE_MS);
     for (i, &line) in lines.iter().enumerate() {
         let before = spans.len();
-        spans.extend(words(line, l.word_timed));
+        spans.extend(words(line, l.word_timed).chain(answer(line, l.word_timed)));
         if spans.len() == before && line.end_ms > line.start_ms {
             let end_ms = if starts_only && i + 1 < lines.len() {
                 line.end_ms.min(line.start_ms.saturating_add(estimated_length_ms(line)))
@@ -755,6 +763,18 @@ pub(crate) mod tests {
         assert_eq!(sung_phrases(&l, LyricsTiming::Automatic { ms: 500 }).spans(), [
             VocalSpan { start_ms: 2_200, end_ms: 2_550 }, VocalSpan { start_ms: 5_500, end_ms: 5_750 },
         ]);
+    }
+
+    #[test]
+    fn an_adlib_after_the_lead_is_sung_whether_or_not_it_has_moved_to_the_backing() {
+        for lrc in ["[00:12.00]<00:12.00>Hey <00:13.00>you <00:14.00>(hey) <00:15.00>\n", "[00:12.00]Hey you (hey you)\n[00:30.00]Next\n"] {
+            let flat = crate::lyrics::from_lrc(lrc);
+            let mut shown = flat.clone();
+            crate::voices::arrange(&mut shown);
+            assert_ne!(shown, flat);
+            let phrases = |l| sung_phrases(l, LyricsTiming::Automatic { ms: 0 });
+            assert_eq!(phrases(&shown).spans(), phrases(&flat).spans());
+        }
     }
 
     #[test]

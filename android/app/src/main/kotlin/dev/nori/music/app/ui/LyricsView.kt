@@ -326,6 +326,8 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     // its words still move, and only then reads [shownMs] and is redrawn as it changes.
     val lastMs = remember(clock) { longArrayOf(clock.shownMs()) }
     var backingSung by remember(clock) { mutableFloatStateOf(0f) }
+    // The lines before the lit one still sung with it (two singers, a note held into the next line).
+    var beside by remember(clock) { mutableIntStateOf(0) }
     // The sung line's islands (SungText), drawn again each time the loop writes what is sung.
     val pokes = remember(clock) { LinePokes() }
     val hasBacking = remember(lyrics) { lyrics.lines.any { it.backing.isNotEmpty() } }
@@ -343,6 +345,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         shownMs = clock.atShownMs
         lastMs[0] = shownMs
         if (hasBacking) backingSung = clock.atBackingSung
+        beside = clock.atHeld
         var drawnAt = 0L
         while ((playing || vm.placeRuns) && live && isActive) {
             val wait = LyricsClock.wait(step)
@@ -369,6 +372,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 shownMs = clock.atShownMs
                 lastMs[0] = shownMs
                 if (hasBacking) backingSung = clock.atBackingSung
+                beside = clock.atHeld
                 pokes.poke()
             }
         }
@@ -547,6 +551,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                                 vm.seekTo(it)
                                 show(clock.shown())
                                 shownMs = clock.shownMs()
+                                beside = 0
                             }
                         }
                         .padding(vertical = 8.dp)
@@ -561,7 +566,8 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                     // line fully lit. Nothing here can jump: a change mid-way just turns it round.
                     // How lit each line is, by where the singing is, is the core's; asked over JNI when the
                     // line being sung changes, not per frame.
-                    val target = remember(lyrics.synced, i, active) { LyricsClock.strength(lyrics.synced, i, active) }
+                    val with = LyricsClock.isHeld(beside, i, active)
+                    val target = remember(lyrics.synced, i, active, with) { if (with) 1f else LyricsClock.strength(lyrics.synced, i, active) }
                     val strength = remember { Animatable(target) }
                     LaunchedEffect(target, plain) {
                         if (plain) strength.snapTo(target)
@@ -574,12 +580,14 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                     // in first was the one-frame jump of a nearly sung line to fully lit.
                     val held = remember(lyrics) { FloatArray(2) }
                     val sungNow = sweep && i == active
+                    val sungBeside = sweep && with
+                    val sings = sungNow || sungBeside
                     // A line left before its last word was done (the next one takes over half a change
                     // early) fills the rest in over that change rather than staying part lit as it dims:
                     // a line that has been sung is sung to its end, and never in one frame.
                     val rest = remember(lyrics) { Array(2) { Animatable(-1f) } }
-                    LaunchedEffect(sungNow, lyrics) {
-                        if (sungNow) { rest.forEach { it.snapTo(-1f) }; return@LaunchedEffect }
+                    LaunchedEffect(sings, lyrics) {
+                        if (sings) { rest.forEach { it.snapTo(-1f) }; return@LaunchedEffect }
                         if (!sweep) return@LaunchedEffect
                         coroutineScope {
                             for ((k, full) in listOf(line.text.length.toFloat(), line.backing.length.toFloat()).withIndex()) {
@@ -603,6 +611,8 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                             line.text, if (sweep) line.words else emptyList(), style.copy(fontWeight = weight), bright, align, sweep && lively, level,
                             when {
                                 sungNow -> { { LyricsClock.sung(frame).also { held[0] = it } } }
+                                // The moment is read for the redraw; what is sung there stands in the clock's view.
+                                sungBeside -> { { shownMs; clock.atHeldSung(active - i, false).also { held[0] = it } } }
                                 sweep -> { { rest[0].value.takeIf { it >= 0f } ?: held[0] } }
                                 // Timed by the line only: the line lit is lit whole.
                                 else -> WHOLE
@@ -619,6 +629,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                                 line.backing, if (sweep) line.backingWords else emptyList(), backingStyle, translated, align, sweep && lively, level,
                                 when {
                                     sungNow -> { { backingSung.also { held[1] = it } } }
+                                    sungBeside -> { { shownMs; clock.atHeldSung(active - i, true).also { held[1] = it } } }
                                     sweep -> { { rest[1].value.takeIf { it >= 0f } ?: held[1] } }
                                     else -> WHOLE
                                 },

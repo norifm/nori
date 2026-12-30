@@ -13985,6 +13985,11 @@ export component AppWindow inherits Window {
     in property <duration> lyric-glide;
     out property <length> full-lyric-h: 60px;
     animate full-lyric-h { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
+    // How far over it the first line still sung with it stands, sharp too.
+    out property <length> full-lyric-above: root.lyrics-lit-from >= 0 && root.lyrics-lit-from < root.lyrics-active ? max(0px, root.lyric-aimed-y - root.lyric-first-y) : 0px;
+    animate full-lyric-above { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
+    property <length> lyric-aimed-y;
+    property <length> lyric-first-y;
     // Lines pass through the sharp band. Scrolled by hand, every line is sharp.
     out property <bool> stacked-player: root.width < 820px;
     out property <length> full-lyric-top: root.stacked-player ? 64px + full-screen.panel-height * 0.36 : root.height * 0.36;
@@ -14026,6 +14031,8 @@ export component AppWindow inherits Window {
     in property <[string]> lyrics-side-backing-rows;
     in property <[string]> lyrics-full-backing-rows;
     in property <int> lyrics-active: -1;
+    // The first line lit with it: those before it are still sung (two singers, a note held into the next line).
+    in property <int> lyrics-lit-from: -1;
     // The lit line fills word by word (lyrics with word times), drawn by its pieces.
     in property <bool> lyric-sweeping;
     // The line sung just before, its last words still settling (-1 for none), drawn by pieces of its own.
@@ -19561,10 +19568,11 @@ export component AppWindow inherits Window {
                             padding-left: line.right ? root.lyrics-lane : 0;
                             padding-right: line.right ? 0 : root.lyrics-lane;
                             spacing: 2px;
-                            property <bool> lit: i == root.lyrics-active;
+                            property <bool> sung: i == root.lyrics-active;
+                            property <bool> lit: self.sung || (i < root.lyrics-active && root.lyrics-lit-from >= 0 && i >= root.lyrics-lit-from);
                             // What is drawn over its texts, word by word.
-                            property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-side : [];
-                            property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-backing-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-backing-side : [];
+                            property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.sung ? root.lyric-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-side : [];
+                            property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.sung ? root.lyric-backing-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-backing-side : [];
                             property <length> bottom: i == root.lyrics-lines.length - 1 ? self.y + self.height : 0;
                             changed bottom => {
                                 if self.bottom > 0 {
@@ -20397,10 +20405,11 @@ export component AppWindow inherits Window {
                         padding-left: line.right ? root.lyrics-lane : 0;
                         padding-right: line.right ? 0 : root.lyrics-lane;
                         spacing: 4px;
-                        property <bool> lit: i == root.lyrics-active;
+                        property <bool> sung: i == root.lyrics-active;
+                        property <bool> lit: self.sung || (i < root.lyrics-active && root.lyrics-lit-from >= 0 && i >= root.lyrics-lit-from);
                         // What is drawn over its texts, word by word.
-                        property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-full : [];
-                        property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-backing-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-backing-full : [];
+                        property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.sung ? root.lyric-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-full : [];
+                        property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.sung ? root.lyric-backing-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-backing-full : [];
                         // The line the lyrics are scrolled to: the one sung, the first before it is, or the last once
                         // all are over.
                         property <bool> aimed: i == clamp(root.lyrics-active, 0, root.lyrics-lines.length - 1);
@@ -20410,7 +20419,10 @@ export component AppWindow inherits Window {
                         function aim() {
                             full-lyrics.follow(i, -(self.y - full-sung.padding-top));
                             root.full-lyric-h = self.height;
+                            root.lyric-aimed-y = self.y;
                         }
+                        property <bool> first: i == root.lyrics-lit-from;
+                        changed first => { if self.first { root.lyric-first-y = self.y; } }
                         changed lit => { self.level = self.lit ? 1 : 0; }
                         changed aimed => { if self.aimed { self.aim(); } }
                         init => {
@@ -20418,16 +20430,19 @@ export component AppWindow inherits Window {
                             if self.aimed {
                                 self.aim();
                             }
+                            if self.first { root.lyric-first-y = self.y; }
                         }
                         // Laid out after init when the lyrics open, and again when a resize wraps the lines.
                         changed y => {
+                            if self.first { root.lyric-first-y = self.y; }
                             if self.aimed {
                                 self.aim();
                             }
                         }
-                        // A line fades out over the last 72 px before either edge, gone before the edge would cut it.
+                        // A line fades out over the last 72 px before either edge, gone before the edge would cut it; one
+                        // still sung only at the top edge itself.
                         property <length> shown-at: self.y + full-lyrics.content-y;
-                        property <float> shown: clamp(self.shown-at / 72px, 0, 1) * clamp((full-lyrics.height - self.shown-at - self.height) / 72px, 0, 1);
+                        property <float> shown: clamp(self.shown-at / (72px - 56px * self.level), 0, 1) * clamp((full-lyrics.height - self.shown-at - self.height) / 72px, 0, 1);
                         Text {
                             height: ceil(self.preferred-height / 1px) * 1px;
                             text: root.lyrics-full-rows.length > i ? root.lyrics-full-rows[i] : line.text;

@@ -77,8 +77,10 @@ impl SongLyrics {
         let sweeping = sweep && self.clock.timing().sweeps();
         let wait = if shown { self.clock.wait_ms(&step, sweep, frame_ms) } else { None };
         let (active, ms) = (step.frame.active, self.clock.shown_ms());
+        // The slint page lights a run of lines: those held right before the lit one.
+        let lit_from = active - self.clock.held().trailing_ones() as i32;
         let before = usize::try_from(active - 1).ok().filter(|&i| sweeping && !self.clock.timing().settled(i, ms));
-        Now { active, leaving: before.map_or(-1, |i| i as i32), glide_ms: step.frame.glide_ms, sweeping, wait, ms }
+        Now { active, lit_from, leaving: before.map_or(-1, |i| i as i32), glide_ms: step.frame.glide_ms, sweeping, wait, ms }
     }
 
     /// The pieces of `line`'s `part` at `ms` ([`Now::ms`]) for `view` (0 side panel, 1 Now Playing), the line
@@ -130,7 +132,9 @@ impl SongLyrics {
 /// Lyrics state at one moment ([`SongLyrics::advance`]).
 pub struct Now {
     pub active: i32,
-    /// The line sung just before, while its last words still settle; else -1.
+    /// The first line lit with it: before it while others are still sung too, else the same.
+    pub lit_from: i32,
+    /// The line sung just before, while it is still sung or its last words settle; else -1.
     pub leaving: i32,
     pub glide_ms: i32,
     /// Word-by-word fill: the active line is drawn by its [`SongLyrics::pieces`].
@@ -182,6 +186,12 @@ mod tests {
         let c = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, None);
         let at = |ms, sweep| { let n = c.advance(ms, true, sweep, true, 16); (n.active, n.leaving) };
         assert_eq!([at(1990, true), at(2100, true), at(2600, true), at(2100, false)], [(0, -1), (1, 0), (1, -1), (1, -1)]);
+
+        // A line still sung over the next one keeps its pieces and stays lit with it.
+        let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![close(1000, 5000), close(2000, 6000)], ..Default::default() };
+        let d = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, None);
+        let at = |ms, sweep| { let n = d.advance(ms, true, sweep, true, 16); (n.active, n.lit_from, n.leaving) };
+        assert_eq!([at(4000, true), at(4000, false), at(5700, true)], [(1, 0, 0), (1, 0, -1), (1, 1, -1)]);
 
         // With no view showing the lyrics, nothing is waited for.
         assert_eq!(l.advance(2500, false, true, true, 16).wait, None);

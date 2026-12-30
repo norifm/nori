@@ -2431,7 +2431,7 @@ fn over_page(ui: &AppWindow) -> Vec<Raised> {
     .collect()
 }
 
-/// Where Now Playing's synced lyrics are sharp: the band of the line they are scrolled to, the next one before the
+/// Where Now Playing's synced lyrics are sharp: the band of the line they are scrolled to and those still sung over it, the next one before the
 /// first is sung and the last once all are. None while they are not shown or scrolled by hand.
 fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     if !ui.get_full_player() || ui.get_full_panel() != Panel::Lyrics || ui.get_lyrics_lines().row_count() == 0 || !ui.get_lyrics_synced() || ui.get_full_lyrics_browsed() {
@@ -2440,7 +2440,7 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let x = if ui.get_stacked_player() { 0.0 } else { size.width / 2.0 };
     // The sharp band sits where each line comes to rest.
-    Some(Focus { region: if ui.get_stacked_player() { [x, 64.0, size.width, ui.get_full_lyrics_height()] } else { [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0] }, band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
+    Some(Focus { region: if ui.get_stacked_player() { [x, 64.0, size.width, ui.get_full_lyrics_height()] } else { [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0] }, band_top: ui.get_full_lyric_top() - ui.get_full_lyric_above() - 8.0, band_h: ui.get_full_lyric_above() + ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
 /// Runs shortcut `action` (keys.rs), from a key or a macOS menu item. False where it does nothing now (a
@@ -10553,6 +10553,7 @@ impl App {
         }
         ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
+        ui.set_lyrics_lit_from(now.lit_from);
         ui.set_lyric_leaving(now.leaving);
         ui.set_lyric_sweeping(now.sweeping);
         // Every line is drawn in the rows its pieces take.
@@ -14140,6 +14141,72 @@ pub(crate) mod tests {
                     let (most, count) = (off.iter().max().unwrap(), off.iter().filter(|d| **d > 40).count());
                     assert!(count <= 12, "{marked:?}, voice {voice}, view {view} at {scale}x: {count} values differ, by {most} at most");
                 }
+            }
+        }
+    }
+
+    /// Two voices at once (issue #979): the line still sung stays lit beside the next, whichever way it is drawn.
+    #[test]
+    fn lines_sung_at_once_are_both_lit() {
+        use crate::{Panel, sung::Part};
+        use nori_core::{LyricLine, LyricWord, Lyrics};
+        let words = |text: &str, start_ms: i64, end_ms: i64| vec![LyricWord { start_ms, end_ms, start: 0, end: text.encode_utf16().count() as u32 }];
+        let line = |text: &str, backing: &str, start_ms, lead_ms, end_ms| LyricLine {
+            start_ms, end_ms, text: text.into(), words: words(text, start_ms, lead_ms), backing: backing.into(),
+            backing_words: if backing.is_empty() { Vec::new() } else { words(backing, lead_ms, end_ms) }, ..Default::default()
+        };
+        let lines = vec![
+            line("Back in your heart?", "", 58_361, 59_504, 59_504),
+            line("Oh, darling, I was blind to let you go", "(Let you go, baby)", 59_673, 63_215, 64_689),
+            line("But now, since I see you in his arms", "(I want you back)", 64_285, 68_382, 69_181),
+            line("Yes, I do now", "", 69_261, 71_606, 71_606),
+        ];
+        let lyrics = Lyrics { synced: true, word_timed: true, lines, ..Default::default() };
+        let pick = nori_core::race::LyricsPick { lyrics, origin: nori_core::lyrics_sources::LyricsOrigin::Server };
+        for (view, size, full) in [(0, 22.0, false), (1, 44.0, true)] {
+            let rig = super::search_tests::rig(1200.0, 800.0, true);
+            let ui = &rig.ui;
+            ui.set_lyrics_synced(true);
+            if full {
+                ui.set_full_panel(Panel::Lyrics);
+                ui.set_full_player(true);
+            } else {
+                ui.set_inspector(Panel::Lyrics);
+            }
+            rig.settle();
+            let width = if full { ui.get_full_lyrics_width() } else { ui.get_sheet_w() - 44.0 };
+            let mut l = crate::lyrics::SongLyrics::new(pick.clone(), 0, Some(crate::sung::Faces::of(ui.window())));
+            ui.set_lyrics_lines(l.lines());
+            for sweep in [true, false] {
+                let mut shot = |ms: i64, lit: bool| {
+                    let now = l.advance(ms, true, sweep, true, 16);
+                    for (line, leaving) in [(now.active, false), (now.leaving, true)] {
+                        let mut pieces = |part| ModelRc::new(VecModel::from(if now.sweeping { l.pieces(view, part, line, now.ms, size, width) } else { Vec::new() }));
+                        let (lead, backing) = (pieces(Part::Lead), pieces(Part::Backing));
+                        match (full, leaving) {
+                            (true, false) => (ui.set_lyric_pieces_full(lead), ui.set_lyric_backing_pieces_full(backing)),
+                            (true, true) => (ui.set_lyric_leaving_full(lead), ui.set_lyric_leaving_backing_full(backing)),
+                            (false, false) => (ui.set_lyric_pieces_side(lead), ui.set_lyric_backing_pieces_side(backing)),
+                            (false, true) => (ui.set_lyric_leaving_side(lead), ui.set_lyric_leaving_backing_side(backing)),
+                        };
+                    }
+                    ui.set_lyrics_active(now.active);
+                    ui.set_lyrics_lit_from(if lit { now.lit_from } else { -1 });
+                    ui.set_lyric_leaving(now.leaving);
+                    ui.set_lyric_sweeping(now.sweeping);
+                    rig.settle();
+                    rig.settle();
+                    rig.save(&format!("sung-at-once-{view}-{sweep}-{ms}-{lit}"));
+                    (now.active, now.lit_from, ui.window().take_snapshot().unwrap().as_bytes().iter().filter(|b| **b > 200).count())
+                };
+                let (both, alone, after) = (shot(64_500, true), shot(64_500, false), shot(66_500, true));
+                assert_eq!(((both.0, both.1), (after.0, after.1)), ((2, 1), (2, 2)));
+                if full {
+                    let mut band = |ms| { shot(ms, true); let f = super::lyrics_focus(ui).unwrap(); (f.band_top, f.band_h) };
+                    let (two, one) = (band(64_500), band(66_500));
+                    assert!(two.0 + 60.0 < one.0 && (two.0 + two.1 - one.0 - one.1).abs() < 1.0, "sharp over both: {two:?} {one:?}");
+                }
+                assert!(both.2 > alone.2, "view {view}, by words {sweep}: {} bright against {}", both.2, alone.2);
             }
         }
     }
