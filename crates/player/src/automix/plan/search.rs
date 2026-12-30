@@ -154,10 +154,11 @@ pub(super) fn planned(
         0
     };
     if let Some(told) = &mut told { told.runner_up = told.second().map(|i| Box::new(choices[i].0.clone())); }
-    if winner < first_composed {
-        if let Some((plan, found)) = second_arrangement(&choices, winner, beside.others, (a, b), room, s, told.as_deref_mut()) { return Selection { plan, found, composed: false }; }
-    }
-    let (mut plan, found) = choices.swap_remove(winner);
+    let second = if winner < first_composed {
+        second_arrangement(&choices, winner, beside.others, (a, b), room, s, told.as_deref_mut())
+    } else { None };
+    let chosen = second.unwrap_or_else(|| choices.swap_remove(winner));
+    let (mut plan, found) = ease_band(chosen, a, b, room, s, told.as_deref_mut());
     // Keep the original limits and ranking for every other arrangement.
     if playback && winner == 0 && first == Source::First && plan.kind == TransitionKind::ReverbWash {
         if let Some(next) = lead_in(&plan, a, b, room, s) {
@@ -173,6 +174,33 @@ pub(super) fn planned(
 
 fn offer(p: &TransitionPlan, source: Source) -> Offer {
     Offer { source, kind: p.kind, out_start_ms: p.out_start_ms, in_start_ms: p.in_start_ms, duration_ms: p.duration_ms, rank: None, vetoes: Vec::new(), chosen: false }
+}
+
+/// Compare with the winning arrangement after the cue search. Clearing
+/// the middle must never change which phrase of either song gets played.
+fn ease_band(chosen: Arrangement, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, told: Option<&mut Offers>) -> Arrangement {
+    // History records the kind, so leave adjacent beat matches alone.
+    if s.previous == Some(chosen.0.kind) { return chosen; }
+    let Some(next) = super::voicing::ease_band(&chosen.0, a, b) else { return chosen };
+    let found = chosen.1;
+    let pair = [chosen, (next, found)];
+    let mut report = told.as_ref().map(|_| Offers {
+        list: pair.iter().map(|(p, _)| offer(p, Source::Voicing)).collect(), runner_up: None,
+    });
+    let best = select(&pair, a, b, room, s, report.as_mut());
+    if let (Some(told), Some(mut report)) = (told, report) {
+        let next = report.list.pop().unwrap();
+        if let Some(old) = told.list.iter_mut().find(|o| o.chosen) {
+            old.rank = report.list[0].rank;
+            old.chosen = best == 0;
+        }
+        told.list.push(next);
+        if best == 1 || told.second() == Some(told.list.len() - 1) {
+            told.runner_up = Some(Box::new(pair[1 - best].0.clone()));
+        }
+    }
+    let [original, eased] = pair;
+    if best == 1 { eased } else { original }
 }
 
 /// Every mix again with its parts handed over in another order.
@@ -580,6 +608,51 @@ mod tests {
     use crate::types::{BassSwap, Edge};
 
     const LENGTH: i64 = 240_000;
+
+    #[test]
+    fn ease_the_old_band_only_after_the_singer_finishes() {
+        use super::super::last_line::tests::{Pair, dj};
+        use crate::automix::mixer::Mixer;
+        let (mut a, b) = Pair { thin: 0, band: 30, sung: 8, stops: false, last_drop_ms: 0, rest: 2, drop: 2, voice: 12, bpm: 120.0 }.songs();
+        let mut p = blank(TransitionKind::BeatMatched, 224_000, 0, 16_000, String::new());
+        p.bass_swap = Some(BassSwap { at_ms: 9_500, len_ms: 500, cut_hz: 180.0 });
+        (p.in_fade_end_ms, p.out_fade_start_ms) = (4_000, 12_000);
+        let s = dj();
+        let room = Room::new(Some(&a), Some(&b), LENGTH, LENGTH, &s);
+        let choose = |a: &TrackAnalysis, s: &AutoMixSettings| ease_band((p.clone(), None), a, &b, room, s, None).0;
+        let next = choose(&a, &s);
+        let mid = next.out_eq.unwrap().mid.unwrap();
+        assert_eq!((mid.window.start_ms, mid.window.end_ms, mid.db), (8_000, 10_000, -6.0));
+        assert!(next.in_eq.is_none());
+        assert_eq!(next.bass_swap, p.bass_swap);
+        let render = |plan: &TransitionPlan| {
+            let mut mixer = Mixer::new(16_000, 1);
+            mixer.prepare(plan);
+            mixer.configure(plan);
+            let mut tone: Vec<f32> = (0..16_000 * 12).map(|i| 0.1 * (std::f32::consts::TAU * 750.0 * i as f32 / 16_000.0).sin()).collect();
+            mixer.process(&mut tone, &vec![0.0; 16_000 * 12]);
+            tone
+        };
+        let (dry, wet) = (render(&p), render(&next));
+        let change = |second: usize| {
+            let power = |samples: &[f32]| samples[second * 16_000..second * 16_000 + 8_000].iter().map(|x| x * x).sum::<f32>();
+            10.0 * (power(&wet) / power(&dry)).log10()
+        };
+        assert!(change(7).abs() < 0.1 && (change(11) + 6.0).abs() < 1.0);
+        assert_eq!(choose(&a, &AutoMixSettings { previous: Some(p.kind), ..s.clone() }), p);
+        let mut told = Offers { list: vec![Offer { chosen: true, ..offer(&p, Source::First) }], runner_up: None };
+        assert_eq!(ease_band((p.clone(), None), &a, &b, room, &s, Some(&mut told)).0, next);
+        assert!(told.list[1].chosen && !told.list[0].chosen);
+        assert_eq!(told.runner_up.as_deref(), Some(&p));
+        a.vocal_end_ms = 233_000;
+        assert_eq!(choose(&a, &s), p);
+        a.vocal_end_ms = 220_000;
+        p.out_fade_end_ms = 14_000;
+        p.out_tail = Some(crate::types::Tail { db: -9.0, end_ms: 16_000 });
+        assert!(super::super::voicing::ease_band(&p, &a, &b).is_some());
+        a.tail.as_mut().unwrap().parts[ear::VOICE * Edge::LEVELS + Edge::LEVELS - 5] = 32;
+        assert!(super::super::voicing::ease_band(&p, &a, &b).is_none());
+    }
 
     fn heard(overlap: f64, reward: f64) -> Hearing {
         Hearing { cut: 0.0, overlap, holes: 0.0, dip: 5.0, peak: 1.0, risk: overlap, reward, lost: 0.0, shown: 0.0 }

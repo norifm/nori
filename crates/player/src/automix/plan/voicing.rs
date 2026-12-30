@@ -35,14 +35,52 @@ fn between_lines(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Op
     Some(Window { start_ms: start, end_ms: end })
 }
 
+fn can_trade(p: &TransitionPlan) -> bool {
+    p.kind.beat_matched() && p.out_eq.is_none() && p.in_eq.is_none() && p.mid_dip.is_none()
+        && p.in_loop.is_none() && p.out_loop.is_none() && p.held_back.is_none() && p.out_unsung_from_ms.is_none()
+        && p.roll.is_none() && p.vocal_duck.is_none() && p.in_low_pass.is_none() && p.in_high_pass.is_none()
+}
+
+/// Give the incoming band the last bar before the bass changes hands.
+/// Only the outgoing middle recedes, so its kick and hats carry on.
+pub(super) fn ease_band(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<TransitionPlan> {
+    let swap = p.bass_swap?;
+    if !can_trade(p) { return None; }
+    let hit = swap.at_ms + swap.len_ms;
+    let bar = (bar_ms(a) / p.out_ratio_at(hit as f64)).round() as i64;
+    if !(1_000..=4_000).contains(&bar) || hit - bar < p.in_heard_ms() || hit > p.out_fade_end_ms { return None; }
+    let window = Window { start_ms: hit - bar, end_ms: hit };
+    if super::story::splits(p, a, b, window) { return None; }
+    let last = a.vocals.iter().map(|v| v.end_ms).max().unwrap_or(0).max(a.vocal_end_ms);
+    // The cut stays on through a faint tail. Check that whole stretch
+    // on the recording, including responses missing from timed lyrics.
+    let at = |t: i64| p.out_start_ms + p.out_heard_ms(t as f64).floor() as i64;
+    let start = at(window.start_ms);
+    let end = p.out_start_ms + p.out_heard_ms(p.out_heard_until_ms()).ceil() as i64;
+    if last > start { return None; }
+    for t in (start..end).step_by(Edge::LEVEL_MS as usize) {
+        if moves::sings_over(a, a.tail.as_ref(), true, t as f64, moves::LEAD_UNDER_DB)? { return None; }
+    }
+    // Both bands must be audible through their faders halfway through the bar.
+    let mid = hit - bar / 2;
+    let old = bridge::Levels::ending(a, a.tail.as_ref()?.part(ear::BAND));
+    let new = bridge::Levels::starting(b.head.as_ref()?.part(ear::BAND));
+    let [x, y] = ear::faders(p, 1.0)(mid as f64);
+    let incoming = p.in_start_ms + p.in_sample_ms(mid as f64) as i64;
+    let audible = |db: f32, lufs: f32, gain: f64| f64::from(db - lufs) + 20.0 * gain.log10() >= -12.0;
+    if !audible(old.db(at(mid) - 400, 4)?, a.lufs, x[1]) || !audible(new.db(incoming - 400, 4)?, b.lufs, y[1]) { return None; }
+    let mut plan = p.clone();
+    plan.out_eq = Some(DeckEq { mid: Some(BandMove { window, db: -6.0 }), ..Default::default() });
+    plan.takeover_ms = bridge::takeover(&plan, a, b).or(p.takeover_ms);
+    plan.reason += ", old band recedes before bass";
+    Some(plan)
+}
+
 /// Move the new riff before or after the bass. Trade the treble on
 /// the opposite side so there is always a drummer in front.
 pub(super) fn variations(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, mut offer: impl FnMut(TransitionPlan)) {
     let Some(swap) = p.bass_swap else { return };
-    if !p.kind.beat_matched() || p.in_eq.is_some() || p.out_eq.is_some() || p.mid_dip.is_some()
-        || p.in_loop.is_some() || p.out_loop.is_some() || p.held_back.is_some() || p.out_unsung_from_ms.is_some()
-        || p.roll.is_some() || p.vocal_duck.is_some() || p.out_tail.is_some()
-        || p.in_low_pass.is_some() || p.in_high_pass.is_some() { return; }
+    if !can_trade(p) || p.out_tail.is_some() { return; }
     let hit = swap.at_ms + swap.len_ms;
     let beat = (bar_ms(a) / bar_beats(a) as f64 / p.out_ratio_at(hit as f64)).round() as i64;
     if !(250..=1_000).contains(&beat) || hit - p.in_heard_ms() < beat || p.out_fade_end_ms - hit < beat { return; }
