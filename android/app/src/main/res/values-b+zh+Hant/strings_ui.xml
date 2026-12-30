@@ -371,6 +371,7 @@
     <string name="autoeq_credit_graphic">曲線來自 AutoEQ 專案（jaakkopasanen/AutoEq）。輕觸一條會讓圖形等化器的滑桿貼合它。</string>
     <string name="devices">裝置</string>
     <string name="other_devices">其他裝置</string>
+    <string name="devices_bluetooth_names">使用藍牙設定中的名稱</string>
     <string name="devices_note">在聲音中開啟「為每部裝置個別設定」以記住這些選擇。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此裝置關閉等化器</string>

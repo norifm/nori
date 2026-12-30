@@ -375,6 +375,7 @@
     <string name="autoeq_credit_graphic">Curvas del proyecto AutoEQ (jaakkopasanen/AutoEq). Al tocar una, los controles del ecualizador gráfico la siguen.</string>
     <string name="devices">Dispositivos</string>
     <string name="other_devices">Otros dispositivos</string>
+    <string name="devices_bluetooth_names">Usar los nombres de los ajustes de Bluetooth</string>
     <string name="devices_note">Para recordar tus elecciones, activa «Ajustes por dispositivo» en Sonido.</string>
     <string name="flat">Plano</string>
     <string name="flat_detail">Ecualizador desactivado en este dispositivo</string>

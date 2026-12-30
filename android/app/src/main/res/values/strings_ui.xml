@@ -384,6 +384,7 @@
     <string name="autoeq_credit_graphic">Curves by the AutoEQ project (jaakkopasanen/AutoEq). Tapping one sets the graphic equalizer\'s sliders to follow it.</string>
     <string name="devices">Devices</string>
     <string name="other_devices">Other devices</string>
+    <string name="devices_bluetooth_names">Use names from Bluetooth settings</string>
     <string name="devices_note">Enable Separate settings for each device in Sound to remember these choices.</string>
     <string name="flat">Flat</string>
     <string name="flat_detail">The equalizer off on this device</string>

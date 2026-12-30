@@ -127,11 +127,12 @@ sealed interface AutoEqTask {
 data class DeviceRow(
     val output: String,
     val port: dev.nori.music.ffi.devices.OutputPort,
-    val reportedName: String?,
+    /** What the user renamed it to, else the name it reports. */
+    val givenName: String?,
     val current: Boolean,
     val choice: DeviceSound.Choice,
 ) {
-    val name: String get() = say.outputName(port, reportedName)
+    val name: String get() = say.outputName(port, givenName)
     val kind: String? get() = say.outputKind(port)
     val sound: String get() = when (choice) {
         DeviceSound.Choice.Automatic -> say.automatic
@@ -313,7 +314,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
         combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup) { f, u, names, b -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b) }
-            .combine(nori.onboard.view) { facts, v -> facts.copy(eqOn = v.name.takeIf { v.onDevice }) }
+            .combine(combine(nori.onboard.view, nori.outputs.labels) { v, labels -> (labels[v.output] ?: v.name).takeIf { v.onDevice } }) { facts, on -> facts.copy(eqOn = on) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
                 factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value),
@@ -1201,6 +1202,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private val devices = nori.deviceSound
     val profiles: StateFlow<List<SoundProfile>> = devices.profiles
     val currentOutput: StateFlow<String> = nori.outputs.current
+    /** The names the user gave Bluetooth outputs ([dev.nori.music.playback.Outputs.look]). */
+    val outputLabels: StateFlow<Map<String, String>> = nori.outputs.labels
+
+    fun outputNamesAllowed(): Boolean = nori.outputs.namesAllowed()
+    fun readOutputNames() = nori.outputs.readNames()
 
     internal val onboard = nori.onboard
 
@@ -1219,12 +1225,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private fun refreshProfiles() = viewModelScope.launch { logged("sound profiles") { devices.refresh() } }
 
     /** Every output seen, the one playing now first, each with the sound it gets. */
-    val deviceRows: StateFlow<List<DeviceRow>> = combine(nori.outputs.known, currentOutput, profiles, devices.quiet, ::deviceRowsOf)
+    val deviceRows: StateFlow<List<DeviceRow>> = combine(nori.outputs.known, currentOutput, profiles, devices.quiet, outputLabels, ::deviceRowsOf)
         // Filled from the start, so the list is there on the screen's first frame rather than popping in.
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), deviceRowsOf(nori.outputs.known.value, currentOutput.value, profiles.value, devices.quiet.value))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), deviceRowsOf(nori.outputs.known.value, currentOutput.value, profiles.value, devices.quiet.value, outputLabels.value))
 
     /** The rows are the core's (nori_player::device::rows). */
-    private fun deviceRowsOf(known: List<String>, current: String, profiles: List<SoundProfile>, quiet: List<String>): List<DeviceRow> =
+    private fun deviceRowsOf(known: List<String>, current: String, profiles: List<SoundProfile>, quiet: List<String>, labels: Map<String, String>): List<DeviceRow> =
         (logged("device rows") { deviceRows(known, current, profiles, quiet) } ?: emptyList()).map { r ->
             val choice = when (r.choice) {
                 ChoiceKind.AUTOMATIC -> DeviceSound.Choice.Automatic
@@ -1233,7 +1239,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 ChoiceKind.BYPASS -> DeviceSound.Choice.Bypass
                 ChoiceKind.PROFILE -> DeviceSound.Choice.Profile(r.profile.orEmpty())
             }
-            DeviceRow(r.output, r.port, r.name, r.current, choice)
+            DeviceRow(r.output, r.port, labels[r.output] ?: r.name, r.current, choice)
         }
 
     private val _assigning = MutableStateFlow<String?>(null)

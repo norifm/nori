@@ -146,7 +146,9 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
 
     fun bluetoothAnswered(granted: Boolean) {
         _askBluetooth.value = false
-        if (granted) viewModelScope.launch { logged("plugins: bluetoothGranted") { host.bluetoothGranted() } }
+        if (!granted) return
+        nori.outputs.readNames()
+        viewModelScope.launch { logged("plugins: bluetoothGranted") { host.bluetoothGranted() } }
     }
 
     private val _usbWaits = MutableStateFlow<Set<String>>(emptySet())

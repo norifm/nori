@@ -383,6 +383,7 @@
     <string name="autoeq_credit_graphic">Suwaki graficznego EQ dopasują się do wybranej krzywej z projektu AutoEQ (jaakkopasanen/AutoEq).</string>
     <string name="devices">Urządzenia</string>
     <string name="other_devices">Inne urządzenia</string>
+    <string name="devices_bluetooth_names">Użyj nazw z ustawień Bluetooth</string>
     <string name="devices_note">Aby zapamiętać te wybory, włącz „Osobne ustawienia dla każdego urządzenia” w sekcji Dźwięk.</string>
     <string name="flat">Płaski</string>
     <string name="flat_detail">EQ wyłączony na tym urządzeniu</string>
