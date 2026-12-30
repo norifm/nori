@@ -88,6 +88,8 @@ enum Wake {
     Rest,
     /// The window hidden if it is in front, else shown as by [`Wake::Show`].
     Toggle(Option<String>),
+    #[cfg(target_os = "linux")]
+    ColorScheme(Option<bool>),
     /// AppKit took over a scroll after the fingers rested on the pad.
     #[cfg(target_os = "macos")]
     CancelWheel,
@@ -204,6 +206,8 @@ struct Shared {
     clock: FrameClock,
     layers: Layers,
     window: RefCell<Option<Arc<WinitWindow>>>,
+    #[cfg(target_os = "linux")]
+    portal_dark: Cell<Option<bool>>,
     size: Cell<PhysicalSize>,
     frames: RefCell<FrameSchedule>,
     proxy: EventLoopProxy<Wake>,
@@ -702,6 +706,11 @@ impl Remote {
         self.send(Wake::Toggle(activation));
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn set_system_dark(&self, dark: Option<bool>) {
+        self.send(Wake::ColorScheme(dark));
+    }
+
     fn send(&self, wake: Wake) {
         let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).send_event(wake);
     }
@@ -785,6 +794,8 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         clock: FrameClock::new(),
         layers: RefCell::new(Vec::new()),
         window: RefCell::new(None),
+        #[cfg(target_os = "linux")]
+        portal_dark: Cell::new(None),
         size: Cell::new(PhysicalSize::new(1280, 820)),
         frames: RefCell::new(FrameSchedule { next: Instant::now(), pending: false, in_flight: false, failed: 0 }),
         proxy: event_loop.create_proxy(),
@@ -1026,6 +1037,11 @@ impl Compositor {
 
     /// Whether the system is dark (dark where it cannot say).
     pub fn system_dark(&self) -> bool {
+        // On Wayland winit reports only a window override, and on X11 it reports nothing.
+        #[cfg(target_os = "linux")]
+        if let Some(dark) = self.0.portal_dark.get() {
+            return dark;
+        }
         self.0.window.borrow().as_ref().and_then(|w| w.theme()).is_none_or(|t| t == winit::window::Theme::Dark)
     }
 
@@ -2133,6 +2149,12 @@ impl ApplicationHandler<Wake> for Runner {
         match event {
             Wake::Call(f) => f(),
             Wake::Quit => el.exit(),
+            #[cfg(target_os = "linux")]
+            Wake::ColorScheme(dark) => {
+                if self.shared.portal_dark.replace(dark) != dark {
+                    wake(&self.shared);
+                }
+            }
             #[cfg(target_os = "macos")]
             Wake::CancelWheel => self.cancel_scroll(),
             #[cfg(not(target_os = "linux"))]
