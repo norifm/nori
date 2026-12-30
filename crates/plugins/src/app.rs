@@ -133,9 +133,6 @@ impl Side for App {
     }
 
     fn cast(&self, cast: Option<&crate::Cast>) {
-        if let Some(p) = self.plugins.get().and_then(Weak::upgrade) {
-            p.cast_has_music(cast.is_some());
-        }
         self.client.cast(cast.cloned());
     }
 

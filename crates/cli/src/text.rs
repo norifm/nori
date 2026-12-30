@@ -796,7 +796,7 @@ pub fn plugin_is(points: &[String], overrides: bool) -> String {
             "automix" => tr("a mixer"),
             "lyrics" => tr("a lyrics source"),
             "scrobbler" => tr("a scrobbler"),
-            "device-control" | "onboard-eq" => tr("a device control"),
+            "device-control" => tr("a device control"),
             "notification" => tr("a notification control"),
             "hooks" | "deciders" | "slots" | "preparation" => tr("a playback helper"),
             _ => continue,
@@ -838,12 +838,6 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         Some(true) => said.push(tr("Connects to any website.").into()),
         Some(false) => said.push(tr("Asks to connect to any website.").into()),
         None => {}
-    }
-    if c.usb {
-        said.push(tr("Reaches USB audio devices.").into());
-    }
-    if c.usb_writes {
-        said.push(tr("Saves an EQ to them, once you confirm.").into());
     }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
