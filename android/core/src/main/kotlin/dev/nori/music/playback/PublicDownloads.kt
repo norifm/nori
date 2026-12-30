@@ -1,5 +1,6 @@
 package dev.nori.music.playback
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -87,6 +88,16 @@ internal inline fun writeDownload(
 @UnstableApi
 internal class PublicDownloads(private val context: Context) {
     private val resolver = context.contentResolver
+
+    // Reuse a provider for adjacent calls only. A network transfer or a large
+    // copy can outlive MediaProvider, so publication always gets a fresh client.
+    @RequiresApi(30)
+    private inline fun <T> withMediaProvider(block: (ContentResolver) -> T): T {
+        val client = resolver.acquireUnstableContentProviderClient(MediaStore.AUTHORITY)
+            ?: return block(resolver)
+        return client.use { block(ContentResolver.wrap(it)) }
+    }
+
     private val index = object : SQLiteOpenHelper(context, File(context.noBackupFilesDir, "public-downloads.db").path, null, 1) {
         init { setWriteAheadLoggingEnabled(true) }
 
@@ -126,17 +137,21 @@ internal class PublicDownloads(private val context: Context) {
 
     // IDs can be reused after a rescan. Never follow a stale ID into someone else's file.
     @RequiresApi(30)
-    private fun row(uri: Uri): Row? {
+    private fun row(uri: Uri, provider: ContentResolver = resolver): Row? {
         val fields = arrayOf(Columns.OWNER_PACKAGE_NAME, Columns.GENERATION_ADDED, Columns.IS_PENDING, Columns.DATA)
-        return (resolver.query(uri, fields, null, null, null) ?: throw IOException("MediaStore unavailable")).use {
+        val cursor = provider.query(uri, fields, null, null, null)
+            ?: if (provider !== resolver) return row(uri) else throw IOException("MediaStore unavailable")
+        return cursor.use {
             if (!it.moveToFirst() || it.getString(0) != context.packageName || it.isNull(3)) null
             else Row(it.getLong(1), it.getInt(2) != 0, File(it.getString(3)))
         }
     }
 
     @RequiresApi(30)
-    private fun StructStat.matches(length: Long, modified: Long) =
-        st_size == length && st_mtim.tv_sec * 1000 + st_mtim.tv_nsec / 1_000_000 == modified
+    private fun StructStat.modifiedMillis() = st_mtim.tv_sec * 1000 + st_mtim.tv_nsec / 1_000_000
+
+    @RequiresApi(30)
+    private fun StructStat.matches(length: Long, modified: Long) = st_size == length && modifiedMillis() == modified
 
     @RequiresApi(30)
     private fun matches(path: String, length: Long, modified: Long) = try {
@@ -146,9 +161,9 @@ internal class PublicDownloads(private val context: Context) {
     }
 
     @RequiresApi(30)
-    private fun Item.lookup(target: Target = target(context, Uri.parse(folder)) ?: throw IOException("Download storage unavailable")): Row? {
+    private fun Item.lookup(target: Target, provider: ContentResolver = resolver): Row? {
         if (uri != ContentUris.withAppendedId(target.collection, ContentUris.parseId(uri))) return null
-        return row(uri)?.takeIf {
+        return row(uri, provider)?.takeIf {
             it.generation == generation && it.file.path.startsWith(target.directory.path + "/") &&
                 (path == null || !it.pending && path == it.file.path && matches(path, expected, modified))
         }
@@ -172,15 +187,23 @@ internal class PublicDownloads(private val context: Context) {
     /** Opening by URI lets MediaProvider hand the decoder the underlying file descriptor. */
     fun open(key: String): Int {
         if (Build.VERSION.SDK_INT < 30) return -1
+        // A wrapped resolver returns null if the provider dies. Recheck the
+        // full identity with the system resolver before retrying the open.
+        return withMediaProvider { open(key, it) } ?: open(key, resolver) ?: -1
+    }
+
+    @RequiresApi(30)
+    private fun open(key: String, provider: ContentResolver): Int? {
         return index.readableDatabase.rawQuery(
             "SELECT uri,generation,path,expected,modified FROM items WHERE name=? AND removed=0 AND path IS NOT NULL ORDER BY rowid DESC",
             arrayOf(key),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val uri = Uri.parse(cursor.getString(0))
-                val current = row(uri) ?: continue
+                val current = row(uri, provider) ?: continue
                 if (current.pending || current.generation != cursor.getLong(1) || current.file.path != cursor.getString(2)) continue
-                resolver.openFileDescriptor(uri, "r")?.use { fd ->
+                val descriptor = provider.openFileDescriptor(uri, "r") ?: return null
+                descriptor.use { fd ->
                     if (Os.fstat(fd.fileDescriptor).matches(cursor.getLong(3), cursor.getLong(4))) return fd.detachFd()
                 }
             }
@@ -373,7 +396,9 @@ internal class PublicDownloads(private val context: Context) {
     }
 
     @RequiresApi(30)
-    private fun create(key: String, folder: String, target: Target, quality: ByteArray, parts: List<String>, length: Long): Item {
+    private fun create(
+        key: String, folder: String, target: Target, quality: ByteArray, parts: List<String>, length: Long,
+    ): Pair<Item, ParcelFileDescriptor> = withMediaProvider { provider ->
         if (parts.size != 3 || parts.any { it.isBlank() || it == "." || it == ".." || '/' in it || '\\' in it }) {
             throw IOException("Invalid download name")
         }
@@ -390,8 +415,8 @@ internal class PublicDownloads(private val context: Context) {
             })
         }
         // MediaStore reserves a unique name, including when two tracks have identical tags.
-        val uri = resolver.insert(target.collection, values) ?: throw IOException("Cannot create download")
-        val created = row(uri)?.takeIf { it.pending } ?: throw IOException("Missing pending download")
+        val uri = provider.insert(target.collection, values) ?: throw IOException("Cannot create download")
+        val created = row(uri, provider)?.takeIf { it.pending } ?: throw IOException("Missing pending download")
         index.writableDatabase.insertOrThrow("items", null, ContentValues().apply {
             put("name", key)
             put("folder", folder)
@@ -400,7 +425,19 @@ internal class PublicDownloads(private val context: Context) {
             put("generation", created.generation)
             put("expected", length)
         })
-        return Item(key, folder, quality, uri, created.generation, length, null, 0)
+        val item = Item(key, folder, quality, uri, created.generation, length, null, 0)
+        try {
+            val fd = provider.openFileDescriptor(uri, "rw") ?: run {
+                // A restart can invalidate the client after insert. Recheck
+                // ownership and generation before reopening the same row.
+                if (provider === resolver || item.lookup(target)?.pending != true) throw IOException("Missing pending download")
+                resolver.openFileDescriptor(uri, "rw") ?: throw IOException("Cannot write download")
+            }
+            item to fd
+        } catch (e: Exception) {
+            discard(listOf(item))
+            throw e
+        }
     }
 
     @RequiresApi(30)
@@ -408,19 +445,24 @@ internal class PublicDownloads(private val context: Context) {
         val args = arrayOf(item.uri.toString())
         val db = index.writableDatabase
         if (item.expected != length) db.execSQL("UPDATE items SET expected=? WHERE uri=?", arrayOf<Any>(length, item.uri.toString()))
-        val published = alreadyPublished ?: run {
+        val published = alreadyPublished ?: withMediaProvider { provider ->
             val values = ContentValues().apply { put(Columns.IS_PENDING, 0) }
             val where = "${Columns.OWNER_PACKAGE_NAME}=? AND ${Columns.GENERATION_ADDED}=? AND ${Columns.IS_PENDING}=1"
-            if (resolver.update(item.uri, values, where, arrayOf(context.packageName, item.generation.toString())) != 1) {
+            if (provider.update(item.uri, values, where, arrayOf(context.packageName, item.generation.toString())) != 1) {
                 throw IOException("Cannot publish download")
             }
-            item.lookup(target) ?: throw IOException("Missing download")
+            item.lookup(target, provider) ?: throw IOException("Missing download")
         }
         val file = published.file
-        if (published.pending || !file.canRead() || file.length() != length) throw IOException("Incomplete download")
+        val stat = try {
+            Os.stat(file.path)
+        } catch (e: ErrnoException) {
+            throw IOException("Cannot verify published download", e)
+        }
+        if (published.pending || stat.st_size != length || !file.canRead()) throw IOException("Incomplete download")
         val identity = ContentValues().apply {
             put("path", file.path)
-            put("modified", file.lastModified())
+            put("modified", stat.modifiedMillis())
         }
         if (db.update("items", identity, "uri=? AND removed=0", args) != 1) {
             throw IOException("Download removed")
@@ -459,9 +501,8 @@ internal class PublicDownloads(private val context: Context) {
             }
         }
         val parts = layout(prefix) ?: throw IOException("Unknown download format")
-        val item = create(key, folder, target, byteArrayOf(), parts, length)
+        val (item, fd) = create(key, folder, target, byteArrayOf(), parts, length)
         try {
-            val fd = resolver.openFileDescriptor(item.uri, "rw") ?: throw IOException("Cannot write download")
             ParcelFileDescriptor.AutoCloseOutputStream(fd).use { output ->
                 val copied = files.sumOf { file -> file.inputStream().use { it.copyTo(output, 64 * 1024) } }
                 if (copied != length) throw IOException("Incomplete download")
@@ -548,12 +589,14 @@ internal class PublicDownloads(private val context: Context) {
                     prefix += count
                 }
                 checkCanceled()
-                val item = if (offset > 0) checkNotNull(partial) else {
+                val (item, fd) = if (offset > 0) {
+                    checkNotNull(partial)
+                    partial to (resolver.openFileDescriptor(partial.uri, "rw") ?: throw IOException("Cannot resume download"))
+                } else {
                     if (prefix == 0) throw EOFException("Empty download")
                     val parts = layout(buffer.copyOf(prefix)) ?: throw IOException("Unknown download format")
                     create(key, folder, target, request.data, parts, length)
                 }
-                val fd = resolver.openFileDescriptor(item.uri, "rw") ?: throw IOException("Cannot write download")
                 val total = ParcelFileDescriptor.AutoCloseOutputStream(fd).use { output ->
                     if (output.channel.size() != offset) throw IOException("Partial download changed")
                     output.channel.position(offset)
