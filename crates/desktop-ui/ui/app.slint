@@ -1113,7 +1113,6 @@ export global PairSheet {
 export global YourDevices {
     in-out property <bool> open;
     in property <string> title;
-    callback back();
     // Once after the update that made devices pair, over the app: why, the sync server's rows, and Pair a
     // device, or Later.
     in-out property <bool> upgrade-open;
@@ -10783,6 +10782,7 @@ component DevicesView inherits Rectangle {
 // holds above its rows (a plugin's tile, words and Install; the browser's search and chips).
 component PluginHead inherits VerticalLayout {
     in property <PluginTop> top;
+    in property <bool> show-back: root.top.back;
     callback action(string);
     callback toggled(string, bool);
     callback chosen(string, int);
@@ -10793,7 +10793,7 @@ component PluginHead inherits VerticalLayout {
     padding-top: 4px;
     HorizontalLayout {
         spacing: 12px;
-        if root.top.back: IconButton {
+        if root.show-back: IconButton {
             accessible-label: L10n.t("Back");
             y: (parent.height - self.height) / 2;
             glyph: Icons.nav-arrow-left;
@@ -18788,12 +18788,6 @@ export component AppWindow inherits Window {
                             if YourDevices.open: HorizontalLayout {
                                 padding-left: 16px;
                                 padding-top: 4px;
-                                spacing: 12px;
-                                IconButton {
-                                    y: (parent.height - self.height) / 2;
-                                    glyph: Icons.nav-arrow-left;
-                                    clicked => { YourDevices.back(); }
-                                }
                                 Text {
                                     horizontal-stretch: 1;
                                     text: YourDevices.title;
@@ -18813,6 +18807,7 @@ export component AppWindow inherits Window {
                             }
                             if root.plugins-tab && !YourDevices.open && root.settings-query == "": PluginHead {
                                 top: root.plugin-top;
+                                show-back: false; // Settings uses Back in the top bar.
                                 action(name) => { root.setting-action(name); }
                                 toggled(name, on) => { root.setting-toggled(name, on); }
                                 chosen(name, i) => { root.setting-chosen(name, i); }
