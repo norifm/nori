@@ -1402,7 +1402,7 @@ pub struct App {
     opening: Option<Opening<Msg, OpenThen>>,
     /// The first run's welcome (the core's), and the sources its first page lists, by row.
     welcome: WelcomeFlow,
-    welcome_sources: Vec<WelcomeSource>,
+    welcome_sources: Vec<Option<WelcomeSource>>,
     /// The first run's questions, from the welcome's first profile until they are answered.
     setup: Option<crate::setup::Setup>,
     /// The plugins' menu actions by `Card::kind` ([`MENU_KINDS`]).
@@ -9110,7 +9110,12 @@ impl App {
             PluginAct::AddSigningIn => return self.login(AfterAdding::SignIn),
             PluginAct::AddAsGuest => return self.login(AfterAdding::Guest),
             PluginAct::Look => {
-                self.plugged.shelf = crate::settings::Shelf::Asking;
+                let previous = if self.plugged.choosing && self.ui().get_welcome() {
+                    self.plugged.offers().to_vec()
+                } else {
+                    Vec::new()
+                };
+                self.plugged.shelf = crate::settings::Shelf::Asking(previous);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-offers", move || tx.send(Msg::PluginOffers(nori_core::transport::block_on(host.offers()))));
             }
@@ -11481,7 +11486,7 @@ impl App {
     fn welcome_picked(&mut self, i: usize) {
         match self.welcome.page {
             WelcomePage::Picking => {
-                let Some(source) = self.welcome_sources.get(i).cloned() else { return };
+                let Some(Some(source)) = self.welcome_sources.get(i).cloned() else { return };
                 self.welcome_on(WelcomeEvent::Toggled { source });
             }
             WelcomePage::SigningIn => {
@@ -11521,16 +11526,21 @@ impl App {
             WelcomePage::Installing { left } => left.clone(),
             _ => Vec::new(),
         };
-        self.welcome_sources = crate::settings::welcome_sources(&self.plugged, self.kinds());
+        let choices = crate::settings::welcome_choices(&self.plugged, self.kinds());
         let row = |s: &WelcomeSource, mark| crate::settings::source_row(&self.plugged, self.kinds(), s, mark);
-        let sources: Vec<crate::SourceRow> = self
-            .welcome_sources
+        let mark = |s: &WelcomeSource| match s {
+            WelcomeSource::Offered { plugin } if installing.contains(plugin) => SourceMark::Installing,
+            _ => SourceMark::Pick(w.picked.contains(s)),
+        };
+        let selectable = |s: &WelcomeSource| row(s, mark(s));
+        let library: Vec<_> = choices.library.iter().map(selectable).collect();
+        let featured: Vec<_> = choices
+            .featured
             .iter()
-            .map(|s| match s {
-                WelcomeSource::Offered { plugin } if installing.contains(plugin) => row(s, SourceMark::Installing),
-                _ => row(s, SourceMark::Pick(w.picked.contains(s))),
-            })
+            .map(|pin| crate::settings::featured_source(pin.service, pin.source.as_ref().map_or(SourceMark::Unavailable, mark)))
             .collect();
+        let more: Vec<_> = choices.more.iter().map(selectable).collect();
+        let selected = choices.more.iter().filter(|s| w.picked.contains(s)).count();
         let sign_ins: Vec<crate::SourceRow> = w
             .picked
             .iter()
@@ -11541,7 +11551,24 @@ impl App {
             .collect();
         let refused: Vec<String> = w.refused.iter().map(|id| nori_plugins::plugin_display_name(id.clone(), self.plugged.cards.clone(), self.plugged.offers().to_vec())).collect();
         ui.set_welcome(crate::settings::first_run(&prefs));
-        ui.set_welcome_sources(ModelRc::new(VecModel::from(sources)));
+        // Preserve the indices of unavailable slots too. The disclosure itself is never a source.
+        self.welcome_sources = choices
+            .library
+            .into_iter()
+            .map(Some)
+            .chain(choices.featured.into_iter().map(|pin| pin.source))
+            .chain(choices.more.into_iter().map(Some))
+            .collect();
+        ui.set_welcome_library(ModelRc::new(VecModel::from(library)));
+        ui.set_welcome_plugins(ModelRc::new(VecModel::from(featured)));
+        ui.set_welcome_more(ModelRc::new(VecModel::from(more)));
+        ui.set_welcome_selected(if selected > 0 { selected.to_string().into() } else { SharedString::default() });
+        ui.set_welcome_checking(!matches!(self.plugged.shelf, crate::settings::Shelf::Read(_)));
+        let failure = match &self.plugged.shelf {
+            crate::settings::Shelf::Read(o) => o.failed.first().map_or("", |f| words::repo_problem(f.problem)),
+            _ => "",
+        };
+        ui.set_welcome_failure(failure.into());
         ui.set_welcome_installing(!installing.is_empty());
         ui.set_welcome_can_continue(w.page == WelcomePage::Picking && !w.picked.is_empty());
         ui.set_welcome_refused(if refused.is_empty() { SharedString::default() } else { words::welcome_refused(&refused).into() });
@@ -21178,6 +21205,82 @@ pub(crate) mod tests {
             assert!(!ui.get_ask_open());
             assert_eq!(typed.borrow_mut().split_off(0), ["sync-rename:p ", "sync-remove:p "]);
         }
+    }
+
+    /// Waiting for offers, then expanding the provider list in a short window, must leave the footer reachable.
+    #[test]
+    fn welcome_plugins_expand_in_place() {
+        use nori_core::providers::flow::WelcomeService;
+        use nori_core::settings::ServerKind;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_first_run_words(words::first_run());
+        ui.global::<crate::PairSheet>().set_words(words::pair_words());
+        ui.set_view(View::Login);
+        ui.set_login_choosing(true);
+        ui.set_welcome(true);
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        ui.on_welcome_picked(move |i| seen.borrow_mut().push(i));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        ui.on_setting_action(move |s| seen.borrow_mut().push(s.to_string()));
+        let p = crate::settings::Plugged::default();
+        let kinds = nori_core::providers::Kinds::builtin();
+        let row = |kind| crate::settings::source_row(&p, &kinds, &WelcomeSource::Kind { kind }, SourceMark::Pick(false));
+        ui.set_welcome_library(ModelRc::new(VecModel::from(vec![row(ServerKind::Subsonic), row(ServerKind::Jellyfin), row(ServerKind::Local)])));
+        let pins = |mark| {
+            let rows = [WelcomeService::YouTubeMusic, WelcomeService::SoundCloud].map(|s| crate::settings::featured_source(s, mark));
+            ModelRc::new(VecModel::from(rows.to_vec()))
+        };
+        ui.set_welcome_plugins(pins(SourceMark::Unavailable));
+        ui.set_welcome_checking(true);
+        ui.show().unwrap();
+        keep_shot(&settled(&ui), "desktop-checking");
+        let y = |s: &str| middle(&ui, s).unwrap_or_else(|| panic!("{s} shows")).1;
+        let bounds = || {
+            let plugins = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::plugins").next().unwrap();
+            (plugins.absolute_position().y, plugins.size().height)
+        };
+        let fixed = || ["Restore a backup", words::pair_a_device(), "Continue"].map(y);
+        let footer = fixed();
+        let before = (bounds(), y("Checking sources…"));
+        click(&ui, "YouTube Music");
+        assert!(picked.borrow().is_empty());
+        ui.set_welcome_plugins(pins(SourceMark::Pick(false)));
+        ui.set_welcome_checking(false);
+        let extra = ["Podcasts", "Radio", "Audiobooks"].map(|s| crate::SourceRow { title: s.into(), letter: (&s[..1]).into(), ..Default::default() });
+        ui.set_welcome_more(ModelRc::new(VecModel::from(extra.to_vec())));
+        keep_shot(&settled(&ui), "desktop-more");
+        assert_eq!(before, (bounds(), y("More plugins")));
+        assert_eq!(fixed(), footer);
+        click(&ui, "YouTube Music");
+        click(&ui, "More plugins");
+        keep_shot(&settled(&ui), "desktop-expanded");
+        assert_eq!(fixed(), footer);
+        click(&ui, "Podcasts");
+        assert_eq!(*picked.borrow(), [3, 5]);
+        click(&ui, "Show less");
+        assert!(!shown(&ui, "Podcasts"));
+        ui.set_welcome_failure("Repository unavailable".into());
+        settled(&ui);
+        assert_eq!(before, (bounds(), y("More plugins")));
+        assert!(!shown(&ui, "Try again"));
+        click(&ui, "More plugins");
+        click(&ui, "Try again");
+        assert_eq!(*actions.borrow(), ["plugin-look"]);
+        ui.set_welcome_failure(SharedString::default());
+        ui.window().set_size(slint::LogicalSize::new(500.0, 560.0));
+        keep_shot(&settled(&ui), "desktop-short");
+        let short = fixed();
+        assert!(short[0] < short[2] && short[2] < 560.0);
+        // Even the longest translated question fits on one line at the minimum desktop width.
+        ui.set_first_run_words(crate::FirstRunWords { title: crate::i18n_gen::lookup_for("pl", "Where's your music?").into(), ..words::first_run() });
+        settled(&ui);
+        assert_eq!(fixed(), short);
+        ui.invoke_back_step();
+        settled(&ui);
+        assert!(!shown(&ui, "Podcasts"));
+        assert_eq!(fixed(), short);
     }
 
     /// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.

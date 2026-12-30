@@ -253,6 +253,7 @@
 "Checked against the singing: can't tell" = "已与演唱核对：无法判断";
 "Checked against the singing: does not fit" = "已与演唱核对：不匹配";
 "Checked against the singing: on time" = "已与演唱核对：同步";
+"Checking sources…" = "正在检查来源…";
 "Checking…" = "正在检查…";
 "Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac)." = "选择“文档”（Firefox 中为 HTML），然后按 Ctrl+Shift+R（Mac 上为 Cmd+Shift+R）重新加载。";
 "Choose a provider" = "选择提供方";
@@ -702,6 +703,7 @@
 "Monthly support" = "每月支持";
 "Mood" = "情绪";
 "More" = "更多";
+"More plugins" = "更多插件";
 "More songs on the way" = "更多歌曲即将到来";
 "Most around %lld:00" = "最常在 %lld:00 左右";
 "Most around %lld:00, mostly on %@" = "最常在 %lld:00 左右，多在%@";
@@ -873,6 +875,7 @@
 "Optional" = "可选";
 "Optional. With a key, BetterLyrics also finds lyrics it hasn't stored yet." = "可选。有密钥时，BetterLyrics 也能找到尚未收录的歌词。";
 "Options for %@" = "%@ 的选项";
+"Or another OpenSubsonic server" = "或其他 OpenSubsonic 服务器";
 "Order" = "顺序";
 "Original" = "原始";
 "Original quality" = "原始音质";
@@ -1384,6 +1387,7 @@
 "Treble boost" = "高音增强";
 "Treble cut" = "高音削减";
 "Try Again" = "重试";
+"Try again" = "重试";
 "Tuesdays" = "周二";
 "Tune the sound for these headphones?" = "为这款耳机调校音效？";
 "Turn off" = "关闭";
@@ -1474,7 +1478,6 @@
 "Wake the phone at each lyric line while music plays" = "播放音乐时在每行歌词唤醒手机";
 "Wednesdays" = "周三";
 "Week" = "周";
-"Welcome to nori" = "欢迎使用 nori";
 "What it may do" = "可执行的操作";
 "What music played through %@ sounds like. It switches by itself whenever the device connects." = "通过 %@ 播放的音乐的音效。设备连接时会自动切换。";
 "What nori keeps for it on this device goes with it." = "nori 在此设备上为其保存的数据会一并删除。";
@@ -1516,6 +1519,7 @@
 "Your devices" = "你的设备";
 "Your devices now need to be paired once" = "你的设备现在需要配对一次";
 "Your favorites and today’s mixes." = "你的收藏和今日合辑。";
+"Your library" = "你的音乐库";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一种货币";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "你自己的 PaxSenix 密钥，用于其 Spotify 和 Musixmatch 歌词。保存后即启用该服务。";
 "Your own queue comes back" = "恢复你自己的播放队列";

@@ -253,6 +253,7 @@
 "Checked against the singing: can't tell" = "Sprawdzone ze śpiewem: nie wiadomo";
 "Checked against the singing: does not fit" = "Sprawdzone ze śpiewem: nie pasuje";
 "Checked against the singing: on time" = "Sprawdzone ze śpiewem: równo";
+"Checking sources…" = "Sprawdzam źródła…";
 "Checking…" = "Sprawdzanie…";
 "Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac)." = "Wybierz Dokument (w Firefoksie HTML), potem odśwież przez Ctrl+Shift+R (Cmd+Shift+R na Macu).";
 "Choose a provider" = "Wybierz dostawcę";
@@ -702,6 +703,7 @@
 "Monthly support" = "Wsparcie miesięczne";
 "Mood" = "Nastrój";
 "More" = "Więcej";
+"More plugins" = "Więcej wtyczek";
 "More songs on the way" = "Kolejne utwory w drodze";
 "Most around %lld:00" = "Najczęściej około %lld:00";
 "Most around %lld:00, mostly on %@" = "Najczęściej około %lld:00, głównie %@";
@@ -873,6 +875,7 @@
 "Optional" = "Opcjonalnie";
 "Optional. With a key, BetterLyrics also finds lyrics it hasn't stored yet." = "Opcjonalny. Z kluczem BetterLyrics znajdzie też teksty, których jeszcze nie ma.";
 "Options for %@" = "Opcje: %@";
+"Or another OpenSubsonic server" = "Lub inny serwer OpenSubsonic";
 "Order" = "Kolejność";
 "Original" = "Oryginalna";
 "Original quality" = "Oryginalna jakość";
@@ -1384,6 +1387,7 @@
 "Treble boost" = "Więcej sopranów";
 "Treble cut" = "Mniej sopranów";
 "Try Again" = "Spróbuj ponownie";
+"Try again" = "Spróbuj ponownie";
 "Tuesdays" = "we wtorki";
 "Tune the sound for these headphones?" = "Dostroić dźwięk do tych słuchawek?";
 "Turn off" = "Wyłącz";
@@ -1474,7 +1478,6 @@
 "Wake the phone at each lyric line while music plays" = "Wybudzać telefon przy każdej linii tekstu, gdy gra muzyka";
 "Wednesdays" = "w środy";
 "Week" = "Tydzień";
-"Welcome to nori" = "Witaj w nori";
 "What it may do" = "Co może robić";
 "What music played through %@ sounds like. It switches by itself whenever the device connects." = "Jak brzmi muzyka grana przez %@. Przełącza się samo, gdy urządzenie się połączy.";
 "What nori keeps for it on this device goes with it." = "Dane, które nori dla niego trzyma na tym urządzeniu, też znikną.";
@@ -1516,6 +1519,7 @@
 "Your devices" = "Twoje urządzenia";
 "Your devices now need to be paired once" = "Urządzenia trzeba teraz raz sparować";
 "Your favorites and today’s mixes." = "Twoje ulubione i dzisiejsze miksy.";
+"Your library" = "Twoja biblioteka";
 "Your monthly support is in another currency" = "Twoje wsparcie miesięczne jest w innej walucie";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "Twój klucz PaxSenix do tekstów ze Spotify i Musixmatch. Usługa włącza się po zapisaniu.";
 "Your own queue comes back" = "Wróci Twoja kolejka";

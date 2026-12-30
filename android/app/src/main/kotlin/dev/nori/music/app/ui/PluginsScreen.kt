@@ -94,7 +94,7 @@ private fun Repo.called(): String = name ?: say.pluginRepoOfficial
 private fun repoName(url: String, repos: List<Repo>): String = remember(url, repos) { repoCalled(url, repos) } ?: say.pluginRepoOfficial
 
 /** Why a repo couldn't be read or added. */
-private fun RepoProblem.words(): String = when (this) {
+internal fun RepoProblem.words(): String = when (this) {
     RepoProblem.UNREACHABLE -> say.pluginRepoUnreachable
     RepoProblem.NOT_FOUND -> say.pluginRepoNotFound
     RepoProblem.NOT_A_REPO -> say.pluginRepoNotARepo
@@ -393,7 +393,7 @@ fun ProviderLine(vm: PluginsViewModel, id: String, offer: Offer?, name: String, 
 
 /** The provider nori has without a plugin: as [ProviderLine], with [glyph] on its tile. */
 @Composable
-fun ProviderLine(glyph: ImageVector, name: String, about: String?, divider: Boolean, modifier: Modifier, trailing: @Composable () -> Unit = {}, open: () -> Unit) {
+fun ProviderLine(glyph: ImageVector, name: String, about: String?, divider: Boolean, modifier: Modifier, trailing: @Composable () -> Unit = {}, open: (() -> Unit)?) {
     TiledLine({
         Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, TileShape), Alignment.Center) { Icon(glyph, null, Modifier.size(26.dp)) }
     }, name, about, null, divider, modifier, open, GROUP_INSET, trailing)
@@ -405,9 +405,9 @@ private fun PluginLine(vm: PluginsViewModel, id: String, offer: Offer?, name: St
     TiledLine({ PluginTile(vm, id, offer, name, 44.dp) }, name, about, line, divider, modifier, open, inset, trailing)
 
 @Composable
-private fun TiledLine(tile: @Composable () -> Unit, name: String, about: String?, line: String?, divider: Boolean, modifier: Modifier, open: () -> Unit, inset: Dp, trailing: @Composable () -> Unit) {
+private fun TiledLine(tile: @Composable () -> Unit, name: String, about: String?, line: String?, divider: Boolean, modifier: Modifier, open: (() -> Unit)?, inset: Dp, trailing: @Composable () -> Unit) {
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = inset, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable(enabled = open != null) { open?.invoke() }.padding(horizontal = inset, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             tile()
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

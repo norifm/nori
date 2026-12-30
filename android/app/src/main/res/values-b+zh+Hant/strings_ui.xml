@@ -396,8 +396,11 @@
     <string name="profile_waiting_for_files">這些檔案在另一台裝置上，請在那裡開啟 nori。</string>
     <string name="profile_kind_group">群組</string>
     <string name="provider_choose">選擇提供者</string>
-    <string name="welcome_title">歡迎使用 nori</string>
     <string name="welcome_where">你的音樂在哪裡？</string>
+    <string name="welcome_library">你的音樂庫</string>
+    <string name="welcome_navidrome_about">或其他 OpenSubsonic 伺服器</string>
+    <string name="welcome_more">更多外掛</string>
+    <string name="welcome_checking">正在檢查來源…</string>
     <string name="welcome_sign_in">登入</string>
     <string name="welcome_connect">連線</string>
     <string name="welcome_refused">無法安裝 %1$s</string>
