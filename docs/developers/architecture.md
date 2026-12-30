@@ -282,10 +282,11 @@ measure how well the app aligns lyrics and how often two voices compete.
 `DownloadFolders` keeps the destination for new downloads and the earlier locations on this device.
 The app also checks its original folder. Backups omit these paths. The stream cache stays in its own folder.
 
-When the location changes, you can leave completed downloads in place or move them across all profiles.
-The core records the folder of an unfinished transfer in `downloads.partial_folder` so it can resume
-on the same drive. The app saves both locations before it moves any files.
-It checks each copy before it deletes the original, so a failed move leaves the songs playable.
+When you change locations, Move includes started and completed downloads across all profiles.
+An interrupted transfer resumes in `downloads.partial_folder`. The app commits the new setting
+and each requested `move_folder` together. Only finished files move. The request stays on the row
+until the destination is durable, so restarting can retry it without another server request.
+Keep in place cancels outstanding moves. Songs still waiting to start use the new location.
 
 Android keeps private downloads in a Media3 cache per volume. On Android 11 and later, a local
 folder under Music or Download can instead hold regular audio files. The picker identifies the

@@ -23,7 +23,7 @@ internal fun appStorageOptions(volumes: Map<String, String>?, device: String): L
 internal fun String.isPublicDownloadFolder() = startsWith("content://")
 
 internal sealed interface DownloadLocationChange {
-    data class Move(val path: String, val files: List<String>, val publicLabel: String?) : DownloadLocationChange
+    data class Move(val path: String, val publicLabel: String?) : DownloadLocationChange
     data class Keep(val path: String, val label: String) : DownloadLocationChange
     data object Unsupported : DownloadLocationChange
 }

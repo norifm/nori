@@ -268,7 +268,7 @@
     <string name="settings_internal_storage">Almacenamiento de la app (recomendado)</string>
     <string name="settings_storage_unavailable">Almacenamiento no disponible</string>
     <string name="settings_move_downloads_title">¿Mover las descargas existentes?</string>
-    <string name="settings_move_downloads_detail">Incluye las descargas completadas de todos los perfiles. Las que estén en curso terminarán donde empezaron.</string>
+    <string name="settings_move_downloads_detail">Incluye todos los perfiles. Las descargas en curso se moverán cuando terminen.</string>
     <string name="settings_keep_downloads_in_place">Dejar donde están</string>
     <string name="settings_move_downloads">Mover descargas</string>
     <string name="settings_moving_downloads">Moviendo descargas…</string>

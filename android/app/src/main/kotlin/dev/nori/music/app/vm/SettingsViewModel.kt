@@ -506,16 +506,16 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 logged("check download folder") { nori.sources.publicDestination(android.net.Uri.parse(path)) }
             } ?: return DownloadLocationChange.Unsupported
         } else null
-        val files = withContext(Dispatchers.IO) { nori.downloads.filesToMove() } ?: return null
-        if (files.isNotEmpty()) return DownloadLocationChange.Move(path, files, publicLabel)
+        val movable = withContext(Dispatchers.IO) { nori.downloads.hasMovableDownloads() } ?: return null
+        if (movable) return DownloadLocationChange.Move(path, publicLabel)
         if (publicLabel != null) return DownloadLocationChange.Keep(path, publicLabel)
         changeDownloadLocation(path)
         return null
     }
 
-    internal fun changeDownloadLocation(path: String, files: List<String> = emptyList(), publicLabel: String? = null) {
+    internal fun changeDownloadLocation(path: String, moveExisting: Boolean = false, publicLabel: String? = null) {
         if (publicLabel != null) _storage.update { it.copy(downloadVolumes = it.downloadVolumes.orEmpty() + (path to publicLabel)) }
-        viewModelScope.launch(Dispatchers.IO) { nori.downloads.changeLocation(path, files) }
+        nori.downloads.changeLocation(path, moveExisting)
     }
 
     private fun clearDownloads() {

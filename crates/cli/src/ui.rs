@@ -3808,7 +3808,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let note_width = w.saturating_sub(4) as usize;
             let mut note_rows = note.map(|note| wrap(note, note_width)).unwrap_or_default();
             if matches!(target, Target::ConfirmDownloadLocation { has_downloads: true, .. }) {
-                note_rows.extend(wrap(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started."), note_width));
+                note_rows.extend(wrap(tr("This includes all profiles. Downloads in progress will move once they finish."), note_width));
             }
             let shown_rows = (note_rows.len() as u16).min(max_h.saturating_sub(rows + 3));
             let extra = if search_bar.is_some() { 2 } else { shown_rows + u16::from(shown_rows > 0) };

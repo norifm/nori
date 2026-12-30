@@ -424,7 +424,10 @@ class Downloads(
             }.distinctUntilChanged().collectLatest { watch ->
                 if (watch) sources.cardEvents().collect { removed ->
                     dev.nori.music.logged("refreshing download cards") { sources.refreshCards(removed) }
-                    if (removed == null) dev.nori.music.logged("retrying public download removals") { sources.retryPublicRemovals() }
+                    if (removed == null) {
+                        dev.nori.music.logged("retrying public download removals") { sources.retryPublicRemovals() }
+                        retryMoves()
+                    }
                     storage.update { it + 1 }
                 }
             }
@@ -574,9 +577,19 @@ class Downloads(
         // A finished download is the permanent copy; the streamed one is the same bytes twice, so it
         // goes. (A song streamed before it was downloaded lives in both.)
         for (i in ids.indices) if (done[i]) sources.dropStreamCopies(c.streamCacheItem(ids[i]))
-        runCatching { c.downloadSettle(ids, done) }.onFailure { Log.w(TAG, "could not write ${ids.size} settled downloads", it) }
+        val move = dev.nori.music.logged("write ${ids.size} settled downloads") {
+            synchronized(movePlan) {
+                val ready = c.downloadSettleForMove(ids, done)
+                if (ready.isEmpty()) null else Triple(selectedFolder(), ready, moveGeneration)
+            }
+        }
         val got = ids.filterIndexed { i, _ -> done[i] }
         probeFinished(got)
+        move?.let { (path, ready, generation) ->
+            watcher.launch(moves) {
+                if (generation == moveGeneration) moveReady(path, ready, incremental = true)
+            }
+        }
         publish()
         readBack(got)
     }
@@ -732,6 +745,7 @@ class Downloads(
     fun shown() {
         // Songs queued while Android let nothing start from the background still wait.
         resume()
+        if (resumed && moving.value == DownloadMove.Failed) retryMoves()
         if (resumed && sources.hasPublicDownloads) watcher.launch { checkPublicDownloads(newProfile = false) }
         worker?.let { return it.shown() }
         if (processingNow() != null) return hold(foreground = true)
@@ -781,7 +795,11 @@ class Downloads(
      */
     private fun reconcile() {
         val pending = _state.value.pendingIds
-        if (pending.isEmpty()) { resumed = true; return }
+        if (pending.isEmpty()) {
+            resumed = true
+            retryMoves()
+            return
+        }
         val opening = DownloadsJni.opening ?: return
         val known = runCatching {
             val table = DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) add(c.download) } }
@@ -792,7 +810,10 @@ class Downloads(
         val r = runCatching { owner.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
         if (opening !== DownloadsJni.opening) return
         for (id in r.finished) sources.dropStreamCopies(owner.streamCacheItem(id))
-        if (r.finished.isNotEmpty()) { probeFinished(r.finished); publish(); readBack(r.finished) }
+        probeFinished(r.finished)
+        if (opening !== DownloadsJni.opening) return
+        retryMoves()
+        if (r.finished.isNotEmpty()) { publish(); readBack(r.finished) }
         for (f in r.failed) progress.getOrPut(f.id) { MutableStateFlow(f.progress) }
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }
@@ -878,36 +899,73 @@ class Downloads(
     private val moving = MutableStateFlow<DownloadMove?>(null)
     val move: StateFlow<DownloadMove?> = moving
 
-    fun filesToMove(): List<String>? {
-        val files = dev.nori.music.logged("list completed downloads") { core.downloadsByProfile().flatMap { it.files }.distinct() }
-        if (files == null) moving.value = DownloadMove.LocationFailed
-        return files
+    // Keep slow copies off the settlement pool. Only the choice and its database plan
+    // must be atomic with settlement, including when a later choice returns to the same folder.
+    private val moves = Dispatchers.IO.limitedParallelism(1)
+    private val movePlan = Any()
+    private var moveGeneration = 0L
+    private fun selectedFolder() = settings.value.downloadFolders.selected.orEmpty()
+
+    fun hasMovableDownloads(): Boolean? {
+        val movable = dev.nori.music.logged("check movable downloads") { core.hasMovableDownloads() }
+        if (movable == null) moving.value = DownloadMove.LocationFailed
+        return movable
     }
 
     /** A confirmed move belongs to the app, even after the settings screen closes. */
-    fun changeLocation(path: String, files: List<String>) {
-        if (path == settings.value.downloadFolders.selected.orEmpty() || moving.value is DownloadMove.Running) return
-        val change = dev.nori.music.logged("change download location") { settings.core.settingSet("downloadFolder", path) }
-        if (change == null) {
-            moving.value = DownloadMove.LocationFailed
-            return
-        }
-        settings.took(change)
-        moving.value = if (files.isEmpty()) null else DownloadMove.Running(0f)
-        if (files.isEmpty()) {
-            storage.update { it + 1 }
-            return
-        }
-        watcher.launch {
-            val moved = dev.nori.music.logged("move downloads") {
-                if (!settings.core.downloadLocationSaved()) throw java.io.IOException("Could not save download location")
-                sources.moveDownloads(path, files, core) { processed ->
-                    moving.value = DownloadMove.Running(processed.toFloat() / files.size)
+    fun changeLocation(path: String, moveExisting: Boolean) {
+        watcher.launch(moves) {
+            if (path == selectedFolder()) return@launch
+            val ready = dev.nori.music.logged("change download location") {
+                synchronized(movePlan) {
+                    val change = checkNotNull(settings.core.selectDownloadFolder(path, moveExisting))
+                    moveGeneration++
+                    settings.took(change)
+                    if (moveExisting) core.pendingDownloadMoves(path) else emptyList()
                 }
             }
-            moving.value = if (moved == null) DownloadMove.Failed else null
+            moving.value = if (ready == null) DownloadMove.LocationFailed else null
+            if (!ready.isNullOrEmpty()) moveReady(path, ready)
             storage.update { it + 1 }
         }
+    }
+
+    private fun retryMoves() {
+        val folders = settings.value.downloadFolders
+        if (folders.selected == null && folders.previous.isEmpty()) return
+        watcher.launch(moves) {
+            val path = selectedFolder()
+            val owner = coreNow() ?: return@launch
+            val ready = dev.nori.music.logged("recover download moves") { owner.pendingDownloadMoves(path) }
+            if (ready == null) moving.value = DownloadMove.Failed
+            else if (ready.isNotEmpty()) moveReady(path, ready)
+            else if (moving.value == DownloadMove.Failed) moving.value = null
+        }
+    }
+
+    private fun moveReady(path: String, names: List<String>, incremental: Boolean = false) {
+        if (path != selectedFolder()) return
+        // A newly finished song says nothing about an earlier failure on an absent card.
+        val priorFailure = incremental && moving.value == DownloadMove.Failed
+        moving.value = DownloadMove.Running(0f)
+        val moved = dev.nori.music.logged("move downloads") {
+            val owner = core
+            var completed = 0
+            // Bound the work to repeat if the app stops halfway through a large library.
+            for (start in names.indices step 64) {
+                val batch = names.subList(start, minOf(start + 64, names.size))
+                var visited = 0
+                val finished = sources.moveDownloads(path, batch, owner) { processed ->
+                    visited = processed
+                    moving.value = DownloadMove.Running((start + processed).toFloat() / names.size)
+                }
+                if (finished.isNotEmpty()) owner.finishDownloadMoves(path, finished)
+                completed += finished.size
+                if (visited < batch.size) break
+            }
+            completed == names.size
+        }
+        moving.value = if (moved == true && !priorFailure) null else DownloadMove.Failed
     }
 
     /** The room left where downloads are kept; null when it can't be read. */

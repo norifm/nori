@@ -261,7 +261,7 @@ fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&
     }
 }
 
-fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
+pub(super) fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
     let mut source = File::open(original)?;
     let mut destination = File::open(copy)?;
     let mut a = vec![0; 64 * 1024];

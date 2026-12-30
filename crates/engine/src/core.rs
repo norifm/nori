@@ -921,6 +921,8 @@ struct Work {
     asking: HashMap<ItemKey, Cancel>,
     /// Unfinished ones, oldest first, as read when the workers started or last ran out.
     waiting: VecDeque<ItemKey>,
+    /// A single local mover drains settled songs without using a network slot.
+    moving: Option<VecDeque<String>>,
     /// The parts on disk as the workers started; None until one looks.
     parts: Option<Arc<Vec<PathBuf>>>,
     threads: Vec<JoinHandle<()>>,
@@ -1204,7 +1206,7 @@ impl Downloader {
                     return Err((transfers::DownloadFailure::Other, "Stopped".into()));
                 }
                 self.probe_saved(core, &id);
-                core.download_settle(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
+                core.download_settle_for_move(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
             });
             let now = nori_core::db::now_ms();
             let mut w = self.work.lock();
@@ -1235,9 +1237,45 @@ impl Downloader {
                 continue;
             }
             core.transfers().with(|t| t.followed(&id, transfers::COMPLETED, now));
+            if let Ok(ready) = result {
+                if !ready.is_empty() {
+                    self.move_finished(&mut w, ready);
+                }
+            }
             drop(w);
             self.store.drop_copies(&core.stream_cache_item(id.clone()));
             self.analyses.saved(vec![id]);
+        }
+    }
+
+    // A bulk move can hold the folder lock for minutes. The download has
+    // already settled, so the next network request needn't wait for that lock.
+    fn move_finished(self: &Arc<Self>, work: &mut Work, ready: Vec<String>) {
+        if let Some(queue) = &mut work.moving {
+            queue.extend(ready);
+            return;
+        }
+        let me = self.clone();
+        let mover = std::thread::Builder::new().name("nori-move".into()).spawn(move || loop {
+            let name = {
+                let mut work = me.work.lock();
+                let Some(name) = work.moving.as_mut().and_then(VecDeque::pop_front) else {
+                    work.moving = None;
+                    return;
+                };
+                name
+            };
+            if let Err(e) = me.store.resume_moves(Some(&name)) {
+                nori_core::alog::info(&format!("moving finished download: {e}"));
+            }
+        });
+        match mover {
+            Ok(thread) => {
+                work.moving = Some(ready.into());
+                work.threads.retain(|t| !t.is_finished());
+                work.threads.push(thread);
+            }
+            Err(e) => nori_core::alog::info(&format!("starting download move: {e}")),
         }
     }
 
