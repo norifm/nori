@@ -64,7 +64,8 @@ impl Pcm {
         }
         let mut last = String::new();
         for plugin in plugins(pipewire) {
-            match route(&format!("pcm.nori {{ {plugin} \"{sink}\" }}")).and_then(|raw| set_up(raw, want, period_ms)) {
+            // `!` replaces a `pcm.nori` the system may define.
+            match route(&format!("pcm.!nori {{ {plugin} \"{sink}\" }}")).and_then(|raw| set_up(raw, want, period_ms)) {
                 Ok(pcm) => return Ok(pcm),
                 Err(e) => last = e.to_string(),
             }
@@ -80,12 +81,39 @@ impl Pcm {
 
 /// Opens the PCM `nori` of `config` without blocking.
 fn route(config: &str) -> Result<*mut snd_pcm_t, Failure> {
-    let config = CString::new(config).map_err(|_| Failure(-libc::EINVAL))?;
-    let (mut tree, mut raw) = (null_mut(), null_mut());
-    // SAFETY: the string outlives the calls; the tree is only needed while opening and is freed once.
+    let mut system = null_mut();
+    // SAFETY: the reference is released once, after the open that copies what it holds.
     unsafe {
-        check(snd_config_load_string(&mut tree, config.as_ptr(), 0))?;
-        let opened = check(snd_pcm_open_lconf(&mut raw, c"nori".as_ptr(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK, tree));
+        // Without a readable system configuration ALSA still looks for plugins in its own folder.
+        if snd_config_update_ref(&mut system) < 0 {
+            system = null_mut();
+        }
+        let opened = route_in(system, config);
+        if !system.is_null() {
+            snd_config_unref(system);
+        }
+        opened
+    }
+}
+
+/// [`route`] with `system`'s definitions, or none where null. They say where a plugin is when it is not in
+/// ALSA's own folder: NixOS names PipeWire's only there (`pcm_type.pipewire`).
+///
+/// # Safety
+/// `system` is null or a configuration tree that outlives the call.
+unsafe fn route_in(system: *mut snd_config_t, config: &str) -> Result<*mut snd_pcm_t, Failure> {
+    let config = CString::new(config).map_err(|_| Failure(-libc::EINVAL))?;
+    let (mut tree, mut input, mut raw) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: the string outlives its input; the input and the tree, a copy, are freed once.
+    unsafe {
+        check(if system.is_null() { snd_config_top(&mut tree) } else { snd_config_copy(&mut tree, system) })?;
+        let opened = (|| {
+            check(snd_input_buffer_open(&mut input, config.as_ptr(), config.as_bytes().len() as _))?;
+            let loaded = check(snd_config_load(tree, input));
+            snd_input_close(input);
+            loaded?;
+            check(snd_pcm_open_lconf(&mut raw, c"nori".as_ptr(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK, tree))
+        })();
         snd_config_delete(tree);
         opened?;
     }
@@ -274,5 +302,31 @@ impl Writer {
             left = &left[wrote as usize * channels..];
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NixOS keeps PipeWire's plugin outside ALSA's folder and says so in the system's configuration (#942).
+    #[test]
+    fn a_plugin_only_the_system_configuration_locates_opens() {
+        let route = "pcm.!nori { type elsewhere }";
+        let mut tree = null_mut();
+        // SAFETY: the name `dladdr` gives lives as long as the library. The tree outlives the opens and is freed
+        // once; the PCM is closed once.
+        unsafe {
+            // Any plugin named by its full path does: ALSA's own silent output, from ALSA itself.
+            let mut alsa: libc::Dl_info = std::mem::zeroed();
+            assert_ne!(libc::dladdr(snd_pcm_close as *const () as _, &mut alsa), 0);
+            let library = CStr::from_ptr(alsa.dli_fname).to_str().unwrap();
+            let system = CString::new(format!("pcm_type.elsewhere {{ lib \"{library}\" open _snd_pcm_null_open }}\npcm.nori {{ type missing stale 1 }}")).unwrap();
+            check(snd_config_load_string(&mut tree, system.as_ptr(), 0)).unwrap();
+            assert_eq!(route_in(null_mut(), route).unwrap_err().0, -libc::ENXIO, "ALSA's folder has no such plugin");
+            let opened = route_in(tree, route);
+            snd_config_delete(tree);
+            snd_pcm_close(opened.unwrap());
+        }
     }
 }
