@@ -317,6 +317,8 @@ struct QueuePanel: View {
             guard let source = from.first, let dragged = upcoming[safe: source] else { return }
             let at = to > source ? to - 1 : to
             guard let target = upcoming[safe: at], at != source else { return }
+            // Where it was let go at once: a row waiting for the page would go back first.
+            page.shift("next", from: source, to: at)
             nori_ios_move(Int32(dragged.index), Int32(target.index))
             page.reload()
         } : nil)

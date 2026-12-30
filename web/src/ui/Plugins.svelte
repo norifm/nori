@@ -143,7 +143,7 @@
 
   function place(from: number, to: number) {
     const card = host?.installed[from];
-    if (card && host?.installed[to] && from !== to) void host.move(card.plugin.id, to - from);
+    if (card && host?.installed[to] && from !== to) return host.move(card.plugin.id, to - from);
   }
 
   /** Whether option `n` of a flags row is on. */

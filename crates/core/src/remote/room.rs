@@ -1051,18 +1051,17 @@ impl Remote {
         self.jam_tell(None, &JamSaid::Out { member: member.to_string() });
     }
 
-    /// A guest's command `op` to the jam's host `host`: through its door in a LAN jam, through the room
+    /// A guest's command `id`, `op`, to the jam's host `host`: through its door in a LAN jam, through the room
     /// otherwise.
-    pub(super) fn to_host(self: Arc<Self>, host: String, op: Op) {
+    pub(super) fn to_host(self: Arc<Self>, host: String, id: u64, op: Op) {
         let to = self.inner.lock().room_jam.as_ref().map(|r| r.host);
         match to {
             // A LAN jam's host, through its door.
             None => {
-                let command = Body::Command { id: self.next_id(), jam: None, op: Box::new(op) };
+                let command = Body::Command { id, jam: None, op: Box::new(op) };
                 self.out(super::Out::send(super::Link::Host, Outgoing { to: Some(host), body: Some(command), ..Default::default() }));
             }
             Some(Some(n)) => {
-                let id = self.next_id();
                 self.jam_tell(Some(n), &JamSaid::Command { id, op: Box::new(op), at: Some(self.tasks.unix_ms()) });
                 self.expect_answer();
             }
@@ -1779,6 +1778,7 @@ impl Remote {
                 if let Some(host) = host {
                     note(&mut self.inner.lock(), &host, id, refusal, now);
                 }
+                self.follow_jam_edits();
                 self.shown.changed();
             }
             JamSaid::Page { to, id, page } if to == me => {

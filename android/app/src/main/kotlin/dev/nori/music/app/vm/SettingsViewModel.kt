@@ -1077,11 +1077,21 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }.flowOn(Dispatchers.IO)
 
     /** The core maps this row's position among its peers back to the full group order. */
-    fun reorderMember(group: String, member: String, index: Int) = profilesChange {
+    /** [failed] when the group keeps its order after all. */
+    fun reorderMember(group: String, member: String, index: Int, failed: () -> Unit) = profilesChange {
+        var moved = false
+        try {
+            moved = placeMember(group, member, index)
+        } finally {
+            if (!moved) failed()
+        }
+    }
+
+    private suspend fun placeMember(group: String, member: String, index: Int): Boolean {
         val place = withContext(Dispatchers.IO) {
             dev.nori.music.ffi.settings.groupMemberPlace(nori.plugins.kinds.profileRoles(prefs.value.servers), group, member, index.toUInt())
         }
-        if (place != null) nori.profilePlaced(member, place, emptyList())
+        return place != null && nori.profilePlaced(member, place, emptyList())
     }
 
     fun playbackOnly(group: String, member: String, on: Boolean) = nori.sourcesChanged { list ->

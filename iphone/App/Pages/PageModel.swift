@@ -208,6 +208,7 @@ final class PageModel {
         if listed != 0, listed != token { Nori.shared.forget(listed) }
         (token, listed, list, more, answered) = (0, 0, 0, false, false)
         (sections, raw, head, failure) = ([], [:], [:], nil)
+        (moving, stale, unsent) = (false, false, [])
     }
 
     /// Reads again what the change touched.
@@ -291,10 +292,14 @@ final class PageModel {
             if sections.isEmpty { failure = Say.pageFailure(code, a.detail) } else { more = true }
             return
         }
+        // Read before the move on its way: that one's end reads again.
+        guard !moving else { return }
         failure = nil
         extended = false
         lists()
-        let incoming = rows(a)
+        let fresh = rows(a), songs = fresh.first { $0.key == "songs" }
+        stale = false
+        let incoming = unsent.isEmpty ? fresh : fresh.map { s in s.key == "songs" ? unsent.reduce(s) { PageModel.shifted($0, $1.from, $1.to) } : s }
         let put = {
             self.sections = incoming
             self.head = a.head
@@ -323,6 +328,10 @@ final class PageModel {
         }
         more = a.raw["more"] as? Bool ?? false
         if a.list != 0 { list = a.list }
+        if let next = unsent.first {
+            unsent.removeFirst()
+            if let songs, songs.items.indices.contains(next.from), songs.items.indices.contains(next.to) { send(songs, next.from, next.to) } else { unsent = [] }
+        }
         if topped { (topped, tops) = (false, tops + 1) }
         dye()
     }
@@ -345,22 +354,49 @@ final class PageModel {
         sections += extra
     }
 
-    /// Re-read service edits as complete pages: the displayed rows, their sort order,
-    /// the held list for playback and the menu indices must always change together.
+    /// A song of the part `key` stands at another place from now on, ahead of the answer that has it there.
+    func shift(_ key: String, from source: Int, to: Int) {
+        guard let at = sections.firstIndex(where: { $0.key == key }) else { return }
+        sections[at] = PageModel.shifted(sections[at], source, to)
+    }
+
+    private static func shifted(_ s: Section, _ source: Int, _ to: Int) -> Section {
+        guard s.items.indices.contains(source), s.items.indices.contains(to) else { return s }
+        var items = s.items
+        items.insert(items.remove(at: source), at: to)
+        return Section(key: s.key, grid: s.grid, items: items, title: s.title, raw: s.raw)
+    }
+
+    /// A move is on its way and nothing read has it yet: an answer from before it would put the row back.
+    @ObservationIgnored private var moving = false
+    /// A move was sent by the numbers of the rows as last read. Others wait (`unsent`) for the rows' new numbers.
+    @ObservationIgnored private var stale = false
+    @ObservationIgnored private var unsent: [(from: Int, to: Int)] = []
+
+    /// A playlist's song moved: shown so at once. Re-read service edits as complete pages: the displayed rows,
+    /// their sort order, the held list for playback and the menu indices must always change together.
     func move(in held: UInt64, from source: Int, to: Int) {
         guard held == list, let at = sections.firstIndex(where: { $0.key == "songs" }), source != to else { return }
         let had = sections[at]
         guard had.items.indices.contains(source), had.items.indices.contains(to) else { return }
-        let index = Int32(had.items[source].index), target = Int32(had.items[to].index)
+        shift("songs", from: source, to: to)
+        if stale { unsent.append((source, to)) } else { send(had, source, to) }
+    }
+
+    /// Sends the move of row `source` of `had`, the rows as read, to `to`.
+    private func send(_ had: Section, _ source: Int, _ to: Int) {
+        let held = list, index = Int32(had.items[source].index), target = Int32(had.items[to].index)
+        (moving, stale) = (true, true)
         PlaylistEdits.send({ nori_ios_playlist_move(held, index, target) }, ready: { preview in
-            // Other libraries have no projected page. Preserve their existing drag feedback.
-            guard !preview, held == self.list, self.sections.indices.contains(at) else { return }
-            var items = had.items
-            items.insert(items.remove(at: source), at: to)
-            self.sections[at] = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
+            // Other libraries have no projected page: theirs is read again once the move is done.
+            if preview { self.moving = false }
         }) { (r: Result<Bool, BridgeFailure>, preview) in
+            if !preview { self.moving = false }
             if case .failure(let e) = r {
-                if !preview, held == self.list, self.sections.indices.contains(at) { self.sections[at] = had }
+                self.unsent = []
+                if !preview, held == self.list, let at = self.sections.firstIndex(where: { $0.key == "songs" }) {
+                    withAnimation(Theme.shared.motion) { self.sections[at] = had }
+                }
                 Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
             }
         }

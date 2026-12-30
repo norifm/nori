@@ -4,12 +4,15 @@
 // ([data-handle]) is taken by it at once; with `whole`, a row is taken anywhere but on its own buttons
 // ([data-still]): by a mouse once it moves a little (a click still plays), by a finger once it has rested
 // a moment (a swipe still scrolls). The rows keep where they were drawn until the list has changed, so
-// nothing slides back first; while they land the list carries `landing`, for its own animation to wait.
+// nothing slides back first, however long the move takes: a promise `moved` returns says when it is done, and
+// one that fails or gives false puts the rows back; while they land the list carries `landing`, for its own animation to wait.
 
 const STEP_MS = 160;
 const DROP_MS = 120;
-/** A move that never changes the list does not hold the rows up for good. */
+/** A move that never changes the list does not hold the rows up for good: this long after it was asked, or
+ * was done where it says so (the list is read again after). */
 const LANDING_MS = 1000;
+const DONE_MS = 4000;
 /** How far a mouse moves a row before it is a drag, not a click, px. */
 const MOUSE_SLOP = 4;
 /** How long a finger rests on a row to take it, ms, and how far it may wander meanwhile, px. */
@@ -51,9 +54,9 @@ export function sortable(list: HTMLElement, options: Options) {
     el.style.transition = ms && !reduced() ? `transform ${ms}ms ease-out` : "none";
     el.style.transform = dy ? `translateY(${dy}px)` : "";
   };
-  const reset = (rows: Rows) => {
+  const reset = (rows: Rows, ms = 0) => {
     for (const r of rows.drawn()) {
-      place(r, 0, 0);
+      place(r, 0, ms);
       r.classList.remove("held");
     }
     list.classList.remove("landing");
@@ -251,10 +254,13 @@ export function sortable(list: HTMLElement, options: Options) {
     place(row, slot, DROP_MS);
     setTimeout(() => {
       list.classList.add("landing");
-      const finish = () => {
+      let over = false;
+      const finish = (ms = 0) => {
+        if (over) return;
+        over = true;
         watch.disconnect();
         clearTimeout(timeout);
-        reset(rows);
+        reset(rows, ms);
         dropping = false;
       };
       // A cover or playing indicator can change before the new row order arrives.
@@ -262,13 +268,22 @@ export function sortable(list: HTMLElement, options: Options) {
         if (long ? !row.isConnected || Number(row.dataset.at) !== at : list.querySelectorAll("[data-row]")[at] !== row) finish();
       });
       watch.observe(list, { childList: true });
-      const timeout = setTimeout(finish, LANDING_MS);
+      let timeout = setTimeout(finish, LANDING_MS);
       // The rows' places as drawn now: the list may have changed during the drop. A row gone from it (its
       // song taken out meanwhile) has no place left to move from or to.
       const slotRow = rows.row(to);
       if (!row.isConnected || !slotRow?.isConnected) return;
       if (opts.edgeScroll && (!row.hasAttribute("data-row") || !slotRow.hasAttribute("data-row"))) return;
-      void opts.moved(Number(row.dataset.at), Number(slotRow.dataset.at));
+      const asked = opts.moved(Number(row.dataset.at), Number(slotRow.dataset.at));
+      if (!(asked instanceof Promise)) return;
+      clearTimeout(timeout);
+      asked.then(
+        (done) => {
+          if (done === false) finish(STEP_MS);
+          else if (!over) timeout = setTimeout(finish, DONE_MS);
+        },
+        () => finish(STEP_MS),
+      );
     }, reduced() ? 0 : DROP_MS);
   };
 

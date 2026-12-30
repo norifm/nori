@@ -7,12 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.zIndex
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -231,42 +226,24 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
                 }
             }
             GroupLabel(say.pluginsInstalled)
-            val ids = cards.map { it.id }
-            val drag = remember(ids) { QueueDrag().apply { size = ids.size } }
-            val move = { from: Int, to: Int -> vm.move(ids[from], to - from) }
+            val moves = remember { RowMoves() }
+            val placed = moves.shown(cards) { it.id }
+            val ids = remember(placed) { placed.map { it.id } }
+            val scope = rememberCoroutineScope()
+            val drag = remember { QueueDrag() }.apply { size = ids.size; rows = ids }
+            val move = { from: Int, to: Int ->
+                moves.moved(ids, from, to)
+                vm.move(ids[from], to, moves::failed)
+                Unit
+            }
             GroupCard(Modifier.alpha(strength)) {
-                cards.forEachIndexed { i, c ->
+                placed.forEachIndexed { i, c ->
                     val reason = c.stopped?.let(say::pluginStopped)
                     val line = if (c.stopped == Stopped.INCOMPATIBLE) c.version else reason ?: listOfNotNull(c.kinds().takeIf { it.isNotEmpty() }, c.version).joinToString(" · ")
-                    val held = drag.from == i
-                    val shift by animateFloatAsState(drag.step(i), AppMotion.settle(), label = "plugin position")
-                    val row = Modifier.testTag("plugin-${c.id}").onSizeChanged { if (i == 0) drag.rowHeight = it.height.toFloat() }
-                        .zIndex(if (held) 1f else 0f)
-                        .graphicsLayer { translationY = if (held) drag.offset.floatValue else if (drag.from == null) 0f else shift }
-                    val surface = if (held) row.background(MaterialTheme.colorScheme.surfaceContainerHigh) else row
-                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, reason.takeIf { c.stopped == Stopped.INCOMPATIBLE }, line, i < cards.lastIndex, surface, { pages.open(c.id) }) {
-                        if (cards.size > 1) ReorderHandle(i, cards.size, move, Modifier.pointerInput(drag, i) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown()
-                                if (drag.from != null) return@awaitEachGesture
-                                down.consume()
-                                drag.from = i
-                                try {
-                                    while (true) {
-                                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
-                                        if (change.id != down.id || change.isConsumed) break
-                                        drag.moveBy(change.positionChange().y)
-                                        change.consume()
-                                        if (!change.pressed) {
-                                            drag.target()?.takeIf { it != i }?.let { move(i, it) }
-                                            break
-                                        }
-                                    }
-                                } finally {
-                                    drag.clear()
-                                }
-                            }
-                        })
+                    val row = Modifier.testTag("plugin-${c.id}").reordered(drag, i)
+                    val surface = if (drag.from == i) row.background(MaterialTheme.colorScheme.surfaceContainerHigh) else row
+                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, reason.takeIf { c.stopped == Stopped.INCOMPATIBLE }, line, i < placed.lastIndex, surface, { pages.open(c.id) }) {
+                        if (placed.size > 1) ReorderHandle(i, placed.size, move, Modifier.reorderGrip(drag, i, scope, move))
                         if (c.canRestart) TextAction(say.pluginRestart, { vm.turn(c.id, true) }, Modifier.testTag("plugin-restart-${c.id}"), enabled = !off)
                         else NoriSwitch(c.enabled, { on -> vm.turn(c.id, on) }, Modifier.testTag("plugin-on-${c.id}"), enabled = !off)
                     }

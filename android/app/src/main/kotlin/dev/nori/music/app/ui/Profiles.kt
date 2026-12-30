@@ -1,10 +1,6 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -27,14 +23,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -442,10 +436,16 @@ private fun GroupAccounts(vm: SettingsViewModel, data: SettingsViewModel.Group, 
     }
     val (playing, library) = data.members.partition { it.choice.on }
     @Composable
-    fun Members(shown: List<SettingsViewModel.Member>) {
+    fun Members(stored: List<SettingsViewModel.Member>) {
         // Each plate owns its drag. Crossing the gap must never change a profile's role.
-        val drag = remember(shown) { QueueDrag().apply { size = shown.size } }
-        fun move(from: Int, to: Int) { vm.reorderMember(group, shown[from].profile.id, to) }
+        val moves = remember { RowMoves() }
+        val shown = moves.shown(stored) { it.choice.id }
+        val ids = remember(shown) { shown.map { it.choice.id } }
+        val drag = remember { QueueDrag() }.apply { size = ids.size; rows = ids }
+        fun move(from: Int, to: Int) {
+            moves.moved(ids, from, to)
+            vm.reorderMember(group, shown[from].profile.id, to, moves::failed)
+        }
         shown.forEachIndexed { i, member ->
             val profile = member.profile
             val choice = member.choice
@@ -453,14 +453,8 @@ private fun GroupAccounts(vm: SettingsViewModel, data: SettingsViewModel.Group, 
             androidx.compose.runtime.key(choice.id) {
                 var picking by remember { mutableStateOf(false) }
                 if (edit != null) ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
-                val held = drag.from == i
-                val step by remember(drag, i) { androidx.compose.runtime.derivedStateOf { drag.step(i) } }
-                val aside by animateFloatAsState(step, AppMotion.settle(), label = "account")
-                var height by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                val row = Modifier.testTag("member-${choice.id}").onSizeChanged { height = it.height.toFloat() }
-                    .zIndex(if (held) 1f else 0f)
-                    .graphicsLayer { translationY = if (held) drag.offset.floatValue else if (drag.from == null) 0f else aside }
-                    .then(if (held) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
+                val row = Modifier.testTag("member-${choice.id}").reordered(drag, i)
+                    .then(if (drag.from == i) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
                 ProfileLine(
                     vm, profile, active = false, divider = i < shown.lastIndex, row, called = label,
                     detail = when (val under = member.detail) {
@@ -470,7 +464,7 @@ private fun GroupAccounts(vm: SettingsViewModel, data: SettingsViewModel.Group, 
                     },
                     onMark = if (edit != null) ({ picking = true }) else null,
                     trailing = {
-                        if (edit != null && shown.size > 1) MemberHandle(choice.id, i, height, drag, ::move)
+                        if (edit != null && shown.size > 1) MemberHandle(choice.id, i, drag, ::move)
                         if (edit != null) ProfileActions(vm, profile, label, { edit(profile) }, member, group) { asking = profileMove(vm, choice.id, it) }
                     },
                     onClick = if (edit != null) ({ edit(profile) }) else null,
@@ -493,40 +487,10 @@ private fun GroupAccounts(vm: SettingsViewModel, data: SettingsViewModel.Group, 
 
 /** A tap offers the same moves as the handle's accessibility actions. */
 @Composable
-private fun MemberHandle(id: String, at: Int, height: Float, drag: QueueDrag, move: (Int, Int) -> Unit) {
+private fun MemberHandle(id: String, at: Int, drag: QueueDrag, move: (Int, Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        ReorderHandle(at, drag.size, move, Modifier.testTag("reorder-$id").clickable { open = true }.pointerInput(drag, at, height) {
-            // Own the grip from the first movement so a downward drag cannot dismiss the sheet.
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                if (drag.from != null) return@awaitEachGesture
-                down.consume()
-                var distance = 0f
-                try {
-                    while (true) {
-                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
-                        if (change.id != down.id || change.isConsumed) break
-                        val dy = change.positionChange().y
-                        change.consume()
-                        if (!change.pressed) {
-                            if (drag.from == null) open = true
-                            else drag.target()?.takeIf { it != at }?.let { move(at, it) }
-                            break
-                        }
-                        distance += dy
-                        if (drag.from != null) drag.moveBy(dy)
-                        else if (kotlin.math.abs(distance) > viewConfiguration.touchSlop) {
-                            drag.rowHeight = height
-                            drag.from = at
-                            drag.moveBy(distance)
-                        }
-                    }
-                } finally {
-                    drag.clear()
-                }
-            }
-        })
+        ReorderHandle(at, drag.size, move, Modifier.testTag("reorder-$id").clickable { open = true }.reorderGrip(drag, at, rememberCoroutineScope(), move, tap = { open = true }))
         NoriPopover(open, { open = false }) {
             if (at > 0) PopoverItem(say.moveUp) { open = false; move(at, at - 1) }
             if (at + 1 < drag.size) PopoverItem(say.moveDown) { open = false; move(at, at + 1) }

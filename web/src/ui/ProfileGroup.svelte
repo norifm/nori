@@ -24,7 +24,7 @@
     editable: boolean;
     close: () => void;
     edit: (id: string) => void;
-    place: (p: Profile, to: Place) => Promise<void>;
+    place: (p: Profile, to: Place) => Promise<boolean>;
     moveOut: (p: Profile) => Promise<void>;
     remove: (p: Profile) => Promise<void>;
     move: (p: Profile) => Promise<void>;
@@ -48,14 +48,16 @@
   }
 
   let busy = $state(false);
-  async function save(change: () => Promise<void>) {
-    if (busy) return;
+  /** Whether `change` was made (false from it: it was not). */
+  async function save(change: () => Promise<unknown>) {
+    if (busy) return false;
     busy = true;
     try {
-      await change();
+      return (await change()) !== false;
     } catch {
       ui.say(W.profilesUnsaved);
       page.again();
+      return false;
     } finally {
       busy = false;
     }
@@ -88,7 +90,7 @@
     const { profile } = list[from];
     return save(async () => {
       const target = JSON.parse(await ask<string>("group_member_place", group.id, profile.id, to)) as Place | null;
-      if (target) await place(profile, target);
+      return !!target && place(profile, target);
     });
   }
 

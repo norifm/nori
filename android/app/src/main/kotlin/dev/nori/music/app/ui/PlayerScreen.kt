@@ -3383,7 +3383,12 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
     val displayed = remember(queue, order) { QueueOrder(queue, order) }
     val landed = drag.landed(displayed, answered)
     val dragging = drag.from != null
-    SideEffect { if (landed) drag.clear() }
+    SideEffect {
+        if (!landed) return@SideEffect
+        val (from, to) = drag.from to drag.target()
+        if (from != null && to != null) list.landing(from + captions, to + captions)
+        drag.clear()
+    }
     // The last row is cut off dead straight where the list ends, a few pixels above the song's title,
     // and those few pixels are the ones that flickered as a panel came or went: a row half drawn, over
     // a title arriving in the same place. It goes soft over the last stretch instead, the way the

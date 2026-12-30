@@ -13,14 +13,15 @@
   const page = reading("home-rows", () => rev, async () => JSON.parse(await ask<string>("settings_page", "HomeRows")) as SettingsSection[]);
 
   async function set(setting: string, value: string) {
-    await ask("setting", setting, value);
+    const done = await ask<boolean>("setting", setting, value);
     rev++;
+    return done;
   }
 
   /** A row shown, dragged from place `from` to `to` among `rows`. */
   function moved(rows: SettingRow[], from: number, to: number) {
     const it = rows[from]?.item;
-    if (it?.kind === "homeRow" && to !== from) void set("homeMove", `${it.name}:${to - from}`);
+    if (it?.kind === "homeRow" && to !== from) return set("homeMove", `${it.name}:${to - from}`);
   }
 </script>
 
