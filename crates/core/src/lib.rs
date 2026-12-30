@@ -84,6 +84,21 @@ pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
 pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
 
+impl Core {
+    /// The covers the downloads name, finished ones first, the latest first, each once: without reading
+    /// the songs. A cover of another source's names that source, as its song's does ([`Keyed::of_source`]).
+    pub(crate) fn downloads_covers(&self) -> Result<Vec<String>> {
+        let c = self.db.lock();
+        let mut covers = Vec::new();
+        for done in [true, false] {
+            let mut st = c.prepare_cached(&format!("SELECT cover_art, nullif(server, sid()) FROM downloads WHERE {} AND cover_art IS NOT NULL GROUP BY server, cover_art ORDER BY max(ts) DESC", downloads_where(done)))?;
+            let rows = st.query_map([], |r| Ok(ItemKey { id: r.get(0)?, source: r.get(1)? }))?;
+            covers.extend(db::decoded(rows, "downloads' covers")?.into_iter().map(|key| key.text().into_owned()));
+        }
+        Ok(covers)
+    }
+}
+
 /// The finished downloads, or the others, of the profile. `done` is written out since the index of the
 /// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
 /// download of the profile otherwise.

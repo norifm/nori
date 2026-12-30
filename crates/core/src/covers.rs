@@ -145,8 +145,7 @@ pub struct DownloadCovers {
 impl Core {
     /// The covers of every song downloaded or waiting to be: what the profile keeps, and nothing else.
     pub fn download_covers(&self) -> crate::Result<DownloadCovers> {
-        let songs = [self.downloads(true)?, self.downloads(false)?].concat();
-        Ok(DownloadCovers { owner: self.id.clone(), urls: self.cover_urls(songs.into_iter().filter_map(|s| s.cover_art).collect()) })
+        Ok(DownloadCovers { owner: self.id.clone(), urls: self.cover_urls(self.downloads_covers()?) })
     }
 
     /// The URL of cover `id` at `size` px: its own when it is an address already (a plugin's song
