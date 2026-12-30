@@ -886,6 +886,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         val session = local()
         if (session == null) return@with c.moveMediaItem(from, to)
         session.moveMediaItem(from, to)
+        // A song moved past the one playing changes that one's place, which the controller learns later.
+        turns.edited()
         publish(c, queueChanged = true)
     }
     fun clear() = with { making.drop(); it.clearMediaItems() }

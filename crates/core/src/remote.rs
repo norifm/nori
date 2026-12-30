@@ -223,6 +223,8 @@ pub struct Playing {
     pub rate: f32,
     /// The list index heard: the queue's own current song moves only once the player says it arrived.
     pub index: Option<u32>,
+    /// The entry at `index`, where the player says it: an edit can move it before the player takes the new queue.
+    pub seq: Option<u64>,
     /// The media volume, 0 to 100, when it can be set.
     pub volume: Option<u8>,
 }
@@ -235,7 +237,15 @@ impl Default for Playing {
             mix_out: None,
             mix_from: None,
             mix_position_ms: 0,
-            mix_rate: 1.0, position_ms: 0, rate: 1.0, index: None, volume: None }
+            mix_rate: 1.0, position_ms: 0, rate: 1.0, index: None, seq: None, volume: None }
+    }
+}
+
+impl Playing {
+    /// Where the entry heard is in `p` now.
+    pub(crate) fn heard_in(&self, p: &nori_player::playlist::Playlist) -> Option<usize> {
+        let index = self.index.map(|i| i as usize);
+        self.seq.and_then(|seq| index.filter(|&i| p.seqs().get(i) == Some(&seq)).or_else(|| p.index_of(seq))).or(index).filter(|&i| i < p.len())
     }
 }
 
@@ -7427,10 +7437,10 @@ impl Remote {
 
     fn read_queue_at(&self, i: &Inner, span: impl FnOnce(Option<usize>, usize) -> Range<usize>) -> QueueRead {
         let session = &self.client.core.session;
-        let heard = i.playing.index.map(|i| i as usize);
+        let playing = i.playing;
         let jam = i.hosted().map(|h| &h.credits);
         let (mut entries, index, rev, len, shuffle, repeat) = session.playlist(|p| {
-            let current = heard.filter(|&i| i < p.len()).or(p.current());
+            let current = playing.heard_in(p).or(p.current());
             let at = current.and_then(|c| p.play_order().position(|o| o == c));
             let r = span(at, p.play_order().count());
             let entries: Vec<Entry> = session.store(|s| {

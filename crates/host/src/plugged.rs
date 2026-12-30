@@ -57,7 +57,8 @@ impl Handle {
     /// the song's file and streaming nori's sound.
     pub fn plugins_moment(&self) {
         let Some(p) = &self.plugins else { return };
-        let (playing, index, song, position) = self.engine.status_with(|s| (s.state == State::Playing, s.index, s.id.clone(), s.position_now()));
+        let (playing, song, position) = self.engine.status_with(|s| (s.state == State::Playing, s.id.clone(), s.position_now()));
+        let index = self.heard_at();
         let output = self.output.lock().clone();
         p.played(Moment { playing, index: index.map(|i| i as u32), song, position_ms: position.max(0) as u64, output });
     }

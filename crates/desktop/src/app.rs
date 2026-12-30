@@ -18079,6 +18079,77 @@ pub(crate) mod tests {
         assert!(landed.as_slice() == settled.as_slice(), "the rows land in place, without sliding back first");
     }
 
+    /// A song already played is dragged into the place of the one playing, right after which it then stands, or
+    /// further; let go among the songs played, it stays. The drop leaves every row where the drag drew it.
+    #[test]
+    fn a_played_song_is_dragged_back_into_the_queue() {
+        let ui = testing_window();
+        ui.set_picks_loaded(true);
+        ui.set_has_song(true);
+        ui.set_inspector(Panel::Queue);
+        ui.set_queue_previous("12 songs".into());
+        // Song `playing` plays; the ones before it in `order` have played.
+        let rows = |order: &[u64], playing: u64| {
+            let now = order.iter().position(|&n| n == playing).unwrap();
+            let songs = order.iter().map(|n| Arc::new(Song { title: format!("Song {n}"), ..Default::default() })).collect();
+            let marks = (0..order.len()).map(|i| Mark { index: i as u32, playing: i == now, played: i < now, ..Default::default() }).collect();
+            Rows { songs: Songs::Queued(songs, Arc::new(order.iter().map(|n| n + 1).collect())), marks }
+        };
+        let queue = SongRows::new(rows(&[0, 1, 2, 3, 4, 5], 2));
+        ui.set_queue(ModelRc::from(queue.clone()));
+        ui.set_queue_playing(2);
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let (seen, model, weak) = (moves.clone(), queue.clone(), ui.as_weak());
+        ui.on_move_queued(move |from, to| {
+            seen.borrow_mut().push((from, to));
+            let mut order = vec![0, 1, 2, 3, 4, 5];
+            let n = order.remove(from as usize);
+            order.insert(to as usize, n);
+            model.settle(rows(&order, 2));
+            weak.upgrade().unwrap().set_queue_playing(order.iter().position(|&n| n == 2).unwrap() as i32);
+        });
+        ui.show().unwrap();
+        let pass = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        pass(1000);
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        let pointer = |e| ui.window().dispatch_event(e);
+        // Drags song `n` by `by` and lets go; the frame of the drop and the one at rest.
+        let drag = |n: u32, by: f32, name: &str| {
+            queue.settle(rows(&[0, 1, 2, 3, 4, 5], 2));
+            ui.set_queue_playing(2);
+            pass(1000);
+            pointer(PointerScrolled { position: slint::LogicalPosition::new(1100., 400.), delta_x: 0., delta_y: 3000. });
+            pass(1000);
+            let (_, y) = middle(&ui, &format!("Song {n}")).unwrap();
+            let at = |y: f32| slint::LogicalPosition::new(1100., y);
+            pointer(PointerMoved { position: at(y) });
+            pointer(PointerPressed { position: at(y), button: Left });
+            for i in 1..=16 {
+                pointer(PointerMoved { position: at(y + by * i as f32 / 16.) });
+                pass(16);
+            }
+            keep_shot(&pass(300), &format!("queue-history-{name}-held"));
+            pointer(PointerReleased { position: at(y + by), button: Left });
+            pass(60);
+            pass(100);
+            let landed = pass(1);
+            let rest = pass(1000);
+            keep_shot(&rest, &format!("queue-history-{name}"));
+            (landed, rest)
+        };
+        drag(0, 60., "home");
+        assert!(moves.borrow().is_empty(), "among the songs played it goes home");
+        for (n, by, to, name) in [(1, 54. + 96., 2, "next"), (1, 54. * 3. + 96., 4, "later")] {
+            let (landed, rest) = drag(n, by, name);
+            assert_eq!(moves.borrow_mut().pop(), Some((n as i32, to)));
+            assert!(landed.as_slice() == rest.as_slice(), "{name}: rows still moving after the drop");
+        }
+    }
+
     /// A lyrics service dragged past two others moves two places down, once let go.
     #[test]
     fn a_lyrics_service_is_dragged_to_its_rank() {

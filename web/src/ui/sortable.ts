@@ -19,9 +19,13 @@ const MOUSE_SLOP = 4;
 const PRESS_MS = 350;
 const PRESS_SLOP = 8;
 
+/** The row the others stay on their side of, and its place: rows after it are dragged among themselves, one before
+ * it goes past it, right after it or further, or home. `over` and `under` are its captions, which go along. */
+type Fixed = { at: number; row: HTMLElement; over?: HTMLElement | null; under?: HTMLElement | null };
+
 /** `long`: while the list draws only its rows near sight (near.svelte.ts), the places its rows have, from
  * `first` on; `hold` has it keep the row dragged (null: let go). */
-type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: true | "page"; long?: () => { first: number; count: number } | null; hold?: (at: number | null) => void };
+type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: true | "page"; long?: () => { first: number; count: number } | null; hold?: (at: number | null) => void; fixed?: () => Fixed | null };
 
 type Rect = { top: number; bottom: number; height: number };
 /** The rows a drag moves among, by place, as they stood when it began. */
@@ -29,7 +33,7 @@ type Rows = { first: () => number; last: () => number; row: (i: number) => HTMLE
 
 export function sortable(list: HTMLElement, options: Options) {
   let opts = options;
-  let held: { row: HTMLElement; rows: Rows; long: boolean; at: number; to: number; y: number; pointer: number; start: number; origin: number } | null = null;
+  let held: { row: HTMLElement; rows: Rows; fixed: Fixed | null; long: boolean; at: number; to: number; y: number; pointer: number; start: number; origin: number } | null = null;
   /** A row pressed, not taken yet. */
   let pressed: { row: HTMLElement; id: number; x: number; y: number; touch: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
   /** A drag just ended: the click it ends in is not a click on the row. */
@@ -55,6 +59,7 @@ export function sortable(list: HTMLElement, options: Options) {
     el.style.transform = dy ? `translateY(${dy}px)` : "";
   };
   const reset = (rows: Rows, ms = 0) => {
+    for (const r of list.querySelectorAll<HTMLElement>("[data-rides]")) place(r, 0, ms);
     for (const r of rows.drawn()) {
       place(r, 0, ms);
       r.classList.remove("held");
@@ -67,24 +72,29 @@ export function sortable(list: HTMLElement, options: Options) {
 
   const all = () => [...list.querySelectorAll<HTMLElement>("[data-row]")];
   /** Rows all drawn: each by its element, where it stands. */
-  const whole = (rows: HTMLElement[]): Rows => {
+  const whole = (rows: HTMLElement[], first: number): Rows => {
     const rects = rows.map((r) => r.getBoundingClientRect());
-    return { first: () => 0, last: () => rows.length - 1, row: (i) => rows[i], rect: (i) => rects[i], drawn: () => rows };
+    return { first: () => first, last: () => rows.length - 1, row: (i) => rows[i], rect: (i) => rects[i], drawn: () => rows };
   };
   /** A long list's, of which some are drawn: as tall as `row`, at `at`, one after another. */
-  const some = (row: HTMLElement, at: number): Rows => {
-    const { top, height } = row.getBoundingClientRect();
+  const some = (row: HTMLElement, at: number, least: number, fixed: Fixed | null): Rows => {
+    const { height, top: here } = row.getBoundingClientRect();
     const span = () => opts.long?.() ?? { first: at, count: 1 };
+    const [over, under] = [tallOf(fixed?.over), tallOf(fixed?.under)];
+    // Dragged from before the fixed row, those from it on stand its captions lower.
+    const top = (i: number) => here + (i - at) * height
+      + (fixed && at < fixed.at ? (i >= fixed.at ? over : 0) + (i > fixed.at ? under : 0) : 0);
     return {
-      first: () => span().first,
+      first: () => Math.max(least, span().first),
       last: () => span().first + span().count - 1,
       row: (i) => list.querySelector<HTMLElement>(`[data-row][data-at="${i}"]`) ?? undefined,
-      rect: (i) => ({ top: top + (i - at) * height, bottom: top + (i - at + 1) * height, height }),
+      rect: (i) => ({ top: top(i), bottom: top(i) + height, height }),
       drawn: () => [...new Set([...all(), row])],
     };
   };
   /** Watches a long list while a row of it is held: a row drawn meanwhile steps aside as those it joins. */
   let coming: MutationObserver | undefined;
+  const tallOf = (el?: HTMLElement | null) => el?.getBoundingClientRect().height ?? 0;
   /** How far row `i` steps aside, px. */
   const aside = (i: number, at: number, to: number, tall: number) => (i > at && i <= to ? -tall : i < at && i >= to ? tall : 0);
 
@@ -93,7 +103,12 @@ export function sortable(list: HTMLElement, options: Options) {
     const drawn = long ? [] : all();
     const at = long ? Number(row.dataset.at) : drawn.indexOf(row);
     if (at < 0) return;
-    const rows = long ? some(row, at) : whole(drawn);
+    const fixed = opts.fixed?.() ?? null;
+    // A row still leaving has a place among those drawn too.
+    if (fixed && !long) fixed.at = drawn.indexOf(fixed.row);
+    if (fixed?.at === at) return;
+    const least = !fixed ? 0 : at > fixed.at ? fixed.at + 1 : at;
+    const rows = long ? some(row, at, least, fixed) : whole(drawn, least);
     if (long) {
       opts.hold?.(at);
       coming = new MutationObserver(() => {
@@ -105,7 +120,7 @@ export function sortable(list: HTMLElement, options: Options) {
       });
       coming.observe(list, { childList: true });
     }
-    held = { row, rows, long, at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? scroller().scrollTop - scroller().getBoundingClientRect().top : 0 };
+    held = { row, rows, fixed, long, at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? scroller().scrollTop - scroller().getBoundingClientRect().top : 0 };
     row.setPointerCapture(pointer);
     row.classList.add("held");
     dragged = true;
@@ -160,7 +175,7 @@ export function sortable(list: HTMLElement, options: Options) {
 
   function position() {
     if (!held) return;
-    const { row, rows, at, y, start, origin } = held;
+    const { row, rows, fixed, at, y, start, origin } = held;
     const here = rows.rect(at);
     const tall = here.height;
     let dy = y - start;
@@ -179,6 +194,13 @@ export function sortable(list: HTMLElement, options: Options) {
     const [first, last] = [rows.first(), rows.last()];
     while (to < last && mid > boundary(to)) to++;
     while (to > first && mid < boundary(to - 1)) to--;
+    // From before the fixed row to past it, or home: not among the rows before it.
+    if (fixed && at < fixed.at) {
+      to = Math.min(last, first);
+      while (to < last && mid > boundary(to)) to++;
+      if (to < fixed.at) to = at;
+      if (to >= fixed.at !== held.to >= fixed.at) for (const el of [fixed.over, fixed.under]) if (el) place(el, to === at ? 0 : -tall, STEP_MS);
+    }
     place(row, dy, 0);
     if (held.to === to) return;
     // Only the rows crossed since the previous frame need to change.
@@ -239,7 +261,7 @@ export function sortable(list: HTMLElement, options: Options) {
     if (!held) return;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    const { row, rows, long, at, to } = held;
+    const { row, rows, fixed, long, at, to } = held;
     held = null;
     if (to === at) {
       place(row, 0, STEP_MS);
@@ -249,7 +271,8 @@ export function sortable(list: HTMLElement, options: Options) {
       return;
     }
     // Its slot: where the row it lands on starts, or ends when it went down.
-    const slot = to > at ? rows.rect(to).bottom - rows.rect(at).bottom : rows.rect(to).top - rows.rect(at).top;
+    // Right after the fixed row it lands under the caption there.
+    const slot = to > at ? rows.rect(to).bottom - rows.rect(at).bottom + (to === fixed?.at ? tallOf(fixed.under) : 0) : rows.rect(to).top - rows.rect(at).top;
     dropping = true;
     place(row, slot, DROP_MS);
     setTimeout(() => {

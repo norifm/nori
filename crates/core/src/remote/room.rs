@@ -1136,7 +1136,7 @@ impl Remote {
                 return;
             }
         }
-        let heard = [i.playing.mix_from.filter(|_| i.playing.mixing), i.playing.index].map(|i| i.map(|i| i as usize));
+        let playing = i.playing;
         let Some(h) = i.hosted_mut().filter(|h| h.along) else { return };
         if h.share.is_none() && !h.addresses() {
             return;
@@ -1145,6 +1145,7 @@ impl Remote {
         let window: Vec<(u64, Song)> = session.playlist(|p| {
             let Some(at) = p.current().and_then(|c| p.play_order().position(|o| o == c)) else { return Vec::new() };
             let mut ahead: Vec<usize> = p.play_order().skip(at).take(SHARED_AHEAD + 1).collect();
+            let heard = [playing.mix_from.filter(|_| playing.mixing).map(|i| i as usize), playing.heard_in(p)];
             if ahead.len() == 1 {
                 ahead.extend(p.next().filter(|n| Some(*n) != p.current()));
             }

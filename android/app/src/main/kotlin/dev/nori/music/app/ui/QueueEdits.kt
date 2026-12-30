@@ -20,11 +20,18 @@ internal fun queueKeys(ids: List<String>): List<String> {
 
 /**
  * Where the row held at [from] would land [offset] pixels away, rows [rowHeight] tall, in a list of [size],
- * no higher than row [first] (the songs already played and the one playing stay where they are).
+ * no higher than row [first] (the songs already played and the one playing stay where they are). A song already
+ * played goes back among those to come, past the one playing with [extra] more in its row, or stays where it was.
  */
-internal fun reorderTarget(from: Int, offset: Float, rowHeight: Float, size: Int, first: Int = 0): Int {
+internal fun reorderTarget(from: Int, offset: Float, rowHeight: Float, size: Int, first: Int = 0, extra: Float = 0f): Int {
     if (rowHeight <= 0f) return from
     val last = (size - 1).coerceAtLeast(0)
+    val now = first - 1
+    if (from < now) {
+        if (offset < (now - from - 0.5f) * rowHeight) return from
+        // In the place of the song playing, which moves up a row: right after it.
+        return (from + ((offset - extra) / rowHeight).roundToInt()).coerceIn(now, last)
+    }
     return (from + (offset / rowHeight).roundToInt()).coerceIn(first.coerceIn(0, last).coerceAtMost(from), last)
 }
 
@@ -101,11 +108,14 @@ internal class QueueDrag {
     var settling by mutableStateOf(false)
     /** The highest row a drop may land on: the one after the song playing. */
     var first = 0
+    /** The height of the song playing's item, which has the captions around it too. */
+    var nowHeight by mutableFloatStateOf(0f)
+    private val extra get() = if (nowHeight > 0f) (nowHeight - rowHeight).coerceAtLeast(0f) else 0f
     /** The move a drop sent, against the queue it was drawn from: the rows hold their places until it is answered. */
     var landing by mutableStateOf<Pending<QueueOrder>?>(null)
 
     /** Where the row held would land; null while none is held. */
-    fun target(): Int? = from?.let { reorderTarget(it, offset.floatValue, rowHeight, size, first) }
+    fun target(): Int? = from?.let { reorderTarget(it, offset.floatValue, rowHeight, size, first, extra) }
 
     /** Picks up row [at] of a list whose [heights] are known. */
     fun lift(at: Int) {
@@ -115,14 +125,14 @@ internal class QueueDrag {
 
     /** How far from its place row [at] lies once it is at [target]: past the rows between. */
     fun rest(at: Int, target: Int): Float = when {
-        target > at -> (at + 1..target).fold(0f) { sum, i -> sum + (heights[i] ?: rowHeight) }
+        target > at -> (at + 1..target).fold(if (at < first - 1) extra else 0f) { sum, i -> sum + (heights[i] ?: rowHeight) }
         else -> -(target until at).fold(0f) { sum, i -> sum + (heights[i] ?: rowHeight) }
     }
 
     /** How far a row other than the one held steps aside; the held row's own is [offset]. */
     fun step(at: Int): Float {
         val held = from ?: return 0f
-        return if (at == held) 0f else reorderShift(at, held, reorderTarget(held, offset.floatValue, rowHeight, size, first), offset.floatValue, rowHeight)
+        return if (at == held) 0f else reorderShift(at, held, target() ?: held, offset.floatValue, rowHeight)
     }
 
     /**
@@ -133,7 +143,7 @@ internal class QueueDrag {
         val held = from ?: return false
         val was = target()
         val top = (first.coerceAtMost(held) - held) * rowHeight
-        val bottom = (size - 1 - held).coerceAtLeast(0) * rowHeight
+        val bottom = (size - 1 - held).coerceAtLeast(0) * rowHeight + if (held < first - 1) extra else 0f
         offset.floatValue = (offset.floatValue + dy).coerceIn(top, bottom.coerceAtLeast(top))
         return target() != was
     }
