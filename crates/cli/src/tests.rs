@@ -259,7 +259,7 @@ fn queue_of(n: usize, index: i32) -> crate::app::Queued {
 fn queued(songs: Vec<Song>, by_hand: Vec<u32>, index: i32) -> crate::app::Queued {
     let len = songs.len() as u32;
     let view = nori_core::playlist::PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len, list_rev: 1, order: (0..len).collect(), queued: by_hand, index, shuffle: false, repeat: 0, bridging: false, rev: 1 };
-    crate::app::Queued { view, songs: songs.into_iter().map(std::sync::Arc::new).collect() }
+    crate::app::Queued { view, songs: songs.into_iter().map(std::sync::Arc::new).collect(), previous: None }
 }
 
 fn playlists(a: &mut App, names: &[&str]) {
@@ -1475,6 +1475,17 @@ fn queue_panel_editing() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Undo), "u puts it back");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.cmds.last(), Some(&Cmd::Clear), "c clears what plays after");
+    let s = draw(&mut a, 160, 30);
+    assert!(!s.contains("Previous queue") && !s.contains("Restore"), "nothing to restore: {s}");
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Clear));
+    a.queue.as_mut().unwrap().previous = Some(nori_core::PreviousQueue { id: 7, songs: 14, ..Default::default() });
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Previous queue · 14 songs") && s.contains("z Restore") && s.contains("▶ Song 1"), "{s}");
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::RestoreQueue(7)), "z takes it back");
+    key(&mut a, KeyCode::Char('v'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::DismissQueue(7)), "v lets it go");
     key(&mut a, KeyCode::Char('w'));
     let ids: Vec<String> = (0..5).map(|i| format!("s{i}")).collect();
     assert!(matches!(&a.overlay, Some(Overlay::Picker { target: Target::Playlist { songs, .. }, .. }) if songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>() == ids), "w offers the whole queue to a playlist");

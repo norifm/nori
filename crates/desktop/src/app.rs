@@ -1158,6 +1158,8 @@ enum Taken {
     Song(nori_core::ItemKey),
     /// What a clear took.
     Cleared,
+    /// The offer of this queue, played before the one shown.
+    Previous(i64),
 }
 
 /// Home's parts as they came: the library's rows (with any song items), the sources' own Home shelves,
@@ -3265,6 +3267,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_storage, h, |a| a.open_settings_page(nori_core::settings_pages::SettingsPage::Data));
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
+    on!(ui.on_restore_queue, h, |a| a.restore_queue());
+    on!(ui.on_dismiss_queue, h, |a| a.dismiss_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
     on!(ui.on_download_library, h, |a| {
         let ui = a.ui();
@@ -3294,6 +3298,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         match a.taken.take() {
             Some(Taken::Song(id)) => a.on_session(|s| s.put_back(&id)),
             Some(Taken::Cleared) => a.on_session(|s| s.put_back_cleared()),
+            Some(Taken::Previous(id)) => a.on_session(|s| s.dismiss_previous(id, true)),
             None => {}
         }
         a.undo_timer.stop();
@@ -3465,6 +3470,7 @@ impl App {
             // queue entries, scroll position and current word alone when switching languages.
             if let Some(q) = &self.queue {
                 ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
+                previous_queue_shown(&ui, q);
             }
             if let Some(lyrics) = &self.lyrics {
                 ui.set_lyrics_note(self.lyrics_caption(lyrics));
@@ -10631,6 +10637,25 @@ impl App {
 
     /// Takes the songs after the one playing out of the queue shown (here, or on the device playing), and
     /// offers their undo for a few seconds.
+    /// Takes back the queue played before the one shown.
+    fn restore_queue(&mut self) {
+        if let Some(id) = self.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.id) {
+            // An undo on offer belongs to the queue that goes.
+            self.taken = None;
+            self.undo_timer.stop();
+            self.ui().set_queue_undo("".into());
+            self.on_session(|s| s.restore_previous(id));
+        }
+    }
+
+    /// Lets go of it, with its undo.
+    fn dismiss_queue(&mut self) {
+        if let Some(id) = self.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.id) {
+            self.on_session(|s| s.dismiss_previous(id, false));
+            self.offer_undo(words::removed(words::previous_queue()), Taken::Previous(id));
+        }
+    }
+
     fn clear_queue(&mut self) {
         let count = self.queue.as_ref().map_or(0, |q| q.upcoming().count());
         if count == 0 {
@@ -12566,6 +12591,9 @@ impl App {
             let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
+            if self.queue.as_ref().is_none_or(|old| old.previous != q.previous) {
+                previous_queue_shown(&ui, &q);
+            }
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
             ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
             self.queue_settings_shown();
@@ -12591,6 +12619,13 @@ impl App {
         self.lyrics_step(true);
         self.mirror();
     }
+}
+
+/// The card of the queue played before `q`, while it can be restored.
+fn previous_queue_shown(ui: &AppWindow, q: &QueueShown) {
+    let covers = q.previous.iter().flat_map(|p| &p.covers).map(|c| c.cover_art.clone().unwrap_or_default().into()).collect::<Vec<SharedString>>();
+    ui.set_queue_previous_covers(ModelRc::new(VecModel::from(covers)));
+    ui.set_queue_previous(q.previous.as_ref().map(|p| words::songs(p.songs as usize)).unwrap_or_default().into());
 }
 
 /// The Downloads page's line and queue, as the downloads stand; the songs of its lines, in order.

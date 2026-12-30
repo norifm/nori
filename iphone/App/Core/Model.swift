@@ -175,6 +175,8 @@ struct Now {
     var deviceKind = 0
     /// Its AutoMix and autofill.
     var modes = ""
+    /// The queue played before this one on the same device, while it can be restored; 0 for none.
+    var previousQueue: Int64 = 0
     /// Remote control is on: the music can move to the account's other devices.
     var remote = false
     /// The other device's volume in percent, when music plays there and it can be set.

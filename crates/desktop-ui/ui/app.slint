@@ -8579,6 +8579,83 @@ component QueueSong inherits HorizontalLayout {
     }
 }
 
+// The queue played before this one, offered back over the song playing: Home's Continue card as tall as a row,
+// its covers and its × in the columns of the rows' own.
+component PreviousQueue inherits Rectangle {
+    in property <string> songs;
+    in property <[string]> covers;
+    in property <int> covers-rev;
+    in property <length> inset;
+    pure callback art(string, int, int) -> image;
+    callback restore;
+    callback dismiss;
+    // A pile of covers in one cover's place, the first in front.
+    property <length> one: root.covers.length > 1 ? 29px : 40px;
+    border-radius: 18px;
+    background: Theme.raised;
+    HorizontalLayout {
+        padding-left: 2 * root.inset;
+        padding-right: 4px + root.inset;
+        spacing: 12px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            for n in root.covers.length: Rectangle {
+                // Drawn from the back.
+                property <int> at: root.covers.length - 1 - n;
+                property <length> step: root.covers.length > 1 ? (40px - root.one) * self.at / (root.covers.length - 1) : 0px;
+                x: self.step - 1.5px;
+                y: 40px - root.one - self.step - 1.5px;
+                width: root.one + 3px;
+                height: self.width;
+                border-radius: 7.5px;
+                background: Theme.raised;
+                Art {
+                    x: 1.5px;
+                    y: 1.5px;
+                    width: root.one;
+                    height: root.one;
+                    border-radius: root.covers.length > 1 ? 6px : 8px;
+                    source: root.art(root.covers[parent.at], 0, root.covers-rev);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Caption {
+                text: L10n.t("PREVIOUS QUEUE");
+                overflow: elide;
+            }
+            Text {
+                text: root.songs;
+                color: Theme.text;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+        TextButton {
+            y: (parent.height - self.height) / 2;
+            text: L10n.t("Restore");
+            accessible-role: button;
+            accessible-label: self.text;
+            accessible-action-default => { root.restore(); }
+            clicked => { root.restore(); }
+        }
+        IconButton {
+            accessible-role: button;
+            accessible-label: L10n.t("Close");
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            size: 26px;
+            icon: 13px;
+            clicked => { root.dismiss(); }
+        }
+    }
+}
+
 component QueueView inherits Rectangle {
     // Every song in play order: those played (dimmed, under "History", seen by scrolling up), the one playing,
     // then "Playing next" and the rest, as Android's queue.
@@ -8593,6 +8670,11 @@ component QueueView inherits Rectangle {
     // song playing, and keeping it all as a playlist.
     in property <bool> clearable;
     in property <bool> keepable;
+    // "14 songs", how long the queue played before this one is while it can be restored, and its first covers.
+    in property <string> previous;
+    in property <[string]> previous-covers;
+    callback restore-queue;
+    callback dismiss-queue;
     // AutoMix and autofill as Settings has them (`queue_settings`), each a choice row; one picked.
     in property <[SettingRow]> settings;
     callback setting-chosen(string, int);
@@ -8816,9 +8898,10 @@ component QueueView inherits Rectangle {
                 queue-scroll := ListView {
                     // The style's ScrollView insets its rows by 2 px: the list reaches past the box by as much, so
                     // that its rows fill the box, on the edges the lines above are aligned to.
-                    x: -2px;
+                    // Let the card reach another inset past both ends without moving the songs.
+                    x: -2px - root.artwork-inset;
                     y: -2px;
-                    width: parent.width + 4px;
+                    width: parent.width + 4px + 2 * root.artwork-inset;
                     height: parent.height + 4px;
                     // A mouse's press and drag moves a song; the wheel and touch still scroll.
                     mouse-drag-pan-enabled: false;
@@ -8837,9 +8920,11 @@ component QueueView inherits Rectangle {
                         // A caption over the first song played, and over the first after the one playing.
                         property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                         property <length> caption-h: self.caption == "" ? 0 : 34px;
+                        // The card of the queue played before this one stands over the song playing, in its row.
+                        property <length> card-h: s.playing && root.previous != "" ? 62px : 0;
                         // Room under the last song to keep it clear of the fade and the undo button.
                         property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
-                        height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
+                        height: (s.leaving || !self.opened ? 0 : self.caption-h + self.card-h + 54px) + self.foot;
                         opacity: s.leaving || !self.opened ? 0 : 1;
                         animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
                         clip: s.leaving || !self.opened;
@@ -8890,7 +8975,7 @@ component QueueView inherits Rectangle {
                             }
                         }
                         if i > 0 && qrow.caption != "" && root.from != "": Text {
-                            x: parent.width - self.width - 7px;
+                            x: parent.width - self.width - 2 * root.artwork-inset;
                             width: min(self.preferred-width, parent.width / 2);
                             y: 10px;
                             height: 20px;
@@ -8903,17 +8988,31 @@ component QueueView inherits Rectangle {
                             opacity: root.edge(qrow.top + self.y, self.height);
                         }
                         if qrow.caption != "": Caption {
-                            x: 7px;
+                            x: 2 * root.artwork-inset;
                             y: 10px;
                             height: 20px;
                             text: qrow.caption;
                             vertical-alignment: center;
                             opacity: root.edge(qrow.top + self.y, self.height);
                         }
+                        if qrow.card-h > 0px: PreviousQueue {
+                            y: qrow.caption-h;
+                            height: 56px;
+                            inset: root.artwork-inset;
+                            songs: root.previous;
+                            covers: root.previous-covers;
+                            covers-rev: root.covers-rev;
+                            opacity: root.edge(qrow.top + self.y, self.height);
+                            art(a, s, r) => { return root.art(a, s, r); }
+                            restore => { root.restore-queue(); }
+                            dismiss => { root.dismiss-queue(); }
+                        }
                         SlidingRow {
+                            x: root.artwork-inset;
+                            width: parent.width - 2 * root.artwork-inset;
                             song: s;
                             step: 54px;
-                            property <length> top-inset: qrow.caption-h;
+                            property <length> top-inset: qrow.caption-h + qrow.card-h;
                             animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
                             y: self.top-inset + qrow.shift + self.dy;
                             height: 54px;
@@ -14264,6 +14363,10 @@ export component AppWindow inherits Window {
     callback keep-queue();
     in property <bool> queue-clearable;
     in property <bool> queue-keepable;
+    in property <string> queue-previous;
+    in property <[string]> queue-previous-covers;
+    callback restore-queue();
+    callback dismiss-queue();
     // AutoMix and autofill over the queue (settings.rs `queue_settings`).
     in property <[SettingRow]> queue-settings;
     // The playing song's menu with the player's own lines, and one chosen.
@@ -19617,6 +19720,10 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                previous-covers: root.queue-previous-covers;
+                restore-queue => { root.restore-queue(); }
+                dismiss-queue => { root.dismiss-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;
@@ -20402,6 +20509,10 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                previous-covers: root.queue-previous-covers;
+                restore-queue => { root.restore-queue(); }
+                dismiss-queue => { root.dismiss-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;

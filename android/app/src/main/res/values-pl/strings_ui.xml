@@ -27,6 +27,8 @@
         <item quantity="many">Usunięto %1$d utworów</item>
         <item quantity="other">Usunięto %1$d utworu</item>
     </plurals>
+    <string name="queue_previous">Poprzednia kolejka</string>
+    <string name="queue_restore">Przywróć</string>
     <string name="cancel">Anuluj</string>
     <string name="done">Gotowe</string>
     <string name="close">Zamknij</string>

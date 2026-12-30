@@ -730,6 +730,7 @@ extension Now {
         device = d["device"] as? String
         deviceKind = d["kind"] as? Int ?? 0
         modes = d["modes"] as? String ?? ""
+        previousQueue = (d["previous"] as? NSNumber)?.int64Value ?? 0
         remote = d["remote"] as? Bool ?? false
         volume = d["volume"] as? Int
         jam = d["jam"] as? Bool ?? false

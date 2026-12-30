@@ -104,7 +104,7 @@ struct Player: View {
             LyricsPanel(song: song, back: { show(.art) }, more: { menu(song) }).environment(\.coverFlies, flying).frame(width: size.width, height: max(1, room)).offset(y: top).transition(.opacity)
         }
         if panel == .queue {
-            QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, 26).frame(width: size.width, height: max(1, room)).offset(y: top).transition(.opacity)
+            QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, QueuePanel.side).frame(width: size.width, height: max(1, room)).offset(y: top).transition(.opacity)
         }
         // Lyrics and the queue scroll, so there only the strip above them puts the player away.
         if !art { Color.clear.frame(width: size.width, height: top + 4).contentShape(Rectangle()).dragsSheet() }
@@ -148,7 +148,7 @@ struct Player: View {
             switch panel {
             case .art: SleeveRecords(place: place).frame(width: size.width, height: size.height, alignment: .topLeading)
             case .lyrics: LyricsPanel(song: song, back: { show(.art) }, more: { menu(song) }, headed: false).padding(.leading, safe.left).frame(width: at, height: size.height)
-            case .queue: QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, 26).padding(.leading, safe.left).padding(.top, 12).frame(width: at, height: size.height)
+            case .queue: QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, QueuePanel.side).padding(.leading, safe.left).padding(.top, 12).frame(width: at, height: size.height)
             }
         }
         .transition(.opacity)

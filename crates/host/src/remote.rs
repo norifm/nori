@@ -140,6 +140,10 @@ impl RemotePlayer for HostPlayer {
             Op::RestoreCleared => {
                 h.restore_all_here();
             }
+            Op::RestoreQueue { id } => h.restore_previous_here(id),
+            Op::DismissQueue { id, back } => {
+                h.dismiss_previous_here(id, back);
+            }
             Op::Move { from, to, .. } => h.move_here(from as usize, to as usize),
             Op::Restore { song, index } => h.put_back_from_afar(song, index as usize),
             Op::Add { songs, next } => h.enqueue_here(songs, next),
@@ -209,6 +213,11 @@ pub struct Elsewhere {
 }
 
 impl Elsewhere {
+    /// Whether it offers previous queue `id` to be restored.
+    pub(crate) fn offers(&self, id: i64) -> bool {
+        self.mirror.previous_queue.as_ref().is_some_and(|p| p.id == id)
+    }
+
     /// The song playing there.
     pub fn song(&self) -> Option<&Song> {
         self.row().map(|r| &r.song)
@@ -947,6 +956,7 @@ pub(crate) mod tests {
             shuffle: true,
             repeat: 0,
             modes: None,
+            previous_queue: None,
             next: Some(2),
             previous: Some(0),
             volume: Some(40),
