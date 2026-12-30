@@ -312,6 +312,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     val database = StandaloneDatabaseProvider(context)
     val streamEvictor = ResizableEvictor(settings.effective.value.cacheMb * 1024L * 1024L, ::streamAdded)
     val streamCache = SimpleCache(File(context.cacheDir, "stream"), streamEvictor, database)
+    internal val streamWritten = WrittenFiles(streamCache)
     private val primary = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
     private val local = SimpleCache(primary, Arrivals(::added), database)
     private val cards = DownloadCards({ CardCache(it, SimpleCache(it, Arrivals(::added), database)) }, CardCache::release)
@@ -704,7 +705,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     private fun cancellable(ticket: Ticket, key: String): DataSource.Factory {
         val net = audioSource(streamCalls(ticket))
         if (key.isEmpty()) return net
-        val stream = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(net)
+        val stream = CacheDataSource.Factory().setCache(streamWritten).setUpstreamDataSourceFactory(net)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         return cached(key, stream)
     }

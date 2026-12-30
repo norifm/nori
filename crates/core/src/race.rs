@@ -292,6 +292,12 @@ impl Client {
         }
     }
 
+    /// The player's page is in sight, or no longer: the song playing is measured then, so that its lyrics, a tap away, are
+    /// timed as they open.
+    pub fn player_view(&self, shown: bool) {
+        self.core.session.player_viewed(shown);
+    }
+
     /// Warms the lyrics of the songs prepared ahead ([`nori_queue::Session::lyrics_ahead`]) one after
     /// another, without publishing them to a screen; only while a lyrics view is open ([`Client::lyrics_view`]).
     /// Runs until the songs were heard for word timing too, which waits for each to be on this device.

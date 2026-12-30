@@ -3,6 +3,9 @@
 //! tempo moves within bars, faster than one song may follow, both songs go onto one beat clock between them. The beats
 //! are each end's as heard ([`TrackAnalysis::outro_beats`], [`TrackAnalysis::intro_beats`]).
 
+use core::cell::RefCell;
+use core::ops::Range;
+
 use super::*;
 use super::super::curve::{cleaned, steady_run, Curve};
 use crate::types::{Beat, Rate};
@@ -370,11 +373,27 @@ fn calmest(pairs: &[Pair], all: &[Pair], p: &TransitionPlan, attempt: impl Fn(&[
 pub(super) struct Kept {
     pub out: Vec<Beat>,
     pub inc: Vec<Beat>,
+    /// Whether the outgoing tempo moves over the beats from one place in `out` to another ([`Kept::moving`]): many
+    /// windows hold the same ones.
+    pub moves: RefCell<Vec<(Range<usize>, bool)>>,
 }
 
 impl Kept {
     pub fn of(a: &TrackAnalysis, b: &TrackAnalysis) -> Kept {
-        Kept { out: steady_run(&cleaned(&a.outro_beats)).to_vec(), inc: steady_run(&cleaned(&b.intro_beats)).to_vec() }
+        Kept { out: steady_run(&cleaned(&a.outro_beats)).to_vec(), inc: steady_run(&cleaned(&b.intro_beats)).to_vec(), moves: RefCell::default() }
+    }
+
+    /// Whether the tempo of the outgoing beats within `first..=last` ms moves within bars of `meter` beats, the same for
+    /// every call.
+    fn moving(&self, first: i64, last: i64, meter: usize) -> bool {
+        let from = self.out.partition_point(|x| x.at_ms < first);
+        let heard = from..self.out.partition_point(|x| x.at_ms <= last).max(from);
+        if let Some((_, known)) = self.moves.borrow().iter().find(|(r, _)| *r == heard) {
+            return *known;
+        }
+        let moving = Curve::of(&self.out[heard.clone()]).is_some_and(|c| c.tempo_change(meter) > SHARED_CHANGE);
+        self.moves.borrow_mut().push((heard, moving));
+        moving
     }
 }
 
@@ -502,9 +521,7 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
     }
     // An outgoing tempo moving within bars (its beats in the mix as a curve): both songs onto one clock, else the
     // incoming song follows alone. Steered by the beats on attacks, all of them where those leave a soft one off.
-    let (first, last) = (p.out_start_ms, p.out_start_ms + p.duration_ms);
-    let heard: Vec<Beat> = a_beats.iter().copied().filter(|x| (first..=last).contains(&x.at_ms)).collect();
-    let moving = Curve::of(&heard).is_some_and(|c| c.tempo_change(bar_beats(a) as usize) > SHARED_CHANGE);
+    let moving = k.beats.moving(p.out_start_ms, p.out_start_ms + p.duration_ms, bar_beats(a) as usize);
     let attempt = |pairs: &[Pair]| {
         let at: Vec<f64> = pairs.iter().map(|x| x.at).collect();
         let try_clock = |clock: &[f64]| follow(p, a, b, pairs, clock, &all, k.limit);

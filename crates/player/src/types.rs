@@ -1355,11 +1355,7 @@ impl TransitionPlan {
     /// Where the incoming song is `t_ms` into the transition, ms past `in_start_ms`: what it played, less the
     /// loop's repeats (it stands at the loop's end while they play).
     pub fn in_song_ms(&self, t_ms: f64) -> f64 {
-        let looped = match self.in_loop {
-            Some(l) => (t_ms - self.in_delay_ms.max(0) as f64 - l.ms as f64).clamp(0.0, self.repeats_ms() as f64),
-            None => 0.0,
-        };
-        self.in_played_ms(t_ms) - looped * self.tempo_ratio
+        self.in_played_ms(t_ms) - self.looped_ms(t_ms) * self.tempo_ratio
     }
 
     /// What the output's clock reads of the incoming song `t_ms` into the transition, ms past `in_start_ms`: a loop's
@@ -1379,7 +1375,13 @@ impl TransitionPlan {
     /// stays put during each replay, but the sound starts over.
     #[cfg(feature = "std")]
     pub(crate) fn in_sample_ms(&self, t_ms: f64) -> f64 {
-        let Some(l) = self.in_loop else { return self.in_played_ms(t_ms) };
+        self.sampled(t_ms, |t| self.in_played_ms(t))
+    }
+
+    /// [`Self::in_sample_ms`], with `in_played_ms` given.
+    #[cfg(feature = "std")]
+    fn sampled(&self, t_ms: f64, in_played_ms: impl Fn(f64) -> f64) -> f64 {
+        let Some(l) = self.in_loop else { return in_played_ms(t_ms) };
         let delay = self.in_delay_ms.max(0) as f64;
         let (elapsed, span) = (t_ms - delay, l.ms as f64);
         // Follow the donor in the last half beat, leaving song and display clocks continuous.
@@ -1388,9 +1390,25 @@ impl TransitionPlan {
             if at >= span - (bar / 8) as f64 { return self.in_played_ms(delay + at - bar as f64); }
         }
         if span > 0.0 && elapsed >= span && elapsed < span * (l.repeats as f64 + 1.0) {
-            return self.in_played_ms(delay + elapsed % span);
+            return in_played_ms(delay + elapsed % span);
         }
-        self.in_song_ms(t_ms)
+        in_played_ms(t_ms) - self.looped_ms(t_ms) * self.tempo_ratio
+    }
+
+    /// How much of the loop's repeats has played `t_ms` into the transition, wall-clock ms.
+    fn looped_ms(&self, t_ms: f64) -> f64 {
+        match self.in_loop {
+            Some(l) => (t_ms - self.in_delay_ms.max(0) as f64 - l.ms as f64).clamp(0.0, self.repeats_ms() as f64),
+            None => 0.0,
+        }
+    }
+
+    /// Both songs' clocks for as long as the plan stays as it is, to be read at many moments.
+    #[cfg(feature = "std")]
+    pub(crate) fn clocks(&self) -> Clocks<'_> {
+        let tempo = Sums::of(&self.in_rates);
+        let delay = self.in_delay_ms.max(0) as f64;
+        Clocks { plan: self, before: self.tempo_played_ms(delay), delay, tempo, out: Sums::of(&self.out_rates) }
     }
 
     /// The transition time at which the incoming song's `song_ms` past `in_start_ms` is heard; a moment of the
@@ -1534,12 +1552,82 @@ fn played(rates: &[Rate], t_ms: f64) -> f64 {
         if t <= a.at_ms {
             break;
         }
-        let end = t.min(b.at_ms);
-        let at_end = a.speed + (b.speed - a.speed) * (end - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9);
-        played += (end - a.at_ms) * (a.speed + at_end) / 2.0;
+        played += piece(a, b, t.min(b.at_ms));
     }
     let last = rates[rates.len() - 1];
     played + (t - last.at_ms.max(0.0)).max(0.0) * last.speed
+}
+
+/// [`TransitionPlan::in_sample_ms`] and [`TransitionPlan::out_heard_ms`], to the last bit, of a plan asked for hundreds of
+/// moments: the beats its speeds follow are summed once.
+#[cfg(feature = "std")]
+pub(crate) struct Clocks<'a> {
+    plan: &'a TransitionPlan,
+    /// What the tempo has played as the incoming deck starts, and when that is.
+    before: f64,
+    delay: f64,
+    tempo: Sums<'a>,
+    out: Sums<'a>,
+}
+
+#[cfg(feature = "std")]
+impl Clocks<'_> {
+    pub(crate) fn in_sample_ms(&self, t_ms: f64) -> f64 {
+        self.plan.sampled(t_ms, |t| {
+            let t = t.max(self.delay);
+            (self.tempo.played(t).unwrap_or_else(|| self.plan.tempo_played_ms(t)) - self.before).max(0.0)
+        })
+    }
+
+    pub(crate) fn out_heard_ms(&self, t_ms: f64) -> f64 {
+        let read = self.out.played(t_ms).unwrap_or_else(|| self.plan.out_song_ms(t_ms));
+        self.plan.out_loop.map_or(read, |l| l.heard(read))
+    }
+}
+
+/// [`played`] with the whole pieces summed ahead, in the same order.
+#[cfg(feature = "std")]
+struct Sums<'a> {
+    rates: &'a [Rate],
+    /// What has played by each knot. Empty without rates, or with knots out of order.
+    by: Vec<f64>,
+}
+
+#[cfg(feature = "std")]
+impl<'a> Sums<'a> {
+    fn of(rates: &'a [Rate]) -> Self {
+        let mut by = Vec::new();
+        if let Some(first) = rates.first().filter(|_| rates.is_sorted_by(|a, b| a.at_ms <= b.at_ms)) {
+            by.reserve_exact(rates.len());
+            let mut sum = first.at_ms.max(0.0) * first.speed;
+            by.push(sum);
+            for w in rates.windows(2) {
+                sum += piece(w[0], w[1], w[1].at_ms);
+                by.push(sum);
+            }
+        }
+        Self { rates, by }
+    }
+
+    fn played(&self, t_ms: f64) -> Option<f64> {
+        let (first, last) = (self.rates.first()?, self.rates.last()?);
+        let t = t_ms.max(0.0);
+        // The knots passed: every piece between two of them is whole.
+        let passed = self.rates.partition_point(|k| k.at_ms < t);
+        let played = match passed {
+            _ if self.by.is_empty() => return None,
+            0 => t.min(first.at_ms.max(0.0)) * first.speed,
+            n if n == self.rates.len() => self.by[n - 1],
+            n => self.by[n - 1] + piece(self.rates[n - 1], self.rates[n], t),
+        };
+        Some(played + (t - last.at_ms.max(0.0)).max(0.0) * last.speed)
+    }
+}
+
+/// Song time played from `a` to `end`, at `b` at the latest, the speed going evenly from one to the other.
+fn piece(a: Rate, b: Rate, end: f64) -> f64 {
+    let at_end = a.speed + (b.speed - a.speed) * (end - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9);
+    (end - a.at_ms) * (a.speed + at_end) / 2.0
 }
 
 /// When `rates` have played `song_ms`: [`played`] inverted, each piece solved for its moment. Beats are looked up this way

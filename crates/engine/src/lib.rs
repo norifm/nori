@@ -9,6 +9,7 @@ pub mod arriving;
 #[cfg(feature = "plugins")]
 pub mod cast;
 pub mod clock;
+mod cores;
 pub mod demux;
 mod flac;
 mod fragment;

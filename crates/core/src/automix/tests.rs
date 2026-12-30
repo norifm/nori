@@ -103,6 +103,69 @@ fn what_the_model_read_stays() {
     assert_eq!(measured(&id).track.intro_grid_source, 0);
 }
 
+/// The loudness by itself is what a whole analysis finds, and counts until either is out of date.
+#[test]
+fn loudness_alone_is_the_analysis_loudness() {
+    let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+    let id = ItemKey::own("s");
+    let song = Synth::new(120.0);
+    // Interleaved, louder on one side.
+    let samples: Vec<f32> = song.render().iter().flat_map(|v| [*v, v * 0.4]).collect();
+    let ms = (samples.len() / 2) as i64 * 1000 / song.rate as i64;
+    let hear = |mut stream: AnalysisStream| {
+        samples.chunks(4096).for_each(|x| stream.feed_f32(x));
+        stream
+    };
+    let light = || hear(AnalysisStream::loudness(song.rate, 2, 0));
+    let register = |ms: i64| core.session.register(vec![crate::Song { id: id.id.clone(), duration: (ms / 1000) as u32, ..Default::default() }]);
+    let missing = || !core.loudness_missing(vec![id.clone()]).unwrap().is_empty();
+    register(ms);
+    assert!(missing());
+    assert!(core.loudness_finish_whole(&id, light(), ms).unwrap());
+    let alone = core.session.loudness(&id).expect("leveled by it");
+    assert!(!missing());
+    assert_eq!(core.analysis_missing(vec![id.clone()]).unwrap(), std::slice::from_ref(&id), "all else is still to be measured");
+    register(ms * 2);
+    assert!(missing(), "of a recording of another length");
+    assert!(!core.loudness_finish_whole(&id, light(), ms * 2).unwrap(), "nor is part of a song stored");
+    register(ms);
+
+    let whole = core.analysis_finish_whole(&id, hear(AnalysisStream::new(song.rate, 2, 0)), ms).unwrap().unwrap();
+    assert_eq!(core.session.loudness(&id), Some(alone), "to the bit");
+    assert!(!missing());
+    core.analysis_store(TrackAnalysis { analysis_version: 38, ..whole.track }).unwrap();
+    assert!(missing(), "an analysis from before an update");
+}
+
+/// A song decoded again for its ends takes the analysis stored, unless that is out of date or of another recording.
+#[test]
+fn an_analysis_is_taken_again_only_while_it_counts() {
+    let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+    let id = ItemKey::own("s");
+    let song = Synth::new(120.0);
+    let samples = song.render();
+    let stream = |seconds: u32| {
+        let mut stream = AnalysisStream::new(song.rate, 1, seconds as u64 * 1000);
+        stream.feed_f32(&samples[..(seconds * song.rate) as usize]);
+        stream
+    };
+    let first = core.analysis_finish_whole(&id, stream(60), 60_000).unwrap().unwrap();
+    let marked = TrackAnalysis { bpm: 99.5, ..first.track.clone() };
+    core.analysis_store(marked.clone()).unwrap();
+    let again = core.analysis_again(&id, stream(60), 60_000).unwrap().unwrap();
+    assert_eq!(again.track, marked, "the row, not measured again");
+    let [read, fresh] = [again, first].map(|m| core.analysis_read(&id, m, &EndRead::default(), &EndRead::default()).unwrap().unwrap());
+    assert_eq!(TrackAnalysis { analysed_ms: 0, ..read }, TrackAnalysis { analysed_ms: 0, ..fresh }, "and the model makes the same of it");
+
+    core.analysis_store(TrackAnalysis { analysis_version: nori_automix::store::COMPATIBLE_FROM - 1, ..marked.clone() }).unwrap();
+    let older = core.analysis_again(&id, stream(60), 60_000).unwrap().unwrap();
+    assert!(older.track.bpm != 99.5 && older.track.analysis_version == ANALYSIS_VERSION, "an older version is measured again");
+    core.analysis_store(TrackAnalysis { analysis_version: ANALYSIS_VERSION, ..marked }).unwrap();
+    let shorter = core.analysis_again(&id, stream(32), 32_000).unwrap().unwrap();
+    assert!(shorter.track.duration_ms == 32_000 && shorter.track.bpm != 99.5, "so is a recording of another length");
+    assert_eq!(core.analysis_get(id).unwrap(), Some(shorter.track), "and stored");
+}
+
 #[test]
 fn delayed_analysis_cannot_replace_a_shorter_recording() {
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();

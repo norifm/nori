@@ -19,6 +19,8 @@ use super::{beats::MixEnd, tempo};
 use super::mel::{Bank, GAIN, MELS, SPAN};
 
 pub(crate) const FPS: f64 = 50.0;
+/// A frame of the spectrum the model hears, one of [`FPS`] a second.
+pub(super) type Bands = [f32; MELS];
 /// The most frames the model reads at once: 30 s.
 pub const WINDOW: usize = 1500;
 /// Frames at each edge of a window that another window answers for, where the song goes on.
@@ -105,7 +107,7 @@ impl LogMel {
 
 /// The streaming reader already averages samples down to about 22 kHz.
 /// Use its buffer directly and release any temporary one before inference.
-fn spectrum(x: &[f32], rate: u32) -> Vec<[f32; MELS]> {
+pub(super) fn spectrum(x: &[f32], rate: u32) -> Vec<[f32; MELS]> {
     let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
     let mel = LogMel::new(rate as f64 / k as f64);
     if k == 1 {
@@ -185,15 +187,17 @@ impl RhythmModel {
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
     /// `READ_FRAMES` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
     pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
-        self.track_end(x, rate, if intro { MixEnd::Intro } else { MixEnd::Outro }).0
+        if rate < FPS as u32 {
+            return Tracked::default();
+        }
+        self.track_end(&spectrum(x, rate), if intro { MixEnd::Intro } else { MixEnd::Outro }).0
     }
 
     /// Only a window with both borders intact can also serve the opposite end.
-    pub(super) fn track_end(&self, x: &[f32], rate: u32, end: MixEnd) -> (Tracked, bool) {
-        if rate < FPS as u32 || x.is_empty() {
+    pub(super) fn track_end(&self, mel: &[Bands], end: MixEnd) -> (Tracked, bool) {
+        if mel.is_empty() {
             return (Tracked::default(), false);
         }
-        let mel = spectrum(x, rate);
         let n = mel.len();
         let from = if end == MixEnd::Intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;

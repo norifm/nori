@@ -151,14 +151,31 @@ impl Kept {
         }
     }
 
-    /// Moves what is kept into a larger ring, in order from its beginning, with room for `n` more
-    /// bytes; returns where they go.
+    /// Makes room for `frames` of input at once, what is kept staying: the same sound is to be made of more.
+    pub fn make_room(&mut self, frames: u64) {
+        let room = frames as usize * self.frame_bytes;
+        if self.pieces.is_empty() {
+            self.bytes.resize(room.max(self.bytes.len()), 0);
+        } else if room > self.bytes.len() {
+            self.move_to(room, 0);
+        }
+    }
+
+    /// A larger ring, with room for `n` more bytes; returns where they go. [`Kept::restart`] and
+    /// [`Kept::make_room`] make the room there is need for, so this is for a track reaching back further
+    /// than it said.
     fn grow(&mut self, n: usize) -> usize {
+        self.move_to(self.bytes.len() * 2, n)
+    }
+
+    /// Moves what is kept into a ring of `len` bytes, or as many as it and `n` more need, in order from
+    /// its beginning; returns where the next go.
+    fn move_to(&mut self, len: usize, n: usize) -> usize {
         let fb = self.frame_bytes;
         let (first, first_at) = self.pieces.front().map(|(p, at)| (p.frame, *at)).expect("pieces kept");
         let lead = (self.first - first) as usize * fb;
         let held = lead + (self.end - self.first) as usize * fb;
-        let mut bytes = vec![0; (self.bytes.len() * 2).max(held + n)];
+        let mut bytes = vec![0; len.max(held + n)];
         let mut to = 0;
         for k in 0..self.pieces.len() {
             let (p, at) = &self.pieces[k];

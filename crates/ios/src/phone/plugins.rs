@@ -552,6 +552,7 @@ pub(super) fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::PluginDevices { lang } => slots::devices(p, lang),
         Ask::PlayerShown { shown } => {
             host.player_shown(shown);
+            let _ = with_open(|s| s.client.player_view(shown));
             Value::Null
         }
         Ask::Casts => casts(p),

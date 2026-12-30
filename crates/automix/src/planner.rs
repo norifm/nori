@@ -49,6 +49,20 @@ struct Handed {
     plan: Plan,
 }
 
+/// A pair's plans, and all they were worked out from.
+struct Worked {
+    songs: (Option<TrackAnalysis>, Option<TrackAnalysis>),
+    lengths_ms: (i64, i64),
+    settings: AutoMixSettings,
+    parting: Parting,
+    plans: Plans,
+}
+
+type Plans = (TransitionPlan, Option<Box<TransitionPlan>>);
+
+/// How many pairs' plans are kept: the song heard and the one read ahead of it are asked about in turn.
+const WORKED_KEPT: usize = 2;
+
 /// The planner's memory between questions.
 struct State {
     /// The settings last read.
@@ -162,6 +176,8 @@ pub struct Planner {
     tracing: AtomicBool,
     /// Where plugins answer for AutoMix; None with none that does.
     mixing: Mutex<Option<Arc<dyn Mixing>>>,
+    /// The last plans worked out, newest last: the player asks up to three times in a row, and again on news of any song.
+    worked: Mutex<Vec<Worked>>,
 }
 
 /// An analysed song, for arranging a shuffled queue.
@@ -179,7 +195,7 @@ impl Planner {
     }
 
     pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None), worked: Mutex::new(Vec::new()) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -208,6 +224,11 @@ impl Planner {
         if let Some(line) = line {
             alog::info(&line);
         }
+    }
+
+    /// Whether plugins answer for AutoMix: which songs mix, and what their analyses say.
+    pub fn has_mixing(&self) -> bool {
+        self.mixing.lock().is_some()
     }
 
     /// Song `song`'s `track` as plugins refine nori's analysis of it; as it is when none does, or what
@@ -319,8 +340,13 @@ impl Planner {
         let (a, b) = if prefs.auto_mix { (self.analysis(&o.id), self.analysis(&n.id)) } else { (None, None) };
         let gapless = chosen.gapless(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms);
         chosen.settings.gapless = mixing.as_ref().and_then(|m| m.mixes(&o.id, &n.id, !gapless)).map_or(gapless, |mixes| !mixes);
+        let lengths = (o.duration_ms, n.duration_ms);
         let mut offers = self.tracing.load(Ordering::Relaxed).then(Offers::default);
-        let (mut t, mut parted) = plans_telling(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings, parting, offers.as_mut());
+        // What it was chosen from is only told where it is worked out.
+        let (mut t, mut parted) = match &mut offers {
+            Some(offers) => plans_telling(a.as_ref(), b.as_ref(), lengths.0, lengths.1, &chosen.settings, parting, Some(offers)),
+            None => self.plans((&a, &b), lengths, &chosen.settings, parting),
+        };
         let mut answer = offers.map(|offers| Answer { seq, offers: Some(offers), chosen: t.clone(), changes: Vec::new(), plugin_refused: false, given: None });
         let theirs = mixing.as_ref().and_then(|m| m.plan(&o.id, &n.id, a.as_ref(), b.as_ref(), &t));
         let own = theirs.is_none();
@@ -401,6 +427,28 @@ impl Planner {
         drop(state);
         if let Some(told) = &*planned { told(); }
         Some(sung)
+    }
+
+    /// [`plans`], worked out again only from other input. Compared whole, so nobody has to say what changed; an
+    /// analysis with a NaN in it equals nothing and is planned each time.
+    fn plans(&self, songs: (&Option<TrackAnalysis>, &Option<TrackAnalysis>), lengths_ms: (i64, i64), settings: &AutoMixSettings, parting: Parting) -> Plans {
+        let known = |w: &Worked| (&w.songs.0, &w.songs.1) == songs && w.lengths_ms == lengths_ms && w.settings == *settings && w.parting == parting;
+        let mut worked = self.worked.lock();
+        if let Some(i) = worked.iter().position(known) {
+            let w = worked.remove(i);
+            let plans = w.plans.clone();
+            worked.push(w);
+            return plans;
+        }
+        drop(worked);
+        let plans = plans(songs.0.as_ref(), songs.1.as_ref(), lengths_ms.0, lengths_ms.1, settings, parting);
+        let mut worked = self.worked.lock();
+        worked.retain(|w| !known(w));
+        if worked.len() >= WORKED_KEPT {
+            worked.remove(0);
+        }
+        worked.push(Worked { songs: (songs.0.clone(), songs.1.clone()), lengths_ms, settings: settings.clone(), parting, plans: plans.clone() });
+        plans
     }
 
     /// The player's word on the ending of queue entry `seq`: plans out of it are made with it from now on.
@@ -1123,6 +1171,13 @@ mod tests {
         assert_eq!(says(1, Parting::Refused), (false, false));
         assert_eq!(says(2, Parting::Ready), (false, false), "the next song's is another's");
         assert_eq!(says(1, Parting::Open), (false, true));
+        // News of another song works nothing out again: the plan marked here is given.
+        planner.worked.lock().last_mut().unwrap().plans.0.reason = "kept".into();
+        planner.analyses_changed();
+        assert_eq!(plan().mixer.reason, "kept");
+        // The song's own row does, told of or not.
+        sung("a", 0..0);
+        assert_ne!(plan().mixer.reason, "kept");
     }
 
     #[test]

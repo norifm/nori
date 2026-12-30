@@ -1,7 +1,9 @@
 //! Sample-rate (and mono/stereo) conversion wherever two formats disagree: the incoming side of a transition,
 //! a device that will not open at a song's rate, a station that changes rate mid-stream.
 //!
-//! A polyphase Kaiser-windowed sinc: flat to 0.45 of the lower rate, at least 100 dB down past 0.5 of it.
+//! A polyphase Kaiser-windowed sinc: flat to 0.45 of the lower rate, at least 100 dB down past 0.5 of it,
+//! or past 0.55 where that rate is 44.1 kHz or more: what then folds over lands above 19.8 kHz, which nobody
+//! hears, for half the work.
 //! Ratios with at most [`EXACT_PHASES`] steps get a row per output position; others interpolate between
 //! [`PHASES`] rows. Output positions are counted in exact fractions (no drift). The filter is zero-phase and
 //! holds back half its taps of input (under 2 ms). At the same rate only channels and encoding can change.
@@ -12,8 +14,10 @@ use wide::f32x4;
 use crate::dither::Dither;
 use crate::pcm::Encoding;
 
-/// Taps at the lower of the two rates (a 110 dB Kaiser design over the 0.05 transition band needs 142).
+/// Taps at the lower of the two rates (a 110 dB Kaiser design over the 0.05 transition band needs 142), and
+/// over the wider band of [`WIDE_HZ`] and up.
 pub(crate) const TAPS: usize = 144;
+const WIDE_TAPS: usize = 72;
 /// Phases of an interpolated table, for a ratio with more steps than [`EXACT_PHASES`].
 pub(crate) const PHASES: usize = 256;
 /// The most steps a ratio may have for a row of its own per step.
@@ -21,6 +25,10 @@ pub(crate) const EXACT_PHASES: usize = 512;
 /// The passband's edge and the stopband's, as fractions of the lower rate.
 pub(crate) const PASS: f64 = 0.45;
 pub(crate) const STOP: f64 = 0.5;
+/// The lower rate from which the stopband starts at [`WIDE_STOP`]: the passband then ends at 19.8 kHz, and what
+/// the wider transition lets fold over it stays above that.
+const WIDE_HZ: u32 = 44_100;
+const WIDE_STOP: f64 = 0.55;
 /// The stopband's designed depth, dB.
 const ATTENUATION_DB: f64 = 110.0;
 
@@ -60,8 +68,9 @@ impl Table {
         let phases = if steps <= EXACT_PHASES { steps } else { PHASES };
         // Cut-off mid-transition band, normalised to the input rate.
         let r = (out_rate as f64 / in_rate as f64).min(1.0);
-        let fc = (PASS + STOP) / 2.0 * r;
-        let taps = ((TAPS as f64 / r).ceil() as usize).div_ceil(4) * 4;
+        let (most, stop) = if in_rate.min(out_rate) >= WIDE_HZ { (WIDE_TAPS, WIDE_STOP) } else { (TAPS, STOP) };
+        let fc = (PASS + stop) / 2.0 * r;
+        let taps = ((most as f64 / r).ceil() as usize).div_ceil(4) * 4;
         let beta = 0.1102 * (ATTENUATION_DB - 8.7);
         let half = taps as f64 / 2.0;
         let i0_beta = bessel_i0(beta);
@@ -540,12 +549,13 @@ mod tests {
             assert!(worst < 0.1, "{a} -> {b}: {worst:.3} dB");
         }
 
-        // Past 0.5 of the lower rate: no aliasing on a downsample, no images on an upsample.
-        for (a, b) in [(48000u32, 44100u32), (96000, 44100), (96000, 48000), (192000, 44100), (48000, 44099)] {
+        // Past the stopband's edge at the lower rate: no aliasing on a downsample, no images on an upsample.
+        for (a, b) in [(96000u32, 44100u32), (96000, 48000), (192000, 44100), (96000, 44101), (48000, 44099), (48000, 32000), (44100, 22050)] {
             let mut worst = f64::MIN;
             let top = a as f64 / 2.0;
+            let edge = b as f64 * if b >= WIDE_HZ { WIDE_STOP } else { STOP };
             for k in 0..24 {
-                let hz = b.min(a) as f64 * STOP + (top - b.min(a) as f64 * STOP) * (k as f64 + 0.5) / 24.0;
+                let hz = edge + (top - edge) * (k as f64 + 0.5) / 24.0;
                 let y = convert(&tone(a, hz, 0.25, 0.5), a, b, 4096);
                 let mid = &y[y.len() / 4..y.len() * 3 / 4];
                 let rms = (mid.iter().map(|v| v * v).sum::<f64>() / mid.len() as f64).sqrt();
@@ -553,6 +563,17 @@ mod tests {
             }
             eprintln!("{a} -> {b}: the stopband at {worst:.1} dB");
             assert!(worst < -100.0, "{a} -> {b}: {worst:.1} dB gets through");
+        }
+        // What folds over between the edges stays above the passband: all else is as far down as the stopband.
+        // (A higher tone's image past 24 kHz folds over beside it, to 1 - WIDE_STOP of the rate or higher: the
+        // passband's edge.)
+        for hz in [22_100.0, 23_000.0, 23_700.0] {
+            let folded = 44_100.0 - hz;
+            let y = convert(&tone(48000, hz, 0.25, 0.5), 48000, 44100, 4096);
+            let (amp, rest) = fit(&y, 44100, folded);
+            let (through, rest) = (db(amp / 0.5), db(amp * rest / 0.5));
+            eprintln!("{hz} Hz folds to {folded} Hz at {through:.1} dB, all else at {rest:.1} dB");
+            assert!(folded > 44_100.0 * PASS && rest < -100.0, "{hz} Hz: {rest:.1} dB comes out beside {folded} Hz");
         }
         for b in [48000u32, 96000, 47999] {
             let hz = 44100.0 * 0.44;

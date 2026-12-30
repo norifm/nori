@@ -455,7 +455,7 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
         None => c.query_row(
             "SELECT coalesce(max(CAST(substr(id, 7) AS INTEGER)), 0) FROM (
                SELECT song_id id FROM plays WHERE server=sid() UNION ALL SELECT song_id FROM song_stats WHERE server=sid()
-               UNION ALL SELECT song_id FROM track_analysis WHERE server=sid() UNION ALL SELECT song_id FROM vocal_curve WHERE server=sid()
+               UNION ALL SELECT song_id FROM track_analysis WHERE server=sid() UNION ALL SELECT song_id FROM vocal_curve WHERE server=sid() UNION ALL SELECT song_id FROM song_loudness WHERE server=sid()
                UNION ALL SELECT song_id FROM mix_excluded WHERE server=sid()
                UNION ALL SELECT substr(key, 13) FROM cache WHERE server=sid() AND key GLOB 'page:lyrics/*'
                UNION ALL SELECT json_extract(s.value, '$.id') FROM kv, json_each(kv.value, '$.songs') s

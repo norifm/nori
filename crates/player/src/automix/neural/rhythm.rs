@@ -64,8 +64,7 @@ impl RhythmModel {
 
     /// Only the levels and singing continue here. Counting beats through a
     /// drumless ending can change the tempo of the bars we actually mix.
-    pub(in crate::automix) fn hear_coda(&self, x: &[f32], rate: u32, lead: usize, heard: &mut EndRead) {
-        let mel = super::spectrum(x, rate);
+    pub(in crate::automix) fn hear_coda(&self, mel: &[[f32; MELS]], lead: usize, heard: &mut EndRead) {
         if mel.len() <= lead { return; }
         let scores = self.0.run(&mel[..mel.len().min(WINDOW)]);
         let tail = &scores[lead..];

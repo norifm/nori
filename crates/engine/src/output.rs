@@ -87,6 +87,11 @@ pub trait AudioOutput: Send {
     fn takes_float(&mut self) -> bool {
         false
     }
+    /// The device as opened pulls only 16-bit samples ([`Feed::pull_i16`]) and runs the fades itself
+    /// ([`AudioOutput::fades`]): the ring then holds 16-bit samples, half the memory, never converted.
+    fn takes_short(&self) -> bool {
+        false
+    }
     /// High quality output switched: a device opening in either format opens in float from its next
     /// opening only while on (the engine reopens it at the next song).
     fn float(&mut self, _on: bool) {}
@@ -178,13 +183,81 @@ const SLACK_US: i64 = 2_000_000;
 /// waits for a quarter second of music before starting).
 const TELL_FLUSH_US: i64 = 300_000;
 
+/// A sample as the ring holds it or a device takes it.
+trait Slot: Copy + Default {
+    fn of(v: f32) -> Self;
+    fn of_short(v: i16) -> Self;
+    fn float(self) -> f32;
+    /// Between equal types, as it is.
+    fn to<S: Slot>(self) -> S;
+}
+
+impl Slot for f32 {
+    fn of(v: f32) -> f32 {
+        v
+    }
+    fn of_short(v: i16) -> f32 {
+        v as f32 / 32768.0
+    }
+    fn float(self) -> f32 {
+        self
+    }
+    fn to<S: Slot>(self) -> S {
+        S::of(self)
+    }
+}
+
+impl Slot for i16 {
+    fn of(v: f32) -> i16 {
+        (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+    }
+    fn of_short(v: i16) -> i16 {
+        v
+    }
+    fn float(self) -> f32 {
+        f32::of_short(self)
+    }
+    fn to<S: Slot>(self) -> S {
+        S::of_short(self)
+    }
+}
+
+/// The ring's samples, interleaved.
+enum Slots {
+    Float(Box<[UnsafeCell<f32>]>),
+    /// [`AudioOutput::takes_short`].
+    Short(Box<[UnsafeCell<i16>]>),
+}
+
+fn cells<T: Slot>(n: usize) -> Box<[UnsafeCell<T>]> {
+    (0..n).map(|_| UnsafeCell::new(T::default())).collect()
+}
+
+/// Cells to read.
+///
+/// # Safety
+/// Nothing may write them while the slice lives (see [`Ring`]).
+unsafe fn shared<T>(cells: &[UnsafeCell<T>]) -> &[T] {
+    // SAFETY: `UnsafeCell<T>` is a `T`; no writer is the caller's promise.
+    unsafe { std::slice::from_raw_parts(UnsafeCell::raw_get(cells.as_ptr()), cells.len()) }
+}
+
+/// Cells to write.
+///
+/// # Safety
+/// Nothing else may read or write them while the slice lives (see [`Ring`]).
+#[allow(clippy::mut_from_ref)]
+unsafe fn unique<T>(cells: &[UnsafeCell<T>]) -> &mut [T] {
+    // SAFETY: `UnsafeCell<T>` is a `T`; exclusive use is the caller's promise.
+    unsafe { std::slice::from_raw_parts_mut(UnsafeCell::raw_get(cells.as_ptr()), cells.len()) }
+}
+
 /// Shared by the engine thread (sole writer) and the device thread (sole reader). The writer writes only
 /// slots past `write`, and stores it after; the reader reads only slots before it. Where a pull under way
 /// may still read slots the writer is about to reuse (a flush, or music made again from before what the
 /// device took), the writer first waits for that pull to end ([`Ring::quiet`]).
 pub(crate) struct Ring {
-    /// Float samples, interleaved.
-    slots: Box<[UnsafeCell<f32>]>,
+    slots: Slots,
     frames: u64,
     channels: usize,
     rate: u32,
@@ -226,10 +299,11 @@ pub(crate) struct Ring {
 unsafe impl Sync for Ring {}
 
 impl Ring {
-    fn new(format: OutputFormat, engine: Thread, rewind_us: u64) -> Ring {
+    fn new(format: OutputFormat, engine: Thread, rewind_us: u64, short: bool) -> Ring {
         // A whole burst can arrive while the device still holds the previous one.
         let frames = format.rate as u64 * ((BUFFER_US + SLACK_US) as u64 + rewind_us) / 1_000_000;
-        let slots: Box<[UnsafeCell<f32>]> = (0..frames as usize * format.channels).map(|_| UnsafeCell::new(0.0)).collect();
+        let n = frames as usize * format.channels;
+        let slots = if short { Slots::Short(cells(n)) } else { Slots::Float(cells(n)) };
         Ring {
             slots,
             frames,
@@ -255,27 +329,6 @@ impl Ring {
             cut_from: AtomicU64::new(u64::MAX),
             dropped: AtomicBool::new(false),
         }
-    }
-
-    /// Samples `at..at + len` of the slots, for the reader.
-    ///
-    /// # Safety
-    /// Nothing may write them while the slice lives (see [`Ring`]).
-    unsafe fn samples(&self, at: usize, len: usize) -> &[f32] {
-        let cells = &self.slots[at..at + len];
-        // SAFETY: `UnsafeCell<f32>` is an `f32`; no writer is the caller's promise.
-        unsafe { std::slice::from_raw_parts(UnsafeCell::raw_get(cells.as_ptr()), len) }
-    }
-
-    /// Samples `at..at + len` of the slots, for the writer.
-    ///
-    /// # Safety
-    /// Nothing else may read or write them while the slice lives (see [`Ring`]).
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn samples_mut(&self, at: usize, len: usize) -> &mut [f32] {
-        let cells = &self.slots[at..at + len];
-        // SAFETY: `UnsafeCell<f32>` is an `f32`; exclusive use is the caller's promise.
-        unsafe { std::slice::from_raw_parts_mut(UnsafeCell::raw_get(cells.as_ptr()), len) }
     }
 
     /// After `write` or `discard` moved back: waits out a pull that read them before, which may still be
@@ -380,16 +433,17 @@ impl Feed {
     /// Fills `out` (interleaved) with music, then silence. Returns the frames of music. Lock- and
     /// allocation-free, for a real-time thread.
     pub fn pull(&mut self, out: &mut [f32]) -> usize {
-        self.pull_as(out, |v| v)
+        self.pull_as(out)
     }
 
     /// [`Feed::pull`] into 16-bit samples, for a device that takes nothing else.
     pub fn pull_i16(&mut self, out: &mut [i16]) -> usize {
-        self.pull_as(out, |v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+        self.pull_as(out)
     }
 
-    fn pull_as<S: Copy + Default>(&mut self, out: &mut [S], conv: impl Fn(f32) -> S) -> usize {
-        let r = &*self.ring;
+    fn pull_as<S: Slot>(&mut self, out: &mut [S]) -> usize {
+        let ring = self.ring.clone();
+        let r = &*ring;
         let ch = r.channels;
         let want = (out.len() / ch) as u64;
         r.pulling.store(true, Ordering::Relaxed);
@@ -428,35 +482,11 @@ impl Feed {
             self.step = if frames == 0 { self.target - self.gain } else { (self.target - self.gain) / frames as f32 };
             self.rests = self.target == 0.0 && frames > 0;
         }
-        let slot = |f: u64| (f % r.frames) as usize * ch;
-        let mut i = 0;
-        // A fade, frame by frame.
-        while i < n && self.gain != self.target {
-            self.gain += self.step;
-            if (self.step > 0.0 && self.gain > self.target) || (self.step < 0.0 && self.gain < self.target) || self.step == 0.0 {
-                self.gain = self.target;
-            }
-            // SAFETY: before `write`, which the writer goes behind only once no pull is under way.
-            let frame = unsafe { r.samples(slot(at + i), ch) };
-            for (o, &v) in out[i as usize * ch..].iter_mut().zip(frame.iter()) {
-                *o = conv(v * self.gain);
-            }
-            i += 1;
-        }
-        let resting = self.rests && self.gain == 0.0;
-        let n = if resting { i } else { n };
-        // Then at one level, up to the ring's end and from its start.
-        let g = self.gain;
-        while i < n {
-            let (s, o) = (slot(at + i), i as usize * ch);
-            let run = (n - i).min(r.frames - (at + i) % r.frames) as usize * ch;
-            // SAFETY: as above.
-            let music = unsafe { r.samples(s, run) };
-            for (v, &m) in out[o..o + run].iter_mut().zip(music.iter()) {
-                *v = conv(m * g);
-            }
-            i += (run / ch) as u64;
-        }
+        // Before `write`, which the writer goes behind only once no pull is under way.
+        let (n, resting) = match &ring.slots {
+            Slots::Float(c) => self.give(c, at, n, out),
+            Slots::Short(c) => self.give(c, at, n, out),
+        };
         out[n as usize * ch..].fill(S::default());
         r.read.store(at + n, Ordering::Release);
         r.limit.store(at + n, Ordering::Release);
@@ -472,6 +502,45 @@ impl Feed {
             r.engine.unpark();
         }
         n as usize
+    }
+
+    /// Frames `at..at + n` of the ring's `cells` at the fade's level into `out`: the frames given, and whether
+    /// a fade down rests there.
+    fn give<T: Slot, S: Slot>(&mut self, cells: &[UnsafeCell<T>], at: u64, n: u64, out: &mut [S]) -> (u64, bool) {
+        let (ch, frames) = (self.ring.channels, self.ring.frames);
+        let slot = |f: u64| (f % frames) as usize * ch;
+        let mut i = 0;
+        // A fade, frame by frame.
+        while i < n && self.gain != self.target {
+            self.gain += self.step;
+            if (self.step > 0.0 && self.gain > self.target) || (self.step < 0.0 && self.gain < self.target) || self.step == 0.0 {
+                self.gain = self.target;
+            }
+            // SAFETY: the caller's frames, before `write`, with the pull said to be under way.
+            let frame = unsafe { shared(&cells[slot(at + i)..][..ch]) };
+            for (o, &v) in out[i as usize * ch..].iter_mut().zip(frame) {
+                *o = S::of(v.float() * self.gain);
+            }
+            i += 1;
+        }
+        let resting = self.rests && self.gain == 0.0;
+        let n = if resting { i } else { n };
+        // Then at one level, up to the ring's end and from its start.
+        let g = self.gain;
+        while i < n {
+            let o = i as usize * ch;
+            let run = (n - i).min(frames - (at + i) % frames) as usize * ch;
+            // SAFETY: as above.
+            let music = unsafe { shared(&cells[slot(at + i)..][..run]) };
+            let out = out[o..o + run].iter_mut().zip(music);
+            if g == 1.0 {
+                out.for_each(|(o, &m)| *o = m.to());
+            } else {
+                out.for_each(|(o, &m)| *o = S::of(m.float() * g));
+            }
+            i += (run / ch) as u64;
+        }
+        (n, resting)
     }
 
     /// Takes back `frames` of the music pulled (a device that dropped what it held and did not play),
@@ -1223,24 +1292,34 @@ impl RingTrack {
 
 /// Copies `n` frames of `r` from frame `at` (past `write`) into `to`.
 fn slots_into(r: &Ring, at: u64, n: u64, to: &mut Vec<f32>) {
+    fn copy<T: Slot>(cells: &[UnsafeCell<T>], r: &Ring, frames: std::ops::Range<u64>, to: &mut Vec<f32>) {
+        for f in frames {
+            // SAFETY: past `write`, where only the writer goes (`Ring`).
+            to.extend(unsafe { shared(&cells[(f % r.frames) as usize * r.channels..][..r.channels]) }.iter().map(|v| v.float()));
+        }
+    }
     to.clear();
-    for f in at..at + n {
-        // SAFETY: past `write`, where only the writer goes (`Ring`).
-        to.extend_from_slice(unsafe { r.samples((f % r.frames) as usize * r.channels, r.channels) });
+    match &r.slots {
+        Slots::Float(c) => copy(c, r, at..at + n, to),
+        Slots::Short(c) => copy(c, r, at..at + n, to),
     }
 }
 
 /// Puts `from` ([`slots_into`]) back into `r` from frame `at` (past `write`).
 fn slots_from(r: &Ring, at: u64, from: &[f32]) {
-    for (k, frame) in from.chunks_exact(r.channels).enumerate() {
-        // SAFETY: as above.
-        unsafe { r.samples_mut(((at + k as u64) % r.frames) as usize * r.channels, r.channels) }.copy_from_slice(frame);
+    put(r, at, None, from, |v| v);
+}
+
+/// Writes `samples` (whole frames, each sample by `value`) into `r` from frame `at`, the first frames of a
+/// `blend` (done, of) blended into what the slots held; returns the frames written.
+fn put<T: Copy, V: Slot>(r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], value: impl Fn(T) -> V) -> u64 {
+    match &r.slots {
+        Slots::Float(c) => put_in(c, r, at, blend, samples, value),
+        Slots::Short(c) => put_in(c, r, at, blend, samples, value),
     }
 }
 
-/// Writes `samples` (whole frames, each sample's float by `value`) into `r` from frame `at`, the first
-/// frames of a `blend` (done, of) blended into what the slots held; returns the frames written.
-fn put<T: Copy>(r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], value: impl Fn(T) -> f32) -> u64 {
+fn put_in<S: Slot, T: Copy, V: Slot>(cells: &[UnsafeCell<S>], r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], value: impl Fn(T) -> V) -> u64 {
     let ch = r.channels;
     let frames = (samples.len() / ch) as u64;
     debug_assert!(at + frames <= r.read_at() + r.frames, "the ring overruns its reader");
@@ -1250,22 +1329,21 @@ fn put<T: Copy>(r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], val
         // What the device would have played there, blended into what replaces it.
         while done < frames && from + done < of {
             // SAFETY: past `write`, where only the writer goes (`Ring`).
-            let frame = unsafe { r.samples_mut(slot(at + done), ch) };
+            let frame = unsafe { unique(&cells[slot(at + done)..][..ch]) };
             for (c, old) in frame.iter_mut().enumerate() {
-                *old = nori_player::pipeline::blended(*old, value(samples[done as usize * ch + c]), (from + done) as usize, of as usize);
+                *old = S::of(nori_player::pipeline::blended(old.float(), value(samples[done as usize * ch + c]).float(), (from + done) as usize, of as usize));
             }
             done += 1;
         }
     }
     // Up to the ring's end, then from its start.
     while done < frames {
-        let s = slot(at + done);
         let run = (frames - done).min(r.frames - (at + done) % r.frames) as usize * ch;
         let from = done as usize * ch;
         // SAFETY: as above.
-        let slots = unsafe { r.samples_mut(s, run) };
+        let slots = unsafe { unique(&cells[slot(at + done)..][..run]) };
         for (slot, &b) in slots.iter_mut().zip(&samples[from..from + run]) {
-            *slot = value(b);
+            *slot = value(b).to();
         }
         done += (run / ch) as u64;
     }
@@ -1298,7 +1376,7 @@ impl Track for RingTrack {
         if let Card::Closed { ramp } = self.card {
             // The stream picks the format; mixed songs arrive converted by the transition engine.
             let opened = self.output.open(want).and_then(|d| {
-                let ring = Arc::new(Ring::new(d, self.engine.clone(), self.output.rewind_us()));
+                let ring = Arc::new(Ring::new(d, self.engine.clone(), self.output.rewind_us(), self.output.takes_short()));
                 self.output.start(Feed::new(ring.clone()))?;
                 Ok((d, ring))
             });
@@ -1345,7 +1423,7 @@ impl Track for RingTrack {
         let pattern = self.slipper.pattern();
         let (frames, slipped) = match (o.resampler.as_mut(), f.encoding) {
             (None, Encoding::Pcm16) if slipping => (0, self.slipper.run(data.as_chunks::<2>().0, ch, pcm16)),
-            (None, Encoding::Pcm16) => (put(&r, w, self.blend, data.as_chunks::<2>().0, pcm16), 0),
+            (None, Encoding::Pcm16) => (put(&r, w, self.blend, data.as_chunks::<2>().0, i16::from_le_bytes), 0),
             (None, Encoding::Float) if slipping => (0, self.slipper.run(data.as_chunks::<4>().0, ch, f32::from_le_bytes)),
             (None, Encoding::Float) => (put(&r, w, self.blend, data.as_chunks::<4>().0, f32::from_le_bytes), 0),
             (Some(rs), _) => {
@@ -1603,7 +1681,7 @@ impl Drop for RingTrack {
 /// An empty ring's feed, for a test of an output.
 #[cfg(test)]
 pub(crate) fn testing_feed(format: OutputFormat) -> Feed {
-    Feed::new(Arc::new(Ring::new(format, std::thread::current(), 0)))
+    Feed::new(Arc::new(Ring::new(format, std::thread::current(), 0, false)))
 }
 
 #[cfg(test)]
@@ -1966,6 +2044,38 @@ mod tests {
         }
         assert_eq!(f.pull(&mut out[40..]), 60);
         check_blend(&out[40..], |_| 0.5, -0.25);
+    }
+
+    #[test]
+    fn a_16_bit_ring_gives_the_same_samples() {
+        // Every 16-bit value, float music beyond full scale, a blend and a wrap: what a 16-bit device
+        // pulls is the same from either ring.
+        let format = OutputFormat { rate: 8_000, channels: 1, bits: 0 };
+        let rings = [false, true].map(|short| Arc::new(Ring::new(format, std::thread::current(), 0, short)));
+        let every: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+        let loud: Vec<f32> = (0..9_000).map(|i| (i as f32 * 0.37).sin() * 1.2).collect();
+        let got = rings.each_ref().map(|r| {
+            let mut feed = Feed::new(r.clone());
+            let mut out = Vec::new();
+            let mut at = 0;
+            let mut step = |frames: u64| {
+                at += frames;
+                r.write.store(at, Ordering::Release);
+                let mut part = vec![0i16; frames as usize];
+                assert_eq!(feed.pull_i16(&mut part) as u64, frames);
+                out.extend(part);
+                at
+            };
+            let w = step(put(r, 0, None, &every, |v| v));
+            let w = step(put(r, w, None, &loud, |v| v));
+            put(r, w, None, &every[..500], |v| v);
+            let w = step(put(r, w, Some((0, 400)), &every[40_000..41_000], |v| v));
+            assert!(put(r, w, None, &every, |v| v) as usize == every.len() && w + every.len() as u64 > r.frames, "wraps");
+            step(every.len() as u64);
+            out
+        });
+        assert_eq!(got[0][..every.len()], every[..]);
+        assert!(got[0] == got[1]);
     }
 
     #[test]

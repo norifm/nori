@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use nori_player::automix::analysis::Analyzer;
-use nori_player::automix::beats::{self, Ends, MixEnd};
+use nori_player::automix::beats::{self, Ends, MixEnd, Sounds};
 use nori_player::dsp::Band;
 use nori_player::engine::{Host, Plan};
 use nori_player::pipeline::{App, Queue, Sound};
@@ -23,6 +23,7 @@ use nori_core::automix::store::AnalysisStream;
 use nori_core::automix::Measured;
 use nori_core::client::Client;
 use nori_core::providers::{Login, ResolveStream, StreamParts};
+use nori_core::queue::measuring::{Measures, Need};
 use nori_core::queue::Session;
 use nori_core::overrides::Layer;
 use nori_core::settings::StoredPrefs;
@@ -35,7 +36,8 @@ use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
 
 use crate::ahead::{AheadSong, Takers};
-use crate::arriving::{Heard, Listening, Steps};
+use crate::arriving::{Coming, Heard, Hold, Order, Listening, Steps, Turns, MAY_WAIT};
+use crate::cores::Cores;
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
 use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART, LOCKED_REST, LOCKED_TRIES};
@@ -143,7 +145,7 @@ impl Host for CoreApp {
         if self.analyses.arrivals.lock().has(song_id) {
             return None;
         }
-        self.session.planner.wants_analysis(song_id)
+        self.session.wants_analysis(song_id)
     }
 
     fn analysed(&mut self, song_id: &ItemKey, analyzer: Analyzer, _channels: usize, frames: u64, rate: u32) {
@@ -181,6 +183,9 @@ impl App for CoreApp {
     }
 
     fn wakes_with(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if let Some(m) = &self.measurer {
+            m.plan.lock().engine = Some(wake.clone());
+        }
         self.wake = wake;
     }
 
@@ -212,6 +217,12 @@ impl App for CoreApp {
             };
             Some((seen.current, sound))
         })?
+    }
+
+    fn placed(&mut self, id: &ItemKey, ms: i64, speed: f32) {
+        if let Some(m) = &self.measurer {
+            m.placed(id, ms, speed);
+        }
     }
 
     fn measured(&mut self) -> bool {
@@ -247,7 +258,11 @@ impl App for CoreApp {
     }
 
     fn transitions_off(&mut self, off: bool) {
+        let changed = self.session.planner.transitions_off() != off;
         self.session.planner.transition_setup(off);
+        if changed {
+            self.session.needs_changed();
+        }
     }
 
     fn listened_along(&self) -> bool {
@@ -470,6 +485,10 @@ impl ByteSource for CheckedStream {
     fn files(&self, url: &str) -> Option<Vec<std::path::PathBuf>> {
         self.bytes.files(url)
     }
+
+    fn written(&self, url: &str, key: Option<&str>) -> Option<crate::arriving::Written> {
+        self.bytes.written(url, key)
+    }
 }
 
 /// `bytes`, opening the stream addresses of `client`'s provider at the URLs they resolve to
@@ -577,6 +596,10 @@ impl ByteSource for Resolving {
 
     fn files(&self, url: &str) -> Option<Vec<std::path::PathBuf>> {
         self.bytes.files(url)
+    }
+
+    fn written(&self, url: &str, key: Option<&str>) -> Option<crate::arriving::Written> {
+        self.bytes.written(url, key)
     }
 
     fn push(&self, fill: crate::source::Filling) -> Option<crate::source::Filling> {
@@ -866,7 +889,7 @@ pub fn ahead_songs(fetch: Vec<nori_core::stream::Fetch>, next: &ItemKey) -> Vec<
     fetch.into_iter().filter(|f| f.id != *next).map(|f| AheadSong { id: f.id, url: f.url, key: f.key }).collect()
 }
 
-/// Measures each song fetched ahead as it arrives ([`Analyses::measure_as_it_comes`]); the fetch may wait
+/// Measures each song fetched ahead as it arrives ([`Analyses::measure_as_it_comes`]); from no file, the fetch may wait
 /// for it.
 pub fn measuring_ahead(analyses: &Arc<Analyses>, session: Arc<Session>) -> Takers {
     let analyses = analyses.clone();
@@ -1453,7 +1476,7 @@ impl Downloader {
                         }
                         output.write(&chunk[..n], |prefix| core.download_layout(id, prefix)).map_err(storage)?;
                         if let Some(t) = taker.as_mut() {
-                            t.take(&chunk[..n]);
+                            t.take_written(&chunk[..n], || output.written());
                         }
                         at += n as u64;
                         core.transfers().with(|t| t.note(slot, body.len.unwrap_or(0) as i64, at as i64, nori_core::db::now_ms()));
@@ -1549,6 +1572,8 @@ pub struct Measurer {
     /// Called on the measuring thread whenever something was stored.
     told: Option<Box<dyn Fn() + Send + Sync>>,
     decoded: AtomicU64,
+    /// Where the song playing is, once told ([`App::placed`]).
+    place: Mutex<Option<Place>>,
     /// Songs heard for the words of their lyrics (words.rs).
     #[cfg(feature = "neural-beats")]
     pub(crate) words: Mutex<crate::words::Listening>,
@@ -1561,12 +1586,18 @@ struct Schedule {
     songs: Vec<(ItemKey, i64)>,
     /// A queue change or arrival takes precedence over a check of just the next mix.
     pending: Option<Look>,
+    /// Those of them whose loudness alone is read ([`Session::measure_loudness`]).
+    loudness: Vec<ItemKey>,
+    /// Those of them no mix is made of ([`Session::unmixed`]): the beat model leaves them.
+    unmixed: Vec<ItemKey>,
+    /// The song playing, which may be none of them.
+    playing: Option<(ItemKey, i64)>,
     /// Whether this queue has been asked for with the beat model.
     beats: bool,
     running: bool,
     engine: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Expected length, bytes on disk and whether the beat model heard that recording.
-    tried: HashMap<ItemKey, (i64, u64, bool)>,
+    /// Expected length, bytes on disk, whether the beat model heard that recording, and whether all of it was measured.
+    tried: HashMap<ItemKey, (i64, u64, bool, bool)>,
     /// What the log last said of a round: unmeasured, asked, not on the device yet.
     said: Option<(usize, usize, usize)>,
 }
@@ -1576,6 +1607,18 @@ enum Look {
     Queue,
     Beats,
 }
+
+/// The song playing, where it was and when, and the ms of it that pass in one.
+struct Place {
+    id: ItemKey,
+    ms: i64,
+    at: nori_time::Instant,
+    speed: f32,
+}
+
+/// With less than this left of the song playing, its mix is needed soon: mixes run up to a minute or so, and the music is
+/// made well ahead of the ear.
+const SOON_MS: f64 = 120_000.0;
 
 /// Tried songs remembered before those no longer asked for are dropped.
 const TRIED_KEPT: usize = 256;
@@ -1592,6 +1635,19 @@ impl Schedule {
             }
         }
         self.start()
+    }
+
+    /// What is read of the songs to be asked for next; whether that is something else than before.
+    fn read_for(&mut self, loudness: Vec<ItemKey>, unmixed: Vec<ItemKey>) -> bool {
+        let deeper = self.loudness != loudness;
+        let mixed = self.unmixed != unmixed;
+        (self.loudness, self.unmixed) = (loudness, unmixed);
+        if deeper {
+            self.pending = Some(Look::Queue);
+        } else if mixed && self.beats && self.pending.is_none() {
+            self.pending = Some(Look::Beats);
+        }
+        deeper || mixed
     }
 
     fn want_beats(&mut self, beats: bool, asked: &AtomicU64) {
@@ -1640,17 +1696,25 @@ impl Schedule {
     }
 
     fn wants_beats(&self, entry: &(ItemKey, i64)) -> bool {
-        self.beats && self.songs.iter().take(LISTEN_AHEAD).any(|s| s == entry)
+        self.beats && !self.unmixed.contains(&entry.0) && self.songs.iter().take(LISTEN_AHEAD).any(|s| s == entry)
     }
 
     /// Only whole files reach this point. A smaller one can replace stale bytes after
     /// the queue has already announced the new duration.
     fn worth(&self, song: &(ItemKey, i64), bytes: u64, listen: bool) -> bool {
-        self.songs.contains(song) && self.tried.get(&song.0).is_none_or(|&(ms, had, heard)| ms != song.1 || bytes != had || (listen && !heard))
+        self.songs.contains(song) && self.tried.get(&song.0).is_none_or(|&(ms, had, heard, whole)| ms != song.1 || bytes != had || (listen && !heard) || (!whole && !self.loudness.contains(&song.0)))
     }
 
-    fn tried(&mut self, song: &(ItemKey, i64), bytes: u64, heard: bool) {
-        self.tried.insert(song.0.clone(), (song.1, bytes, heard));
+    fn tried(&mut self, song: &(ItemKey, i64), bytes: u64, heard: bool, whole: bool) {
+        self.tried.insert(song.0.clone(), (song.1, bytes, heard, whole));
+    }
+}
+
+impl Measures for Measurer {
+    fn measure(self: Arc<Self>) {
+        if let Some(client) = self.analyses.client() {
+            self.ask(client.session().measure());
+        }
     }
 }
 
@@ -1671,11 +1735,20 @@ impl Measurer {
     /// Measures songs `shelf` has whole, storing into the profile `analyses` work for; `told` hears of
     /// each stored song.
     pub fn on_shelf(analyses: Arc<Analyses>, shelf: Box<dyn Shelf>, told: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Measurer> {
-        let m = Arc::new(Measurer { analyses, shelf, plan: Mutex::new(Schedule::default()), idle: Condvar::new(), asked: AtomicU64::new(0), measured: AtomicBool::new(false), told, decoded: AtomicU64::new(0), #[cfg(feature = "neural-beats")] words: Default::default() });
+        let m = Arc::new(Measurer { analyses, shelf, plan: Mutex::new(Schedule::default()), idle: Condvar::new(), asked: AtomicU64::new(0), measured: AtomicBool::new(false), told, decoded: AtomicU64::new(0), place: Mutex::new(None), #[cfg(feature = "neural-beats")] words: Default::default() });
         m.analyses.arrivals.lock().watch(&m);
-        #[cfg(feature = "neural-beats")]
-        m.hears();
+        m.serves();
         m
+    }
+
+    /// The profile's queue is measured from here, and its lyrics get their words.
+    fn serves(self: &Arc<Self>) {
+        if let Some(client) = self.analyses.client() {
+            let me: Arc<dyn Measures> = self.clone();
+            client.core().session.measured_by(Arc::downgrade(&me));
+        }
+        #[cfg(feature = "neural-beats")]
+        self.hears();
     }
 
     /// A song was measured elsewhere: replan.
@@ -1691,6 +1764,11 @@ impl Measurer {
     pub fn update(self: &Arc<Self>, ids: Vec<ItemKey>, wake: Arc<dyn Fn() + Send + Sync>) {
         self.plan.lock().engine = Some(wake);
         self.ask(ids);
+        // A song just begun, until its place is told.
+        let playing = self.plan.lock().playing.clone();
+        if let Some((id, _)) = playing.filter(|(id, _)| self.place.lock().as_ref().is_none_or(|p| p.id != *id)) {
+            self.placed(&id, 0, 1.0);
+        }
     }
 
     fn wake_engine(&self) {
@@ -1702,21 +1780,33 @@ impl Measurer {
 
     /// Measures `ids` (current song first), replacing the old list; an empty one stops.
     pub fn ask(self: &Arc<Self>, ids: Vec<ItemKey>) {
-        #[cfg(feature = "neural-beats")]
-        self.hears();
+        self.serves();
         let client = self.analyses.client();
         let beats = !ids.is_empty() && cfg!(feature = "neural-beats") && client.as_ref().is_some_and(|c| beats_enabled(c.core()));
-        let songs = match client {
-            Some(client) => client.core().session.durations(ids),
+        let (mut loudness, mut unmixed, mut playing) = Default::default();
+        let songs: Vec<(ItemKey, i64)> = match client {
+            Some(client) => {
+                let session = &client.core().session;
+                loudness = session.measure_loudness();
+                if beats {
+                    unmixed = session.unmixed();
+                }
+                playing = session.durations(session.playlist(|p| p.current().map(|i| p.ids()[i].clone()))).pop();
+                session.durations(ids)
+            }
             None => ids.into_iter().map(|id| (id, 0)).collect(),
         };
         let mut plan = self.plan.lock();
-        if songs != plan.songs {
+        plan.playing = playing.or_else(|| songs.first().cloned());
+        if plan.read_for(loudness, unmixed) || songs != plan.songs {
             self.asked.fetch_add(1, Ordering::AcqRel);
         }
         plan.want_beats(beats, &self.asked);
         let start = plan.ask(songs);
         drop(plan);
+        self.analyses.drop_unwanted(beats);
+        // The order of those waiting for a turn may be another.
+        self.analyses.turns.changed();
         if start {
             self.spawn();
         }
@@ -1724,15 +1814,53 @@ impl Measurer {
 
     /// A song became whole on disk: look again.
     pub fn arrived(self: &Arc<Self>) {
+        self.serves();
         #[cfg(feature = "neural-beats")]
-        {
-            self.hears();
-            nori_core::words::Ear::listen(self.clone());
-        }
+        nori_core::words::Ear::listen(self.clone());
         let start = self.plan.lock().arrived();
         if start {
             self.spawn();
         }
+    }
+
+    fn placed(&self, id: &ItemKey, ms: i64, speed: f32) {
+        let mut place = self.place.lock();
+        let at = nori_time::Instant::now();
+        match &mut *place {
+            Some(p) if p.id == *id => (p.ms, p.at, p.speed) = (ms, at, speed),
+            p => *p = Some(Place { id: id.clone(), ms, at, speed }),
+        }
+    }
+
+    /// Whether what is found of `id` is waited for: the song playing is not `measured` yet, which its lyrics are timed
+    /// by, or the next mix is of `id` and near, or how near is not known.
+    fn needs_soon(&self, id: &ItemKey, measured: bool) -> bool {
+        let plan = self.plan.lock();
+        let Some((playing, length_ms)) = plan.playing.clone().filter(|_| plan.songs.iter().take(LISTEN_AHEAD).any(|(s, _)| s == id)) else { return false };
+        if playing == *id && !measured {
+            return true;
+        }
+        drop(plan);
+        self.place.lock().as_ref().is_none_or(|p| {
+            let ms = p.ms as f64 + p.at.elapsed().as_secs_f64() * 1000.0 * f64::from(p.speed);
+            p.id != playing || length_ms as f64 - ms < SOON_MS * f64::from(p.speed.max(1.0))
+        })
+    }
+
+    /// Which turn `id` gets ([`Turns`]): the nearest to playing first, at once what is waited for now. That the song playing
+    /// is not measured yet hurries only lyrics in sight.
+    fn order(&self, id: &ItemKey, measured: bool) -> Order {
+        let seen = || self.analyses.client().is_some_and(|c| c.session().voice_awaited(id));
+        if self.needs_soon(id, true) || !measured && self.needs_soon(id, false) && seen() {
+            return None;
+        }
+        Some(self.plan.lock().songs.iter().position(|(s, _)| s == id).unwrap_or(usize::MAX))
+    }
+
+    /// Song `id` as planned, while the beat model is to read it for the next mix.
+    fn next_mixed(&self, id: &ItemKey) -> Option<(ItemKey, i64)> {
+        let plan = self.plan.lock();
+        plan.songs.iter().find(|entry| entry.0 == *id && plan.wants_beats(entry)).cloned()
     }
 
     /// Whether the measuring thread runs.
@@ -1788,7 +1916,6 @@ impl Measurer {
 
     fn run(&self) {
         crate::arriving::lower_priority();
-        let mut model = Model::new(&self.analyses.models);
         'rounds: loop {
             let Some((look, songs)) = self.plan.lock().next() else {
                 self.idle.notify_all();
@@ -1797,18 +1924,29 @@ impl Measurer {
             let Some(client) = self.analyses.client() else { continue };
             let core = client.core();
             // A settings change alone brought no new files. Only check the saved grids.
+            let (loudness, unmixed) = {
+                let plan = self.plan.lock();
+                (plan.loudness.clone(), plan.unmixed.clone())
+            };
             let missing = match look {
-                Look::Queue => core.analysis_missing(songs.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default(),
+                Look::Queue => {
+                    let (light, whole) = songs.iter().map(|(id, _)| id.clone()).partition(|id| loudness.contains(id));
+                    let mut missing = core.analysis_missing(whole).unwrap_or_default();
+                    missing.extend(core.loudness_missing(light).unwrap_or_default());
+                    missing
+                }
                 Look::Beats => Vec::new(),
             };
             let near = if beats_enabled(core) {
-                listen_to(core, &songs, &missing)
+                listen_to(core, &songs, &missing, &unmixed)
             } else {
                 self.beats_stopped(core);
                 Vec::new()
             };
             let todo = songs.iter().filter(|(id, _)| missing.contains(id) || near.contains(id));
             let mut waiting = 0;
+            // Kept from song to song: what is read here is nearer to playing than what arrives.
+            let mut turn = None;
             for entry @ (id, _) in todo {
                 let plan = self.plan.lock();
                 // An edit can move a song into the next mix. Take the new order
@@ -1825,6 +1963,24 @@ impl Measurer {
                     waiting += 1;
                     continue;
                 }
+                if near.contains(id) && self.analyses.has_kept(core, id) {
+                    turn.get_or_insert_with(|| self.analyses.turn_for(id, true));
+                    if let Some((measured, sounds)) = self.analyses.take_kept(core, id) {
+                        let listen = listens(core, true);
+                        core.session.planner.set_beats_read(listen);
+                        if !listen {
+                            self.beats_stopped(core);
+                            continue;
+                        }
+                        // One the model fails on is decoded below at the next look, and then not tried again.
+                        let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.listen_to_ends(core, entry, sounds, measured)));
+                        crate::arriving::give_memory_back();
+                        if heard.unwrap_or(false) {
+                            self.stored_elsewhere();
+                        }
+                        continue;
+                    }
+                }
                 let Some((song, hint)) = self.on_device(&client, id) else {
                     waiting += 1;
                     continue;
@@ -1834,35 +1990,45 @@ impl Measurer {
                 if !self.plan.lock().worth(entry, bytes, asked_to_listen) {
                     continue;
                 }
-                let listen = model.ready(core, asked_to_listen);
+                let listen = listens(core, asked_to_listen);
                 if asked_to_listen {
                     core.session.planner.set_beats_read(listen);
                     if !listen {
                         self.beats_stopped(core);
                     }
                 }
-                // Ask again: it may have been measured as it arrived meanwhile.
-                let classical = missing.contains(id) && !core.analysis_missing(vec![id.clone()]).unwrap_or_default().is_empty();
+                let light = loudness.contains(id);
+                if !light {
+                    turn.get_or_insert_with(|| self.analyses.turn_for(id, !missing.contains(id)));
+                }
+                // Ask again: it may have been measured and read as it arrived meanwhile.
+                let one = || vec![id.clone()];
+                let lacking = if light { core.loudness_missing(one()) } else { core.analysis_missing(one()) };
+                let classical = missing.contains(id) && !lacking.unwrap_or_default().is_empty();
+                let listen = listen && (classical || core.analysis_neural_missing(one()).is_ok_and(|m| !m.is_empty()));
                 if !classical && !listen {
                     continue;
                 }
                 self.decoded.fetch_add(1, Ordering::Relaxed);
                 let cpu = crate::arriving::thread_cpu_ms();
-                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.measure(core, entry, song, hint.as_deref(), classical, listen.then_some(&model))));
+                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match light {
+                    true => self.measure_loudness(core, entry, song, hint.as_deref()).map(|stored| (stored, false)),
+                    false => self.measure(core, entry, song, hint.as_deref(), classical, listen),
+                }));
                 let (stored, heard) = match measured {
                     Ok(Some(result)) => result,
                     Ok(None) => continue,
                     // A song that can't be decoded is not tried again; the ones after it are.
                     Err(p) => {
                         nori_core::alog::info(&format!("measuring {id} ahead: {}", crate::panic_words(&*p)));
-                        self.plan.lock().tried(entry, bytes, true);
+                        self.plan.lock().tried(entry, bytes, true, true);
                         continue;
                     }
                 };
                 if let (Some(a), Some(b)) = (cpu, crate::arriving::thread_cpu_ms()) {
                     nori_core::alog::info(&format!("measuring {id} ahead from the disk took {} ms of CPU", b.saturating_sub(a)));
                 }
-                self.plan.lock().tried(entry, bytes, heard);
+                self.plan.lock().tried(entry, bytes, heard, !light);
                 if stored && (classical || heard) {
                     self.measured.store(true, Ordering::Release);
                     self.wake_engine();
@@ -1905,11 +2071,36 @@ impl Measurer {
         }
     }
 
-    /// Returns whether an analysis was stored and whether the model had the song, or None if abandoned.
-    fn measure(&self, core: &Core, entry: &(ItemKey, i64), song: Box<dyn MediaSource>, hint: Option<&str>, classical: bool, model: Option<&Model<'_>>) -> Option<(bool, bool)> {
+    /// Measures only the loudness of `entry`, while nothing else is read of it: whether it was stored, or None if abandoned.
+    fn measure_loudness(&self, core: &Core, entry: &(ItemKey, i64), song: Box<dyn MediaSource>, hint: Option<&str>) -> Option<bool> {
+        let (id, expected_ms) = (&entry.0, entry.1);
+        let mut wanted = self.keep_decoding(entry, true);
+        let cores = Cores::default();
+        let mut asked = None;
+        let Decoded { stream, .. } = decode(id, "measuring ahead", song, hint, expected_ms, Decode::Loudness, || {
+            cores.choose(|| !self.needs_soon(id, false));
+            // Lyrics opened or AutoMix turned on: all of it is to be measured now.
+            let now = self.asked.load(Ordering::Acquire);
+            wanted() && (asked.replace(now) == Some(now) || self.plan.lock().loudness.contains(id))
+        })?;
+        let stored = stream.is_some_and(|stream| core.loudness_finish_whole(id, stream, expected_ms).unwrap_or(false));
+        nori_core::alog::info(&format!("measured how loud {id} is ahead{}", if stored { "" } else { ": not stored" }));
+        Some(stored)
+    }
+
+    /// Returns whether an analysis was stored and whether the model had the song, or None if abandoned. Its caller has a turn.
+    fn measure(&self, core: &Core, entry: &(ItemKey, i64), song: Box<dyn MediaSource>, hint: Option<&str>, classical: bool, listen: bool) -> Option<(bool, bool)> {
         let (id, expected_ms) = (&entry.0, entry.1);
         let mut wanted = self.keep_decoding(entry, classical);
-        let Decoded { stream, ends } = decode(id, "measuring ahead", song, hint, expected_ms, model.is_some(), &mut wanted)?;
+        let cores = Cores::default();
+        // The queue can change while waiting for a turn.
+        if !wanted() {
+            return None;
+        }
+        let Decoded { stream, ends } = decode(id, "measuring ahead", song, hint, expected_ms, if listen { Decode::WholeAndEnds } else { Decode::Whole }, || {
+            cores.choose(|| !self.needs_soon(id, !classical));
+            wanted()
+        })?;
         if !wanted() {
             return None;
         }
@@ -1917,26 +2108,37 @@ impl Measurer {
             self.beats_stopped(core);
             return None;
         }
-        let measured = stream.and_then(|stream| self.finish(core, id, stream, expected_ms));
+        let measured = stream.and_then(|stream| match classical {
+            true => self.finish(core, id, stream, expected_ms),
+            false => core.analysis_again(id, stream, expected_ms).ok().flatten(),
+        });
         let stored = measured.is_some();
-        let mut heard = model.is_some();
-        if let (Some(model), Some(ends), Some(measured)) = (model, ends, measured) {
+        let mut heard = listen;
+        let sounds = measured.as_ref().zip(ends).map(|(m, ends)| ends.listen(&m.track));
+        if let (true, Some(sounds), Some(measured)) = (listen, sounds, measured) {
             // The classical read can finish after a shuffle moved this song
             // outside the pair. Save that work but leave the model free.
             if self.plan.lock().wants_beats(entry) {
-                heard = listen_while(core, id, model, ends, measured, || {
-                    if !beats_enabled(core) {
-                        self.beats_stopped(core);
-                        return false;
-                    }
-                    self.plan.lock().wants_beats(entry)
-                });
+                heard = self.listen_to_ends(core, entry, sounds, measured);
             } else {
                 heard = false;
             }
             crate::arriving::give_memory_back();
         }
         Some((stored, heard))
+    }
+
+    /// Has the model read the ends of `entry`, just measured, while the next mix is of it: whether it had it.
+    fn listen_to_ends(&self, core: &Core, entry: &(ItemKey, i64), sounds: Sounds, measured: Measured) -> bool {
+        let cores = Cores::default();
+        listen_while(&self.analyses.models, core, &entry.0, sounds, measured, || {
+            if !beats_enabled(core) {
+                self.beats_stopped(core);
+                return false;
+            }
+            cores.choose(|| !self.needs_soon(&entry.0, true));
+            self.plan.lock().wants_beats(entry)
+        })
     }
 
     /// Stores the analysis of all of `id`; None when it was not stored.
@@ -1961,9 +2163,18 @@ pub(crate) struct Decoded {
     pub ends: Option<Ends>,
 }
 
-/// Decodes `id` whole from `song` for the analyser and, if `ends`, the beat model while
+/// What a song is decoded for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decode {
+    Loudness,
+    Whole,
+    /// And its ends kept for the beat model.
+    WholeAndEnds,
+}
+
+/// Decodes `id` whole from `song` for the analyser and the beat model, as `read` says, while
 /// `go_on` (asked per buffer); None when abandoned. `what` names the work in the log.
-pub(crate) fn decode(id: &ItemKey, what: &str, song: Box<dyn MediaSource>, hint: Option<&str>, expected_ms: i64, ends: bool, mut go_on: impl FnMut() -> bool) -> Option<Decoded> {
+pub(crate) fn decode(id: &ItemKey, what: &str, song: Box<dyn MediaSource>, hint: Option<&str>, expected_ms: i64, read: Decode, mut go_on: impl FnMut() -> bool) -> Option<Decoded> {
     let mut left = false;
     let mut stream = None;
     let mut kept = None;
@@ -1974,9 +2185,11 @@ pub(crate) fn decode(id: &ItemKey, what: &str, song: Box<dyn MediaSource>, hint:
             return false;
         }
         heard = true;
-        stream.get_or_insert_with(|| AnalysisStream::new(rate, channels, expected_ms.max(0) as u64)).feed_f32(samples);
-        if ends {
-            kept.get_or_insert_with(|| Ends::new(rate)).feed(samples, channels);
+        let new = if read == Decode::Loudness { AnalysisStream::loudness } else { AnalysisStream::new };
+        let stream = stream.get_or_insert_with(|| new(rate, channels, expected_ms.max(0) as u64));
+        stream.feed_f32(samples);
+        if read == Decode::WholeAndEnds {
+            kept.get_or_insert_with(|| Ends::new(rate)).feed_beside(samples, channels, || stream.music_ms());
         }
         true
     });
@@ -2052,7 +2265,19 @@ pub struct Analyses {
     reading: Mutex<Vec<Reading>>,
     /// Songs read so and stored.
     read: AtomicU64,
+    /// Songs measured as they came whose ends the rhythm model is to read here.
+    kept: Mutex<Vec<KeptSong>>,
+    /// Whose samples are held, or whose ends the rhythm model reads: one song's at a time ([`Analyses::turn_for`]).
+    turns: Arc<Turns>,
 }
+
+/// A song whose ends were heard in the decoding that measured it, for the rhythm model: one of the next songs of the queue
+/// or of the downloads. Without it it would be decoded and measured all over again.
+type KeptSong = (ItemKey, Arc<Core>, Measured, Sounds);
+
+/// The most songs kept so past the next, about 4 MB each; that one and the song playing are read at once. Any other is decoded
+/// again.
+const KEPT: usize = 2;
 
 /// A song measured as it came whose ends are read elsewhere.
 struct Reading {
@@ -2080,7 +2305,7 @@ impl Analyses {
     }
 
     fn made(client: Box<dyn Fn() -> Option<Arc<Client>> + Send + Sync>, steps: Option<Steps>) -> Arc<Analyses> {
-        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), no_reader: AtomicBool::new(false), reading: Mutex::default(), read: AtomicU64::new(0) })
+        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), no_reader: AtomicBool::new(false), reading: Mutex::default(), read: AtomicU64::new(0), kept: Mutex::default(), turns: Arc::default() })
     }
 
     /// Over `client` for good.
@@ -2140,6 +2365,75 @@ impl Analyses {
         }
     }
 
+    /// Waits for a turn to hold the samples of `id`, on the disk (`measured` or not), or to have the rhythm model read it;
+    /// at once where it is needed soon.
+    pub(crate) fn turn_for(&self, id: &ItemKey, measured: bool) -> Hold {
+        self.turns.wait(usize::MAX, || self.order(id, measured), || true, Box::new(|| false)).expect("always wanted, behind however many")
+    }
+
+    /// Whether the ends of `id`, about to be measured as it comes, are kept for the rhythm model to read them here.
+    fn keeps(&self, core: &Core, id: &ItemKey) -> bool {
+        if !wants_beats_read(core, id, &mixed_ahead(core)) {
+            return false;
+        }
+        let queued = core.session.measure();
+        let far = |id: &ItemKey| !queued.iter().take(LISTEN_AHEAD).any(|near| near == id);
+        !far(id) || self.kept.lock().iter().filter(|(id, ..)| far(id)).count() < KEPT
+    }
+
+    pub(crate) fn has_kept(&self, core: &Core, id: &ItemKey) -> bool {
+        self.kept.lock().iter().any(|(song, of, ..)| song == id && std::ptr::eq(&**of, core))
+    }
+
+    /// The ends of `id` were heard as it came: the rhythm model reads them at once for the next mix, in the same turn, so they
+    /// do not wait beside the next song's samples. Any other song's are kept.
+    fn heard(&self, id: &ItemKey, core: &Arc<Core>, measured: Measured, sounds: Sounds) {
+        let measurers = self.arrivals.lock().measurers();
+        let near = measurers.iter().find_map(|m| m.next_mixed(id).map(|entry| (m, entry)));
+        let Some((m, entry)) = near.filter(|_| listens(core, true)) else {
+            self.kept.lock().push((id.clone(), core.clone(), measured, sounds));
+            return;
+        };
+        core.session.planner.set_beats_read(true);
+        // What was measured is good for a plan already.
+        measurers.iter().for_each(|m| m.stored_elsewhere());
+        // Where it fails the song is decoded again.
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.listen_to_ends(core, &entry, sounds, measured))) {
+            nori_core::alog::info(&format!("beat model on {id}: {}", crate::panic_words(&*p)));
+        }
+        crate::arriving::give_memory_back();
+    }
+
+    /// What was heard of the ends of `id` as it came to `core`, with what was measured.
+    pub(crate) fn take_kept(&self, core: &Core, id: &ItemKey) -> Option<(Measured, Sounds)> {
+        let mut kept = self.kept.lock();
+        let at = kept.iter().position(|(song, of, ..)| song == id && std::ptr::eq(&**of, core))?;
+        let (.., measured, sounds) = kept.remove(at);
+        Some((measured, sounds))
+    }
+
+    /// Lets go of the ends nobody will read: the queue changed, or AutoMix is off (not `beats`).
+    fn drop_unwanted(&self, beats: bool) {
+        if self.kept.lock().is_empty() {
+            return;
+        }
+        let client = self.client().filter(|_| beats);
+        let queued = client.as_ref().map(|c| mixed_ahead(c.core())).unwrap_or_default();
+        self.kept.lock().retain(|(id, core, ..)| client.as_ref().is_some_and(|c| Arc::ptr_eq(core, c.core()) && wants_beats_read(core, id, &queued)));
+    }
+
+    /// The turn of `id` ([`Measurer::order`]): the last where no queue has it.
+    fn order(&self, id: &ItemKey, measured: bool) -> Order {
+        let measurers = self.arrivals.lock().measurers();
+        measurers.iter().map(|m| m.order(id, measured)).min().unwrap_or(Some(usize::MAX))
+    }
+
+    /// Whether a queue needs what is found of `id` soon ([`Measurer::needs_soon`]).
+    pub(crate) fn needs_soon(&self, id: &ItemKey, measured: bool) -> bool {
+        let measurers = self.arrivals.lock().measurers();
+        measurers.iter().any(|m| m.needs_soon(id, measured))
+    }
+
     /// Has the reader read the ends of `id`, just measured.
     fn read_elsewhere(&self, id: &ItemKey, core: &Arc<Core>, measured: Measured, mut ends: Ends) {
         let Some(read) = self.reader.get() else { return };
@@ -2178,9 +2472,7 @@ impl Analyses {
 
     /// The heap the loaded beat model holds (1 where the heap is not counted); 0 when none is loaded.
     pub fn model_bytes(&self) -> u64 {
-        // Sampling memory must never make this thread the model's last owner.
-        let Some(loaded) = self.models.loaded.try_lock() else { return 0 };
-        if loaded.model.strong_count() == 0 { 0 } else { loaded.bytes }
+        self.models.bytes.load(Ordering::Relaxed)
     }
 
     /// Songs measured as they arrived and stored (perf report, tests).
@@ -2201,45 +2493,47 @@ impl Analyses {
         }
     }
 
-    /// Measures `id` as its bytes arrive (`crate::arriving`), if the profile measures songs, it is unanalysed, its
+    /// Measures `id` as its bytes arrive (`crate::arriving`), as far as somebody reads it ([`Session::need`]), it is unmeasured, its
     /// container allows it (`hint`: not MP4) and it is not already being measured. `wait`: the fetch may
     /// block on the decoder (not for a loader the player reads).
     pub fn measure_as_it_comes(self: &Arc<Self>, id: &ItemKey, hint: Option<&str>, wait: bool) -> Option<Listening> {
         let client = self.client()?;
-        if !client.session().planner.measures() {
-            return None;
-        }
-        self.listen_as_it_comes(client.core().clone(), id, hint, wait)
+        let need = client.core().session.need(id)?;
+        self.listen_as_it_comes(client.core().clone(), id, hint, wait, need)
     }
 
     /// [`Analyses::measure_as_it_comes`] for a download, whatever the profile says: every download is
     /// analysed once (`nori_core::transfers::needs`).
     pub fn measure_download_as_it_comes(self: &Arc<Self>, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
-        self.listen_as_it_comes(self.client()?.core().clone(), id, hint, true)
+        self.listen_as_it_comes(self.client()?.core().clone(), id, hint, true, Need::Whole)
     }
 
-    fn listen_as_it_comes(self: &Arc<Self>, core: Arc<Core>, id: &ItemKey, hint: Option<&str>, wait: bool) -> Option<Listening> {
+    fn listen_as_it_comes(self: &Arc<Self>, core: Arc<Core>, id: &ItemKey, hint: Option<&str>, wait: bool, need: Need) -> Option<Listening> {
         if !nori_core::queue::analysable(&id.id) || !crate::demux::decodes_as_it_comes(hint) {
             return None;
         }
         let ends = self.keeps_ends(&core);
         // One measured while AutoMix was off, or whose reading was lost with the page, comes again for its ends.
         let unread = || ends && core.analysis_neural_missing(vec![id.clone()]).is_ok_and(|ids| !ids.is_empty());
-        if core.analysis_missing(vec![id.clone()]).ok()?.is_empty() && !unread() {
+        let light = need == Need::Loudness;
+        let one = vec![id.clone()];
+        if if light { core.loudness_missing(one) } else { core.analysis_missing(one) }.ok()?.is_empty() && !unread() {
             return None;
         }
         if !self.arrivals.lock().begin(id) {
             return None;
         }
         let expected_ms = core.session.song(id).map_or(0, |s| s.duration as i64 * 1000);
-        let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, stream: None, keeps_ends: ends, ends: None, cpu_from: None };
+        let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, light, stream: None, keeps_ends: ends, turn: None, keeps: false, ends: None, cpu_from: None };
         let listening = match &self.steps {
             Some(steps) => Some(Listening::on_turns(hint.map(str::to_string), Box::new(heard), steps)),
             None => Listening::start(hint.map(str::to_string), wait, Box::new(heard)),
         };
         match listening {
             Some(l) => {
-                core.transfers().with(|t| t.analysing_began(id));
+                if !light {
+                    core.transfers().with(|t| t.analysing_began(id));
+                }
                 Some(l)
             }
             None => {
@@ -2257,29 +2551,66 @@ struct AsItComes {
     core: Arc<Core>,
     analyses: Arc<Analyses>,
     expected_ms: i64,
+    /// Only its loudness is measured.
+    light: bool,
     stream: Option<AnalysisStream>,
     /// Its ends are kept for a reader elsewhere ([`Analyses::read_ends_by`]).
     keeps_ends: bool,
+    /// They are kept for the model here ([`Analyses::kept`]).
+    keeps: bool,
+    turn: Option<Hold>,
     ends: Option<Ends>,
     /// The decoder thread's CPU time at the start, for the log.
     cpu_from: Option<u64>,
 }
 
 impl Heard for AsItComes {
+    fn begin(&mut self, song: &Coming) -> bool {
+        // The loudness alone holds no samples.
+        if self.light {
+            return true;
+        }
+        let (turns, order) = (&self.analyses.turns, || self.analyses.order(&self.id, false));
+        if song.filed() {
+            song.tell(turns);
+            self.turn = turns.wait(MAY_WAIT, order, || song.wanted(), song.stall());
+            self.keeps = !self.keeps_ends && self.turn.is_some() && self.analyses.keeps(&self.core, &self.id);
+            return self.turn.is_some();
+        }
+        // Its fetch would wait too. Without a turn its ends are heard in another decoding, when that comes.
+        self.turn = turns.now(order().is_none(), song.stall());
+        self.keeps = !self.keeps_ends && self.turn.is_some() && self.analyses.keeps(&self.core, &self.id);
+        true
+    }
+
     fn samples(&mut self, rate: u32, channels: usize, samples: &[f32]) {
         if self.stream.is_none() {
             self.cpu_from = crate::arriving::thread_cpu_ms();
         }
         let expected = self.expected_ms.max(0) as u64;
-        self.stream.get_or_insert_with(|| AnalysisStream::new(rate, channels, expected)).feed_f32(samples);
+        let new = if self.light { AnalysisStream::loudness } else { AnalysisStream::new };
+        let stream = self.stream.get_or_insert_with(|| new(rate, channels, expected));
+        stream.feed_f32(samples);
         if self.keeps_ends {
+            // A reader elsewhere is handed the samples.
             self.ends.get_or_insert_with(|| Ends::new(rate)).feed(samples, channels);
+        } else if self.keeps {
+            self.ends.get_or_insert_with(|| Ends::new(rate)).feed_beside(samples, channels, || stream.music_ms());
         }
     }
 
+    fn may_wait(&self) -> bool {
+        !self.analyses.needs_soon(&self.id, false)
+    }
+
     fn done(self: Box<Self>, whole: bool) {
-        let AsItComes { id, core, analyses, expected_ms, stream, ends, cpu_from, keeps_ends } = *self;
+        let AsItComes { id, core, analyses, expected_ms, light, stream, ends, cpu_from, keeps_ends, turn, .. } = *self;
         let stored = match stream {
+            Some(stream) if whole && light => {
+                let stored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.loudness_finish_whole(&id, stream, expected_ms).unwrap_or(false))).unwrap_or(false);
+                nori_core::alog::info(&format!("measured how loud {id} is as it came{}", if stored { "" } else { ": not stored" }));
+                stored
+            }
             Some(stream) if whole => {
                 let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.analysis_finish_whole(&id, stream, expected_ms).ok().flatten()));
                 let a = finished.unwrap_or_else(|p| {
@@ -2296,7 +2627,15 @@ impl Heard for AsItComes {
                 });
                 let stored = a.is_some();
                 if let Some((measured, ends)) = a.zip(ends) {
-                    analyses.read_elsewhere(&id, &core, measured, ends);
+                    if keeps_ends {
+                        analyses.read_elsewhere(&id, &core, measured, ends);
+                    } else {
+                        // The samples go here. Where this fails the song is decoded again.
+                        if let Ok(sounds) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ends.listen(&measured.track))) {
+                            crate::arriving::give_memory_back();
+                            analyses.heard(&id, &core, measured, sounds);
+                        }
+                    }
                 }
                 stored
             }
@@ -2306,6 +2645,7 @@ impl Heard for AsItComes {
             }
             None => false,
         };
+        drop(turn);
         let measurers = {
             let mut a = analyses.arrivals.lock();
             a.stored += stored as u64;
@@ -2313,16 +2653,19 @@ impl Heard for AsItComes {
             analyses.arrived.notify_all();
             a.measurers()
         };
-        core.transfers().with(|t| t.analysing_ended(&id, stored));
+        if !light {
+            core.transfers().with(|t| t.analysing_ended(&id, stored));
+        }
         analyses.kick();
         for m in measurers {
             if stored {
-                if !keeps_ends && cfg!(feature = "neural-beats") {
+                if !keeps_ends && !light && cfg!(feature = "neural-beats") {
                     m.streamed(&core, &id);
                 }
                 m.stored_elsewhere();
-            } else {
-                // Not stored: the measurer may find it whole on disk.
+            }
+            // Not stored, or more of it is read by now: the measurer may find it whole on disk.
+            if !stored || light && core.session.need(&id) == Some(Need::Whole) {
                 m.arrived();
             }
         }
@@ -2332,13 +2675,31 @@ impl Heard for AsItComes {
 /// Songs the beat model reads: the current and the next (the next mix needs no more).
 const LISTEN_AHEAD: usize = 2;
 
+/// Whether the beat model reads the queue's songs now. Downloads go by [`Core::download_beats`], whatever the output is.
 fn beats_enabled(core: &Core) -> bool {
-    beats::AVAILABLE && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false)
+    beats::AVAILABLE && core.session.automixes()
 }
 
-/// The songs for the beat model when it is on.
-fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey]) -> Vec<ItemKey> {
-    let near = songs.iter().take(LISTEN_AHEAD).map(|(id, _)| id);
+/// The songs prepared for the queue that a mix is made of; none while the beat model reads none.
+fn mixed_ahead(core: &Core) -> Vec<ItemKey> {
+    if !beats_enabled(core) {
+        return Vec::new();
+    }
+    let unmixed = core.session.unmixed();
+    let mut songs = core.session.measure();
+    songs.retain(|id| !unmixed.contains(id));
+    songs
+}
+
+/// Whether the beat model is to read `id`: it is among the songs mixed soon (`queued`, [`mixed_ahead`]), or a download
+/// waits for it.
+fn wants_beats_read(core: &Core, id: &ItemKey, queued: &[ItemKey]) -> bool {
+    queued.contains(id) || core.download_beats() && core.transfers().with(|t| t.waits(id, transfers::Work::Beats))
+}
+
+/// The songs for the beat model when it is on, without the `unmixed` ones.
+fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey], unmixed: &[ItemKey]) -> Vec<ItemKey> {
+    let near = songs.iter().take(LISTEN_AHEAD).map(|(id, _)| id).filter(|id| !unmixed.contains(id));
     let mut out = core.analysis_neural_missing(near.clone().cloned().collect()).unwrap_or_default();
     // Unmeasured ones: the same decode feeds the model.
     out.extend(near.filter(|id| missing.contains(id)).cloned());
@@ -2346,7 +2707,7 @@ fn listen_to(core: &Core, songs: &[(ItemKey, i64)], missing: &[ItemKey]) -> Vec<
 }
 
 // The pair can change while waiting for the download worker or during the intro.
-fn read_ends(mut read: impl FnMut(MixEnd) -> beats::EndRead, wanted: impl Fn() -> bool) -> Option<(beats::EndRead, beats::EndRead)> {
+fn read_ends(mut read: impl FnMut(MixEnd) -> beats::EndRead, mut wanted: impl FnMut() -> bool) -> Option<(beats::EndRead, beats::EndRead)> {
     if !wanted() {
         return None;
     }
@@ -2360,20 +2721,22 @@ fn read_ends(mut read: impl FnMut(MixEnd) -> beats::EndRead, wanted: impl Fn() -
 
 /// Runs the rhythm model over both ends of `id`, just measured, and stores what the song is by them.
 /// Returns false when switching AutoMix off interrupted the read.
-pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: Ends, measured: Measured) -> bool {
-    listen_while(core, id, model, ends, measured, || beats_enabled(core))
+pub(crate) fn listen(analyses: &Analyses, core: &Core, id: &ItemKey, sounds: Sounds, measured: Measured) -> bool {
+    let cores = Cores::default();
+    listen_while(&analyses.models, core, id, sounds, measured, || {
+        cores.choose(|| !analyses.needs_soon(id, true));
+        core.download_beats()
+    })
 }
 
-fn listen_while(core: &Core, id: &ItemKey, model: &Model, mut ends: Ends, measured: Measured, wanted: impl Fn() -> bool) -> bool {
-    let Some(beats_model) = &model.loaded else { return false };
-    let _one = model.models.running.lock();
+fn listen_while(models: &Models, core: &Core, id: &ItemKey, sounds: Sounds, measured: Measured, wanted: impl FnMut() -> bool) -> bool {
+    let _one = models.running.lock();
     // The other worker may have finished this song while we waited.
     if !core.analysis_neural_missing(vec![id.clone()]).is_ok_and(|unread| !unread.is_empty()) {
         return true;
     }
     let t0 = nori_time::Instant::now();
-    let read = beats_model.reader(&mut ends, &measured.track);
-    let Some((intro, outro)) = read_ends(read, wanted) else { return false };
+    let Some((intro, outro)) = models.with(|model| read_ends(model.reader(sounds), wanted)) else { return false };
     let ms = t0.elapsed().as_millis();
     let stored = core.analysis_read(id, measured, &intro, &outro).ok().flatten();
     nori_core::alog::info(&match &stored {
@@ -2390,53 +2753,18 @@ fn heard(read: &beats::EndRead, source: i32) -> String {
     format!("{:.2} bpm (conf {:.2}, stab {:.2}), {} to the bar, {used}", g.bpm, g.confidence, g.stability, g.beats_per_bar)
 }
 
-/// The queue and download workers share one copy of the weights. Only one window's
-/// temporary buffers are live at a time. The last worker to finish releases the model.
+/// The queue and download workers take turns with the rhythm model: its weights and buffers are held by one of them, and only
+/// while it reads. Unpacking the weights takes a tenth of a millisecond, a read hundreds.
 #[derive(Default)]
 pub(crate) struct Models {
     running: Mutex<()>,
-    loaded: Mutex<LoadedModel>,
+    /// The heap the weights hold while they are loaded.
+    bytes: AtomicU64,
 }
 
-#[derive(Default)]
-struct LoadedModel {
-    model: std::sync::Weak<BeatModel>,
-    bytes: u64,
-}
-
-pub(crate) struct Model<'a> {
-    models: &'a Models,
-    loaded: Option<Arc<BeatModel>>,
-}
-
-impl Model<'_> {
-    pub(crate) fn new(models: &Models) -> Model<'_> {
-        Model { models, loaded: None }
-    }
-
-    pub(crate) fn ready(&mut self, core: &Core, requested: bool) -> bool {
-        if !requested || !beats_enabled(core) {
-            self.release();
-            return false;
-        }
-        #[cfg(feature = "neural-beats")]
-        self.loaded.get_or_insert_with(|| self.models.acquire());
-        self.loaded.is_some()
-    }
-
-    fn release(&mut self) {
-        #[cfg(feature = "neural-beats")]
-        if let Some(model) = self.loaded.take().and_then(Arc::into_inner) {
-            drop(model);
-            crate::arriving::give_memory_back();
-        }
-    }
-}
-
-impl Drop for Model<'_> {
-    fn drop(&mut self) {
-        self.release();
-    }
+/// Whether the beat model reads a song it is `requested` for now.
+pub(crate) fn listens(core: &Core, requested: bool) -> bool {
+    requested && beats_enabled(core)
 }
 
 struct BeatModel {
@@ -2444,47 +2772,72 @@ struct BeatModel {
     tracker: nori_player::automix::neural::RhythmModel,
 }
 
-#[cfg(feature = "neural-beats")]
 impl Models {
-    fn acquire(&self) -> Arc<BeatModel> {
-        let mut current = self.loaded.lock();
-        if let Some(model) = current.model.upgrade() {
-            return model;
-        }
-        let before = nori_core::heap::live_bytes();
-        let tracker = nori_player::automix::neural::RhythmModel::bundled();
-        let bytes = before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64);
-        let model = Arc::new(BeatModel { tracker });
-        *current = LoadedModel { model: Arc::downgrade(&model), bytes };
-        model
+    /// `f` with the model loaded.
+    fn with<R>(&self, f: impl FnOnce(&BeatModel) -> R) -> R {
+        #[cfg(feature = "neural-beats")]
+        let model = {
+            let before = nori_core::heap::live_bytes();
+            let tracker = nori_player::automix::neural::RhythmModel::bundled();
+            self.bytes.store(before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64), Ordering::Relaxed);
+            BeatModel { tracker }
+        };
+        #[cfg(not(feature = "neural-beats"))]
+        let model = BeatModel {};
+        // It goes with the closure, however that ends.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || f(&model)));
+        self.bytes.store(0, Ordering::Relaxed);
+        read.unwrap_or_else(|p| std::panic::resume_unwind(p))
     }
 }
 
 impl BeatModel {
     #[cfg(feature = "neural-beats")]
-    fn reader<'a>(&'a self, ends: &'a mut Ends, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> beats::EndRead + 'a {
-        ends.reader(&self.tracker, row)
+    fn reader(&self, sounds: Sounds) -> impl FnMut(MixEnd) -> beats::EndRead + '_ {
+        sounds.reader(&self.tracker)
     }
 
     #[cfg(not(feature = "neural-beats"))]
-    fn reader(&self, _: &mut Ends, _: &TrackAnalysis) -> impl FnMut(MixEnd) -> beats::EndRead {
+    fn reader(&self, _: Sounds) -> impl FnMut(MixEnd) -> beats::EndRead {
         |_| beats::EndRead::default()
     }
 }
 
 #[cfg(all(test, feature = "neural-beats"))]
 #[test]
-fn workers_share_the_model_only_while_active() {
+fn the_model_is_held_only_while_it_reads() {
     let analyses = Analyses::new(|| None);
-    let models = &analyses.models;
-    let mut queue = Model { models, loaded: Some(models.acquire()) };
-    let downloads = Model { models, loaded: Some(models.acquire()) };
-    assert!(Arc::ptr_eq(queue.loaded.as_ref().unwrap(), downloads.loaded.as_ref().unwrap()));
-    assert!(analyses.model_bytes() > 0);
-    queue.release();
-    assert!(analyses.model_bytes() > 0);
-    drop(downloads);
+    analyses.models.with(|_| assert!(analyses.model_bytes() > 0));
     assert_eq!(analyses.model_bytes(), 0);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyses.models.with(|_| panic!("a damaged song")))).is_err());
+    assert_eq!(analyses.model_bytes(), 0);
+}
+
+/// The smallest cores of a phone only while there is time: never where the next mix or the lyrics wait.
+#[cfg(test)]
+#[test]
+fn a_song_is_needed_soon_near_its_mix_and_while_it_plays_unmeasured() {
+    struct Empty;
+    impl Shelf for Empty {
+        fn whole(&self, _: &ItemKey) -> Option<Whole> {
+            None
+        }
+    }
+    let m = Measurer::on_shelf(Analyses::new(|| None), Box::new(Empty), None);
+    let id = ["a", "b", "c"].map(ItemKey::own);
+    let [a, b, c] = &id;
+    m.plan.lock().songs = id.iter().map(|id| (id.clone(), 240_000)).collect();
+    m.plan.lock().playing = Some((a.clone(), 240_000));
+    assert!(m.needs_soon(b, true), "how near the mix is is not known");
+    m.placed(a, 0, 1.0);
+    assert!(m.needs_soon(a, false), "its lyrics wait");
+    assert!(!m.needs_soon(a, true) && !m.needs_soon(b, false), "a whole song is left");
+    m.placed(a, 130_000, 1.0);
+    assert!(m.needs_soon(a, true) && m.needs_soon(b, false) && !m.needs_soon(c, false), "only the next mix is near");
+    m.placed(a, 60_000, 2.0);
+    assert!(m.needs_soon(b, true), "it comes sooner at twice the speed");
+    m.placed(b, 0, 1.0);
+    assert!(m.needs_soon(b, true), "another song is heard than the queue is at");
 }
 
 /// Plays along with a jam's host (a [`nori_core::remote::Follower`]'s lead): the host's songs queued
@@ -2803,7 +3156,7 @@ mod tests {
         let mut beats = m.keep_decoding(&queue[0], false);
         let mut buffers = 0;
         let song = std::io::Cursor::new(crate::arriving::tests::wav(44_100));
-        let result = decode(&id, "test", Box::new(song), Some("wav"), 1000, true, || {
+        let result = decode(&id, "test", Box::new(song), Some("wav"), 1000, Decode::WholeAndEnds, || {
             buffers += 1;
             if buffers == 2 {
                 m.ask(queue.iter().map(|(id, _)| id.clone()).collect());
@@ -2826,7 +3179,7 @@ mod tests {
         let a = (ItemKey::own("a"), 0);
         s.ask(ids(&["a", "b"]));
         assert!(s.worth(&a, 1000, false));
-        s.tried(&a, 1000, true);
+        s.tried(&a, 1000, true, true);
         assert!(!s.worth(&a, 1000, false), "tried with these bytes: not again, however often it is looked at");
         assert!(s.worth(&a, 5000, false), "more of it has come since: once more");
         assert!(!s.worth(&(ItemKey::own("z"), 0), 1000, false), "not asked for");
@@ -2839,10 +3192,10 @@ mod tests {
         let mut s = Schedule::default();
         let a = (ItemKey::own("a"), 0);
         s.ask(ids(&["a", "b"]));
-        s.tried(&a, 1000, false);
+        s.tried(&a, 1000, false, true);
         assert!(!s.worth(&a, 1000, false));
         assert!(s.worth(&a, 1000, true), "the model has not heard it");
-        s.tried(&a, 1000, true);
+        s.tried(&a, 1000, true, true);
         assert!(!s.worth(&a, 1000, true), "heard: never again");
     }
 }

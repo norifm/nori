@@ -27,7 +27,8 @@ internal object MeasureJni {
     @JvmStatic @CriticalNative external fun stop(measurer: Long)
     /** A download measured as it comes: a handle, 0 when nothing measures it (measured already, an MP4). */
     @JvmStatic external fun downloadOpen(analyses: Long, key: String): Long
-    @JvmStatic external fun downloadTake(h: Long, bytes: ByteArray, len: Int)
+    /** Its next [len] bytes; all but the last [late] of those so far are in [file], or in those named before it, which begins with the song's byte [from]. Null: in no file. */
+    @JvmStatic external fun downloadTake(h: Long, bytes: ByteArray, len: Int, file: String?, from: Long, late: Long)
     @JvmStatic external fun downloadEnd(h: Long, whole: Boolean)
     /** Downloads can be read back from the disk from now on (nori-engine's `processing`), found through [bridge]. */
     @JvmStatic external fun processStart(bridge: MeasureBridge, analyses: Long)
@@ -50,8 +51,9 @@ internal object MeasureJni {
  * measured from the disk once it is saved (the core's `processing`).
  */
 @UnstableApi
-internal class MeasuringSink(private val analyses: Long) : DataSink {
+internal class MeasuringSink(private val analyses: Long, private val files: WrittenFiles?) : DataSink {
     private var h = 0L
+    private var key = ""
     private var length = C.LENGTH_UNSET.toLong()
     private var written = 0L
     private var buffer: ByteArray? = null
@@ -62,7 +64,8 @@ internal class MeasuringSink(private val analyses: Long) : DataSink {
         length = dataSpec.length
         written = 0
         filled = 0
-        h = if (dataSpec.position == 0L) MeasureJni.downloadOpen(analyses, dataSpec.key ?: "") else 0L
+        key = dataSpec.key ?: ""
+        h = if (dataSpec.position == 0L) MeasureJni.downloadOpen(analyses, key) else 0L
         if (h != 0L && buffer == null) buffer = ByteArray(PIECE)
     }
 
@@ -77,21 +80,26 @@ internal class MeasuringSink(private val analyses: Long) : DataSink {
             filled += n
             at += n
             left -= n
-            if (filled == buf.size) flush()
+            // What is written now reaches the file after it came here.
+            if (filled == buf.size) flush(count)
         }
         written += count
     }
 
-    private fun flush() {
+    private fun flush(unwritten: Int) {
         val buf = buffer ?: return
-        if (filled > 0) MeasureJni.downloadTake(h, buf, filled)
+        if (filled > 0) {
+            val part = files?.of(key)
+            MeasureJni.downloadTake(h, buf, filled, part?.file?.path, part?.position ?: 0, unwritten + WrittenFiles.LATE.toLong())
+        }
         filled = 0
     }
 
     override fun close() {
         if (h == 0L) return
-        flush()
+        flush(0)
         MeasureJni.downloadEnd(h, length > 0 && written == length)
+        files?.closed(key)
         h = 0L
     }
 

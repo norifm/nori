@@ -84,6 +84,8 @@ fn webm_arrivals_keep_analysis_and_voice() {
     let songs: Vec<Song> = ["yt-a", "yt-b"].map(|id| Song { id: id.into(), duration: 40, ..Default::default() }).into();
     core.session.register(songs.clone());
     core.session.set(songs.iter().map(nori_core::Keyed::key).collect(), Some(0), false, None);
+    // Lyrics in sight read the songs with AutoMix off too.
+    core.session.lyrics_viewed(true);
     let bytes = common::ffmpeg_cached("webm", &["-i"], Some(&beat_wav()), &["-c:a", "libopus", "-b:a", "128k"]).expect("ffmpeg made the song");
     let analyses = Analyses::of(client.clone());
     let store = Store::open(dir.join("cache"), 16 << 20).unwrap();
@@ -116,7 +118,7 @@ fn webm_arrivals_keep_analysis_and_voice() {
         }
         if interrupted {
             assert_eq!(core.analysis_neural_missing(vec![id.clone()]).unwrap(), vec![id.clone()]);
-            assert_eq!(measurer.decoded(), 1, "no beat decode while off");
+            assert_eq!(measurer.decoded(), 0, "no beat decode while off, and none for the song before, whose ends were kept as it came");
             let unchanged = core.session.measure();
             core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
             assert_eq!(core.session.measure(), unchanged);
@@ -244,6 +246,8 @@ fn downloads_and_measuring_over_core() {
     let mut prefs = settings.current().unwrap();
     prefs.auto_mix = nori_core::settings::AutoMixMode::Off;
     settings.put(prefs);
+    // The lyrics alone read them now.
+    core.session.lyrics_viewed(true);
     // From a client's disk in pieces: decoded once when whole; a failure is not retried per look.
     let beat = beat_wav();
     let pieces = dir.join("pieces");
@@ -327,6 +331,141 @@ fn downloads_and_measuring_over_core() {
     downloads_take_up_rightly(&core, &client, &store, &analyses);
 }
 
+/// Songs `ids` of a queue, all on the disk, with what is measured of them.
+struct Shelved {
+    core: Arc<Core>,
+    client: Arc<Client>,
+    analyses: Arc<Analyses>,
+    measurer: Arc<Measurer>,
+    ids: Vec<ItemKey>,
+    _dir: nori_testdir::TempDir,
+}
+
+impl Shelved {
+    fn new(name: &str, songs: Vec<Song>, prefs: impl FnOnce(&mut nori_core::settings::StoredPrefs)) -> Shelved {
+        let dir = nori_testdir::TempDir::new(name);
+        let (core, client) = common::own_core(&dir, prefs);
+        let disk = Arc::new(Disk::default());
+        let file = dir.join("song.wav");
+        std::fs::write(&file, beat_wav()).unwrap();
+        for song in &songs {
+            disk.whole.lock().insert(song.id.clone(), vec![file.clone()]);
+        }
+        let ids: Vec<ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
+        core.session.register(songs);
+        core.session.set(ids.clone(), Some(0), false, None);
+        core.session.window();
+        let analyses = Analyses::of(client.clone());
+        let measurer = Measurer::on_shelf(analyses.clone(), Box::new(OnDisk(disk)), None);
+        Shelved { core, client, analyses, measurer, ids, _dir: dir }
+    }
+
+    /// Songs decoded once those reading them are as they are now.
+    fn decoded(&self) -> u64 {
+        self.core.session.needs_changed();
+        self.measurer.wait();
+        self.measurer.decoded()
+    }
+
+    /// Whether each song's analysis, its loudness and its beats are known.
+    fn known(&self, k: usize) -> (bool, bool, bool) {
+        let one = || vec![self.ids[k].clone()];
+        let whole = self.core.analysis_missing(one()).unwrap().is_empty();
+        (whole, self.core.session.loudness(&self.ids[k]).is_some(), whole && self.core.analysis_neural_missing(one()).unwrap().is_empty())
+    }
+}
+
+/// With AutoMix off a song is measured for lyrics in sight, or its loudness for leveling, and for nobody else; whoever
+/// comes later has what is missing measured at once, without the queue moving.
+#[test]
+fn songs_are_measured_only_as_far_as_they_are_read() {
+    use nori_core::settings::{AutoMixMode, GainMode};
+    let song = |id: &str, gain| Song { id: id.into(), duration: 40, suffix: "wav".into(), replay_gain: Some(nori_core::ReplayGain { track_gain: gain, ..Default::default() }), ..Default::default() };
+    let songs = || vec![song("bare", None), song("tagged", Some(-3.0))];
+    let off = |p: &mut nori_core::settings::StoredPrefs| (p.auto_mix, p.replay_gain, p.songs_ahead_wifi) = (AutoMixMode::Off, GainMode::Off, 1);
+    let model = cfg!(feature = "neural-beats");
+
+    let s = Shelved::new("read-for", songs(), off);
+    let comes = |k: usize| {
+        let listening = s.analyses.measure_as_it_comes(&s.ids[k], Some("wav"), true);
+        let measured = listening.is_some();
+        drop(listening);
+        s.analyses.wait_arrivals();
+        measured
+    };
+    assert_eq!((s.decoded(), comes(0), comes(1)), (0, false, false), "nobody reads them");
+    let mut app = nori_engine::core::CoreApp::new(s.core.session.clone(), s.analyses.clone());
+    use nori_player::engine::Host;
+    assert_eq!(app.wants_analysis(&s.ids[0]), None, "nor as they play");
+
+    // Leveled by ear: the loudness of the one without tags, and no more.
+    s.core.session.settings.edit_by_name("replayGain", "AUTO").unwrap();
+    assert_eq!((comes(0), comes(1)), (true, false));
+    assert_eq!((s.decoded(), s.known(0), s.known(1)), (1, (false, true, false), (false, false, false)));
+    let gain = s.core.session.gain(false);
+    assert_ne!(gain, 1.0);
+    assert_eq!(s.decoded(), 1, "once");
+
+    // Lyrics opened: all of both, and the level stays to the bit.
+    s.client.lyrics_view(true);
+    s.measurer.wait();
+    assert_eq!((s.measurer.decoded(), s.known(0), s.known(1)), (3, (true, true, false), (true, true, false)));
+    assert!(nori_core::race::LyricsCache::voice(&*s.core, &song("bare", None)).is_some());
+    assert_eq!(s.core.session.gain(false), gain);
+    s.client.lyrics_view(false);
+    assert_eq!(s.decoded(), 3);
+
+    // AutoMix on: the beats, which only it reads.
+    s.core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
+    let decoded = s.decoded();
+    assert_eq!((decoded, s.known(0).2, s.known(1).2), (3 + 2 * u64::from(model), model, model));
+    assert_eq!(s.decoded(), decoded);
+
+    // AutoMix on first: one decoding a song for everything.
+    let s = Shelved::new("read-by-automix", songs(), off);
+    assert_eq!(s.decoded(), 0);
+    s.core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
+    assert_eq!((s.decoded(), s.known(0), s.known(1)), (2, (true, true, model), (true, true, model)));
+
+    // Only the song playing, while the player is in sight.
+    let s = Shelved::new("read-in-sight", songs(), off);
+    s.client.player_view(true);
+    s.measurer.wait();
+    assert_eq!((s.measurer.decoded(), s.known(0).0, s.known(1).0), (1, true, false));
+}
+
+/// The beat model leaves songs no mix is made of, until the queue or the settings make one of them.
+#[cfg(feature = "neural-beats")]
+#[test]
+fn beats_are_read_only_of_songs_that_mix() {
+    let on = |id: &str, album: &str, track| Song { id: id.into(), duration: 40, track, album_id: Some(album.into()), suffix: "wav".into(), ..Default::default() };
+    let songs = || vec![on("a1", "a", 1), on("a2", "a", 2), on("a3", "a", 3), on("b1", "b", 1)];
+    let dj = |p: &mut nori_core::settings::StoredPrefs| (p.auto_mix, p.crossfade_keep_albums, p.songs_ahead_wifi) = (nori_core::settings::AutoMixMode::Dj, true, 1);
+    let read = |s: &Shelved| (s.known(0).2, s.known(1).2);
+
+    let s = Shelved::new("album-gapless", songs(), dj);
+    assert_eq!((s.decoded(), read(&s)), (2, (false, false)), "an album played gapless is measured, its beats are not read");
+    // The two songs measured stay, but the second one mixes now.
+    s.core.session.move_range(3, 4, 2);
+    assert_eq!((s.decoded(), read(&s)), (3, (false, true)));
+    s.core.session.settings.edit_by_name("crossfadeKeepAlbums", "false").unwrap();
+    assert_eq!((s.decoded(), read(&s)), (4, (true, true)), "and so does the first");
+    assert_eq!(s.decoded(), 4);
+
+    let s = Shelved::new("last-song", vec![on("b1", "b", 1)], dj);
+    assert_eq!((s.decoded(), s.known(0).2), (1, false), "nothing follows it");
+    s.core.session.repeat(nori_player::playlist::REPEAT_ONE);
+    assert_eq!((s.decoded(), s.known(0).2), (2, true));
+
+    // Bit-perfect output mixes nothing.
+    let s = Shelved::new("untouched", songs(), dj);
+    s.core.session.planner.transition_setup(true);
+    assert_eq!(s.decoded(), 0);
+    s.core.session.shuffle(true);
+    s.core.session.planner.transition_setup(false);
+    assert_eq!((s.decoded(), s.known(0).2), (2, true), "an album shuffled is mixed");
+}
+
 #[cfg(feature = "neural-beats")]
 #[test]
 fn moving_a_song_to_play_next_reads_it_once() {
@@ -380,6 +519,17 @@ fn interrupted_beat_read_retries_on_the_same_queue() {
         }
     }
 
+    // And just as the song is opened for its beats alone.
+    struct SwitchingOff(OnDisk, Arc<std::sync::atomic::AtomicBool>, Arc<nori_core::settings_store::Settings>);
+    impl Shelf for SwitchingOff {
+        fn whole(&self, id: &ItemKey) -> Option<Whole> {
+            if self.1.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                self.2.edit_by_name("autoMix", "OFF").unwrap();
+            }
+            self.0.whole(id)
+        }
+    }
+
     let dir = nori_testdir::TempDir::new("beat-retry");
     let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let song = dir.join("song.wav");
@@ -389,7 +539,11 @@ fn interrupted_beat_read_retries_on_the_same_queue() {
     let ids = vec![ItemKey::own("a")];
     core.session.register(vec![Song { id: "a".into(), duration: 40, ..Default::default() }]);
     core.session.set(ids.clone(), Some(0), false, None);
-    let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(OnDisk(disk.clone())), None);
+    // Mixed into itself.
+    core.session.repeat(nori_player::playlist::REPEAT_ONE);
+    let once_more = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shelf = SwitchingOff(OnDisk(disk.clone()), once_more.clone(), core.session.settings.clone());
+    let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(shelf), None);
     core.session.planner.set_mixing(Some(Arc::new(SwitchOff(core.session.settings.clone()))));
     let (wake, wakes) = std::sync::mpsc::channel();
     measurer.update(core.session.measure(), Arc::new(move || wake.send(()).unwrap()));
@@ -398,18 +552,19 @@ fn interrupted_beat_read_retries_on_the_same_queue() {
     assert_eq!(core.analysis_neural_missing(ids.clone()).unwrap(), ids, "only the classical analysis was stored");
 
     // Android can coalesce the two settings notifications into one update.
+    core.session.planner.set_mixing(None);
+    once_more.store(true, std::sync::atomic::Ordering::Relaxed);
     core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
     measurer.ask(core.session.measure());
     measurer.wait();
-    assert_eq!(measurer.decoded(), 2);
+    assert_eq!(measurer.decoded(), 1, "not decoded for nothing");
     assert_eq!(wakes.try_iter().count(), 0, "canceling the beat-only pass needs no replan");
 
-    core.session.planner.set_mixing(None);
     core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
     measurer.ask(core.session.measure());
     measurer.wait();
     assert!(core.analysis_neural_missing(ids).unwrap().is_empty(), "both ends were checked on retry");
-    assert_eq!(measurer.decoded(), 3);
+    assert_eq!(measurer.decoded(), 2);
     assert_eq!(wakes.try_iter().count(), 1, "the grids wake the planner");
     let looked = disk.asked.lock().len();
     for mode in ["DJ", "OFF", "DJ"] {
@@ -1684,7 +1839,7 @@ fn a_local_song_plays_from_its_file() {
 }
 
 /// A local profile's songs are whole on the device from the start, though neither a download nor the
-/// stream cache holds them: AutoMix measures them ahead from their files.
+/// stream cache holds them: they are measured ahead from their files.
 #[test]
 fn local_songs_are_measured_ahead_from_their_files() {
     use nori_player::pipeline::App;
@@ -1706,6 +1861,7 @@ fn local_songs_are_measured_ahead_from_their_files() {
     let ids: Vec<ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
     let one = nori_core::Keyed::key(songs.iter().find(|s| s.title == "one").unwrap());
     core.session.register(songs);
+    core.session.lyrics_viewed(true);
     let analyses = Analyses::of(client.clone());
     let measurer = Measurer::new(analyses.clone(), Store::open(dir.join("cache"), 64 << 20).unwrap());
     let mut app = nori_engine::core::CoreApp::new(core.session.clone(), analyses).measuring(measurer.clone());

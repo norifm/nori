@@ -334,6 +334,8 @@ struct Extra {
     /// The device holds this much music taken from the ring before it plays it, ms, as a phone's
     /// AudioTrack does; [`SHALLOW_MS`] at most while shallow.
     hold_ms: Option<usize>,
+    /// The device takes 16-bit samples from a 48 kHz mixer, as a phone's AudioTrack does.
+    phone: bool,
     /// The songs' file type (default WAV).
     hint: Option<&'static str>,
     /// The device pulls this many frames a period and plays each pull this many µs later, as a cpal
@@ -417,6 +419,8 @@ struct Card {
     playing: bool,
     /// Takes float, recorded in `heard_f`.
     float: bool,
+    /// [`Extra::phone`].
+    phone: bool,
     due_ns: i64,
     heard: Arc<Mutex<Vec<i16>>>,
     heard_f: Arc<Mutex<Vec<f32>>>,
@@ -616,6 +620,11 @@ impl AudioOutput for Recorder {
         self.card.lock().deep as u64 * 1_000_000 / RATE as u64
     }
 
+    fn depth_us(&self) -> i64 {
+        let c = self.card.lock();
+        if c.phone { c.deep as i64 * 1_000_000 / RATE as i64 } else { 0 }
+    }
+
     fn holding(&self) -> bool {
         let c = self.card.lock();
         if c.periods.is_some() {
@@ -626,6 +635,10 @@ impl AudioOutput for Recorder {
 
     fn takes_float(&mut self) -> bool {
         self.card.lock().float
+    }
+
+    fn takes_short(&self) -> bool {
+        self.card.lock().phone
     }
 
     fn take_warning(&mut self) -> Option<String> {
@@ -689,7 +702,7 @@ impl Rig {
 
     /// Songs as (id, file, length ms).
     fn build(files: Vec<(String, Vec<u8>, i64)>, app: impl App + Send + 'static, settings: Settings, extra: Extra) -> Rig {
-        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, watch: watching, hold_ms, hint, periods, #[cfg(feature = "core")] resolver } = extra;
+        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, watch: watching, hold_ms, phone, hint, periods, #[cfg(feature = "core")] resolver } = extra;
         for (id, f, _) in &files {
             server.files.lock().push((id.clone(), Arc::new(f.clone())));
         }
@@ -715,6 +728,7 @@ impl Rig {
             started: false,
             playing: false,
             float,
+            phone,
             due_ns: 0,
             heard: heard.clone(),
             heard_f: heard_f.clone(),

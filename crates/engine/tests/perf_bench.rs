@@ -131,6 +131,27 @@ fn encoded(pcm: &[i16], args: &[&str]) -> Option<Vec<u8>> {
     ran.is_ok_and(|s| s.success()).then(|| std::fs::read(&out).unwrap())
 }
 
+/// The songs of the phone cases: `NORI_PERF_SONGS=file,file`, any files ffmpeg reads (made music otherwise),
+/// encoded with `args` at `rate`; None without ffmpeg.
+fn phone_songs(rate: u32, args: &[&str]) -> Option<Vec<(String, Vec<u8>, i64)>> {
+    let dir = nori_testdir::TempDir::new("perf-songs");
+    let named = std::env::var("NORI_PERF_SONGS").unwrap_or_default();
+    let mut songs: Vec<std::path::PathBuf> = named.split(',').filter(|n| !n.is_empty()).map(Into::into).collect();
+    if songs.is_empty() {
+        for k in 0..3 {
+            songs.push(dir.join(format!("{k}.wav")));
+            std::fs::write(&songs[k], wav(&music(90.0, 92 + k as u64))).unwrap();
+        }
+    }
+    let encode = |(k, song): (usize, &std::path::PathBuf)| {
+        let out = dir.join(format!("{k}.out"));
+        let mut ffmpeg = std::process::Command::new("ffmpeg");
+        ffmpeg.args(["-hide_banner", "-loglevel", "error", "-i"]).arg(song).args(["-vn", "-map_metadata", "-1", "-t", "90", "-ac", "2", "-ar", &rate.to_string()]);
+        ffmpeg.args(args).arg("-y").arg(&out).status().ok()?.success().then(|| (["a", "b", "c"][k % 3].to_string(), std::fs::read(&out).unwrap(), 90_000))
+    };
+    songs.iter().take(3).enumerate().map(encode).collect()
+}
+
 /// Plays `songs` and prints one "perf:" line measured over `minutes`.
 fn perf_case(name: &str, songs: &[(&str, &[i16])], app: sim::App, settings: Settings, minutes: u64) {
     if perf_wanted(name) {
@@ -200,4 +221,32 @@ fn perf_report() {
     app.analyses.insert("a".into(), measured("a", 120.0, 90_000));
     app.analyses.insert("b".into(), measured("b", 125.0, 90_000));
     perf_case("automix", &three, app, Settings { auto_mix: true, ..Settings::default() }, 4);
+    // As a phone plays: into a 48 kHz mixer that takes 16-bit samples. Mixes as above, with no song analysed.
+    let mp3: &[&str] = &["-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3"];
+    let flac: &[&str] = &["-c:a", "flac", "-compression_level", "5", "-f", "flac"];
+    let aac: &[&str] = &["-c:a", "aac", "-b:a", "192k", "-f", "ipod"];
+    let cases = [("phonemp3", "mp3", 44_100, mp3), ("phonemp348", "mp3", 48_000, mp3), ("phoneflac", "flac", 44_100, flac), ("phoneaac", "m4a", 44_100, aac), ("phonegain", "mp3", 44_100, mp3), ("phonespeed", "mp3", 44_100, mp3), ("phonemix", "mp3", 44_100, mp3)];
+    for (name, hint, rate, args) in cases {
+        if !perf_wanted(name) {
+            continue;
+        }
+        let Some(files) = phone_songs(rate, args) else {
+            eprintln!("ffmpeg is missing or cannot read the songs: no {name} case");
+            continue;
+        };
+        let mix = name == "phonemix";
+        // `NORI_PERF_HOLD_MS`: the device holds that much besides, for the memory; it wakes the engine more.
+        let hold_ms = std::env::var("NORI_PERF_HOLD_MS").ok().and_then(|ms| ms.parse().ok());
+        let mut app = perf_app(if mix { TransitionPrefs { auto_mix: true, auto_mix_max_s: style.longest_s(), max_tempo_change_pct: style.tempo_pct(), style, ..prefs_off() } } else { prefs_off() });
+        for (k, (id, _, _)) in files.iter().enumerate() {
+            if mix {
+                app.analyses.insert(id.clone(), measured(id, [120.0, 125.0, 122.0][k], 90_000));
+            }
+            if name == "phonegain" {
+                app.gains.insert(id.clone(), 0.7);
+            }
+        }
+        let settings = Settings { auto_mix: mix, speed: if name == "phonespeed" { 1.5 } else { 1.0 }, ..Settings::default() };
+        perf_measure(name, &Rig::build(files, app, settings, Extra { hint: Some(hint), phone: true, hold_ms, ..Extra::default() }), 8, |_, _| {});
+    }
 }

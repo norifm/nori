@@ -13,6 +13,7 @@ use jni::signature::{Primitive, ReturnType};
 use jni::{JNIEnv, JavaVM};
 use nori_core::client::CurrentClient;
 use nori_core::queue::Session;
+use nori_engine::arriving::Written;
 use nori_engine::core::{key_format, Analyses, Measurer, Shelf, Whole};
 
 use crate::{cleared, native, Class, Handles};
@@ -26,7 +27,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"arrived", c"(J)V", arrived),
         native!(c"stop", c"(J)V", stop),
         native!(c"downloadOpen", c"(JLjava/lang/String;)J", download_open),
-        native!(c"downloadTake", c"(J[BI)V", download_take),
+        native!(c"downloadTake", c"(J[BILjava/lang/String;JJ)V", download_take),
         native!(c"downloadEnd", c"(JZ)V", download_end),
         native!(c"processStart", c"(Ldev/nori/music/playback/MeasureBridge;J)V", process_start),
         native!(c"processSaved", c"(J[Ljava/lang/String;)V", process_saved),
@@ -223,8 +224,8 @@ struct Taking {
     buf: Vec<u8>,
 }
 
-/// The download's next `len` bytes.
-extern "system" fn download_take(mut env: JNIEnv, _: JClass, h: jlong, bytes: JByteArray, len: jint) {
+/// The download's next `len` bytes, and the `file` they are written to, which may lack the song's last `late` ones.
+extern "system" fn download_take(mut env: JNIEnv, _: JClass, h: jlong, bytes: JByteArray, len: jint, file: JString, from: jlong, late: jlong) {
     nori_core::door::door(|| {
         if h == 0 || len <= 0 {
             return;
@@ -235,7 +236,8 @@ extern "system" fn download_take(mut env: JNIEnv, _: JClass, h: jlong, bytes: JB
         // SAFETY: i8 and u8 have the same size and alignment.
         let into = unsafe { std::slice::from_raw_parts_mut(taking.buf.as_mut_ptr() as *mut i8, taking.buf.len()) };
         if env.get_byte_array_region(&bytes, 0, into).is_ok() {
-            taking.listening.take(&taking.buf);
+            let to = || Some(Written { path: crate::string(&env, &file)?.into(), from: from.max(0) as u64, late: late.max(0) as u64 });
+            taking.listening.take_written(&taking.buf, to);
         } else {
             cleared(&mut env);
         }

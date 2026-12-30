@@ -228,6 +228,44 @@ fn a_bend_is_prepared_as_the_output_changes_rate() {
     }
 }
 
+/// A mix's buffers are there from a little before it until it is made, not for the rest of either song.
+#[test]
+fn a_mix_holds_its_memory_only_around_it() {
+    use crate::types::{Echo, Reverb, Window};
+    let f = Format { rate: 48_000, channels: 2, encoding: Encoding::Float };
+    let mixer = TransitionPlan {
+        out_start_ms: 100_000,
+        tempo_ratio: 1.03,
+        bend: Some(crate::types::Bend { start_ms: 500, end_ms: 4_000 }),
+        echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None }),
+        reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), freeze_ms: 0, fill_break: true, low_cut_hz: 200.0 }),
+        held_back: Some(crate::types::HeldBack { part: crate::types::Part::Drums, from_ms: 0, at_ms: 4_000, db: -24.0 }),
+        ..short_plan()
+    };
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer, awaits_analysis: false, parted: None };
+    let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+    let before = live_bytes();
+    let block = [0; CHUNK];
+    let mut play = |e: &mut TransitionEngine, from_ms: i64, to_ms: i64| {
+        for at in (from_ms * 1000..to_ms * 1000).step_by(f.us(CHUNK) as usize) {
+            e.handle_buffer(&mut d, &mut h, &block, at);
+        }
+        live_bytes() - before
+    };
+    e.configure(&mut Sink { bytes: 0 }, &mut App { plan: None, analyse: false }, stream("a", f));
+    let alone = play(&mut e, 0, 1_000);
+    let near = play(&mut e, 91_000, 100_000);
+    play(&mut e, 100_000, 107_000);
+    assert!(e.holding(), "{}", e.words());
+    let (mut quiet, mut app) = (Sink { bytes: 0 }, App { plan: None, analyse: false });
+    e.configure(&mut quiet, &mut app, stream("b", f));
+    e.handle_discontinuity(&mut quiet, &mut app);
+    e.set_output_stream_offset_us(107_000_000);
+    let after = play(&mut e, 107_000, 127_000);
+    println!("a mix's memory: {} KB before it is near, {} KB near it, {} KB after it", alone / 1024, near / 1024, after / 1024);
+    assert!(near > 2_000_000 && alone < 200_000 && after < 400_000, "{alone} bytes alone, {near} near the mix, {after} after it");
+}
+
 #[test]
 fn releasing_a_high_rate_hold_uses_prepared_buffers() {
     // Input blocks until the drums have been read far enough ahead; the singer is out of the song before it comes.

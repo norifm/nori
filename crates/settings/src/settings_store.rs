@@ -624,8 +624,9 @@ impl Settings {
 
     /// Moves what the app database's log holds into its file, after the writes queued, on their thread:
     /// a log lost or damaged later then takes nothing with it. Asked as the app leaves sight or quits,
-    /// never on a timer; with nothing new in the log it writes nothing. The caller waits for nothing,
-    /// a repair holding the settings included: the database is found on the writes' thread.
+    /// never on a timer; with nothing new in the log it writes nothing. The databases' cache goes too, read again
+    /// from the file as it is needed. The caller waits for nothing, a repair holding the settings
+    /// included: the database is found on the writes' thread.
     pub fn checkpoint(self: Arc<Self>) {
         let writer = self.writer.clone();
         writer.run(move || {
@@ -633,6 +634,12 @@ impl Settings {
             // Passive: it waits for no reader or writer, and moves what they let it: (busy, pages in the
             // log, pages moved).
             let moved = db.lock().query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
+            // SQLite as it is built here (ENABLE_MEMORY_MANAGEMENT) keeps one page cache for all connections: this
+            // empties the open profile's too.
+            if let Err(e) = db.lock().execute_batch("PRAGMA shrink_memory") {
+                alog::info(&format!("db: the page cache stays: {e}"));
+            }
+            nori_player::heap::give_memory_back();
             match moved {
                 Ok((logged, moved)) if moved < logged => alog::info(&format!("db: a reader held {} of {logged} pages in the log", logged - moved)),
                 Ok(_) => {}
@@ -2325,6 +2332,28 @@ mod tests {
         settings.clone().checkpoint();
         settings.writer.flush();
         assert_eq!(alone("after.db").as_deref(), Some("here"));
+    }
+
+    /// The page cache goes with a checkpoint, the pages other connections read included.
+    #[test]
+    fn a_checkpoint_empties_every_connections_cache() {
+        let dir = nori_testdir::TempDir::new("settings-checkpoint-cache");
+        let path = dir.join("nori.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let c = db::open(&path, "s").unwrap();
+        c.execute_batch("CREATE TABLE big(v); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO big SELECT randomblob(4000) FROM n;").unwrap();
+        let used = || {
+            let (mut now, mut high) = (0, 0);
+            // SAFETY: reads a counter of an open connection.
+            unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED, &mut now, &mut high, 0) };
+            now
+        };
+        assert_eq!(c.query_row("SELECT sum(length(v)) FROM big", [], |r| r.get::<_, i64>(0)).unwrap(), 2_000_000);
+        assert!(used() > 1_000_000);
+        settings.clone().checkpoint();
+        settings.writer.flush();
+        assert!(used() < 200_000);
     }
 
     /// Asking for a checkpoint waits for nothing, a repair holding the settings included: Android asks

@@ -293,6 +293,9 @@ fn trims(gap: f64, progress: f64) -> (f64, f64) {
 }
 
 pub(super) fn db_to_gain(db: f64) -> f64 {
+    if db == 0.0 {
+        return 1.0;
+    }
     10f64.powf(db / 20.0)
 }
 
@@ -352,6 +355,10 @@ fn pickup(opening: Option<Opening>, at: f64, start: f64) -> f64 {
 #[inline]
 pub(super) fn fade(curve: FadeCurve, x: f64, down: bool) -> f64 {
     let x = if down { 1.0 - x } else { x };
+    // Every curve starts at 0 and ends at 1 exactly.
+    if x == 0.0 || x == 1.0 {
+        return x;
+    }
     match curve {
         FadeCurve::EqualPower => (x * PI / 2.0).sin(),
         FadeCurve::Linear => x,
@@ -486,12 +493,47 @@ impl Coef {
         [y0, y1]
     }
 
+    /// Whether it passes its input as it is from a clean state, which it then also leaves clean.
+    fn flat(&self) -> bool {
+        self.b0 == 1.0 && self.b1 == self.a1 && self.b2 == self.a2
+    }
+
     /// Two cascaded sections on channel `c`.
     #[inline]
     fn run2(&self, s: &mut [[[f64; 2]; MAX_CHANNELS]; 2], c: usize, x: f64) -> f64 {
         let y = self.run(&mut s[0][c], x);
         self.run(&mut s[1][c], y)
     }
+}
+
+/// The states of one section over a stereo pair, held in registers for a run ([`Coef::run_stereo`]).
+struct Pair([f64; 2], [f64; 2]);
+
+impl Pair {
+    fn of(s: &[[f64; 2]; MAX_CHANNELS]) -> Self {
+        Pair([s[0][0], s[1][0]], [s[0][1], s[1][1]])
+    }
+
+    fn keep(self, s: &mut [[f64; 2]; MAX_CHANNELS]) {
+        (s[0], s[1]) = ([self.0[0], self.1[0]], [self.0[1], self.1[1]]);
+    }
+
+    #[inline(always)]
+    fn run(&mut self, c: &Coef, x: [f64; 2]) -> [f64; 2] {
+        c.run_stereo(&mut self.0, &mut self.1, x)
+    }
+}
+
+/// Gives `take` the energy of each stereo frame of `x`, through `band` where there is one.
+#[inline(always)]
+fn energies(band: Option<Coef>, state: &mut [[f64; 2]; MAX_CHANNELS], x: &[[f64; 2]], mut take: impl FnMut(f64)) {
+    let Some(band) = band else { return x.iter().for_each(|x| take(x[0] * x[0] + x[1] * x[1])) };
+    let mut pair = Pair::of(state);
+    for &x in x {
+        let y = pair.run(&band, x);
+        take(y[0] * y[0] + y[1] * y[1]);
+    }
+    pair.keep(state);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -519,6 +561,8 @@ impl Span {
 /// each is heard.
 #[derive(Clone, Copy, Default)]
 struct Meter {
+    /// Whether anything processes the outgoing and the incoming deck. An untouched one is heard whole, unmeasured.
+    decks: [bool; 2],
     /// A high-pass at the bass swap's cut, when there is one: only the highs are held then.
     band: Option<Coef>,
     /// Outgoing before and after, incoming before and after.
@@ -532,9 +576,10 @@ struct Meter {
 }
 
 impl Meter {
-    fn new(rate: f64, cut: Option<f64>, hold: bool) -> Self {
+    fn new(rate: f64, cut: Option<f64>, hold: bool, decks: [bool; 2]) -> Self {
         let step = |seconds: f64| 1.0 - (-1.0 / (seconds * rate)).exp();
         Meter {
+            decks,
             band: cut.map(|hz| Coef::pass(rate, hz, false)),
             k: step(METER_S),
             release: if hold { step(BALANCE_FALLS_S) } else { 0.0 },
@@ -548,12 +593,28 @@ impl Meter {
     fn feed(&mut self, at: usize, x: &[f64], per_full: f64) {
         // A wide stereo pad can disappear in a mono sum. Measure channel power
         // independently and apply one linked gain to preserve the stereo image.
+        if !self.decks[at / 2] {
+            return;
+        }
         let mut energy = 0.0;
         for (&sample, state) in x.iter().zip(&mut self.state[at]) {
             let y = self.band.as_ref().map_or(sample, |c| c.run(state, sample));
             energy += y * y;
         }
-        let power = energy * per_full * per_full / x.len() as f64;
+        self.take(at, energy, x.len() as f64, per_full);
+    }
+
+    /// [`Meter::feed`] over a run of stereo frames.
+    fn feed_run(&mut self, at: usize, x: &[[f64; 2]], per_full: f64) {
+        let mut state = self.state[at];
+        energies(self.band, &mut state, x, |energy| self.take(at, energy, 2.0, per_full));
+        self.state[at] = state;
+    }
+
+    /// Takes the energy of one frame of `ch` channels.
+    #[inline(always)]
+    fn take(&mut self, at: usize, energy: f64, ch: f64, per_full: f64) {
+        let power = energy * per_full * per_full / ch;
         self.power[at] += self.k * (power - self.power[at]);
         if self.release > 0.0 {
             let peak = &mut self.held[at];
@@ -598,6 +659,21 @@ impl Balance {
         for (&x, state) in x.iter().zip(&mut self.state[d]) {
             energy += self.high.as_ref().map_or(x, |c| c.run(state, x)).powi(2);
         }
+        self.take(d, energy);
+    }
+
+    /// [`Balance::feed`] over a run of stereo frames, whose energies `also` hears of.
+    fn feed_run(&mut self, d: usize, x: &[[f64; 2]], mut also: impl FnMut(f64)) {
+        let mut state = self.state[d];
+        energies(Some(self.high), &mut state, x, |energy| {
+            self.take(d, energy);
+            also(energy);
+        });
+        self.state[d] = state;
+    }
+
+    #[inline(always)]
+    fn take(&mut self, d: usize, energy: f64) {
         self.power[d] += self.k * (energy - self.power[d]);
         self.held[d] = if self.power[d] > self.held[d] { self.power[d] } else { self.held[d] + self.falls * (self.power[d] - self.held[d]) };
     }
@@ -856,9 +932,31 @@ impl Equalizer {
             *x = k.high.run2(high, c, k.low.run2(low, c, *x * k.mid));
         }
     }
+
+    /// [`Equalizer::apply`] over a run of stereo frames, frame `i` at `t(i)` from one setting to the other.
+    fn run_stereo_run(&mut self, from: &Knobs, to: &Knobs, x: &mut [[f64; 2]], t: impl Fn(usize) -> f64) {
+        // Before its first band moves it does nothing at all.
+        if from.flat() && to.flat() && self.state.iter().flatten().flatten().flatten().all(|&s| s == 0.0) {
+            return;
+        }
+        let [low, high] = &mut self.state;
+        let (mut l0, mut l1, mut h0, mut h1) = (Pair::of(&low[0]), Pair::of(&low[1]), Pair::of(&high[0]), Pair::of(&high[1]));
+        for (i, x) in x.iter_mut().enumerate() {
+            let k = from.lerp(to, t(i));
+            let y = l1.run(&k.low, l0.run(&k.low, x.map(|x| x * k.mid)));
+            *x = h1.run(&k.high, h0.run(&k.high, y));
+        }
+        for (pair, state) in [l0, l1, h0, h1].into_iter().zip(low.iter_mut().chain(high)) {
+            pair.keep(state);
+        }
+    }
 }
 
 impl Knobs {
+    fn flat(&self) -> bool {
+        self.mid == 1.0 && self.low.flat() && self.high.flat()
+    }
+
     #[inline]
     fn lerp(&self, to: &Knobs, t: f64) -> Knobs {
         Knobs { mid: self.mid + (to.mid - self.mid) * t, low: self.low.lerp(&to.low, t), high: self.high.lerp(&to.high, t) }
@@ -1830,11 +1928,15 @@ impl Mixer {
             Span { start: s.start.min(by), end: s.end.min(by) }
         };
         self.eq = [p.out_eq.and_then(|e| Equalizer::new(e, p.in_eq, false, |w| window(w.start_ms, w.end_ms))), p.in_eq.and_then(|e| Equalizer::new(e, p.out_eq, true, back))];
-        let processed = [&self.high_pass, &self.low_pass, &self.in_high_pass, &self.in_low_pass].iter().any(|f| f.is_some()) || self.highs_in.is_some() || self.duck.is_some() || self.mid_dip.is_some() || self.eq.iter().any(Option::is_some);
+        let dips = |deck: usize| self.mid_dip.as_ref().is_some_and(|d| d.decks[deck]);
+        let processed = [
+            self.high_pass.is_some() || self.low_pass.is_some() || dips(0) || self.eq[0].is_some(),
+            self.in_high_pass.is_some() || self.in_low_pass.is_some() || self.highs_in.is_some() || self.duck.is_some() || dips(1) || self.eq[1].is_some(),
+        ];
         // Long, locked overlaps need a stable reference across drum hits.
         // On a short handoff the meter must still follow a fast filter move.
         let hold = p.kind.beat_matched() && p.duration_ms.saturating_sub(p.in_delay_ms) >= 4_000;
-        self.meter = processed.then(|| Meter::new(rate, p.bass_swap.map(|_| cut), hold));
+        self.meter = processed.contains(&true).then(|| Meter::new(rate, p.bass_swap.map(|_| cut), hold, processed));
         self.send_ramp = frames(SEND_RAMP_MS).max(1);
         self.echo = p.echo.and_then(|e| {
             let delay = self.echo_delay(e.delay_ms)?;
@@ -1966,7 +2068,7 @@ impl Mixer {
                 };
             }
             if let Some(m) = &mut self.meter {
-                *m = Meter { band: m.band, k: m.k, release: m.release, ..Meter::default() };
+                *m = Meter { decks: m.decks, band: m.band, k: m.k, release: m.release, ..Meter::default() };
             }
             for eq in self.eq.iter_mut().flatten() {
                 eq.state = [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2];
@@ -2115,8 +2217,8 @@ impl Mixer {
             return;
         }
         let per_full = 1.0 / full;
-        // Sends, metering and dry entry need intermediate samples from each deck.
-        if ch == 2 && self.echo.is_none() && self.reverb.is_none() && self.meter.is_none() && self.brake.is_none() && self.roll.is_none() && self.from_dry.is_none() && self.mid_dip.is_none() && self.noise.is_none() {
+        // Sends, a brake, a roll and a dry entry go frame by frame.
+        if ch == 2 && self.echo.is_none() && self.reverb.is_none() && self.brake.is_none() && self.roll.is_none() && self.from_dry.is_none() {
             let mut o = [[0.0f64; 2]; FADE_RUN as usize];
             let mut i = [[0.0f64; 2]; FADE_RUN as usize];
             let out_s = &mut out.as_chunks_mut::<2>().0[..frames];
@@ -2138,7 +2240,13 @@ impl Mixer {
                     o[k] = [load(fo[0]), load(fo[1])];
                     i[k] = [load_inc(fi[0]), load_inc(fi[1])];
                 }
-                self.mix_stereo_run(&mut o[..n], &mut i[..n]);
+                let p0 = self.pos;
+                self.mix_stereo_run(&mut o[..n], &mut i[..n], per_full);
+                if let Some(noise) = self.noise.as_mut() {
+                    for (p, x) in (p0..noise.end()).zip(&mut o[..n]) {
+                        noise.add(p, x);
+                    }
+                }
                 for (fo, &v) in out_s[at..at + n].iter_mut().zip(&o[..n]) {
                     *fo = v.map(|x| store(limit(x, full, per_full)));
                 }
@@ -2159,33 +2267,34 @@ impl Mixer {
     }
 
     /// Mixes a stereo run `o` (outgoing) and `i` (incoming) wholly inside the current `self.fades` run,
-    /// leaving the mixed stereo frames in `o` and advancing `self.pos`.
-    fn mix_stereo_run(&mut self, o: &mut [[f64; 2]], i: &mut [[f64; 2]]) {
+    /// leaving the mixed stereo frames in `o` and advancing `self.pos`. Sample for sample what [`Mixer::mix_frame`]
+    /// makes of them, a stage at a time over the run: keep the two in one order.
+    fn mix_stereo_run(&mut self, o: &mut [[f64; 2]], i: &mut [[f64; 2]], per_full: f64) {
         let p0 = self.pos;
         let n = o.len();
         self.pos += n as u64;
         let (rate, entry) = (self.rate, self.sweep_entry);
-        if let Some(f) = self.high_pass.as_mut() {
-            f.run_stereo_run(rate, entry, p0, o);
+        for (deck, x) in [&*o, &*i].into_iter().enumerate() {
+            let mut meter = self.meter.as_mut().filter(|m| m.decks[deck]);
+            if let Some(b) = &mut self.balance {
+                // Fed the same from the same start, one filter does for both.
+                match meter.as_mut().filter(|m| m.band.is_some() && m.band == Some(b.high)) {
+                    Some(m) => {
+                        b.feed_run(deck, x, |energy| m.take(2 * deck, energy, 2.0, per_full));
+                        continue;
+                    }
+                    None => b.feed_run(deck, x, |_| {}),
+                }
+            }
+            if let Some(m) = meter {
+                m.feed_run(2 * deck, x, per_full);
+            }
         }
-        if let Some(f) = self.low_pass.as_mut() {
+        for f in [&mut self.high_pass, &mut self.low_pass].into_iter().flatten() {
             f.run_stereo_run(rate, entry, p0, o);
         }
         for f in [&mut self.in_high_pass, &mut self.in_low_pass].into_iter().flatten() {
             f.run_stereo_run(rate, entry, p0, i);
-        }
-        if let Some(bass) = &mut self.bass {
-            let start = bass.active.start.saturating_sub(p0) as usize;
-            let end = bass.active.end.saturating_sub(p0) as usize;
-            for (a, b) in o.iter().zip(i.iter()).take(end).skip(start) {
-                bass.feed(a, b);
-            }
-        }
-        if let Some(b) = &mut self.balance {
-            for (x, y) in o.iter().zip(i.iter()) {
-                b.feed(0, x);
-                b.feed(1, y);
-            }
         }
         let run = self.fades;
         let (from, to) = (run.from, run.to);
@@ -2222,6 +2331,34 @@ impl Mixer {
                 }
             }
             (self.duck_state[0], self.duck_state[1]) = ([s0[0], s1[0]], [s0[1], s1[1]]);
+        }
+        if let Some(m) = self.mid_dip.as_ref().filter(|_| from.dip > 0.0 || to.dip > 0.0) {
+            for ((x, state), _) in [&mut *o, &mut *i].into_iter().zip(&mut self.dip_state).zip(m.decks).filter(|(_, on)| *on) {
+                let mut pair = Pair::of(state);
+                for (k, x) in x.iter_mut().enumerate() {
+                    let dip = from.dip + (to.dip - from.dip) * run.t(p0 + k as u64);
+                    if dip > 0.0 {
+                        let bp = pair.run(&m.coef, *x);
+                        *x = [x[0] - dip * bp[0], x[1] - dip * bp[1]];
+                    }
+                }
+                pair.keep(state);
+            }
+        }
+        for (deck, x) in [&mut *o, &mut *i].into_iter().enumerate() {
+            if let Some(eq) = &mut self.eq[deck] {
+                eq.run_stereo_run(&from.knobs[deck], &to.knobs[deck], x, |k| run.t(p0 + k as u64));
+            }
+            if let Some(m) = self.meter.as_mut().filter(|m| m.decks[deck]) {
+                m.feed_run(2 * deck + 1, x, per_full);
+            }
+        }
+        if let Some(bass) = &mut self.bass {
+            let start = bass.active.start.saturating_sub(p0) as usize;
+            let end = bass.active.end.saturating_sub(p0) as usize;
+            for (a, b) in o.iter().zip(i.iter()).take(end).skip(start) {
+                bass.feed(a, b);
+            }
         }
         let (out0, out_d) = (from.out, to.out - from.out);
         let (inc0, inc_d) = (from.inc, to.inc - from.inc);
@@ -2960,6 +3097,10 @@ mod tests {
             swap.kind = if matched { TransitionKind::BeatMatched } else { TransitionKind::EqualPowerFade };
             swap.bass_swap = Some(crate::types::BassSwap { at_ms: 250, len_ms: 90, cut_hz: 200.0 });
             swap.vocal_duck = Some(VocalDuck { until_ms: 300, release_ms: 100, db: -9.0, hz: 1200.0 });
+            plans.push(swap.clone());
+            swap.vocal_duck = None;
+            swap.high_pass = Some(Sweep { start_ms: 60, end_ms: 300, from_hz: 30.0, to_hz: 900.0 });
+            swap.mid_dip = Some(MidDip { window: Window { start_ms: 80, end_ms: 400 }, db: -6.0, hz: 900.0, outgoing: true, incoming: false });
             plans.push(swap);
         }
         let frames = 30000;

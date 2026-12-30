@@ -9,6 +9,7 @@ use nori_model::Keyed;
 
 use crate::{Core, Song};
 
+pub use nori_queue::measuring;
 pub use nori_queue::queue::*;
 pub use nori_queue::Session;
 use nori_player::playlist::Playlist;

@@ -152,6 +152,9 @@ pub trait App: Host {
     fn output_changed(&mut self, _kind: crate::outputs::OutputKind, _name: &str) -> Option<(String, Option<Sound>)> {
         None
     }
+    /// Song `id` is heard at `ms`, going on at `speed` (0 while it stands still): how long the songs prepared in the
+    /// background still have.
+    fn placed(&mut self, _id: &ItemKey, _ms: i64, _speed: f32) {}
     /// Songs were measured in the background since last asked: replan.
     fn measured(&mut self) -> bool {
         false

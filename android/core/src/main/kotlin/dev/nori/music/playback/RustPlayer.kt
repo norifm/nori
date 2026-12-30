@@ -167,6 +167,11 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun openPublic(key: String): Int = player.openPublic(key)
     /** The same over the stream cache: asked once a song has arrived whole, to play it from disk, not memory. */
     fun streamed(key: String): Array<String>? = player.streamed(key)
+    /**
+     * The file of the stream cache [key]'s bytes are being written to and the song's byte it begins with, for the
+     * core to measure the song from; null for none. Asked every quarter megabyte.
+     */
+    fun written(key: String): Array<String>? = player.written(key)
     /** [streamed] for when the network fails: a copy missing only the tags at its end is played as it is. */
     fun cached(key: String): Array<String>? = player.cached(key)
     /**
@@ -1384,7 +1389,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             return if (status > 0) RustBody(null, -1, status = status) {} else null
         }
         loaded(+1)
-        return RustBody(source, if (length == C.LENGTH_UNSET.toLong()) -1 else length) { tickets.end(ticket); loaded(-1) }
+        return RustBody(source, if (length == C.LENGTH_UNSET.toLong()) -1 else length) {
+            nori.sources.streamWritten.closed(key)
+            tickets.end(ticket)
+            loaded(-1)
+        }
     }
 
     internal fun openPublic(key: String): Int = runCatching { nori.sources.publicDownloads.open(key) }.getOrDefault(-1)
@@ -1392,6 +1401,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         runCatching { nori.sources.downloadFiles(key, 0) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
     internal fun streamed(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key)
     internal fun cached(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key, MediaSources.TAIL)
+    internal fun written(key: String): Array<String>? = nori.sources.streamWritten.of(key)?.let { arrayOf(it.file.path, it.position.toString()) }
     private fun wholeFiles(cache: Cache, key: String, tail: Long = 0): Array<String>? =
         runCatching { AutoMixPrefetch.files(cache, key, tail) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
     internal fun kept(key: String): Boolean = runCatching { MediaSources.isWhole(nori.sources.streamCache, key) }.getOrDefault(true)

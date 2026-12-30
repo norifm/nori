@@ -1227,6 +1227,10 @@ impl AudioOutput for TrackOutput {
         true
     }
 
+    fn takes_short(&self) -> bool {
+        !self.float && self.format.is_some_and(|f| !packed24(f, false))
+    }
+
     /// Applies to the next track opened.
     fn float(&mut self, on: bool) {
         self.float = on;
