@@ -208,7 +208,7 @@ export type Jam = {
 export type Devices = {
   places?: { order: string[]; more: number; pair: boolean; rows: { key: string; kind: "Here" | "Device" | "Reached"; index: number; active: boolean; detail: string }[] };
   outputs?: { via: string; name: string; plugin: string; id: string; look: string }[];
-  on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | "Profile" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; title?: string; playing: boolean; nearby: boolean; refused: string | null }[] };
+  on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | "Profile" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; title?: string; playing: boolean; nearby: boolean; refused: string | null; /** What its page offers; null: it has none. */ page: "Disconnect" | "Connect" | null; artist?: string | null; cover?: string | null }[] };
 
 export type SettingRow = {
   item:

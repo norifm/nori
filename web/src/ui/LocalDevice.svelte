@@ -6,7 +6,9 @@
   import Icon from "./Icon.svelte";
   import PanelRow from "./PanelRow.svelte";
 
-  let { active }: { active: boolean } = $props();
+  let { active, detail }: { active: boolean; detail: string } = $props();
+  // Core says Playing while another device plays too, even with the music here paused.
+  const playing = $derived(detail === "Playing" && player.now?.state === "Playing" ? player.now.song?.title : undefined);
   // Only list outputs this origin can use. Never ask for a microphone to reveal speaker names.
   const media = navigator.mediaDevices as (MediaDevices & { selectAudioOutput?(): Promise<MediaDeviceInfo> }) | undefined;
   const supported = media && typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
@@ -64,7 +66,7 @@
 </script>
 
 {#snippet chevron()}<Icon name="nav-arrow-down" />{/snippet}
-<PanelRow icon="globe" title={W.thisBrowser} sub={active ? player.output?.label : ""} lit={active} data-device=""
+<PanelRow icon="globe" title={W.thisBrowser} sub={active ? player.output?.label || (playing && W.devicePlaying(playing)) : detail === "Bring" ? W.moveHere : ""} lit={active} data-device=""
   aria-haspopup={active && canChoose ? "menu" : undefined} aria-expanded={active && canChoose ? expanded : undefined}
   aria-description={active ? (canChoose ? W.audioOutput : W.outputSettings) : undefined}
   onclick={click} end={active && canChoose ? chevron : undefined} />

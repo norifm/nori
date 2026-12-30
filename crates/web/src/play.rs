@@ -1347,7 +1347,9 @@ impl Nori {
             let names = remote.as_ref().map(|r| nori_core::remote::device_names(devices.clone(), r.me(), words)).unwrap_or_default();
             let list: Vec<Value> = devices.iter().zip(names).map(|(d, name)| json!({
                 "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "title": d.now.as_ref().map(|e| &e.title),
-                "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused
+                "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused,
+                "page": d.page.map(|p| format!("{p:?}")), "artist": d.now.as_ref().map(|e| &e.artist),
+                "cover": d.now.as_ref().and_then(|e| e.cover_art.as_ref()).map(|c| crate::pages::cover(h.core.as_ref(), c, 300))
             })).collect();
             let outputs: Vec<Value> = reached.iter().map(|r| json!({"via": r.via, "name": r.output.name, "plugin": r.output.plugin, "id": r.output.id, "look": format!("{:?}", r.output.look)})).collect();
             json!({ "on": remote.is_some(), "me": remote.map(|r| r.id().to_owned()), "here": here, "libraryWaits": waits, "active": active, "list": list, "places": places, "outputs": outputs }).to_string()
@@ -1367,6 +1369,20 @@ impl Nori {
     pub fn pick(&self, id: String) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
             r.pick((!id.is_empty()).then_some(id));
+        }
+    }
+
+    /// Leaves the device controlled here playing, and gives this browser its own queue back.
+    pub fn disconnect(&self) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.disconnect();
+        }
+    }
+
+    /// Controls device `id`, which goes on with what it plays.
+    pub fn connect(&self, id: String) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.connect(id);
         }
     }
 }

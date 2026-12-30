@@ -68,8 +68,22 @@ class Remote {
   async pick(id: string) {
     // Music moving here plays here: the sound card is made in this click.
     if (!id && !(await player.soundCard())) return;
+    await this.move("pick", id);
+  }
+
+  /** Leaves the device controlled here playing. */
+  disconnect() {
+    return this.move("disconnect");
+  }
+
+  /** Controls device `id`, which goes on with what it plays. */
+  connect(id: string) {
+    return this.move("connect", id);
+  }
+
+  private async move(call: string, ...args: string[]) {
     try {
-      await this.act(() => ask("pick", id));
+      await this.act(() => ask(call, ...args));
       await player.refresh();
     } catch (e) {
       if (!(e instanceof rpc.Elsewhere)) ui.say(W.playbackFailed(e));

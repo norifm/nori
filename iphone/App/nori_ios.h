@@ -324,6 +324,10 @@ int32_t nori_ios_library_waits(void);
 char *nori_ios_remote_devices(const char *previous, int32_t expanded);
 /// Moves the music to device `id`, or here (empty).
 void nori_ios_remote_pick(const char *id);
+/// Leaves the device controlled here playing; this iPhone has its own queue again.
+void nori_ios_remote_disconnect(void);
+/// Controls device `id`, which goes on with what it plays.
+void nori_ios_remote_connect(const char *id);
 /// Pick a speaker another device reaches, by its stable plugin and target IDs.
 void nori_ios_remote_cast_on(const char *plugin, const char *id);
 /// Playback failure kinds (`NORI_REPORT_ERROR` index).

@@ -198,6 +198,17 @@ if (!only || only.includes("playon")) {
   expect(onGuest.song?.title === song && onGuest.state === "Playing" && !onGuest.device && report.playOn.guestHeardS > 2, "music moved to another browser plays there");
   expect(Math.abs(pace - 1) < 0.04, "music moved to a browser whose sound card is 44.1 kHz plays at its own pace");
   expect(onHost.device && shownThere.includes(onHost.device) && hostQuiet < 0.2, "the browser it moved from shows it playing there and plays nothing");
+  // Its page leaves it playing, and controls it again.
+  await host.click(`#devices [data-options="${there}"]`);
+  await (await host.waitForSelector("#device-disconnect")).click();
+  await until(host, async () => !JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
+  const apart = { host: await json(host, "now"), guest: await json(guest, "now") };
+  expect(!apart.host.device && apart.host.state !== "Playing" && apart.guest.state === "Playing", "a disconnected browser plays on, and this one has its own player, paused");
+  await (await host.waitForSelector(`#devices [data-options="${there}"]`)).click();
+  await (await host.waitForSelector("#device-connect")).click();
+  await until(host, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
+  const again = { host: await json(host, "now"), guest: await json(guest, "now") };
+  expect(!!again.host.device && again.guest.state === "Playing" && again.guest.song?.title === apart.guest.song?.title, "connected again, it is controlled from here and plays on");
   // Back here.
   const back = await heard(host);
   await host.click('#devices [data-device=""]');

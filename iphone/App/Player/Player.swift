@@ -367,6 +367,8 @@ struct DevicesSheet: View {
     }
 
     @State private var next: JamSheet.Way?
+    /// The device whose page is open, by id.
+    @State private var page: String?
     /// The invite of the jam being joined from its row, and why the last one was not.
     @State private var joining: String?
     @State private var failed: String?
@@ -380,11 +382,15 @@ struct DevicesSheet: View {
         let snapshot = takenJSON(nori_ios_remote_devices(previous, 1)) as? [String: Any] ?? [:]
         let keys = snapshot["order"] as? [String] ?? []
         let rows = (snapshot["rows"] as? [[String: Any]] ?? []).map(OutputPlace.init)
+        // It goes with its device, or once there is nothing to do on it.
+        let opened = rows.first { $0.page != nil && $0.text("id") == page }
         let sync = SyncState.read()
         let showJam = now.jam || hosted.on || Setting.value("remoteControl") != "false"
         VStack(spacing: 0) {
             if let next {
                 JamSheet(way: next) { self.next = nil }
+            } else if let opened {
+                PlaybackSheet(title: opened.name, back: { page = nil }) { devicePage(opened) }
             } else {
                 PlaybackSheet(title: now.jam ? L("On this device") : L("Playing on")) {
                     ScrollView {
@@ -424,6 +430,7 @@ struct DevicesSheet: View {
             }
         }
         .onChange(of: keys, initial: true) { _, value in order = value }
+        .onChange(of: opened == nil) { _, gone in if gone { page = nil } }
         .onAppear { nori_ios_remote_watch(1); nori_ios_sync_jam_look(1); Ask.outputPicker(open: true).go() }
         .onDisappear { nori_ios_remote_watch(0); nori_ios_sync_jam_look(0); Ask.outputPicker(open: false).go() }
         .onChange(of: nori.joinFailed) { _, why in if let why, joining != nil { (joining, failed) = (nil, why) } }
@@ -437,10 +444,42 @@ struct DevicesSheet: View {
     }
 
     private func place(_ output: OutputPlace) -> some View {
-        PlaceRow(title: output.name, glyph: output.glyph, detail: output.detail, plays: output.active, remote: !output.local) {
-            move(output)
+        let options: (() -> Void)? = output.page == nil ? nil : { page = output.text("id") }
+        return PlaceRow(title: output.name, glyph: output.glyph, detail: output.detail, plays: output.active, remote: !output.local, options: options) {
+            if output.active { options?() } else { move(output) }
         }
-        .disabled(output.active)
+        .disabled(output.active && options == nil)
+    }
+
+    /// Another device's page: what plays there, and leaving it or controlling it.
+    private func devicePage(_ output: OutputPlace) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                HStack(spacing: Space.groupInset) {
+                    Cover(id: output.text("cover"), side: 52)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(output.text("title")).type(16, .semibold).foregroundStyle(look.text).lineLimit(1)
+                        Text(output.text("artist")).type(13).foregroundStyle(look.soft).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Space.groupInset).padding(.top, 6).padding(.bottom, 10)
+                .accessibilityElement(children: .combine)
+                if output.page == "Disconnect" {
+                    PlaceRow(title: Say.disconnect, glyph: Iconoir.linkSlash, detail: Say.disconnectDetail(playing: output.playing)) {
+                        nori_ios_remote_disconnect()
+                        page = nil
+                    }
+                } else {
+                    PlaceRow(title: Say.connect, glyph: Iconoir.link, detail: Say.connectDetail) {
+                        nori_ios_remote_connect(output.text("id"))
+                        page = nil
+                    }
+                }
+            }
+            .padding(.horizontal, Space.gutter - Space.groupInset)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     /// This iPhone while it plays: a tap opens the system's outputs.
@@ -448,7 +487,7 @@ struct DevicesSheet: View {
         let look = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
         let port = look["port"] as? Int ?? 0
         let name = Say.outputName(port: port, name: look["name"] as? String)
-        return PlaceLabel(title: output.name, glyph: output.glyph, detail: port == 0 ? nil : name, plays: true, chevron: true)
+        return PlaceLabel(title: output.name, glyph: output.glyph, detail: port == 0 ? output.detail : name, plays: true, chevron: true)
             .accessibilityHidden(true)
             .overlay {
                 RoutePicker().accessibilityLabel(output.name).accessibilityValue(name).accessibilityHint(L("Audio output")).accessibilityAddTraits(.isSelected)
@@ -467,14 +506,21 @@ private struct OutputPlace: Identifiable {
     var active: Bool { row["active"] as? Bool == true }
     var local: Bool { kind == "Here" }
     func text(_ key: String) -> String { data[key] as? String ?? "" }
+    var playing: Bool { data["playing"] as? Bool == true }
+    /// What its page offers, "Disconnect" or "Connect"; nil: it has none.
+    var page: String? { data["page"] as? String }
     var name: String { local ? Say.thisIPhone : text("name") }
     @MainActor var glyph: [GlyphPart] {
         if local { return Iconoir.smartphoneDevice }
         if kind == "Device" { return Glyph.device(data["type"] as? Int ?? 0) }
         return Casts.glyph(text("look"))
     }
-    var detail: String? {
+    @MainActor var detail: String? {
         switch row["detail"] as? String {
+        case "Playing" where local:
+            // Said while another device plays too, even with the music here paused.
+            Nori.shared.now.playing ? Nori.shared.now.song.map { LF("Playing %@", $0.title) } : nil
+        case "Bring": Say.moveHere
         case "Playing": LF("Playing %@", text("title"))
         case "Through": LF("Through %@", text("via"))
         case "Offline": L("Offline")
@@ -524,14 +570,19 @@ private struct PlaceRow: View {
     let title: String, glyph: [GlyphPart]
     var detail: String?
     var plays = false, remote = false, chevron = false
+    /// Opens its page, from a button of its own at the row's end.
+    var options: (() -> Void)?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            PlaceLabel(title: title, glyph: glyph, detail: detail, plays: plays, remote: remote, chevron: chevron)
+            PlaceLabel(title: title, glyph: glyph, detail: detail, plays: plays, remote: remote, chevron: chevron, trailing: options == nil ? Space.groupInset : 44)
         }
         .buttonStyle(Pressed())
         .accessibilityAddTraits(plays ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if let options { GlyphButton(glyph: Iconoir.navArrowRight, label: Say.deviceOptions(title), size: 18, quiet: true, action: options) }
+        }
         ._trait(RowInset.self, Space.groupInset * 2 + 20)
     }
 }
@@ -540,6 +591,7 @@ private struct PlaceLabel: View {
     let title: String, glyph: [GlyphPart]
     var detail: String?
     var plays = false, remote = false, chevron = false
+    var trailing = Space.groupInset
     @Environment(\.look) private var look
 
     var body: some View {
@@ -555,7 +607,7 @@ private struct PlaceLabel: View {
             if chevron { Glyph(Iconoir.navArrowRight, 18).foregroundStyle(plays ? ink : look.soft) } else if plays { Glyph(Iconoir.check, 21) }
         }
         .foregroundStyle(ink)
-        .padding(.horizontal, Space.groupInset).padding(.vertical, 4).frame(minHeight: 54).contentShape(Rectangle())
+        .padding(.leading, Space.groupInset).padding(.trailing, trailing).padding(.vertical, 4).frame(minHeight: 54).contentShape(Rectangle())
         .background(plays ? ink.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
 }

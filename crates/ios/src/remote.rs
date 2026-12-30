@@ -208,7 +208,8 @@ pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expand
                 let data = match r.kind {
                     PlaceKind::Device => {
                         let d = &devices[i];
-                        json!({"id": d.id, "name": names[i], "type": d.kind as u8, "title": d.now.as_ref().map(|e| &e.title), "refused": refusal_code(d.refused)})
+                        json!({"id": d.id, "name": names[i], "type": d.kind as u8, "title": d.now.as_ref().map(|e| &e.title), "artist": d.now.as_ref().map(|e| &e.artist), "cover": d.now.as_ref().and_then(|e| e.cover_art.as_ref()),
+                            "playing": d.state.as_ref().is_some_and(|s| s.playing), "page": d.page.map(|p| format!("{p:?}")), "refused": refusal_code(d.refused)})
                     }
                     PlaceKind::Reached => {
                         let o = &outputs[i];
@@ -238,6 +239,30 @@ pub unsafe extern "C" fn nori_ios_remote_pick(id: *const c_char) {
         let id = c_text(id);
         if let Some(r) = remote() {
             r.pick((!id.is_empty()).then_some(id));
+        }
+    })
+}
+
+/// Leaves the device controlled here playing, and gives this iPhone its own queue back.
+#[no_mangle]
+pub extern "C" fn nori_ios_remote_disconnect() {
+    nori_core::door::door(|| {
+        if let Some(r) = remote() {
+            r.disconnect();
+        }
+    })
+}
+
+/// Controls device `id`, which goes on with what it plays.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_remote_connect(id: *const c_char) {
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        if let Some(r) = remote() {
+            r.connect(id);
         }
     })
 }
