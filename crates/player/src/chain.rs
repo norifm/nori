@@ -1,40 +1,15 @@
-//! The processors between the transition engine and the track, and the input they were given while
-//! the track may still be asked to play what they made of it. With the processors' state kept every
-//! [`MARK_FRAMES`], their output can be made again from any frame the track holds: a sound change
-//! starts where the track can still change, continuing the old sound's state there.
+//! The sink's tape: the input its chain was given while the track may still be asked to play what came of it,
+//! and the places the chain was at in it now and then. A sound change starts where the track can still
+//! change, made by a new chain that goes on from the last place before there ([`crate::render`]).
 
 use std::collections::VecDeque;
 
-use crate::dsp::Equalizer;
-use crate::pcm::Encoding;
-use crate::silence::SilenceSkipper;
-use crate::speed::SpeedPitch;
-use crate::stage::{Saved, SongFacts, Stages};
+use crate::render::Place;
+use crate::stage::SongFacts;
 use std::sync::Arc;
 
-/// Input frames between kept states: the most that is run again to reach a splice.
-pub(crate) const MARK_FRAMES: u64 = 8192;
-
-/// The chain in media3's order: equalizer, silence skipping, speed.
-#[derive(Default)]
-pub struct Processors {
-    pub eq: Option<Equalizer>,
-    pub silence: Option<SilenceSkipper>,
-    pub speed: Option<SpeedPitch>,
-}
-
-/// `clone_from` keeps every buffer's memory.
-impl Clone for Processors {
-    fn clone(&self) -> Self {
-        Processors { eq: self.eq.clone(), silence: self.silence.clone(), speed: self.speed.clone() }
-    }
-
-    fn clone_from(&mut self, o: &Self) {
-        self.eq.clone_from(&o.eq);
-        self.silence.clone_from(&o.silence);
-        self.speed.clone_from(&o.speed);
-    }
-}
+/// Input frames between kept places: the most that is run for nothing, besides the warm-up, to reach a splice.
+pub(crate) const MARK_FRAMES: u64 = 2048;
 
 /// Input as offered: its first frame, song frames per frame, timeline position (µs) of that frame,
 /// the gain the chain applies to it (1 when the samples are at their level), and what the stages read
@@ -48,21 +23,11 @@ pub struct Piece {
     pub song: Arc<SongFacts>,
 }
 
-impl Piece {
-    /// Timeline position (µs) and pace of input frame `frame` of this piece.
-    pub fn at(&self, frame: u64, rate: u32) -> (i64, f64) {
-        (self.pts + ((frame - self.frame) as f64 * self.pace * 1e6 / rate as f64) as i64, self.pace)
-    }
-}
-
-/// The processors' and stages' state before input frame `frame`, when they had made `out` frames of
-/// output from `media` song frames of input.
+/// A place the chain was at, and the song frames of the input before it since the flush.
+#[derive(Debug, Clone, Copy)]
 pub struct Mark {
-    pub frame: u64,
-    pub out: u64,
+    pub place: Place,
     pub media: f64,
-    pub chain: Processors,
-    pub(crate) stages: Saved,
 }
 
 /// Input kept since the flush, from the oldest mark the track may still need. A ring in which each
@@ -81,8 +46,6 @@ pub struct Kept {
     /// The first frame kept from the ring's beginning while older ones lie after it.
     wrap: Option<u64>,
     marks: VecDeque<Mark>,
-    /// Marks let go, reused so keeping one does not allocate.
-    spare: Vec<(Processors, Saved)>,
 }
 
 impl Kept {
@@ -95,23 +58,25 @@ impl Kept {
         self.frame_bytes = frame_bytes.max(1);
         self.pieces.clear();
         self.wrap = None;
-        while let Some(m) = self.marks.pop_front() {
-            self.spare.push((m.chain, m.stages));
-        }
+        self.marks.clear();
         let room = frames as usize * self.frame_bytes;
         // Exactly the room asked for: after a song of a higher rate, one of a lower gives the rest back.
         if self.bytes.len() != room {
             self.bytes = vec![0; room];
         }
-        let marks = (frames / MARK_FRAMES) as usize + 2;
+        let marks = (frames / MARK_FRAMES) as usize + 8;
         self.marks.reserve(marks);
-        self.spare.reserve(marks);
     }
 
     /// Bytes held for the input, used or not.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.bytes.capacity()
+    }
+
+    /// The first frame kept.
+    pub fn first(&self) -> u64 {
+        self.first
     }
 
     /// The frame after the last kept.
@@ -193,42 +158,27 @@ impl Kept {
         to
     }
 
-    /// Keeps `chain`'s and `stages`' state before `frame` if the last mark is [`MARK_FRAMES`] back (or
-    /// there is none); returns whether it did.
-    pub(crate) fn mark(&mut self, frame: u64, out: u64, media: f64, chain: &Processors, stages: &mut Stages) -> bool {
-        if self.marks.back().is_some_and(|m| frame < m.frame + MARK_FRAMES) {
-            return false;
-        }
-        self.push_mark(frame, out, media, chain, stages);
-        true
+    /// Whether a place at input frame `input` is far enough from the last kept to be kept too.
+    pub(crate) fn wants_mark(&self, input: u64) -> bool {
+        self.marks.back().is_none_or(|m| input >= m.place.input() + MARK_FRAMES)
     }
 
-    /// Keeps `chain`'s and `stages`' state before `frame` as it changed there, in place of any mark from
-    /// `frame` on.
-    pub(crate) fn mark_changed(&mut self, frame: u64, out: u64, media: f64, chain: &Processors, stages: &mut Stages) {
-        while self.marks.back().is_some_and(|m| m.frame >= frame) {
-            let m = self.marks.pop_back().expect("checked");
-            self.spare.push((m.chain, m.stages));
+    /// Keeps `mark` in place of any it is not after.
+    pub(crate) fn mark(&mut self, mark: Mark) {
+        while self.marks.back().is_some_and(|m| m.place.input() >= mark.place.input() || m.place.made() > mark.place.made()) {
+            self.marks.pop_back();
         }
-        self.push_mark(frame, out, media, chain, stages);
+        self.marks.push_back(mark);
     }
 
-    fn push_mark(&mut self, frame: u64, out: u64, media: f64, chain: &Processors, stages: &mut Stages) {
-        let (mut kept, mut saved) = self.spare.pop().unwrap_or_default();
-        kept.clone_from(chain);
-        stages.save(&mut saved);
-        self.marks.push_back(Mark { frame, out, media, chain: kept, stages: saved });
-    }
-
-    /// Lets go of what comes before the last mark at or before output frame `out`.
-    pub fn trim(&mut self, out: u64) {
-        while self.marks.len() >= 2 && self.marks[1].out <= out {
-            let m = self.marks.pop_front().expect("two marks");
-            self.spare.push((m.chain, m.stages));
+    /// Lets go of what comes more than `lead` frames before the last mark at or before output frame `out`.
+    pub fn trim(&mut self, out: u64, lead: u64) {
+        while self.marks.len() >= 2 && self.marks[1].place.made() <= out {
+            self.marks.pop_front();
         }
-        let Some(from) = self.marks.front().map(|m| m.frame) else { return };
+        let Some(from) = self.marks.front().map(|m| m.place.input().saturating_sub(lead)) else { return };
         self.first = self.first.max(from);
-        while self.pieces.len() >= 2 && self.pieces[1].0.frame <= from {
+        while self.pieces.len() >= 2 && self.pieces[1].0.frame <= self.first {
             self.pieces.pop_front();
         }
         if let Some((p, at)) = self.pieces.front() {
@@ -243,26 +193,23 @@ impl Kept {
         !self.marks.is_empty()
     }
 
-    /// The last mark that `f` holds for.
-    pub fn mark_where(&self, f: impl Fn(&Mark) -> bool) -> Option<usize> {
-        self.marks.iter().rposition(f)
+    /// The last mark that `f` holds for, or the first kept.
+    pub fn mark_where(&self, f: impl Fn(&Mark) -> bool) -> Option<Mark> {
+        self.marks.iter().rfind(|m| f(m)).or(self.marks.front()).copied()
     }
 
-    pub fn mark_at(&self, k: usize) -> &Mark {
-        &self.marks[k]
-    }
-
-    /// Lets go of the marks after input frame `frame`.
-    pub fn forget_after(&mut self, frame: u64) {
-        while self.marks.back().is_some_and(|m| m.frame > frame) {
-            let m = self.marks.pop_back().expect("checked");
-            self.spare.push((m.chain, m.stages));
+    /// Lets go of the marks after output frame `out`.
+    pub fn forget_after(&mut self, out: u64) {
+        while self.marks.back().is_some_and(|m| m.place.made() > out) {
+            self.marks.pop_back();
         }
     }
 
     /// Lets go of the input from frame `frame` on.
     pub fn forget_from(&mut self, frame: u64) {
-        self.forget_after(frame);
+        while self.marks.back().is_some_and(|m| m.place.input() > frame) {
+            self.marks.pop_back();
+        }
         let frame = frame.clamp(self.first, self.end);
         self.end = frame;
         while self.pieces.back().is_some_and(|(p, _)| p.frame >= frame) {
@@ -275,14 +222,21 @@ impl Kept {
 
     /// Song frames of the input from frame `frame` on.
     pub fn media_from(&self, frame: u64) -> f64 {
-        let mut media = 0.0;
-        for (k, (p, _)) in self.pieces.iter().enumerate() {
-            let end = self.pieces.get(k + 1).map_or(self.end, |(n, _)| n.frame);
-            if end > frame {
-                media += (end - p.frame.max(frame)) as f64 * p.pace;
+        let (mut media, mut end) = (0.0, self.end);
+        // From the last on: most ask for the end of what is kept.
+        for (p, _) in self.pieces.iter().rev() {
+            if end <= frame {
+                break;
             }
+            media += (end - p.frame.max(frame)) as f64 * p.pace;
+            end = p.frame;
         }
         media
+    }
+
+    /// Song frames of the input before frame `to`, from `from` on.
+    pub fn media_between(&self, from: u64, to: u64) -> f64 {
+        self.media_from(from) - self.media_from(to.max(from))
     }
 
     /// The input frame at timeline position `pts` (as a song's frames are stamped: whole µs, rounded
@@ -309,52 +263,14 @@ impl Kept {
         &self.bytes[at..at + (to - from) as usize * self.frame_bytes]
     }
 
-    /// Scales the input from frame `from` whose timeline position is in `pts` by `ratio`: its gain, or
-    /// the samples where they carry it.
-    pub fn rescale(&mut self, from: u64, pts: std::ops::Range<i64>, ratio: f32, encoding: Encoding, rate: u32) {
-        let mut k = 0;
-        while k < self.pieces.len() {
-            let (p, at) = self.pieces[k].clone();
-            let end = self.pieces.get(k + 1).map_or(self.end, |(n, _)| n.frame);
-            k += 1;
-            if end <= from || !pts.contains(&p.pts) {
-                continue;
-            }
-            let byte = |f: u64| at + (f - p.frame) as usize * self.frame_bytes;
-            if p.gain == 1.0 {
-                let range = byte(p.frame.max(from).max(self.first))..byte(end);
-                crate::pcm::scale(&mut self.bytes[range], encoding, ratio);
-            } else if p.frame < from {
-                // What comes before `from` is run again at the gain it was run at.
-                let at = byte(from);
-                self.pieces.insert(k, (Piece { frame: from, pts: p.at(from, rate).0, gain: p.gain * ratio, ..p }, at));
-                k += 1;
-            } else {
-                self.pieces[k - 1].0.gain *= ratio;
-            }
-        }
+    /// Scales the gain of the input whose timeline position is in `pts` by `ratio`.
+    pub fn rescale(&mut self, pts: std::ops::Range<i64>, ratio: f32) {
+        self.pieces.iter_mut().filter(|(p, _)| pts.contains(&p.pts)).for_each(|(p, _)| p.gain *= ratio);
     }
 
-    /// The input from frame `from` of the song `was` tells of is now told of by `now` (its prepared
-    /// data came); what comes before `from` is run again as it was.
-    pub fn retell(&mut self, from: u64, was: &Arc<SongFacts>, now: &Arc<SongFacts>, rate: u32) {
-        let mut k = 0;
-        while k < self.pieces.len() {
-            let end = self.pieces.get(k + 1).map_or(self.end, |(n, _)| n.frame);
-            let (p, at) = &self.pieces[k];
-            k += 1;
-            if end <= from || !Arc::ptr_eq(&p.song, was) {
-                continue;
-            }
-            if p.frame < from {
-                let at = at + (from - p.frame) as usize * self.frame_bytes;
-                let rest = Piece { frame: from, pts: p.at(from, rate).0, song: now.clone(), ..p.clone() };
-                self.pieces.insert(k, (rest, at));
-                k += 1;
-            } else {
-                self.pieces[k - 1].0.song = now.clone();
-            }
-        }
+    /// The input of the song `was` tells of is now told of by `now` (its prepared data came).
+    pub fn retell(&mut self, was: &Arc<SongFacts>, now: &Arc<SongFacts>) {
+        self.pieces.iter_mut().filter(|(p, _)| Arc::ptr_eq(&p.song, was)).for_each(|(p, _)| p.song = now.clone());
     }
 }
 
@@ -370,16 +286,22 @@ mod tests {
     fn trimmed_to_mark_before_played() {
         let mut k = Kept::default();
         k.restart(0, 4, 0);
-        let (chain, mut stages) = (Processors::default(), Stages::default());
         for i in 0..4u64 {
-            k.mark(i * MARK_FRAMES, i * MARK_FRAMES, 0.0, &chain, &mut stages);
+            mark(&mut k, i * MARK_FRAMES);
             k.keep(&frames(MARK_FRAMES, i as u8), 1.0, i as i64 * 1000, 1.0, &crate::stage::no_facts());
         }
-        k.trim(2 * MARK_FRAMES + 5);
-        assert_eq!(k.mark_at(0).frame, 2 * MARK_FRAMES, "nothing kept before the mark still needed");
+        k.trim(2 * MARK_FRAMES + 5, 100);
+        assert_eq!(k.first(), 2 * MARK_FRAMES - 100, "nothing kept before what warms up to the mark still needed");
         assert_eq!(k.frames(2 * MARK_FRAMES, 2 * MARK_FRAMES + 1), &frames(1, 2)[..], "the input kept is the input given");
         assert_eq!(k.end(), 4 * MARK_FRAMES);
         assert_eq!(k.piece(3 * MARK_FRAMES + 1), Some((Piece { frame: 3 * MARK_FRAMES, pace: 1.0, pts: 3000, gain: 1.0, song: crate::stage::no_facts() }, 4 * MARK_FRAMES)));
+    }
+
+    /// A chain at 1x that was at input frame `at`.
+    fn mark(k: &mut Kept, at: u64) {
+        if k.wants_mark(at) {
+            k.mark(Mark { place: Place::at(at, at), media: 0.0 });
+        }
     }
 
     /// Frames `from..from + n`, each its own number.
@@ -409,15 +331,14 @@ mod tests {
     #[test]
     fn playing_keeps_its_input_in_the_room_made_for_it() {
         let mut k = Kept::default();
-        let room = 12 * MARK_FRAMES;
+        let room = 20 * MARK_FRAMES;
         k.restart(0, 4, room);
-        let (chain, mut stages) = (Processors::default(), Stages::default());
         for (i, n) in [4096, 1152, 4608, 576, 8192].into_iter().cycle().take(400).enumerate() {
             let at = k.end();
-            k.mark(at, at, 0.0, &chain, &mut stages);
+            mark(&mut k, at);
             k.keep(&numbered(at, n), 1.0, i as i64, 1.0, &crate::stage::no_facts());
             // The track holds eight marks' worth of output.
-            k.trim(k.end().saturating_sub(8 * MARK_FRAMES));
+            k.trim(k.end().saturating_sub(7 * MARK_FRAMES), MARK_FRAMES);
             assert_whole(&k);
             assert!(k.bytes.capacity() <= room as usize * 4, "{} bytes held for {room} frames", k.bytes.capacity());
         }
@@ -427,16 +348,15 @@ mod tests {
     fn input_forgotten_and_scaled_across_the_wrap() {
         let mut k = Kept::default();
         k.restart(0, 4, 4 * MARK_FRAMES);
-        let (chain, mut stages) = (Processors::default(), Stages::default());
-        let mut keep = |k: &mut Kept, n: u64| {
+        let keep = |k: &mut Kept, n: u64| {
             let at = k.end();
-            k.mark(at, at, 0.0, &chain, &mut stages);
+            mark(k, at);
             k.keep(&numbered(at, n), 1.0, at as i64, 1.0, &crate::stage::no_facts());
         };
         for _ in 0..3 {
             keep(&mut k, MARK_FRAMES);
         }
-        k.trim(2 * MARK_FRAMES);
+        k.trim(2 * MARK_FRAMES, 0);
         // A piece that fits only from the start of the ring, then the input from inside it forgotten.
         keep(&mut k, MARK_FRAMES + 100);
         assert_eq!(k.pieces.back().map(|(_, at)| *at), Some(0), "the piece starts the ring again");
@@ -451,14 +371,9 @@ mod tests {
         keep(&mut k, 3 * MARK_FRAMES);
         assert!(k.bytes.len() > 16 * MARK_FRAMES as usize, "the ring grew");
         assert_whole(&k);
-        // Scaling a piece's samples touches its frames from `from` and nothing else.
-        k.rescale(3 * MARK_FRAMES + 20, 3 * MARK_FRAMES as i64..3 * MARK_FRAMES as i64 + 1, 0.5, Encoding::Pcm16, 48_000);
-        let mut want = numbered(3 * MARK_FRAMES, 40);
-        for sample in want[20 * 4..].as_chunks_mut::<2>().0 {
-            let v = i16::from_le_bytes(*sample);
-            *sample = (v / 2 + v % 2).to_le_bytes(); // Half a step rounds away from zero.
-        }
-        assert_eq!(k.frames(3 * MARK_FRAMES, 3 * MARK_FRAMES + 40), &want[..]);
-        assert_eq!(k.frames(3 * MARK_FRAMES + 340, 3 * MARK_FRAMES + 341), &numbered(3 * MARK_FRAMES + 340, 1)[..]);
+        // Scaling reaches the pieces that begin in its range and no other.
+        k.rescale(3 * MARK_FRAMES as i64..3 * MARK_FRAMES as i64 + 1, 0.5);
+        let gain = |f| k.piece(f).map(|(p, _)| p.gain);
+        assert_eq!((gain(3 * MARK_FRAMES), gain(3 * MARK_FRAMES + 40)), (Some(0.5), Some(1.0)));
     }
 }

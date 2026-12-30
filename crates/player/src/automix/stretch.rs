@@ -12,7 +12,7 @@ pub const BLOCK: usize = 256;
 const MIN_RATIO: f64 = 0.5;
 /// The most knots a schedule follows: a beat each over a long mix and the ease after it.
 pub const MAX_KNOTS: usize = 512;
-const MAX_RATIO: f64 = 2.0;
+pub(crate) const MAX_RATIO: f64 = 2.0;
 const MAX_OUT: usize = (BLOCK as f64 / MIN_RATIO) as usize + 8;
 /// Crossfade from the stretched to the plain signal, frames.
 const XFADE: usize = 1024;
@@ -355,6 +355,11 @@ impl Stretcher {
 
     pub fn latency_frames(&self) -> usize {
         self.latency
+    }
+
+    /// Frames it still makes that nobody hears, before the next one that is handed out.
+    pub(crate) fn unheard_frames(&self) -> usize {
+        self.drop
     }
 
     /// Frames a [`Stretcher::glide`] needs at ratio 1 to cross into the stretched signal: everything in flight

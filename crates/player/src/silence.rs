@@ -43,20 +43,6 @@ pub struct SilenceSkipper {
     contiguous: Vec<u8>,
 }
 
-/// `clone_from` keeps the buffers' memory (the sink copies the chain's state without allocating).
-impl Clone for SilenceSkipper {
-    fn clone(&self) -> Self {
-        SilenceSkipper { maybe: self.maybe.clone(), contiguous: self.contiguous.clone(), ..*self }
-    }
-
-    fn clone_from(&mut self, o: &Self) {
-        let (mut maybe, contiguous) = (std::mem::take(&mut self.maybe), std::mem::take(&mut self.contiguous));
-        maybe.clone_from(&o.maybe);
-        // Scratch: only its size matters.
-        *self = SilenceSkipper { maybe, contiguous, ..*o };
-    }
-}
-
 impl SilenceSkipper {
     /// A skipper for 16-bit or `float` samples.
     pub fn new(rate: u32, channels: usize, float: bool) -> SilenceSkipper {
@@ -84,6 +70,16 @@ impl SilenceSkipper {
     /// Frames dropped since the last flush.
     pub fn skipped_frames(&self) -> u64 {
         self.skipped
+    }
+
+    /// The input frames it holds, to be judged with the next.
+    pub(crate) fn held_frames(&self) -> usize {
+        self.maybe_size / self.bytes_per_frame
+    }
+
+    /// Whether it is inside a silence it has begun to shorten.
+    pub(crate) fn shortening(&self) -> bool {
+        self.output_silence_frames_since_noise > 0
     }
 
     pub fn flush(&mut self) {

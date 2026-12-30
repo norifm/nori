@@ -797,8 +797,10 @@ fn a_radio_from_the_song_playing_keeps_it_playing() {
     assert!(!time.clock.hang_while(move || core.session.playlist(|p| p.len()) != 3, nori_testdir::STUCK).held(), "the radio is queued");
     assert!(time.until(Duration::from_secs(10), || (card.last_second_hz() - 440.0).abs() <= 1.0), "b follows a");
     let heard = card.secs();
+    // The radio's songs come in any order.
+    let before_b = s.core.session.playlist(|p| p.ids().iter().position(|k| k.id == "b")).expect("b is queued") as f64 - 1.0;
     s.close();
-    assert!(heard < 7.5, "a played once, not again from its start: {heard:.1} s before b's first second");
+    assert!(heard < 7.5 + before_b, "a played once, not again from its start: {heard:.1} s before b's first second");
 }
 
 /// A session open on `open` of the `saved` profiles, over four one-second songs of `source`, kept as

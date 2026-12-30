@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{self, Ends, MixEnd, Sounds};
 use nori_player::dsp::Band;
-use nori_player::engine::{Host, Plan};
+use nori_player::engine::{Host, Plan, Planning};
 use nori_player::pipeline::{App, Queue, Sound};
 use nori_player::playlist::Playlist;
 use nori_player::queue::{OnError, PlaybackError};
@@ -76,6 +76,10 @@ pub struct CoreApp {
     measurer: Option<Arc<Measurer>>,
     /// Wakes the engine's thread through its clock ([`App::wakes_with`]).
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Told as the planner's thread begins (true) and ends (false) working out a plan.
+    planning: Arc<dyn Fn(bool) + Send + Sync>,
+    /// A plan was worked out since the engine last looked ([`App::planned`]).
+    planned: Arc<AtomicBool>,
     /// Per-device sound: the core holding the profiles, the outputs seen, and the current one.
     devices: Option<Arc<Core>>,
     known: Vec<String>,
@@ -94,6 +98,8 @@ impl CoreApp {
             now_ms: 0,
             measurer: None,
             wake: Arc::new(|| {}),
+            planning: Arc::new(|_| {}),
+            planned: Arc::default(),
             devices: None,
             known: Vec::new(),
             output: None,
@@ -126,6 +132,14 @@ impl CoreApp {
 impl Host for CoreApp {
     fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan> {
         self.session.planner.plan_for(outgoing_id, outgoing_seq)
+    }
+
+    fn ask_plan(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Planning {
+        self.session.planner.ask(outgoing_id, outgoing_seq, &self.planning)
+    }
+
+    fn plans_changed(&mut self) {
+        self.session.planner.ask_anew();
     }
 
     fn parting(&mut self, _: &ItemKey, outgoing_seq: u64, parting: Parting) {
@@ -174,11 +188,23 @@ impl App for CoreApp {
         }
     }
 
-    fn wakes_with(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+    fn wakes_with(&mut self, wake: Arc<dyn Fn() + Send + Sync>, working: Arc<dyn Fn(bool) + Send + Sync>) {
         if let Some(m) = &self.measurer {
             m.plan.lock().engine = Some(wake.clone());
         }
+        let (planned, wake_planned) = (self.planned.clone(), wake.clone());
+        self.planning = Arc::new(move |on| {
+            if !on {
+                planned.store(true, Ordering::Release);
+                wake_planned();
+            }
+            working(on);
+        });
         self.wake = wake;
+    }
+
+    fn planned(&mut self) -> bool {
+        self.planned.swap(false, Ordering::AcqRel)
     }
 
     fn pending_outputs(&self) -> Option<Arc<std::sync::atomic::AtomicUsize>> {

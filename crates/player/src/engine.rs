@@ -3,7 +3,8 @@
 //!
 //! Audio passes through until the outgoing track reaches the plan's start, then is held (as far as the
 //! transition hears it; the rest of the ending is dropped). When the next track begins, its opening is
-//! mixed into the hold, over silence once the hold runs out, to the transition's end.
+//! mixed into the hold, over silence once the hold runs out, to the transition's end. Where the outgoing track can go on
+//! a deck of its own ([`deck`]), only the ending's first buffer is held and the rest read as the mix comes to it.
 //!
 //! The output format is latched by the first PCM stream and other streams are resampled to it. With
 //! [`TransitionEngine::follow_rate`], a stream nothing is mixed into reopens the output at its own
@@ -13,8 +14,11 @@
 //! Decoded audio of unanalysed tracks is fed to the streaming analyser. During a transition the
 //! reported position runs ahead of what is audible, which is tracked in [`Heard`].
 
+mod deck;
 mod peak;
 
+pub(crate) use deck::Outgoing;
+use deck::Deck;
 use peak::PeakGuard;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -226,11 +230,29 @@ pub trait Downstream {
     fn position_us(&mut self, source_ended: bool) -> Option<i64>;
 }
 
+/// The answer to [`Host::ask_plan`].
+// Moved, never kept: boxing the plan would allocate on the engine's thread.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Planning {
+    /// The plan, or `None` for gapless.
+    Made(Option<Plan>),
+    /// Still being worked out: asked again, it is there once the host has woken the player.
+    Working,
+}
+
 /// What the engine asks of the platform. Called on the engine's thread; must be quick.
 pub trait Host {
     /// The transition out of song `outgoing_id` as queue entry `outgoing_seq` (the same song queued twice
     /// ends twice, each time into what follows it), or `None` for gapless.
     fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan>;
+    /// [`Host::plan_for`] without waiting for it. The song plays on meanwhile, whatever is asked, and never runs dry
+    /// for a plan that is slow to come.
+    fn ask_plan(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Planning {
+        Planning::Made(self.plan_for(outgoing_id, outgoing_seq))
+    }
+    /// Something plans are made from changed: those worked out before no longer hold.
+    fn plans_changed(&mut self) {}
     /// The player's word on the ending of song `outgoing_id` as queue entry `outgoing_seq`: what it is asked for next is
     /// planned with it.
     fn parting(&mut self, _outgoing_id: &ItemKey, _outgoing_seq: u64, _parting: Parting) {}
@@ -382,10 +404,12 @@ fn ending_run(v: usize, len: usize, l: Option<HeldLoop>) -> (usize, usize) {
 }
 
 /// The run of the ending at `v` as [`ending_run`] has it, its loop's seam read from `seam` (both in units of `unit`
-/// bytes).
-fn held_run<'a>(tail: &'a [u8], seam: &'a [u8], v: usize, len: usize, l: Option<HeldLoop>, unit: usize) -> &'a [u8] {
+/// bytes). `tail` is the ending from its byte `from` on.
+fn held_run<'a>((tail, from): (&'a [u8], usize), seam: &'a [u8], v: usize, len: usize, l: Option<HeldLoop>, unit: usize) -> &'a [u8] {
     let (at, end) = ending_run(v, len, l);
-    let raw = &tail[at * unit..end * unit];
+    // What is at hand of it: a loop's slice is, whole, once it is read.
+    let end = (end * unit - from).min(tail.len());
+    let raw = &tail[(at * unit - from).min(end)..end];
     let Some(l) = l.filter(|l| l.seam.is_some() && v >= l.at && l.at < len) else { return raw };
     let lp = l.len.clamp(1, len - l.at);
     let (round, off) = ((v - l.at) / lp, (v - l.at) % lp);
@@ -618,6 +642,14 @@ struct Flight {
     repeat: Option<Repeat>,
     /// The outgoing song's glide under a bend.
     out_glide: Option<OutGlide>,
+    /// The outgoing song, where it is read as it is mixed.
+    deck: Option<Deck>,
+    /// The bytes of the ending the tail has: from the first on without a deck, a window that moves on with one.
+    tail_from: usize,
+    tail_to: usize,
+    seam_baked: bool,
+    /// What a plan goes by changed while a mix was made: the one out of the song it brought in is asked for again.
+    ask_again: bool,
     /// Built with the plan, used when the next track begins, with the pitch setting and format it was built for (in
     /// `prepare`).
     pending_stretch: Option<(ByteStretcher, bool, Format)>,
@@ -696,6 +728,9 @@ pub struct TransitionEngine {
 
     /// The buffers of a mix are made ([`TransitionEngine::prepare`]) and not let go of yet.
     prepared: bool,
+    /// The song flowing can go on a deck for the mix out of it.
+    decks: bool,
+    /// The ending held, or the part of it at hand ([`Flight::tail_from`]).
     tail: Vec<u8>,
     /// The held stream's stream offset.
     held_offset_us: i64,
@@ -761,23 +796,23 @@ pub enum Plans {
 
 impl Plans {
     /// The plan out of song `outgoing_id` as queue entry `outgoing_seq`; a leader's word names the song.
-    pub fn plan_for<H: Host>(&self, host: &mut H, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan> {
+    pub fn ask<H: Host>(&self, host: &mut H, outgoing_id: &ItemKey, outgoing_seq: u64) -> Planning {
         match self {
-            Plans::Own => host.plan_for(outgoing_id, outgoing_seq),
-            Plans::Led(p) => p.as_ref().filter(|(id, _)| id == outgoing_id).map(|(_, p)| (**p).clone()),
+            Plans::Own => host.ask_plan(outgoing_id, outgoing_seq),
+            Plans::Led(p) => Planning::Made(p.as_ref().filter(|(id, _)| id == outgoing_id).map(|(_, p)| (**p).clone())),
         }
     }
 
     /// The same with `ending` at hand: one that needs another, which is not there any more or of another mix, is asked for
     /// again without.
-    fn with_ending<H: Host>(&self, host: &mut H, id: &ItemKey, seq: u64, ending: Option<&Passage>) -> Option<Plan> {
-        let plan = self.plan_for(host, id, seq);
+    fn with_ending<H: Host>(&self, host: &mut H, id: &ItemKey, seq: u64, ending: Option<&Passage>) -> Planning {
+        let Planning::Made(plan) = self.ask(host, id, seq) else { return Planning::Working };
         let needs = plan.as_ref().and_then(|p| Spans::ending(&p.mixer));
         if matches!(self, Plans::Led(_)) || needs.is_none_or(|s| ending.is_some_and(|e| e.serves(&s))) {
-            return plan;
+            return Planning::Made(plan);
         }
         host.parting(id, seq, Parting::Open);
-        self.plan_for(host, id, seq)
+        self.ask(host, id, seq)
     }
 }
 
@@ -801,6 +836,7 @@ impl TransitionEngine {
             offset_us: 0,
             flight: Flight::default(),
             prepared: false,
+            decks: false,
             tail: Vec::new(),
             held_offset_us: 0,
             held_gain: 1.0,
@@ -847,13 +883,25 @@ impl TransitionEngine {
     /// shown ([`Self::mix_out`]) is the new answer at once rather than none until the next buffer. A held
     /// ending keeps its plan, and one let go stays let go. So does one read to `read_us`, past where the new mix begins, if
     /// the mix it had can still be played whole: joined in its middle the new one would come in out of nowhere.
-    pub fn replan<H: Host>(&mut self, host: &mut H, read_us: i64) {
-        if self.flight.phase != Phase::Pass || matches!(self.flight.ending, Ending::LetGo) {
+    /// While the new plan is worked out the song keeps the one it had, if that is into `next`.
+    pub fn replan<H: Host>(&mut self, host: &mut H, read_us: i64, next: Option<&ItemKey>) {
+        if matches!(self.flight.ending, Ending::LetGo) {
+            return;
+        }
+        if self.flight.phase != Phase::Pass {
+            // The buffers are the mix's at hand: asked once it is made.
+            self.flight.ask_again = matches!(self.flight.phase, Phase::Mix { .. });
             return;
         }
         let same = self.flight.plan_for == self.playing_id;
+        let Some(id) = &self.playing_id else { return };
+        let answer = self.plans.with_ending(host, &id.song, id.seq, self.ending.as_deref());
+        let working = answer == Planning::Working;
+        if working && same && self.plan().is_some_and(|p| Some(&p.incoming_id) == next) {
+            return;
+        }
         let had = std::mem::replace(&mut self.flight.ending, Ending::Ask);
-        self.refresh_plan(host, Some(read_us));
+        self.take_plan(host, Some(read_us), answer);
         let (Ending::Planned(mut had), Ending::Planned(new), Plans::Own) = (had, &self.flight.ending, &self.plans) else { return };
         let late = read_us - new.out_start_us() > LATE_PLAN_US;
         if !same || !late || had.incoming_id != new.incoming_id || had.out_start_us() < read_us {
@@ -915,7 +963,7 @@ impl TransitionEngine {
     }
 
     /// The plan out of song `id` as queue entry `seq`, as the ending at hand allows it.
-    pub(crate) fn plan_out_of<H: Host>(&mut self, host: &mut H, id: &ItemKey, seq: u64) -> Option<Plan> {
+    pub(crate) fn plan_out_of<H: Host>(&mut self, host: &mut H, id: &ItemKey, seq: u64) -> Planning {
         self.plans.with_ending(host, id, seq, self.ending.as_deref())
     }
 
@@ -994,6 +1042,9 @@ impl TransitionEngine {
         }
         if let Phase::Hold(h) = self.flight.phase {
             w.push_str(&format!(", held {} of {} of {} ({} ms)", h.len, h.limit, song(&self.flight.held_id), h.held_us / 1000));
+        }
+        if self.flight.deck.is_some() {
+            w.push_str(&format!(", the old song on its deck with {} bytes at hand", self.flight.tail_to - self.flight.tail_from));
         }
         if self.fresh {
             w.push_str(", fresh");
@@ -1184,7 +1235,11 @@ impl TransitionEngine {
         if held > 0 && self.held_offset_us == stream_offset_us {
             self.held_gain *= ratio;
             // All of it: a looped hold is read again, and so is the seam baked from it as the mix began.
-            crate::pcm::scale(&mut self.tail[..held], out.encoding, ratio);
+            let at_hand = self.flight.tail_to - self.flight.tail_from;
+            crate::pcm::scale(&mut self.tail[..at_hand], out.encoding, ratio);
+            if let Some(deck) = &mut self.flight.deck {
+                deck.rescale(ratio);
+            }
             if matches!(self.flight.phase, Phase::Mix { .. }) {
                 crate::pcm::scale(&mut self.seam, out.encoding, ratio);
             }
@@ -1240,9 +1295,10 @@ impl TransitionEngine {
         }
         let (us, frames) = (pts_us - self.offset_us, bytes / native.frame_bytes());
         if self.flight.parted.is_none() {
-            let of = self.flight.plan_for.as_ref().filter(|id| self.playing_id.as_ref() == Some(id)).and(self.plan());
-            let Some(spans) = of.and_then(|p| Spans::ending(&p.mixer)).filter(|s| s.begin_by(us + native.us(bytes))) else { return false };
-            self.flight.parted = Some(self.ending.clone().and_then(|e| Quiet::new(e, Some(spans), native.rate, native.channels)).map(Quiet::for_good));
+            self.flight.parted = self.parts_by(us + native.us(bytes), native);
+            if self.flight.parted.is_none() {
+                return false;
+            }
         }
         let let_go = matches!(self.flight.ending, Ending::LetGo);
         self.flight.parted.as_mut().and_then(Option::as_mut).is_some_and(|q| {
@@ -1252,6 +1308,13 @@ impl TransitionEngine {
             }
             q.touches(us, frames, native.rate)
         })
+    }
+
+    /// [`Flight::parted`] of the song flowing if it begins to go without its singer by `us`; `None` while it does not.
+    fn parts_by(&self, us: i64, native: Format) -> Option<Option<Quiet>> {
+        let of = self.flight.plan_for.as_ref().filter(|id| self.playing_id.as_ref() == Some(id)).and(self.plan());
+        let spans = of.and_then(|p| Spans::ending(&p.mixer)).filter(|s| s.begin_by(us))?;
+        Some(self.ending.clone().and_then(|e| Quiet::new(e, Some(spans), native.rate, native.channels)).map(Quiet::for_good))
     }
 
     /// Routes a buffer by phase. `raw` is unscaled (for the analyser), `buffer` is at the song's gain
@@ -1342,13 +1405,15 @@ impl TransitionEngine {
             let frames = (start_us - track_pos) * out.rate as i64 ;
             (frames + if frames >= 0 { 500_000 } else { -500_000 }) / 1_000_000
         });
-        let mut start_frame = start_of(p);
+        let start_frame = start_of(p);
         if let Some(id) = self.flight.plan_for.as_ref().filter(|_| start_frame < frames && self.plan().is_some_and(|p| p.parted.is_some())) {
-            // It begins before the player had its say (read anew right there): this is the mix, for whoever asks.
+            // It begins before the player had its say (read anew right there): this is the mix, for whoever asks. It is
+            // the plan a refusal gives, so nobody is asked and the mix does not wait.
             host.parting(&id.song, id.seq, Parting::Refused);
-            self.flight.ending = Ending::Ask;
-            p = self.refresh_plan(host, Some(track_pos));
-            start_frame = start_of(p);
+            if let Ending::Planned(plan) = &mut self.flight.ending {
+                plan.parted = None;
+                host.ends_by(&id.song, id.seq, Some(plan));
+            }
         }
         // Past the start but inside the transition (a seek): hold what is left. At or past its end: nothing to hold.
         let skip_transition = p.is_some_and(|(_, duration_us)| start_frame <= -duration_us * out.rate as i64 / 1_000_000);
@@ -1467,25 +1532,38 @@ impl TransitionEngine {
     fn refresh_plan<H: Host>(&mut self, host: &mut H, at_us: Option<i64>) -> Option<(i64, i64)> {
         let id = self.playing_id.as_ref()?;
         let now = host.now_ms();
-        let known = self.flight.plan_for.as_ref() == Some(id)
+        let asks_again = self.flight.ask_again && self.flight.phase == Phase::Pass;
+        let known = !asks_again
+            && self.flight.plan_for.as_ref() == Some(id)
             && match self.flight.ending {
                 Ending::Ask => false,
                 Ending::Gapless(asked_at) => now - asked_at <= NULL_PLAN_RETRY_MS,
                 Ending::Planned(_) | Ending::LetGo => true,
             };
-        if !known {
+        let answer = if known { Planning::Working } else { self.plans.with_ending(host, &id.song, id.seq, self.ending.as_deref()) };
+        self.take_plan(host, at_us, answer)
+    }
+
+    /// [`Self::refresh_plan`] with `answer` at hand; while it is being worked out what is known stays.
+    fn take_plan<H: Host>(&mut self, host: &mut H, at_us: Option<i64>, answer: Planning) -> Option<(i64, i64)> {
+        let id = self.playing_id.as_ref()?;
+        let answered = matches!(answer, Planning::Made(_));
+        if self.flight.plan_for.as_ref() != Some(id) {
+            self.flight.peak_history = None;
+            self.flight.plan_for = Some(id.clone());
+            self.flight.ending = Ending::Ask;
+        }
+        if let Planning::Made(plan) = answer {
+            if self.flight.phase == Phase::Pass {
+                self.flight.ask_again = false;
+            }
             // An analysis stored meanwhile (measured ahead, or as it came) ends the one made as it plays.
             if matches!(self.analysis, Analysis::On { .. }) && self.current_id.as_ref() == Some(id) && host.wants_analysis(&id.song).is_none() {
                 self.analysis = Analysis::Off;
             }
-            let plan = self.plans.with_ending(host, &id.song, id.seq, self.ending.as_deref());
-            self.flight.ending = plan.map_or(Ending::Gapless(now), Ending::Planned);
-            if self.flight.plan_for.as_ref() != Some(id) {
-                self.flight.peak_history = None;
-                self.flight.plan_for = Some(id.clone());
-            }
+            self.flight.ending = plan.map_or(Ending::Gapless(host.now_ms()), Ending::Planned);
         }
-        if !known || self.flight.prepare_on_audio {
+        if answered || self.flight.prepare_on_audio {
             // While the output still waits to open in another format, all of it would be made for the old one.
             let early = self.plan().is_some_and(|p| at_us.is_none_or(|at| p.out_start_us() - at > PREPARE_AHEAD_US));
             self.flight.prepare_on_audio = self.fresh || self.pending_format.is_some() || early;
@@ -1526,10 +1604,7 @@ impl TransitionEngine {
         let Some(out) = self.out else { return };
         self.prepared = true;
         self.buffered.reserve(1);
-        let bytes = out.bytes(p.tail_us());
-        if bytes > 0 && self.tail.len() < bytes {
-            self.tail.resize(bytes, 0);
-        }
+        self.size_tail(p, out);
         let seam = seam_frames(out.rate) * out.frame_bytes();
         if p.mixer.out_loop.is_some() && self.seam.len() < seam {
             self.seam.resize(seam, 0);
@@ -1612,12 +1687,23 @@ impl TransitionEngine {
         self.take_over(p, late_us);
         self.heard.from = self.flight.held_id.as_ref().map(|h| h.serial);
         self.heard.audible_us = i64::MAX;
-        let bytes = out.bytes(p.tail_us());
-        if self.tail.len() < bytes {
-            self.tail.resize(bytes, 0);
-        }
+        self.size_tail(p, out);
+        (self.flight.tail_from, self.flight.tail_to, self.flight.seam_baked) = (0, 0, false);
         let limit = p.hold_bytes(late_us, out);
         self.flight.phase = Phase::Hold(Hold { len: 0, limit, held_us: 0, at_ms, late_us, before });
+    }
+
+    /// Room for the ending of a mix by `p`, or for a deck's window on it.
+    fn size_tail(&mut self, p: &Plan, out: Format) {
+        let whole = out.bytes(p.tail_us());
+        let bytes = if self.decks { whole.min(deck::window_bytes(p, out)) } else { whole };
+        if self.tail.len() < bytes {
+            self.tail.resize(bytes, 0);
+        } else if self.decks && self.tail.len() > 2 * bytes {
+            // Made for a song not known to go on a deck yet.
+            self.tail.truncate(bytes);
+            self.tail.shrink_to_fit();
+        }
     }
 
     /// Where `p`, held `late_us` into it, hands over: the next song takes over where it becomes the
@@ -1645,6 +1731,11 @@ impl TransitionEngine {
         h.held_us += out.us(buffer.len());
         let n = buffer.len().min(h.limit - h.len);
         let from = h.len;
+        // More than a deck's window: held whole after all.
+        if self.tail.len() < from + n {
+            self.tail.resize(h.limit, 0);
+        }
+        self.flight.tail_to = from + n;
         self.tail[from..from + n].copy_from_slice(&buffer[..n]);
         h.len += n;
         from..from + n
@@ -1705,7 +1796,7 @@ impl TransitionEngine {
                 self.flight.out_glide = None;
                 // What the mix plays of the hold; a seam's audio past it is only held.
                 let len = h.len.min(out.bytes(p.hold_us()));
-                let held = p.held_loop(out.rate).map(|l| self.bake_seam(l, len, h.len, out));
+                let held = p.held_loop(out.rate).map(|l| self.seamed(l, len, h.len, out));
                 // Under a bend the outgoing speed glides to the incoming tempo, under a glide to its own target, under
                 // rates from where they leave 1 along them.
                 let m = &p.mixer;
@@ -1752,7 +1843,13 @@ impl TransitionEngine {
                     MixOut::Looped { frame: frame_of_us(late), frames: (p.duration_us() * out.rate as i64 / 1_000_000).max(0) as usize, held }
                 } else {
                     let end = out.bytes(p.duration_us() - late).max(len);
-                    self.tail[len..end].fill(0);
+                    if self.flight.deck.is_none() {
+                        if self.tail.len() < end {
+                            self.tail.resize(end, 0);
+                        }
+                        self.tail[len..end].fill(0);
+                        self.flight.tail_to = end;
+                    }
                     MixOut::Once { read: 0, end }
                 };
                 if late != h.late_us || refit {
@@ -1816,35 +1913,54 @@ impl TransitionEngine {
                 None
             }
         };
-        self.flight.parted = None;
+        // Its own noise, whatever was read of the song before: that may still be read, on its deck.
+        self.dither = crate::dither::Dither::new();
+        let parted = self.flight.parted.take();
+        if let Some(deck) = &mut self.flight.deck {
+            deck.quiet = parted.flatten();
+        }
         self.flight.ending = Ending::Ask;
         self.flight.plan_for = None;
         mix_in_ms
     }
 
-    /// Bakes the outgoing loop's seam from the hold (`len` bytes of it played, `held` held) into `self.seam`, and
-    /// gives the loop it; a loop that never wraps or a hold too short for a seam gets none.
-    fn bake_seam(&mut self, l: HeldLoop, len: usize, held: usize, out: Format) -> HeldLoop {
+    /// The outgoing loop with its seam (`len` bytes of the hold played, `held` held), baked now if the ending is at hand; a
+    /// loop that never wraps or a hold too short for a seam gets none.
+    fn seamed(&mut self, l: HeldLoop, len: usize, held: usize, out: Format) -> HeldLoop {
         let fb = out.frame_bytes();
         let (len, held) = (len / fb, held / fb);
         if l.at >= len || l.rounds == Some(0) {
             return l;
         }
-        let lp = l.len.clamp(1, len - l.at);
-        let n = seam_frames(out.rate).min(lp);
-        // Faded out, faded in, and where.
-        let (from, to, seam) = match l.at {
-            at if at >= n => (at + lp - n, at - n, Seam::End(n)),
-            at if at + lp + n <= held => (at + lp, at, Seam::Start(n)),
+        let slice = l.len.clamp(1, len - l.at);
+        let n = seam_frames(out.rate).min(slice);
+        let seam = match l.at {
+            at if at >= n => Seam::End(n),
+            at if at + slice + n <= held => Seam::Start(n),
             _ => return l,
         };
-        if self.seam.len() < n * fb {
-            self.seam.resize(n * fb, 0);
+        let l = HeldLoop { seam: Some(seam), ..l };
+        if self.flight.deck.is_none() {
+            self.fill_seam(l.scaled(fb), slice * fb, out);
         }
-        let buf = &mut self.seam[..n * fb];
-        buf.copy_from_slice(&self.tail[to * fb..(to + n) * fb]);
-        crossfade(&self.tail[from * fb..(from + n) * fb], buf, out.encoding, fb);
-        HeldLoop { seam: Some(seam), ..l }
+        l
+    }
+
+    /// Bakes the seam of `l` (in bytes, `slice` of them its slice) into `self.seam`.
+    fn fill_seam(&mut self, l: HeldLoop, slice: usize, out: Format) {
+        // Faded out, and faded in.
+        let (n, from, to) = match l.seam {
+            Some(Seam::End(n)) => (n, l.at + slice - n, l.at - n),
+            Some(Seam::Start(n)) => (n, l.at + slice, l.at),
+            None => return,
+        };
+        if self.seam.len() < n {
+            self.seam.resize(n, 0);
+        }
+        let base = self.flight.tail_from;
+        let buf = &mut self.seam[..n];
+        buf.copy_from_slice(&self.tail[to - base..to - base + n]);
+        crossfade(&self.tail[from - base..from - base + n], buf, out.encoding, out.frame_bytes());
     }
 
     /// Sets up the mix's incoming side once its format is known: the stretcher and the skip, in the
@@ -2140,6 +2256,7 @@ impl TransitionEngine {
                     let hold_frames = (len / fb).max(1);
                     let mut chunk = std::mem::take(&mut self.loop_buf);
                     chunk.resize(bytes, 0);
+                    self.reach_run(*frame * fb, 0, bytes, len, Some(held.scaled(fb)), out);
                     self.wrap_out(hold_frames, *held, *frame, &mut chunk, frames, fb);
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut chunk, src, out.encoding);
@@ -2163,7 +2280,8 @@ impl TransitionEngine {
                     self.flight.mixed_end_us = Some(at + span_us(frames, pace, out));
                 }
                 MixOut::Once { read, .. } => {
-                    let r = *read;
+                    self.reach(*read, *read + bytes);
+                    let r = *read - self.flight.tail_from;
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut self.tail[r..r + bytes], src, out.encoding);
                     }
@@ -2196,6 +2314,7 @@ impl TransitionEngine {
         }
         if done {
             self.flight.phase = Phase::Pass;
+            self.flight.deck = None;
             self.finish_conversion(host);
         } else {
             self.flight.phase = Phase::Mix { len, out: mix_out };
@@ -2207,17 +2326,24 @@ impl TransitionEngine {
     /// Silence once it runs out.
     fn bent_out(&mut self, dst: &mut [u8], read: &mut usize, frame: &mut usize, len: usize, lp: Option<HeldLoop>, out: Format) {
         let (fb, enc) = (out.frame_bytes(), out.encoding);
-        let (Some(g), Some((st, ..))) = (self.flight.out_glide, self.out_stretch.as_mut()) else { return };
+        let Some(g) = self.flight.out_glide else { return };
         let n = dst.len() / fb;
         let (mut done, mut started) = (0, g.started);
         while done < n {
+            // The glide begins with the ending just before it.
+            let (latency, unheard) = self.out_stretch.as_ref().map_or((0, 0), |(st, ..)| (st.latency_frames(), st.unheard_frames()));
+            let before = if started { 0 } else { latency * fb };
+            self.reach_run(*read, before, Self::stretch_input(n - done + if started { unheard } else { 0 }, out), len, lp, out);
+            let Some((st, ..)) = self.out_stretch.as_mut() else { return };
+            let (base, at_hand) = (self.flight.tail_from, self.flight.tail_to - self.flight.tail_from);
+            let tail = (&self.tail[..at_hand], base);
             if *frame == g.from && !started {
                 // The ending just before, in at most four runs (what precedes a loop, its slice, a seam and the slice
                 // again, or the slice, a seam, the slice and what follows).
                 let mut v = read.saturating_sub((st.latency_frames() * fb).min(*read));
                 let mut runs: [&[u8]; 4] = [&[]; 4];
                 for r in runs.iter_mut() {
-                    let run = held_run(&self.tail, &self.seam, v, len, lp, 1);
+                    let run = held_run(tail, &self.seam, v, len, lp, 1);
                     *r = &run[..run.len().min(*read - v)];
                     v += r.len();
                 }
@@ -2227,7 +2353,7 @@ impl TransitionEngine {
                 }
                 started = true;
             } else if *frame < g.from {
-                let run = held_run(&self.tail, &self.seam, *read, len, lp, 1);
+                let run = held_run(tail, &self.seam, *read, len, lp, 1);
                 let k = (g.from - *frame).min(n - done).min(run.len() / fb);
                 dst[done * fb..(done + k) * fb].copy_from_slice(&run[..k * fb]);
                 (*read, *frame, done) = (*read + k * fb, *frame + k, done + k);
@@ -2236,7 +2362,7 @@ impl TransitionEngine {
                 }
             } else {
                 // Past the held ending, silence pushes the stretcher's last frames out.
-                let run = held_run(&self.tail, &self.seam, *read, len, lp, 1);
+                let run = held_run(tail, &self.seam, *read, len, lp, 1);
                 let held = !run.is_empty();
                 let input = if held { run } else { &SILENCE[..] };
                 let (used, made) = st.process(input, &mut dst[done * fb..], enc);
@@ -2256,8 +2382,9 @@ impl TransitionEngine {
     /// Copies looped outgoing audio from output frame `from_frame`, read through `held`; silence past the hold.
     fn wrap_out(&self, hold_frames: usize, held: HeldLoop, from_frame: usize, dst: &mut [u8], frames: usize, fb: usize) {
         let mut i = 0;
+        let (base, at_hand) = (self.flight.tail_from, self.flight.tail_to - self.flight.tail_from);
         while i < frames {
-            let run = held_run(&self.tail, &self.seam, from_frame + i, hold_frames, Some(held), fb);
+            let run = held_run((&self.tail[..at_hand], base), &self.seam, from_frame + i, hold_frames, Some(held), fb);
             let k = (frames - i).min(run.len() / fb);
             if k == 0 {
                 dst[i * fb..frames * fb].fill(0);
@@ -2502,8 +2629,10 @@ impl TransitionEngine {
                 (Phase::Mix { .. }, Some(end)) => end,
                 _ => self.flight.held_from_us.unwrap_or(0),
             };
+            self.reach(from, end);
+            let base = self.flight.tail_from;
             let mut c = self.take_pooled(end - from);
-            c.extend_from_slice(&self.tail[from..end]);
+            c.extend_from_slice(&self.tail[from - base..end - base]);
             self.enqueue(c, at, Some(self.held_offset_us), 1.0, 1.0);
             if let Some(c) = self.queue.back_mut() {
                 c.song = self.held_song.clone();
@@ -2520,6 +2649,7 @@ impl TransitionEngine {
             self.heard.from = None;
             self.flight.held_from_us = None;
             self.flight.phase = Phase::Pass;
+            self.flight.deck = None;
         }
         self.flight.mix_source_id = None;
         // The next buffer of the song flowing does not hold again.
@@ -4320,7 +4450,7 @@ mod tests {
             p.mixer.out_rates = [(0.0, 1.0), (2000.0, 0.9)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             p.mixer.in_rates = [(0.0, 1.0), (2000.0, 1.0)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             h.plans.insert("a".into(), p);
-            e.replan(&mut h, 1_500_000);
+            e.replan(&mut h, 1_500_000, None);
             feed(&mut e, &mut d, &mut h, &sine(440.0, RATE, 1.5, RATE as usize * 3 / 2), 1_500_000);
             assert!(h.log.iter().any(|l| l.contains("late hold, 506 ms in")), "half a second of the song, 506 ms of the mix: {:?}", h.log);
             let passed = d.samples().len() / 2;
@@ -4487,7 +4617,7 @@ mod tests {
             if !landed {
                 feed(&mut e, &mut d, &mut h, &tone(1000, 1.0), 1_500_000);
                 h.plans.insert("a".into(), p);
-                e.replan(&mut h, 2_500_000);
+                e.replan(&mut h, 2_500_000, None);
             }
             // 2.5 s in: a second and a half into the mix, past what it hears of a, half a second of a left.
             feed(&mut e, &mut d, &mut h, &tone(1000, 0.5), 2_500_000);

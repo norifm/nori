@@ -1298,6 +1298,16 @@ fn check_torn_down_track(repeat: u8) {
     rig.engine.stop();
 }
 
+/// Offload is wanted again while the CPU plays: it keeps the song, which goes on offloaded after a pause.
+fn back_on_the_chip(rig: &Rig) {
+    rig.run(1_000);
+    assert!(!rig.engine.status().offloaded(), "the CPU keeps the song: {:?}", rig.engine.status());
+    rig.engine.pause();
+    assert!(rig.wait(5, |r| r.engine.status().state == State::Paused));
+    rig.engine.play();
+    assert!(rig.wait(10, |r| r.engine.status().offloaded()), "back on the chip: {:?}", rig.engine.status().pcm_why);
+}
+
 #[test]
 fn offload_follows_settings_both_ways() {
     let Some(d) = encoder() else { return };
@@ -1314,8 +1324,8 @@ fn offload_follows_settings_both_ways() {
     // The position from what the card played.
     let (before, asked) = ((rig.card.heard.lock().len() / 2) as i64 * 1000 / 44_100, rig.now_ms());
     rig.engine.set_settings(offload());
-    // At once, behind a dip.
-    assert!(rig.wait(10, |r| r.engine.status().offloaded()), "{:?}", rig.engine.status().pcm_why);
+    // The CPU plays on till a pause.
+    back_on_the_chip(&rig);
     let s = rig.engine.status();
     // The offload track starts at the packet the position lands in (a few frames early for the
     // decoder's reservoir).
@@ -3544,7 +3554,7 @@ fn automix_toggles_offload() {
     assert!(log.iter().any(|l| l.contains("mixing: the next track arrived")), "{log:?}");
     rig.engine.stop();
 
-    // Automix off returns to offload.
+    // Automix off returns to offload with the next song.
     let d = dir();
     let (a, b) = (mp3(&d, "a", 60, 440), mp3(&d, "b", 30, 660));
     let server = Arc::new(Server::default());
@@ -3557,12 +3567,12 @@ fn automix_toggles_offload() {
     assert!(rig.wait(10, |r| r.card.heard.lock().len() > 2 * 44_100), "the CPU plays a");
     assert!(!rig.engine.status().offloaded());
     app.0.lock().prefs = sim::prefs_off();
-    let before = rig.engine.status().position_ms;
     rig.engine.set_settings(offload());
     rig.engine.replan();
-    assert!(rig.wait(10, |r| r.engine.status().offloaded()), "{:?}", rig.engine.status().pcm_why);
-    let s = rig.engine.status();
-    assert!(s.index == Some(0) && s.position_ms >= before, "a from where the ear was ({before} ms): {s:?}");
+    assert!(rig.wait(70, |r| r.engine.status().offloaded()), "{:?}", rig.engine.status().pcm_why);
+    assert_eq!(rig.engine.status().index, Some(1), "the CPU played a to its end");
+    let heard = rig.card.heard.lock().len() / 2;
+    assert!(heard.abs_diff(60 * 44_100) < 44_100 / 2, "a whole, and none of b: {heard} frames");
     rig.engine.stop();
 }
 
@@ -3612,7 +3622,7 @@ fn offload_setting_moves_song() {
     assert_eq!(rig.engine.status().pcm_why.as_deref(), Some("offload is off in the settings"));
     assert!(rig.engine.status().position_ms >= 4_900, "{:?}", rig.engine.status());
     rig.engine.set_settings(offload());
-    assert!(rig.wait(10, |r| r.engine.status().offloaded()), "back on the chip: {:?}", rig.engine.status().pcm_why);
+    back_on_the_chip(&rig);
     rig.engine.stop();
 }
 
@@ -3719,7 +3729,7 @@ fn equalizer_on_hands_to_cpu() {
     equalizer_on_a_phone(false, Before::Skipped);
 }
 
-/// Repeated offload handovers (equalizer on and off): each fades out on one side and in on the other,
+/// Repeated handovers to the CPU (equalizer on, then off and a pause to go back): each fades out on one side and in on the other,
 /// no gap longer than a track start, position continuous.
 #[test]
 fn leaving_offload_has_no_gap() {
@@ -3754,7 +3764,7 @@ fn leaving_offload_has_no_gap() {
         assert!(places.len() >= 2, "round {round}: missing position updates: {places:?}");
         assert!(places.windows(2).all(|w| w[1] >= w[0] - 20 && w[1] - w[0] <= 250), "round {round}: the place runs on: {places:?}");
         rig.engine.set_settings(offload());
-        assert!(rig.time.until(Duration::from_secs(10), || rig.engine.status().offloaded()), "round {round}: back on the chip");
+        back_on_the_chip(&rig);
         rig.run(1_000);
     }
     rig.engine.stop();
@@ -3891,7 +3901,8 @@ fn equalizer_on_unsized_song() {
 
 #[test]
 fn equalizer_toggles_cleanly() {
-    // The equalizer toggled rapidly while offloaded: no error, silence or position jump, ending offloaded.
+    // The equalizer toggled rapidly while offloaded: no error, silence or position jump, the CPU
+    // playing the song to its end and the next one offloaded.
     let d = dir();
     let secs = 30;
     let Some((rig, fake)) = two_on_a_phone_with(&d, secs, true, true, true) else { return };
@@ -3906,10 +3917,9 @@ fn equalizer_toggles_cleanly() {
         rig.engine.set_settings(if on { Settings { sound: eq.clone(), ..offload() } } else { offload() });
         rig.run(if k == 3 { 1_000 } else { 150 });
     }
-    // Last switched off: offloaded and playing.
-    assert!(rig.time.until(Duration::from_secs(10), || rig.engine.status().offloaded() && fake.0.lock().playing), "{:?} {:?}", rig.engine.status(), fake.notes());
     rig.run(2_000);
     let s = rig.engine.status();
+    assert!(!s.offloaded(), "the CPU keeps the song: {s:?}");
     let elapsed = rig.now_ms() - t0;
     let events: Vec<Event> = rig.events.lock()[events_before..].to_vec();
     let notes = fake.notes();
@@ -3924,10 +3934,11 @@ fn equalizer_toggles_cleanly() {
     let positions: Vec<i64> = events.iter().filter_map(|e| if let Event::Position { ms, .. } = e { Some(*ms) } else { None }).collect();
     assert!(positions.len() >= 2, "missing position updates: {positions:?}");
     assert!(positions.windows(2).all(|w| w[1] >= w[0] - 150 && w[1] <= w[0] + 400), "no jump: {positions:?}");
-    // Each of the eight moves is said with its position, and each of the four to the CPU at most once more,
-    // as its first sound is heard.
+    // The one move to the CPU is said with its position, at most once more as its first sound is heard.
     let placed = events.iter().filter(|e| matches!(e, Event::Placed { index: 0, .. })).count();
-    assert!((2..=12).contains(&placed), "{events:?}");
+    assert!(placed <= 2, "{placed}: {events:?}");
+    assert!(rig.time.until(Duration::from_secs(40), || rig.engine.status().offloaded()), "{:?}", rig.engine.status());
+    assert_eq!(rig.engine.status().index, Some(1), "the chip takes the next song");
     rig.engine.stop();
 
     // On the CPU with AutoMix: the equalizer takes effect at once, and rapid toggling never runs dry.

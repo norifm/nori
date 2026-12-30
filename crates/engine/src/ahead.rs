@@ -712,7 +712,7 @@ mod tests {
         let mut w = taking.join().unwrap().expect("the player's entry, where the fetch left it");
         let got = w.written() as usize;
         assert!((CHUNK..LEN).contains(&got), "what came is kept, not fetched again: {got}");
-        assert_eq!(w.read_back().unwrap().len(), got);
+        assert_eq!(w.read_back().unwrap().metadata().unwrap().len() as usize, got);
         assert!(w.write(got as u64, &vec![3u8; LEN - got]));
         assert!(w.finish(LEN as u64));
         s2.wait_ahead();

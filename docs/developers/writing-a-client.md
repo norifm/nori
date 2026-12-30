@@ -287,7 +287,8 @@ The output pulls from the engine's `Feed`, which is lock-free and does not alloc
 | `watch` | Report the active output to `DeviceWatch` for per-device settings |
 | `shallow` | Reduce buffer depth during live sound adjustments |
 | `failed` | Report an output that stopped and failed to reopen |
-| `ramp`, `flush`, `holding`, `bursts` | Manage deep buffers such as Android’s AudioTrack |
+| `ramp`, `flush`, `holding`, `bursts` | Manage deep buffers |
+| `direct` | Have the engine write the device itself, as on Android's AudioTrack (`Direct`) |
 
 Add these capabilities only on supported platforms.
 

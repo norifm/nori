@@ -157,6 +157,8 @@ pub struct Listening {
     /// The file the bytes went to when last asked, and the bytes since.
     written: Option<Written>,
     unasked: usize,
+    /// Asks answered with no file so far.
+    asked_early: u32,
 }
 
 impl Listening {
@@ -169,7 +171,7 @@ impl Listening {
         }
         let p = pipe.clone();
         std::thread::Builder::new().name("nori-measure".into()).spawn(move || decode(p, hint, heard)).ok()?;
-        Some(Listening { pipe, wait, ended: false, written: None, unasked: WAKE })
+        Some(Listening { pipe, wait, ended: false, written: None, unasked: WAKE, asked_early: 0 })
     }
 
     /// A song decoded on `steps`' turns instead of a thread; the fetch never waits.
@@ -177,7 +179,7 @@ impl Listening {
         let pipe = Arc::new(Pipe::default());
         pipe.s.lock().on_turns = true;
         steps.songs.lock().push(Turned { pipe: pipe.clone(), hint, phase: Phase::Unopened, heard: Some(heard) });
-        Listening { pipe, wait: false, ended: false, written: None, unasked: WAKE }
+        Listening { pipe, wait: false, ended: false, written: None, unasked: WAKE, asked_early: 0 }
     }
 
     /// Lets the fetch go without the decoder, from another thread.
@@ -342,8 +344,14 @@ impl Listening {
         if self.unasked < WAKE {
             return self.take(bytes);
         }
+        let Some(w) = to() else {
+            // The first bytes may not be written yet: asked again before enough came to wake the decoder, which looks
+            // once whether the song is in a file.
+            self.asked_early += 1;
+            self.unasked = if self.asked_early < 4 { WAKE - WAKE / 4 } else { 0 };
+            return self.take(bytes);
+        };
         self.unasked = 0;
-        let Some(w) = to() else { return self.take(bytes) };
         // Opened now: it may be moved or dropped from the cache before the decoder gets there.
         let new = self.written.as_ref().is_none_or(|had| (&had.path, had.from) != (&w.path, w.from));
         let opened = if new { File::open(&w.path).ok() } else { None };
@@ -931,8 +939,9 @@ pub(crate) mod tests {
         let dir = nori_testdir::TempDir::new("arriving-short");
         let song = wav(44_100 * 8);
         let path = dir.join("song");
-        std::fs::write(&path, &song[..700_000]).unwrap();
-        for (path, from, whole) in [(path.clone(), 0, false), (path, 100, true), (dir.join("none"), 0, true)] {
+        // Ends in the first piece: a quick decoder has later bytes before they are said to be in a file.
+        std::fs::write(&path, &song[..100]).unwrap();
+        for (path, from, whole) in [(path.clone(), 0, false), (path, 1 << 40, true), (dir.join("none"), 0, true)] {
             let (tx, rx) = channel();
             let mut l = Listening::start(Some("wav".into()), true, Box::new(Count(0, tx))).unwrap();
             for piece in song.chunks(64 << 10) {
@@ -942,11 +951,14 @@ pub(crate) mod tests {
             l.end(true);
             assert_eq!(rx.recv().unwrap().1, whole, "from {from} of {path:?}");
         }
-        // A file nobody was told of.
+        // A file nobody was told of. Read once all is written: a quick decoder has those bytes before they are.
         let (tx, rx) = channel();
-        let mut l = Listening::start(Some("wav".into()), true, Box::new(Count(0, tx))).unwrap();
+        let turns = Arc::new(Turns::default());
+        let other = turns.now(false, Box::new(|| false));
+        let mut l = Listening::start(Some("wav".into()), true, Box::new(InLine(Count(0, tx), turns, None))).unwrap();
         write(&dir, &song, &[0, 300_000, 320_000], 0, &mut l);
         l.end(true);
+        drop(other);
         assert!(!rx.recv().unwrap().1);
     }
 

@@ -1,140 +1,141 @@
 //! What the output should have played, rendered offline from the samples the chain was given, and
 //! checks of what it did play against that: sample for sample, and free of clicks.
 //!
-//! The rendering runs the sound chain's parts (equalizer, silence skipping, speed) directly, switching
-//! settings at the input frame the engine said for each change (`App::spliced`), as a chain that was
-//! never spliced would; what the output held from before the change blends into it over `BLEND_US`, as the card
-//! hears it. Nothing of the sink, the kept input or the ring is used.
+//! The rendering runs the sound chain's parts (equalizer, silence skipping, speed) directly and in float. A
+//! change is heard from the frame the engine said (`App::spliced`), as if its equalizer had played the song from
+//! its start; the speed before it plays up to there. What the output held from before the change blends into it
+//! over `BLEND_US`, and what the card takes is rounded once. Nothing of the sink, its chain, the kept input or
+//! the ring is used.
 
 use nori_player::dsp::Equalizer;
-use nori_player::pcm::Encoding;
+use nori_player::pcm::{Encoding, Finish};
 use nori_player::pipeline::{blended, ChainSettings, BLEND_US};
 use nori_player::silence::SilenceSkipper;
 use nori_player::speed::{speed_active, SpeedPitch};
 
-/// Frames the rendering runs at a time.
-const CHUNK: usize = 1000;
+/// Input frames between those a new speed may begin at.
+const TURN: usize = 256;
 
-/// The chain's parts as the sink builds them for `s`.
-struct Chain {
-    eq: Option<Equalizer>,
-    silence: Option<SilenceSkipper>,
-    speed: Option<SpeedPitch>,
-    rate: u32,
+/// Settings heard from an output frame on, which plays an input frame, with the song at a gain.
+#[derive(Clone)]
+pub struct Change {
+    pub input: usize,
+    pub output: usize,
+    pub settings: ChainSettings,
+    pub gain: f32,
 }
 
-impl Chain {
-    fn new(s: &ChainSettings, rate: u32) -> Chain {
-        let mut c = Chain { eq: None, silence: None, speed: None, rate };
-        c.change(s, false);
-        c
-    }
-
-    /// Goes on with `s` (`live`: music has gone through).
-    fn change(&mut self, s: &ChainSettings, live: bool) -> Vec<u8> {
-        if self.eq.is_none() && (s.keep_eq || s.sound.on()) {
-            self.eq = Some(Equalizer::new(self.rate, 2));
-        }
-        if let Some(eq) = self.eq.as_mut() {
-            if live {
-                eq.continuing();
-            }
-            s.sound.apply(eq);
-        }
-        match self.speed.as_mut() {
-            Some(sp) => sp.set(s.speed, s.pitch),
-            None if speed_active(s.speed, s.pitch) => {
-                let mut sp = SpeedPitch::new(self.rate, 2, Encoding::Pcm16);
-                sp.set(s.speed, s.pitch);
-                self.speed = Some(sp);
-            }
-            None => {}
-        }
-        let mut held = Vec::new();
-        match (s.skip_silence, self.silence.take()) {
-            (true, None) => self.silence = Some(SilenceSkipper::new(self.rate, 2, false)),
-            (true, kept) => self.silence = kept,
-            (false, Some(mut left)) => {
-                left.end_of_stream(&mut held);
-                held = self.sped(held);
-            }
-            (false, None) => {}
-        }
-        held
-    }
-
-    fn sped(&mut self, data: Vec<u8>) -> Vec<u8> {
-        let Some(sp) = self.speed.as_mut() else { return data };
-        let mut out = Vec::new();
-        sp.process(&data, &mut out);
-        out
-    }
-
-    fn run(&mut self, input: &[i16]) -> Vec<u8> {
-        let mut data: Vec<u8> = match self.eq.as_mut().filter(|e| !e.is_identity()) {
-            Some(eq) => {
-                let mut out = vec![0i16; input.len()];
-                eq.process_i16(input, &mut out);
-                out.iter().flat_map(|v| v.to_le_bytes()).collect()
-            }
-            None => input.iter().flat_map(|v| v.to_le_bytes()).collect(),
-        };
-        if let Some(s) = self.silence.as_mut() {
-            let mut out = Vec::new();
-            s.process(&data, &mut out);
-            data = out;
-        }
-        self.sped(data)
-    }
-
-    /// The end of the queue: the limiter's look-ahead and what the stages hold.
-    fn end(&mut self) -> Vec<u8> {
-        let held = self.eq.as_ref().filter(|e| !e.is_identity()).map_or(0, Equalizer::delay_frames);
-        let mut out = if held > 0 { self.run(&vec![0; held * 2]) } else { Vec::new() };
-        let mut rest = Vec::new();
-        if let Some(s) = self.silence.as_mut() {
-            s.end_of_stream(&mut rest);
-        }
-        rest = self.sped(rest);
-        if let Some(sp) = self.speed.as_mut() {
-            sp.end_of_stream(&mut rest);
-        }
-        out.extend(rest);
-        out
+impl Change {
+    pub fn start(settings: ChainSettings) -> Change {
+        Change { input: 0, output: 0, settings, gain: 1.0 }
     }
 }
 
-/// `raw` (stereo 16-bit, as the chain was given it) through the chain with each change's settings from
-/// its input frame on (the first at 0), to the end of the queue.
-pub fn render(raw: &[i16], rate: u32, changes: &[(u64, ChainSettings)]) -> Vec<i16> {
-    let mut chain = Chain::new(&changes[0].1, rate);
-    let mut out = Vec::new();
-    let frames = raw.len() / 2;
-    for (k, (from, s)) in changes.iter().enumerate() {
-        if k > 0 {
-            out.extend(chain.change(s, *from > 0));
-        }
-        let to = changes.get(k + 1).map_or(frames, |c| c.0 as usize);
-        for at in (*from as usize..to).step_by(CHUNK) {
-            out.extend(chain.run(&raw[at * 2..(at + CHUNK).min(to) * 2]));
-        }
-    }
-    out.extend(chain.end());
-    out.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect()
+fn floats(b: &[u8]) -> Vec<f32> {
+    b.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
 }
 
-/// What a card hears when the output held `old` and was replaced from output frame `at` on by `new`:
-/// the one blended into the other over [`BLEND_US`], each sample as the ring holds it.
-pub fn spliced(old: &[i16], new: &[i16], at: usize, rate: u32) -> Vec<i16> {
+/// `raw` through the equalizer of `c` from its start, with what comes out of it after the song.
+fn sound(raw: &[i16], rate: u32, c: &Change) -> Vec<u8> {
+    let mut input: Vec<u8> = raw.iter().flat_map(|&v| (v as f32 / 32768.0).to_le_bytes()).collect();
+    let mut eq = Equalizer::new(rate, 2);
+    c.settings.sound.apply(&mut eq);
+    if eq.is_identity() && c.gain == 1.0 {
+        return input;
+    }
+    // The song's gain ends with it.
+    let held = if eq.is_identity() { 0 } else { eq.delay_frames() };
+    let mut out = vec![0; input.len()];
+    eq.process_bytes(&input, &mut out, true, c.gain);
+    input = vec![0; held * 8];
+    let mut end = vec![0; input.len()];
+    eq.process_bytes(&input, &mut end, true, 1.0);
+    out.extend(end);
+    out
+}
+
+/// `raw` (stereo 16-bit, as the chain was given it) as heard with the last of `changes` (the first at 0), to
+/// the end of the queue. Before that one's output frame it is not what was heard.
+pub fn render(raw: &[i16], rate: u32, changes: &[Change]) -> Vec<f32> {
+    let x = sound(raw, rate, changes.last().unwrap());
+    let mut out: Vec<u8> = Vec::new();
+    let (mut at, mut silence, mut speed) = (0, None::<SilenceSkipper>, None::<SpeedPitch>);
+    for (k, c) in changes.iter().enumerate() {
+        // Up to the change with the settings before it; at 1x that is where the input is known to be.
+        if speed.is_some() {
+            while out.len() < c.output * 8 {
+                step(&x, &mut at, TURN, &mut silence, &mut speed, &mut out);
+            }
+        } else {
+            out.resize(c.output * 8, 0);
+            at = c.input;
+        }
+        silence = c.settings.skip_silence.then(|| SilenceSkipper::new(rate, 2, true));
+        if speed.is_some() || speed_active(c.settings.speed, c.settings.pitch) {
+            // A new speed begins with a run of the input.
+            if !at.is_multiple_of(TURN) {
+                step(&x, &mut at, TURN, &mut silence, &mut speed, &mut out);
+            }
+            speed.get_or_insert_with(|| SpeedPitch::new(rate, 2)).set(c.settings.speed, c.settings.pitch);
+        }
+        let last = k + 1 == changes.len();
+        while last && at < x.len() / 8 {
+            step(&x, &mut at, 1000, &mut silence, &mut speed, &mut out);
+        }
+        // Back at 1x and passing all on: as if there were none.
+        if !speed_active(c.settings.speed, c.settings.pitch) && !last {
+            speed = None;
+        }
+    }
+    let mut rest = Vec::new();
+    if let Some(s) = silence.as_mut() {
+        s.end_of_stream(&mut rest);
+    }
+    match speed.as_mut() {
+        Some(sp) => {
+            sp.process(&rest, &mut out);
+            sp.end_of_stream(&mut out);
+        }
+        None => out.extend(rest),
+    }
+    floats(&out)
+}
+
+/// The next of `x`, up to a multiple of `frames`, through silence skipping and speed.
+fn step(x: &[u8], at: &mut usize, frames: usize, silence: &mut Option<SilenceSkipper>, speed: &mut Option<SpeedPitch>, out: &mut Vec<u8>) {
+    let to = ((*at / frames + 1) * frames).min(x.len() / 8);
+    let mut data = x[*at * 8..to * 8].to_vec();
+    *at = to;
+    if let Some(s) = silence {
+        let mut kept = Vec::new();
+        s.process(&data, &mut kept);
+        data = kept;
+    }
+    match speed {
+        Some(sp) => sp.process(&data, out),
+        None => out.extend(data),
+    }
+}
+
+/// What the output holds when it held `old` and was replaced from output frame `at` on by `new`: the one
+/// blended into the other over [`BLEND_US`].
+pub fn spliced(old: &[f32], new: &[f32], at: usize, rate: u32) -> Vec<f32> {
     let n = (rate as i64 * BLEND_US / 1_000_000) as usize;
     let mut out = new.to_vec();
     out[..at * 2].copy_from_slice(&old[..at * 2]);
     for k in 0..n.min(old.len() / 2 - at).min(new.len() / 2 - at) {
-        for c in 0..2 {
-            let i = (at + k) * 2 + c;
-            let v = blended(old[i] as f32 / 32768.0, new[i] as f32 / 32768.0, k, n);
-            out[i] = (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+        for i in [(at + k) * 2, (at + k) * 2 + 1] {
+            out[i] = blended(old[i], new[i], k, n);
         }
+    }
+    out
+}
+
+/// What a card taking 16 bits gets of it.
+pub fn rounded(music: &[f32]) -> Vec<i16> {
+    let mut out = vec![0; music.len()];
+    for (k, (d, s)) in out.as_chunks_mut::<2>().0.iter_mut().zip(music.as_chunks::<2>().0).enumerate() {
+        Finish::samples_16(s, 2, k as u64, d);
     }
     out
 }

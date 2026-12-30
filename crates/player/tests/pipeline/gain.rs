@@ -1,6 +1,7 @@
 //! ReplayGain through mixes: each song keeps its own gain throughout, with no steps or clicks.
 
 use nori_player::automix::ANALYSIS_VERSION;
+use nori_player::pcm::{Depth, Encoding, Finish};
 use nori_player::sim::{prefs_off, Audio, Player, Sound, Track};
 use nori_player::transitions::TransitionPrefs;
 use nori_player::types::TrackAnalysis;
@@ -252,9 +253,11 @@ fn gain_rounded_once_with_a_sound_on() {
     assert!(p.run_to_end(30_000), "{:?}", p.app.log);
     let mut eq = nori_player::dsp::Equalizer::new(RATE, 2);
     sound.apply(&mut eq);
-    let input: Vec<u8> = song.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let mut want = vec![0u8; input.len()];
-    eq.process_bytes(&input, &mut want, false, minus_6db());
+    let input: Vec<u8> = song.iter().flat_map(|&v| (f32::from(v) / 32768.0).to_le_bytes()).collect();
+    let mut float = vec![0u8; input.len()];
+    eq.process_bytes(&input, &mut float, true, minus_6db());
+    let mut want = Vec::new();
+    Finish::new(Depth::Bits16, 2, 0).write_bytes(&float, Encoding::Float, &mut want);
     let want: Vec<i16> = want.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     assert!(p.sink.heard_samples() == want, "every sample as the chain makes it at the song's gain");
 }

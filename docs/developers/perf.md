@@ -31,7 +31,7 @@ revision builds in a scratch worktree, and the two sides run one after the other
 ignored test `crates/engine/tests/perf_bench.rs`. Each case prints one line per run:
 
 ```text
-perf: plain      music  4.00 min | wakes/min     ... | cpu ms/min ... | allocs/min ... | alloc KB/min ... | peak MB ... (growth across all threads) | sound <digest>
+perf: plain      music  4.00 min | wakes/min     ... | cpu ms/min ... | allocs/min ... | alloc KB/min ... | peak MB ... (growth across all threads) | held MB ... | sound <digest>
 ```
 
 The rates are per minute of music.
@@ -42,6 +42,8 @@ The rates are per minute of music.
 - **allocs/min** and **alloc KB/min** exclude the test thread and stack sampling.
 - **peak MB** measures the largest increase in live heap since warmup. It counts every
   thread, including the test harness, because one thread can free another thread's buffer.
+- **held MB** is the most playing holds at once over the engine at rest, the buffers opened before
+  the measurement included.
 - **sound** is a digest of what the test card heard. Under `== sound`, the script says whether the two
   revisions sound "the same" or the output "differs".
 

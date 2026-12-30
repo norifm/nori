@@ -163,6 +163,11 @@ impl AudioOutput for CastOutput {
         }
     }
 
+    /// A renderer with a lead is sent seconds at once.
+    fn ahead_us(&self) -> i64 {
+        nori_player::burst::BUFFER_US
+    }
+
     /// The device's own delay, and what the pump sent ahead of it.
     fn latency_us(&self) -> u64 {
         let sent = match self.sink.lead {
@@ -219,7 +224,7 @@ mod tests {
         track.open(Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 });
         let second: Vec<u8> = (0..88_200).flat_map(|_| 1000i16.to_le_bytes()).collect();
         for _ in 0..seconds {
-            track.write(&second, 1000.0);
+            track.write(&second, Encoding::Pcm16, 1000.0);
         }
         let start = Instant::now();
         track.play();

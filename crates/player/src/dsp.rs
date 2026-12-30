@@ -64,6 +64,14 @@ struct Biquad {
 }
 
 impl Biquad {
+    /// Frames after which what it kept of older ones is a millionth of it, by its slowest pole.
+    fn memory_frames(&self) -> f64 {
+        let half = self.a1 / 2.0;
+        let d = half * half - self.a2;
+        let pole = if d > 0.0 { half.abs() + d.sqrt() } else { self.a2.max(0.0).sqrt() };
+        if pole <= 0.0 { 0.0 } else { (1e-6f64).ln() / pole.min(1.0 - 1e-9).ln() }
+    }
+
     /// One transposed direct form II step with state `s`.
     #[inline(always)]
     fn tick(&self, s: &mut [f64; 2], x: f64) -> f64 {
@@ -429,7 +437,7 @@ struct Limiter {
     meter: f64,
 }
 
-/// `clone_from` keeps the delay line's memory (the sink copies the chain's state without allocating).
+/// `clone_from` keeps the delay line's memory (a change of the sound copies the state without allocating).
 impl Clone for Limiter {
     fn clone(&self) -> Self {
         Limiter { delay: self.delay.clone(), ..*self }
@@ -483,6 +491,10 @@ impl Limiter {
         self.release = 1.0 - per_sample;
         self.decay = per_sample;
         self.want = self.curve(self.env);
+    }
+
+    fn release_ms(&self, rate: f64) -> f64 {
+        -1000.0 / (self.decay.ln() * rate)
     }
 
     /// Static curve: 1 below the knee, quadratic through it, hard ceiling above.
@@ -910,21 +922,10 @@ pub struct Equalizer {
     planar: Vec<f64>,
 }
 
-/// `clone_from` reuses the processing buffers.
+#[cfg(test)]
 impl Clone for Equalizer {
     fn clone(&self) -> Self {
         Equalizer { now: self.now.clone(), was: self.was.clone(), spare: if self.queued { self.spare.clone() } else { None }, planar: Vec::new(), ..*self }
-    }
-
-    fn clone_from(&mut self, o: &Self) {
-        self.now.clone_from(&o.now);
-        self.was.clone_from(&o.was);
-        if o.queued {
-            self.spare.clone_from(&o.spare);
-        }
-        self.queued = o.queued;
-        let Equalizer { rate, channels, now: _, was: _, spare: _, queued: _, fade, fade_len, live, dither, planar: _ } = *o;
-        (self.rate, self.channels, self.fade, self.fade_len, self.live, self.dither) = (rate, channels, fade, fade_len, live, dither);
     }
 }
 
@@ -1105,6 +1106,20 @@ impl Equalizer {
     /// Compressor's largest gain reduction in the last buffer, dB.
     pub fn compression_db(&self) -> f32 {
         self.now.compressor.as_ref().map_or(0.0, |c| c.meter_db as f32)
+    }
+
+    /// How much of the music before a frame it must have heard to make that frame as if it had heard all of
+    /// it, ms: until its filters have forgotten the rest, and the followed levels differ by a hundredth of a dB
+    /// at most (after 20 dB of reduction).
+    pub fn warm_up_ms(&self) -> u32 {
+        // In release times: the compressor's detector lets go in one step, the limiter's in two.
+        const COMPRESSOR: f64 = 7.6;
+        const LIMITER: f64 = 10.0;
+        let s = &self.now;
+        let filters = s.filters.iter().map(Biquad::memory_frames).fold(0.0, f64::max) / self.rate * 1000.0;
+        let compressor = s.compressor.as_ref().map_or(0.0, |c| (c.settings().release_ms + c.settings().attack_ms) * COMPRESSOR);
+        let limiter = s.limiter.as_ref().map_or(0.0, |l| l.release_ms(self.rate) * LIMITER);
+        filters.max(compressor).max(limiter).ceil() as u32
     }
 
     /// The processing loop, generic over sample format via `load` and `store(value, channel)`; `gain`

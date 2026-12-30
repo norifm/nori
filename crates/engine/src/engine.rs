@@ -6,9 +6,9 @@
 //! lets the output and the song's bytes go.
 //!
 //! With an [`OffloadOutput`] and nothing that touches samples, songs go to the output's decoder as
-//! packets and the thread sleeps minutes between top-ups. A song moves between the CPU and that decoder
-//! behind a short dip where the ear is, or at a song boundary; leaving it, the CPU opens the song
-//! [`REMAKE_LEAD_MS`] ahead first so the handover is never a gap.
+//! packets and the thread sleeps minutes between top-ups. The CPU takes a song over from that decoder where
+//! the ear is, opened [`REMAKE_LEAD_MS`] ahead first: in step beside it, or behind a short dip where the
+//! output cannot. The decoder takes over only at a song boundary or as a paused song plays on.
 
 use nori_player::key::ItemKey;
 use std::borrow::Cow;
@@ -31,7 +31,7 @@ use crate::clock::{Clock, Monotonic};
 use crate::demux::Demuxed;
 use crate::library::{Library, OpenResult, Sources};
 use crate::offload::{Offload, OffloadOutput, OnCpu, Step, Tail};
-use crate::output::{AudioOutput, Device, RingTrack, READY_US, WAKE_LOW_US};
+use crate::output::{AudioOutput, Beside, Device, RingTrack, READY_US};
 use crate::panic_words;
 use crate::source::{Announced, Fetching, Held, Loader};
 
@@ -527,8 +527,6 @@ enum Switched {
     Next,
     Previous,
     Seek(i64),
-    /// The output's decoder takes the song over from the CPU, where the ear is.
-    ToChip,
     /// The CPU takes the song over from the output's decoder ([`Handover::takeover`]).
     ToCpu,
 }
@@ -539,7 +537,7 @@ impl Switched {
     }
 
     fn hands(&self) -> bool {
-        matches!(self, Switched::ToChip | Switched::ToCpu)
+        matches!(self, Switched::ToCpu)
     }
 }
 
@@ -1037,15 +1035,24 @@ struct Takeover {
     dip_at: i64,
 }
 
+/// The output's decoder playing on what it holds while the CPU's output comes in beside it (engine ms).
+struct Trailing {
+    /// Silent from then on: known once the CPU's music is about to be heard, or at the latest.
+    quiet_at: i64,
+    known: bool,
+    /// Let go then, silent.
+    gone_at: Option<i64>,
+}
+
 /// Moving songs between the CPU and the output's decoder.
 #[derive(Default)]
 struct Handover {
+    /// The decoder left for the CPU and heard still.
+    trailing: Option<Trailing>,
     /// The next song, whether the output decodes it: if so the CPU plays the current song to its end
     /// (`at_end`) and the output takes the next.
     probe: Option<Probe>,
     at_end: Option<usize>,
-    /// The current song opened as packets, to hand it over where the ear is.
-    entering: Option<(usize, OpenResult)>,
     takeover: Option<Takeover>,
 }
 
@@ -1053,7 +1060,7 @@ struct Handover {
 enum Probe {
     /// Opened as packets, for the output to judge once ready.
     Opening { after: usize, next: usize, opened: OpenResult },
-    Judged { after: usize, next: usize, decodes: bool },
+    Judged { after: usize, decodes: bool },
 }
 
 impl Probe {
@@ -1205,8 +1212,17 @@ const WAIT_EVERY_MS: i64 = 30_000;
 /// Less than this to play while a song's bytes are on their way is [`Event::Buffering`].
 const STALL_US: i64 = 200_000;
 const TEAR_DOWNS: u32 = 2;
-/// The dip a song is handed between the CPU and the output's decoder behind, down and up, ms.
+/// The dip the CPU takes a song over behind where it cannot start beside the output's decoder, down and up, ms.
 const HAND_DIP_MS: i64 = 30;
+/// How long the output's decoder takes to fall silent under the CPU's music, ms, and to have done it.
+const TRAIL_FADE_MS: i64 = 20;
+const TRAIL_GONE_MS: i64 = 60;
+/// How long it plays on for other music to come, and for its own to be in step with it, ms.
+const TRAIL_MS: i64 = 300;
+const TRAIL_SAME_MS: i64 = 3_000;
+/// How far ahead of what the decoder plays the CPU starts the same music beside it, ms: about what a track
+/// takes to start and say its time.
+const BESIDE_LEAD_MS: i64 = 200;
 /// Chain changes closer together than this (a slider dragged) are made together.
 const CHAIN_EVERY_MS: i64 = 100;
 /// How far ahead of the output's decoder the CPU opens an offloaded song it takes over.
@@ -1227,7 +1243,7 @@ where
     A: App,
     Q: Queue,
     E: FnMut(Event),
-    C: Clock,
+    C: Clock + Sync,
 {
     let woken: Arc<dyn Fn() + Send + Sync> = Arc::from(woken);
     let (told, wake, wake_app) = (devices.clone(), woken.clone(), woken.clone());
@@ -1260,7 +1276,8 @@ where
     }));
     let songs = Sources::new(library, load_control(config.memory_mb), config.platform, clock.waits(), std::thread::current(), fetching);
     let mut app = app;
-    app.wakes_with(wake_app);
+    let working = clock.clone();
+    app.wakes_with(wake_app, Arc::new(move |on| working.loading(on)));
     let player = Player::build(songs, queue, app, track);
     Worker::new(player, offload.map(Offload::new), rx, events, status, config, clock, prepared)
 }
@@ -1304,6 +1321,10 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     /// The handle's count of presses the status shows ahead of this worker.
     pressed: Arc<AtomicU32>,
     clock: C,
+    /// The plan being worked out was asked for by [`Worker::replan_for_news`], not by the listener.
+    for_news: bool,
+    /// News that came as a mix was about to begin, to be followed once it has.
+    news_waits: bool,
     settings: Settings,
     applied: Option<Applied>,
     facts: OutputFacts,
@@ -1312,6 +1333,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     /// See [`Engine::on_wake`].
     woken: Option<Woken>,
     playback: Playback,
+    /// The jump at hand crosses over from what is heard ([`Worker::switch`]).
+    crossing: bool,
     dip: Option<Dip>,
     parked: Option<Parked>,
     /// Queue entry the listener asked to stop after, even while neither output holds it.
@@ -1376,6 +1399,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             status,
             pressed,
             clock,
+            for_news: false,
+            news_waits: false,
             settings: Settings::default(),
             applied: None,
             facts: OutputFacts::default(),
@@ -1383,6 +1408,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             watch,
             woken: None,
             playback: Playback::Idle,
+            crossing: false,
             dip: None,
             parked: None,
             sleep_after: None,
@@ -1509,8 +1535,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let now = self.now();
         self.due(now);
         self.follow_gain();
-        if self.p.app.measured() {
+        if self.p.app.measured() || self.news_waits {
             self.replan_for_news();
+        }
+        if self.p.app.planned() {
+            self.take_plan();
         }
         self.start_again_if_changed();
         if let Some(id) = self.p.tracks.failed_prefetch() {
@@ -1525,11 +1554,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.turn_offload(now);
         } else {
             // The burst's estimate of what the device holds drifts; the ring's fill is exact.
-            if self.p.playing() && !self.p.source_ended() && self.p.sink.track.filled_us() <= WAKE_LOW_US {
+            if self.p.playing() && !self.p.source_ended() && self.p.sink.track.left_us() <= self.p.sink.track.low_us() {
                 self.p.burst.restart();
             }
+            self.p.sink.track.step();
+            if self.p.sink.track.wants_again() && !self.p.again() {
+                self.p.sink.track.go_on();
+            }
             self.p.turn(now);
-            self.follow_offload_now();
+            self.follow_trail(now);
             self.follow_offload_ahead();
         }
         self.check();
@@ -1560,7 +1593,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// for the network.
     fn follow_awake(&mut self) {
         let h = &self.h;
-        let quiet = self.dip.is_none() && h.takeover.is_none() && h.entering.is_none() && h.probe.is_none() && h.at_end.is_none() && self.parked.is_none();
+        let quiet = self.dip.is_none() && h.trailing.is_none() && h.takeover.is_none() && h.probe.is_none() && h.at_end.is_none() && self.parked.is_none();
         // Waiting for the network, nothing plays: the next try comes when the device wakes or the network does.
         // Following, a song whose bytes came starts at its moment.
         let waits = self.waiting() && (self.following.is_none() || self.parked.is_some() || self.p.waiting_for_bytes());
@@ -1579,7 +1612,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Some song's bytes are awaited (a test's clock stands still meanwhile).
     fn waiting_for_bytes(&self) -> bool {
         let h = &self.h;
-        self.p.waiting_for_bytes() || h.entering.is_some() || h.takeover.as_ref().is_some_and(|m| !m.ready) || matches!(h.probe, Some(Probe::Opening { .. })) || self.off.as_ref().is_some_and(Offload::waiting_for_bytes)
+        self.p.waiting_for_bytes() || h.takeover.as_ref().is_some_and(|m| !m.ready) || matches!(h.probe, Some(Probe::Opening { .. })) || self.off.as_ref().is_some_and(Offload::waiting_for_bytes)
     }
 
     // ---- the CPU and offload paths as one player ----
@@ -1650,6 +1683,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     fn halt(&mut self) {
+        self.end_trail();
         match self.chip_mut() {
             Some(o) => o.pause(),
             None => self.p.pause(),
@@ -1660,6 +1694,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// until the fade's end is heard, ms.
     fn ramp(&mut self, from: Option<f32>, to: f32, ms: i64) -> i64 {
         let now = self.now();
+        if to == 0.0 && self.h.trailing.as_ref().is_some_and(|t| t.gone_at.is_none()) {
+            self.off.as_mut().expect("trailing").ramp(None, to, ms, now);
+        }
         match self.chip_mut() {
             Some(o) => {
                 o.ramp(from, to, ms, now);
@@ -1681,7 +1718,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.told.title = None;
         self.told.quality_for = None;
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
-        if self.offload_wanted() {
+        if self.crossing {
+            // On the CPU whatever the song: the output's decoder takes the next one from its start.
+            let beside = self.offloading() && self.trail(TRAIL_MS).is_some();
+            if beside || self.h.trailing.is_some() && !self.p.sink.track.opened() {
+                self.p.sink.track.beside(Some(Beside::Soon));
+            }
+            self.p.jump_with(i, ms, patience);
+            if beside {
+                self.p.resume();
+            }
+        } else if self.offload_wanted() {
             if !self.offloading() {
                 // Never both outputs open at once.
                 self.p.pause();
@@ -1709,7 +1756,52 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Releases the offload path; returns where it was.
     fn leave_offload(&mut self) -> Option<(usize, i64)> {
+        self.h.trailing = None;
+        self.p.sink.track.beside(None);
         self.off.as_mut()?.release()
+    }
+
+    /// The CPU's output can come in beside the output's decoder, which is heard.
+    fn beside_chip(&mut self) -> bool {
+        self.chip().is_some_and(Offload::audible) && !self.facts.usb && !self.record.refused && matches!(self.card, Card::Own) && self.p.sink.track.beside(None)
+    }
+
+    /// Leaves the output's decoder playing what it holds, at most for `ms`, until the CPU's music is heard.
+    /// Returns the queue index and place heard now, µs.
+    fn trail(&mut self, ms: i64) -> Option<(usize, i64)> {
+        let now = self.now();
+        let at = self.off.as_mut()?.trail(now)?;
+        self.h.trailing = Some(Trailing { quiet_at: now + ms, known: false, gone_at: None });
+        Some(at)
+    }
+
+    /// Silences the decoder left as the CPU's music is heard, then lets it go.
+    fn follow_trail(&mut self, now: i64) {
+        let Some(t) = self.h.trailing.as_mut() else { return };
+        let Some(off) = self.off.as_mut().filter(|o| o.trailing()) else {
+            self.h.trailing = None;
+            return;
+        };
+        if !t.known {
+            if let Some(ms) = self.p.sink.track.came_in_ms() {
+                (t.quiet_at, t.known) = (now + ms, true);
+            }
+        }
+        if t.gone_at.is_none() && now >= t.quiet_at {
+            off.ramp(None, 0.0, TRAIL_FADE_MS, now);
+            t.gone_at = Some(now + TRAIL_GONE_MS);
+        }
+        off.follow_fade(now);
+        if t.gone_at.is_some_and(|at| now >= at) {
+            self.leave_offload();
+            self.p.app.log("the CPU took over from the output's decoder");
+        }
+    }
+
+    fn end_trail(&mut self) {
+        if self.h.trailing.is_some() {
+            self.leave_offload();
+        }
     }
 
     /// The CPU plays song `i` from `ms` (opened ahead as `opened` if given), the offload path let go.
@@ -1773,22 +1865,24 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Offload wanted while the CPU plays: when the output decodes the next song, the CPU plays the
     /// current one to its end and hands over there (as media3 reconfigures its sink at a boundary).
-    /// A device holding tens of seconds would run dry waiting for that end: it stays on the CPU. Nothing
-    /// is probed while the song waits for its own bytes: a song that would not come is skipped before.
+    /// Nothing is probed while the song waits for its own bytes: a song that would not come is skipped before.
     fn follow_offload_ahead(&mut self) {
-        if !self.offload_wanted() || self.h.at_end.is_some() || !self.p.playing() || self.p.starved() || self.p.sink.track.takes_formats() {
+        if self.h.at_end.is_some() {
+            if self.p.stopping_after() == self.h.at_end {
+                if self.p.ends_with_current() {
+                    return;
+                }
+                // What was read past the song could not be dropped after all.
+                self.p.pause_at_end(false);
+            }
+            // The player went elsewhere: the song it is at is looked at anew.
+            (self.h.at_end, self.h.probe) = (None, None);
+            return;
+        }
+        if !self.offload_wanted() || !self.p.playing() || self.p.starved() {
             return;
         }
         let Some(cur) = self.p.current() else { return };
-        // The song now playing was found decodable by the output while the CPU had already read past
-        // the one before (a whole song read in one burst): the output takes it over where the ear is.
-        if matches!(self.h.probe, Some(Probe::Judged { next, decodes: true, .. }) if next == cur) {
-            self.h.probe = None;
-            self.h.entering = Some((cur, self.p.tracks.open_packets(&self.p.id_at(cur), 0, true, Patience::Full)));
-            // A cached reader may already be ready. Otherwise register for its wake
-            // now so the CPU needn't keep playing until the fallback timer.
-            return self.follow_offload_now();
-        }
         // Choosing the next playable song can consult settings and scan the shuffle order.
         // Do it once for this song instead of on every turn.
         if self.h.probe.as_ref().is_none_or(|p| p.after() != cur) {
@@ -1806,33 +1900,27 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // The offload path opens the song anew.
         if let Some(Probe::Opening { after, next, opened }) = self.h.probe.take_if(|p| matches!(p, Probe::Opening { .. })) {
             let decodes = self.judge(next, opened).is_none();
-            self.h.probe = Some(Probe::Judged { after, next, decodes });
+            self.h.probe = Some(Probe::Judged { after, decodes });
         }
-        // Only while the current song is still being read; past it, the handover waits a song.
-        if matches!(self.h.probe, Some(Probe::Judged { decodes: true, .. })) && self.p.reading_index() == Some(cur) && self.p.stopping_after().is_none() {
-            self.p.app.log("offload takes over at the next song");
-            self.p.pause_at_end(true);
-            self.h.at_end = Some(cur);
+        if matches!(self.h.probe, Some(Probe::Judged { decodes: true, .. })) && self.p.stopping_after().is_none() {
+            if self.p.end_with_current() {
+                self.p.app.log("offload takes over at the next song");
+                self.h.at_end = Some(cur);
+            } else {
+                // Too close to its end: the handover waits a song.
+                self.h.probe = Some(Probe::Judged { after: cur, decodes: false });
+            }
         }
     }
 
-    /// Offload wanted while the CPU plays: once the current song is known to be decodable there, the
-    /// output takes it over where the ear is, behind a dip.
-    fn follow_offload_now(&mut self) {
-        let Some(i) = self.h.entering.as_ref().map(|e| e.0) else { return };
-        if !self.offload_wanted() || self.p.current() != Some(i) || !self.p.playing() || self.pausing() || self.offloading() {
-            self.h.entering = None;
-            return;
+    /// The CPU holds a song the output would decode, as far as that is known without waiting.
+    fn decodes_current(&mut self) -> bool {
+        if !self.offload_wanted() || self.offloading() || self.parked.is_some() || self.p.stopped_at().is_some() {
+            return false;
         }
-        if self.h.entering.as_mut().is_some_and(|e| e.1.as_mut().is_ok_and(|r| !r.ready())) {
-            return;
-        }
-        let (i, opened) = self.h.entering.take().expect("checked");
-        if self.off.is_some() && self.judge(i, opened).is_none() {
-            self.p.app.log("offload takes over where the ear is");
-            let now = self.now();
-            self.dip_down(now, HAND_DIP_MS, HAND_DIP_MS).then.push(Switched::ToChip);
-        }
+        let Some(i) = self.p.current() else { return false };
+        let mut opened = self.p.tracks.open_packets(&self.p.id_at(i), 0, true, Patience::Full);
+        opened.as_mut().is_ok_and(|r| r.ready()) && self.judge(i, opened).is_none()
     }
 
     /// Why the output would not decode song `i` as `opened`, noted as why it plays on the CPU.
@@ -2757,7 +2845,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let ms = if audible { self.p.position_us() as f64 / 1000.0 } else { s.position_ms as f64 };
             let length = s.index.map_or(0, |i| self.p.tracks.about(&self.p.id_at(i)).duration_ms);
             let left_ms = if length > 0 { length as f64 - ms } else { f64::INFINITY };
-            Here { playing, at: s.index.map(|i| (i, ms)), mix: self.p.mix_entries(), left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
+            Here { playing, at: s.index.map(|i| (i, ms)), mix: self.p.mix_entries(), left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.reach_us() as f64 / 1000.0 }
         };
         f.output_lead_us = self.p.sink.track.start_lead_us();
         let step = f.step(now_us, here);
@@ -3017,7 +3105,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Applies the chain settings asked for, while music plays at most every [`CHAIN_EVERY_MS`].
     fn follow_chain(&mut self, now: i64) {
-        if self.chain_wanted.is_none() || (self.p.playing() && now < self.chain_at + CHAIN_EVERY_MS) {
+        // One at a time: a change made while the last is on its way to the ear would start that over.
+        if self.chain_wanted.is_none() || (self.p.playing() && (now < self.chain_at + CHAIN_EVERY_MS || self.p.sink.track.replacing())) {
             return;
         }
         let c = self.chain_wanted.take().expect("checked");
@@ -3030,6 +3119,21 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Plans the transition out of the current song again; on the CPU an ending already made otherwise
     /// is made again ([`Player::replan_ending`]).
     fn replan(&mut self) {
+        self.p.app.plans_changed();
+        (self.for_news, self.news_waits) = (false, false);
+        self.replan_on();
+    }
+
+    /// The plan asked for is worked out: asked again, it is there.
+    fn take_plan(&mut self) {
+        if !std::mem::take(&mut self.for_news) || self.may_follow_news() {
+            self.replan_on();
+        } else {
+            self.news_waits = true;
+        }
+    }
+
+    fn replan_on(&mut self) {
         self.p.now_ms = self.now();
         if self.offloading() {
             return self.p.replan();
@@ -3038,12 +3142,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// [`Engine::measured`]. A mix about to begin plays as it was made. Made again that late its first sound may not be
-    /// ready, least of all at a jam's guests, who hear of it later still.
+    /// ready, least of all at a jam's guests, who hear of it later still. The mix after it hears of the news once it has begun.
     fn replan_for_news(&mut self) {
-        self.p.now_ms = self.now();
-        if self.offloading() || !self.p.mix_begins_within(MIX_SETTLED_MS) {
+        self.news_waits = !self.may_follow_news();
+        if !self.news_waits {
             self.replan();
+            self.for_news = true;
         }
+    }
+
+    fn may_follow_news(&mut self) -> bool {
+        self.p.now_ms = self.now();
+        self.offloading() || !self.p.mix_begins_within(MIX_SETTLED_MS)
     }
 
     /// The settings and output allow offload.
@@ -3051,8 +3161,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.blocked.is_none()
     }
 
-    /// Offload became allowed or not. Leaving is where the ear is; entering too, once the current song
-    /// is known to be decodable there (else at the next song that is).
+    /// Offload became allowed or not. Leaving is where the ear is; entering at the next song, the current one
+    /// being the CPU's to its end or a pause ([`Worker::play`]).
     fn follow_offload(&mut self, blocked: Option<&'static str>) {
         let was = std::mem::replace(&mut self.blocked, blocked).is_none();
         let wanted = blocked.is_none();
@@ -3060,7 +3170,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if was == wanted {
             return;
         }
-        (self.h.probe, self.h.entering, self.h.takeover) = (None, None, None);
+        (self.h.probe, self.h.takeover) = (None, None);
         if !wanted {
             if self.h.at_end.take().is_some() {
                 self.p.pause_at_end(false);
@@ -3071,8 +3181,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         } else if !self.p.playing() && self.p.current().is_some() && self.parked.as_ref().is_none_or(|p| !p.is_chosen()) {
             // Paused on the CPU: let go, so play opens the song where the output decodes it.
             self.let_go();
-        } else if let Some(i) = self.p.current().filter(|_| self.p.playing() && !self.pausing() && !self.offloading()) {
-            self.h.entering = Some((i, self.p.tracks.open_packets(&self.p.id_at(i), 0, true, Patience::Full)));
         }
     }
 
@@ -3135,9 +3243,24 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if failed || !playing {
             self.h.takeover = None;
             self.leave_now();
-        } else if self.dip.is_none() && now >= t.dip_at {
+        } else if self.dip.is_none() && self.beside_chip() {
+            self.take_over_beside();
+        } else if self.dip.is_none() && now >= self.h.takeover.as_ref().map_or(0, |t| t.dip_at) {
             self.dip_down(now, HAND_DIP_MS, HAND_DIP_MS).then.push(Switched::ToCpu);
         }
+    }
+
+    /// The CPU's output opens beside the output's decoder, and takes the music over in step with it.
+    fn take_over_beside(&mut self) {
+        let Some(t) = self.h.takeover.take() else { return };
+        let Some((i, us)) = self.trail(TRAIL_SAME_MS) else { return };
+        let from_ms = (us / 1000 + BESIDE_LEAD_MS).max(t.from_ms);
+        self.p.app.log("offload given up: the CPU comes in beside it");
+        self.p.sink.track.beside(Some(Beside::Heard(from_ms * 1000 - us)));
+        self.p.jump_from(i, from_ms, (t.id, t.r, t.from_ms));
+        self.restore_sleep_timer();
+        self.told.placed = true;
+        self.p.resume();
     }
 
     /// Plays from where the player is, fading in if the settings say so.
@@ -3167,6 +3290,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             self.jump(p.at, p.ms);
             return self.resume();
+        }
+        if self.state() == State::Paused && self.decodes_current() {
+            // The CPU's song goes on where the output decodes it.
+            if self.h.at_end.take().is_some() {
+                self.p.pause_at_end(false);
+            }
+            self.let_go();
         }
         let reopened = self.reopen();
         if self.offloading() {
@@ -3268,7 +3398,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 (if previous_restarts(ms, before.is_some(), self.settings.previous_always_skips) { at } else { before.unwrap_or(at) }, 0)
             }
             // Paused, the music is made again on play.
-            Switched::ToChip | Switched::ToCpu => return,
+            Switched::ToCpu => return,
         };
         let i = if matches!(s, Switched::Next | Switched::Previous) { self.p.queue.playable(i) } else { i };
         self.parked = Some(Parked::chosen(i, ms, self.p.id_at(i)));
@@ -3304,7 +3434,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     fn switch(&mut self, s: Switched, kind: Switch, now: i64) {
         let playing = self.playing() && !self.pausing();
-        match switch_dip(self.settings.fade_ms, kind, playing) {
+        // Between two songs on the output itself, the output crosses over: no fade down and up.
+        let crosses = playing && self.dip.is_none() && match self.offloading() {
+            true => self.beside_chip(),
+            // Still heard, the one jumped to being on its way.
+            false => self.p.sink.track.crosses() || self.h.trailing.as_ref().is_some_and(|t| t.gone_at.is_none()),
+        };
+        match switch_dip(self.settings.fade_ms, kind, playing).filter(|_| !crosses) {
             Some(dip) => {
                 let d = self.dip_down(now, dip.down_ms as i64, dip.up_ms as i64);
                 d.up_ms = dip.up_ms as i64;
@@ -3312,7 +3448,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             None => {
                 self.reopen();
+                self.crossing = crosses;
+                if crosses {
+                    // The place said till now does not run on.
+                    self.told.said = None;
+                }
                 self.run_switch(s);
+                self.crossing = false;
                 // A song asked to play that would not even start stops as one failing later does (`check`).
                 if self.playing() || kind == Switch::ToSong {
                     self.set_state(State::Playing);
@@ -3360,7 +3502,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.seek_landed = true;
             }
             Switched::ToCpu => from = self.hand_to_cpu(),
-            Switched::ToChip => from = self.hand_to_chip(),
             Switched::To(..) => {}
         }
         // Only a play_at comes here paused or pausing (a skip or a go_to is parked instead): music is
@@ -3382,21 +3523,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.p.app.log("offload given up: the CPU plays on from here");
         let opened = t.ready.then_some((t.id, t.r, t.from_ms));
         self.onto_cpu(i, ms, opened)
-    }
-
-    /// At the dip's bottom: the output's decoder takes the song over where the ear is, if offload is
-    /// still wanted. Returns the level to come back up from, if not the fade's.
-    fn hand_to_chip(&mut self) -> Option<f32> {
-        let i = self.p.current().filter(|_| !self.offloading())?;
-        if !(self.offload_wanted() && self.p.playing()) {
-            return None;
-        }
-        // Where the ear is, read as the CPU stops.
-        self.p.pause();
-        let ms = self.p.position_ms();
-        self.jump(i, ms);
-        self.told.placed = true;
-        Some(0.0)
     }
 
     /// Leaves the output's decoder at once, where the ear is.
@@ -3551,11 +3677,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         self.p.changes.clear();
         let ended = self.p.playing() && self.p.ended();
-        if ended && self.h.at_end.is_some() && self.p.stopping_after() == self.h.at_end {
+        let handing = self.h.at_end.filter(|_| self.p.stopping_after() == self.h.at_end);
+        let next = handing.map(|i| self.p.queue.read(|q| q.next_of(i, q.repeat())));
+        // A device that takes the next song's packets in its stream gets them before it runs dry.
+        let hands_on = matches!(next, Some(Some(_))) && self.hands_on_in_ms().is_some_and(|ms| ms <= 0);
+        if let Some(next) = next.filter(|_| ended || hands_on) {
             // The output's decoder takes the next song from its start.
-            let i = self.h.at_end.take().expect("checked");
+            self.h.at_end = None;
             self.p.pause_at_end(false);
-            match self.p.queue.read(|q| q.next_of(i, q.repeat())) {
+            if hands_on {
+                self.p.sink.track.hand_on();
+            }
+            match next {
                 Some(n) => self.jump(n, 0),
                 None => {
                     self.p.pause();
@@ -3579,6 +3712,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             self.set_state(State::Paused);
         }
+    }
+
+    /// ms until the next song's packets are to follow in the device's stream, where they can.
+    fn hands_on_in_ms(&self) -> Option<i64> {
+        let track = &self.p.sink.track;
+        track.hands_on_in_us().filter(|_| self.p.playing() && self.p.given_out()).map(|us| (us + 999) / 1000)
     }
 
     fn stopped(&mut self) {
@@ -4160,7 +4299,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// How long the thread may sleep: `None` until a command, `Some(0)` not at all. The music's timers,
     /// and while music should move, the stall checks ([`Worker::restart_if_stalled`]).
     fn wake_in(&self, now: i64) -> Option<i64> {
-        let d = [self.wake_for_music(now), self.wake_to_start()].into_iter().flatten().min();
+        let d = [self.wake_for_music(now), self.wake_to_start(), self.p.sink.track.step_in_ms().map(|ms| ms.max(1))].into_iter().flatten().min();
         let look = match &self.stall {
             Some(q) if q.standing && now - q.since < STALL_SAY_MS => Some((q.since + STALL_SAY_MS - now).max(1)),
             Some(q) if q.standing => Some((q.since + STALL_RESTART_MS - now).max(1)),
@@ -4178,16 +4317,20 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Playback::Waiting { retry_at } => (None, retry_at),
             _ => (None, None),
         };
+        if let Some(t) = &self.h.trailing {
+            at(match t.gone_at {
+                Some(gone) => (gone - now).min(nori_player::transport::FADE_TICK_MS),
+                None => t.quiet_at - now,
+            });
+        }
         for t in [pause_heard, self.dip.as_ref().map(|d| d.at), self.idle_at, retry_at, self.told.title.as_ref().map(|t| t.1)].into_iter().flatten() {
             at(t - now);
         }
-        if self.chain_wanted.is_some() {
+        // A replacement on its way wakes the thread as it ends.
+        if self.chain_wanted.is_some() && !self.p.sink.track.replacing() {
             at(self.chain_at + CHAIN_EVERY_MS - now);
         }
         // Loaders wake the thread for openings; these are fallbacks.
-        if self.h.entering.is_some() {
-            at(1_000);
-        }
         if let Some(m) = self.h.takeover.as_ref().filter(|_| self.dip.is_none() && !self.pausing()) {
             at(if m.ready { m.dip_at - now } else { 1_000 });
         }
@@ -4212,14 +4355,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let track = &self.p.sink.track;
         let speed = self.p.speed().0.max(0.1) as f64;
-        let fill = track.filled_us();
-        // A shallow ring (tuning) is topped up at half.
-        let low = WAKE_LOW_US.min(self.p.sink.capacity_us / 2);
+        let fill = track.left_us();
+        let low = track.low_us();
         if self.p.source_ended() || self.p.sink.reopening() {
             // The end of the queue, or a format change the device reopens for: the pull says when the
             // last of it has played.
             track.wake_at(0);
-            at((fill + track.latency_us()) / 1000 + 5);
+            at((track.filled_us() + track.latency_us()) / 1000 + 5);
+            if let Some(ms) = self.hands_on_in_ms().filter(|&ms| ms > 0 && self.h.at_end.is_some()) {
+                at(ms);
+            }
         } else if self.p.starved() {
             // The loader wakes the thread; this guards against one that never answers.
             at(1_000);
@@ -4227,7 +4372,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             track.wake_at(low);
             // The pull wakes the thread at the low mark; the timer covers a slow device clock. A device
             // that pulls in bursts leaves the ring standing between them, so it gets no timer.
-            if !track.bursts() {
+            if !track.wakes_engine() {
+                at((fill - low) / 1000 + 1);
+            } else if !track.bursts() {
                 at((fill - low) / 1000 + 250);
             }
         } else {
