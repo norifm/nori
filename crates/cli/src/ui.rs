@@ -4151,6 +4151,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = 60.min(area.width);
             let how: Vec<String> = match target {
                 Target::GroupName => wrap(crate::text::new_group_how(), w.saturating_sub(4).max(1) as usize),
+                Target::DeviceName { .. } => wrap(crate::text::rename_device_note(), w.saturating_sub(4).max(1) as usize),
                 Target::AuthKey { .. } | Target::OwnServerKey(_) => vec![crate::text::auth_key_placeholder().to_string()],
                 _ => Vec::new(),
             };
@@ -4158,6 +4159,12 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(format!(" {title} · {} ", tr("enter keeps, esc drops")), bold().fg(t.ink)), t);
             let shown = if *secret { "•".repeat(typed.chars().count()) } else { typed.clone() };
             let mut lines = vec![Line::from(format!(" {shown}▏"))];
+            // The name it goes by while the field is empty.
+            if let Target::DeviceName { own, .. } = target {
+                if typed.is_empty() {
+                    lines[0].push_span(Span::styled(own.clone(), t.dim()));
+                }
+            }
             if !how.is_empty() {
                 lines.push(Line::default());
                 lines.extend(how.into_iter().map(|l| Line::from(Span::styled(format!(" {l}"), t.dim()))));

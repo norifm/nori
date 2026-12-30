@@ -192,6 +192,8 @@ void nori_ios_sync_confirm(int32_t keep);
 void nori_ios_sync_cancel(void);
 /// Reset pairing: this iPhone leaves its group for one of its own.
 int32_t nori_ios_sync_remove_device(const char *id);
+/// Calls device id of the group, this iPhone too, name on every device; blank, by its own name again. 0 when not in the group.
+int32_t nori_ios_sync_rename_device(const char *id, const char *name);
 void nori_ios_sync_reset(void);
 /// Turns the group's kept copy on (1) or off.
 void nori_ios_sync_keep_copy(int32_t on);

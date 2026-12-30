@@ -8,6 +8,9 @@ import { type SyncEventSaid, W } from "../words";
 import { picturesCame } from "./pictures.svelte";
 import { ui } from "./ui.svelte";
 
+/** A device of the group: its id there, what it calls itself and the name chosen for it, if any. */
+export type DeviceNames = { device: string; ownName: string; chosenName: string | null };
+
 /** Where sync stands, as the worker's `sync_state` says. */
 export type SyncView = {
   paired: boolean;
@@ -38,7 +41,9 @@ export type SyncView = {
   syncServer?: string;
   /** This browser, as the other devices list it. */
   name: string;
-  devices: { device: string; name: string; kind: string; online: boolean; lastMs: number }[];
+  /** This browser in its group; null while sync is off or it is not paired. */
+  me: DeviceNames | null;
+  devices: (DeviceNames & { name: string; kind: string; online: boolean; lastMs: number })[];
   keepsCopy: boolean;
   offers: { a: string; b: string }[];
   synced: string[];

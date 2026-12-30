@@ -3,7 +3,7 @@
   // device, the sync server and the copy kept there, and Reset pairing, asked first. Not paired, one line
   // says what pairing is for over Pair a device. A browser runs no plugins, so it lists none that profiles need.
   import { ask } from "../rpc";
-  import { sync } from "../state/sync.svelte";
+  import { type DeviceNames, sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "../ui/Icon.svelte";
@@ -26,12 +26,22 @@
     if (await ui.confirm(W.syncResetTitle, W.syncResetText, W.syncResetConfirm)) await sync.act("sync_reset");
   }
 
+  /** Asks what to call `d`, this browser or another; another one's dialog can unpair it too. */
+  async function rename(d: DeviceNames, name: string, other: boolean) {
+    const typed = await ui.rename(name, d, other ? () => void unpair(d.device, name) : undefined);
+    if (typed === null) return;
+    await ask<boolean>("sync_rename_device", d.device, typed);
+    await sync.read();
+  }
+
   async function unpair(device: string, name: string) {
     if (!(await ui.confirm(W.syncRemoveTitle(name), sync.view?.authKey ? W.syncRemoveNoteAuthKey : W.syncRemoveNote, W.syncResetConfirm))) return;
     if (!(await ask<boolean>("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
     await sync.read();
   }
 </script>
+
+{#snippet pencil()}<span class="pencil" role="img" aria-label={W.rename}><Icon name="edit-pencil" /></span>{/snippet}
 
 <Page title={W.yourDevices} back narrow ready={!!v}>
   {#if v}
@@ -41,11 +51,9 @@
     {:else}
       <div class="group-label">{W.syncSectionDevices}</div>
       <div class="group" id="your-devices">
-        <div class="group-row"><Icon name="computer" /><span class="words"><span>{v.name}</span><span class="sub">{W.syncThisDevice}</span></span></div>
+        <button class="group-row" disabled={!v.on || !v.me} onclick={() => v.me && void rename(v.me, v.name, false)}><Icon name="computer" /><span class="words"><span>{v.name}</span><span class="sub">{W.syncThisDevice}</span></span>{@render pencil()}</button>
         {#each v.devices as d (d.device)}
-          <div class="group-row"><Icon name={kindGlyph[d.kind] ?? "computer"} /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>
-            <button class="text-action" disabled={!v.on} aria-label={W.syncRemoveTitle(d.name)} onclick={() => void unpair(d.device, d.name)}>{W.syncResetConfirm}</button>
-          </div>
+          <button class="group-row" disabled={!v.on} onclick={() => void rename(d, d.name, true)}><Icon name={kindGlyph[d.kind] ?? "computer"} /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>{@render pencil()}</button>
         {/each}
         <button class="group-row" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" /><span class="words">{W.syncPair}</span></button>
       </div>
@@ -71,5 +79,12 @@
   }
   .reset {
     margin-top: 8px;
+  }
+  .pencil {
+    color: var(--ink2);
+  }
+  .pencil :global(.icon) {
+    width: 20px;
+    height: 20px;
   }
 </style>

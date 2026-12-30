@@ -64,6 +64,8 @@ pub struct SyncShown {
     pub nearby: Vec<NearbyDevice>,
     /// The jams shown to people nearby, while Join a jam is open.
     pub jams: Vec<NearbyJam>,
+    /// This computer as its group lists it; None while sync doesn't run.
+    pub me: Option<Seen>,
     /// This computer's name in the group.
     pub name: String,
     /// Unix ms, and the local time's offset from UTC in seconds, for when devices were seen.
@@ -89,6 +91,7 @@ impl Default for SyncShown {
             not_restored: false,
             nearby: Vec::new(),
             jams: Vec::new(),
+            me: None,
             name: String::new(),
             now_ms: 0,
             offset_s: 0,

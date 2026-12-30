@@ -3457,6 +3457,7 @@
     "Choose a subfolder of Music or Download on this device or an SD card.": "Wybierz podfolder w Music lub Download na tym urządzeniu lub na karcie SD.",
     "Could not open the folder picker.": "Nie udało się otworzyć okna wyboru folderu.",
     "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "Inne aplikacje mogą zobaczyć te pliki. nori zarządza nimi i usuwa je, gdy usuwasz pobrane utwory.",
-    "Use folder": "Użyj folderu"
+    "Use folder": "Użyj folderu",
+    "Shown on all your devices. Leave empty to use the device’s own name.": "Widoczna na wszystkich Twoich urządzeniach. Zostaw puste, aby użyć własnej nazwy urządzenia."
   }
 }

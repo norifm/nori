@@ -321,7 +321,8 @@ impl Remote {
     pub fn mirrored(&self) -> Option<(Mirror, MirrorRows)> {
         let mut i = self.inner.lock();
         let id = i.active.mirror()?.id.clone();
-        let (name, kind) = i.who(&id)?;
+        let (own, kind) = i.who(&id)?;
+        let name = self.listed_name(&i, &id, own);
         let refused = i.refused.get(&id).copied();
         i.active.mirror_mut()?.view(name, kind, refused)
     }
@@ -3251,7 +3252,7 @@ impl Remote {
     /// is a jam guest's profile, the mirrored device's name, and whether this device hosts a jam.
     pub(crate) fn whereabouts(&self) -> (bool, Option<String>, bool) {
         let i = self.inner.lock();
-        let mirrored = i.active.mirror().filter(|m| m.shown.is_some()).and_then(|m| i.who(&m.id)).map(|(name, _)| name);
+        let mirrored = i.active.mirror().filter(|m| m.shown.is_some()).and_then(|m| Some(self.listed_name(&i, &m.id, i.who(&m.id)?.0)));
         (self.me.kind == DeviceKind::Guest, mirrored, i.hosted().is_some())
     }
 
@@ -3443,7 +3444,7 @@ impl Remote {
 
     /// This device as others list it.
     pub fn me(&self) -> RemoteMe {
-        self.me.clone()
+        RemoteMe { name: self.my_name(), kind: self.me.kind }
     }
 
     /// Makes this device controllable (its playback service is up) or not.
@@ -3660,16 +3661,16 @@ impl Remote {
         let i = self.inner.lock();
         let active = i.active.mirror().map(|m| m.id.as_str());
         let song = |m: &Member| m.state.as_ref().filter(|s| s.playing || active == Some(m.id.as_str())).and_then(|s| s.entries.iter().find(|e| Some(e.index) == s.index).cloned());
-        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: m.name.clone(), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false };
+        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: self.listed_name(&i, &m.id, m.name.clone()), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false };
         let mut out: Vec<RemoteDevice> = Vec::new();
         for id in i.peers.iter().map(|p| p.member.id.as_str()).chain(i.group.iter().map(|m| m.id.as_str())) {
             let Some((m, received)) = i.heard_of(id).filter(|(m, _)| m.state.is_some() && !out.iter().any(|d| d.id == m.id)) else { continue };
             let age = m.state.as_ref().and_then(|st| Some(i.player_clock(id, st, clock, now)?.there - st.at_us?));
             out.push(seen(m, age.or_else(|| received.map(|at| now - at)).unwrap_or(0).max(0) / 1000, i.peers.iter().any(|p| p.member.id == id)));
         }
-        for (_, m, _) in elsewhere {
+        for (device, m, _) in elsewhere {
             if !i.routes.contains_key(&m.id) && !out.iter().any(|d| d.id == m.id) {
-                out.push(RemoteDevice { refused: i.refused.get(&m.id).copied(), id: m.id, name: m.name, kind: m.kind, state: None, now: None, age_ms: 0, nearby: false, elsewhere: true });
+                out.push(RemoteDevice { refused: i.refused.get(&m.id).copied(), id: m.id, name: self.group.as_ref().and_then(|g| g.name_given(&device)).unwrap_or(m.name), kind: m.kind, state: None, now: None, age_ms: 0, nearby: false, elsewhere: true });
             }
         }
         out
@@ -4873,7 +4874,7 @@ impl Remote {
             peer_prompt: false,
             hosting: true,
             asked: Vec::new(),
-            device: i.who(id).map(|(name, _)| name),
+            device: i.who(id).map(|(name, _)| self.listed_name(i, id, name)),
             remote_songs_offered: desk.remote_songs_offered,
             remote_songs: jam.remote_songs,
             auto_accept: desk.auto_accept,
@@ -4952,6 +4953,11 @@ impl Remote {
             i.serving && i.playing.playing && !i.stopped
         };
         group.remote_playing(&room, playing);
+    }
+
+    /// What the user calls device `id`, which calls itself `own`.
+    fn listed_name(&self, i: &Inner, id: &str, own: String) -> String {
+        i.routes.get(id).and_then(|device| self.group.as_ref()?.name_given(device)).unwrap_or(own)
     }
 
     /// The group's devices with this profile but another open, by group id, as their remotes say they
@@ -5333,9 +5339,14 @@ impl Remote {
         remote_url(&self.client, endpoint, &p, "GET", b"")
     }
 
+    /// The name the user chose for this device, else its own.
+    fn my_name(&self) -> String {
+        self.group.as_ref().and_then(|g| g.my_chosen_name()).unwrap_or_else(|| self.me.name.clone())
+    }
+
     /// This device as others list it, without its state.
     fn member(&self) -> Member {
-        Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None }
+        Member { id: self.id.clone(), name: self.my_name(), kind: self.me.kind, state: None }
     }
 
     /// This device's id, name and kind, as a LAN jam's host's door is told them (the device id first).
@@ -5477,6 +5488,7 @@ impl Remote {
         let secret = lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })?;
         let ips = door_ips();
         if ips.is_empty() { return Err(JamError::Local { reason: "No local network address is available".into() }); }
+        let me = self.my_name();
         let link = {
             let mut i = self.inner.lock();
             if !matches!(i.host, HostJam::None) || self.me.kind == DeviceKind::Guest { return Ok(None); }
@@ -5498,7 +5510,7 @@ impl Remote {
                 }
             }), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
             remember_hosted(&self.client.core.session.settings, &invite);
-            let mut hosted = Hosted::new(Jam::new(LAN_JAM.into(), invite, self.id.clone(), self.me.name.clone()), link.clone());
+            let mut hosted = Hosted::new(Jam::new(LAN_JAM.into(), invite, self.id.clone(), me), link.clone());
             hosted.along = along;
             hosted.jam.ask_first(ask_first);
             i.host = HostJam::Hosting(Box::new(hosted));
@@ -5588,7 +5600,7 @@ impl Remote {
     #[cfg(not(target_arch = "wasm32"))]
     fn open_door(self: &Arc<Self>) -> Option<Door> {
         let secret = self.door_secret()?;
-        let me = Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None };
+        let me = Member { id: self.id.clone(), name: self.my_name(), kind: self.me.kind, state: None };
         let weak = Arc::downgrade(self);
         let opened = Door::open(
             me,
@@ -5617,7 +5629,7 @@ impl Remote {
     fn show_hosted(&self) {
         let hosted = self.inner.lock().hosted().map(|h| (h.link.clone(), h.nearby));
         if let Some(group) = &self.group {
-            group.jam_nearby(hosted.as_ref().filter(|(_, nearby)| *nearby).map(|(link, _)| (self.me.name.clone(), link.clone())));
+            group.jam_nearby(hosted.as_ref().filter(|(_, nearby)| *nearby).map(|(link, _)| (self.my_name(), link.clone())));
             group.jam_hosted(hosted.map(|(link, _)| link));
         }
     }
@@ -7171,6 +7183,7 @@ impl Remote {
     /// group's room and nearby (while it serves), and a jam's room.
     fn publish(self: &Arc<Self>) {
         self.share_window();
+        let me = self.member();
         // Queue each publication under the lock that assigns its sequence.
         let call = {
             let mut i = self.inner.lock();
@@ -7197,7 +7210,7 @@ impl Remote {
                 d.publish(i.catalogs.at_door(state.clone()));
             }
             if let Some(far) = far {
-                let said = GroupSaid::Here { member: Box::new(Member { state: Some(state.clone()), ..self.member() }), ask: false, instance: self.instance, catalogs: i.catalogs.offered.clone() };
+                let said = GroupSaid::Here { member: Box::new(Member { state: Some(state.clone()), ..me }), ask: false, instance: self.instance, catalogs: i.catalogs.offered.clone() };
                 match far {
                     Far::All => self.out(Out::Group { to: None, said: Box::new(said) }),
                     Far::Some(devices) => devices.into_iter().for_each(|to| self.out(Out::Group { to: Some(to), said: Box::new(said.clone()) })),
@@ -7230,6 +7243,7 @@ impl Remote {
     /// Tells `to` (a group id), or every device with this profile open, who this device is: with its
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
+        let me = self.member();
         let mut i = self.inner.lock();
         let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
         if let (Some(device), Some(s)) = (&to, &state) {
@@ -7237,7 +7251,7 @@ impl Remote {
                 i.introduced.insert(device.clone(), s.seq);
             }
         }
-        self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance, catalogs: i.catalogs.offered.clone() }) });
+        self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..me }), ask, instance: self.instance, catalogs: i.catalogs.offered.clone() }) });
     }
 
     /// The key my devices sign their LAN requests with changed: the door admits by the new one and
@@ -10361,7 +10375,7 @@ mod tests {
         for (devices, want) in cases {
             let listed = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: false }).collect();
             assert_eq!(device_names(listed, me.clone(), words.clone()), *want);
-            let group = devices.iter().map(|&(name, kind, id)| nori_sync::Seen { device: id.into(), name: name.into(), kind, last_ms: 0, online: false }).collect();
+            let group = devices.iter().map(|&(name, kind, id)| nori_sync::Seen { device: id.into(), name: name.into(), kind, last_ms: 0, online: false, own_name: name.into(), chosen_name: None }).collect();
             assert_eq!(group_devices(group, me.clone(), words.clone()).into_iter().map(|d| d.name).collect::<Vec<_>>(), *want);
         }
     }

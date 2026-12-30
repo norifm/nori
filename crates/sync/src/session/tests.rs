@@ -391,7 +391,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { plays_on_broadcast: false, contacts: Default::default(), public: None, jam: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
+    let older = Card { own: None, names: Default::default(), plays_on_broadcast: false, contacts: Default::default(), public: None, jam: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -986,4 +986,172 @@ fn a_note_not_answered_before_a_phone_rested_is_read_when_it_is_back() {
     mac.act(|s, l| s.connect(l));
     settle(&mut [&mut mac], NOW + 2);
     assert!(mac.session().devices().is_empty());
+}
+
+/// What `device` lists the others as, by their own names.
+fn called(device: &Device) -> Vec<(String, String)> {
+    let mut called: Vec<_> = device.session().devices().into_iter().map(|d| (d.own_name, d.name)).collect();
+    called.sort();
+    called
+}
+
+fn rename(on: &mut Device, device: &str, name: &str) {
+    let events = on.act(|s, link| s.rename_device(link, device, name)).expect("a device of the group").1;
+    on.events.extend(events);
+}
+
+fn id(device: &Device) -> String {
+    device.session().group().device.clone()
+}
+
+#[test]
+fn a_device_renamed_on_another_is_called_that_on_every_device_and_by_itself() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let phone_id = id(&pixel);
+    rename(&mut mac, &phone_id, "  Living room\nphone ");
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 1);
+    assert_eq!(pixel.session().my_name(), "Living room phone");
+    for d in [&mac, &ipad] {
+        assert!(called(d).contains(&("Pixel".into(), "Living room phone".into())), "{:?}", called(d));
+    }
+    // Left empty, or typed as it was, it goes by its own name again.
+    for own in ["", "Pixel"] {
+        rename(&mut ipad, &phone_id, "Phone");
+        rename(&mut ipad, &phone_id, own);
+        settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 2);
+        assert_eq!(pixel.session().my_name(), "Pixel");
+        assert!(called(&mac).contains(&("Pixel".into(), "Pixel".into())));
+        assert!(mac.session().devices().iter().all(|d| d.chosen_name.is_none()));
+    }
+    assert!(mac.act(|s, link| s.rename_device(link, "nobody", "X")).is_none());
+}
+
+#[test]
+fn a_name_chosen_while_devices_were_away_reaches_them_with_and_without_a_kept_copy() {
+    for copy in [true, false] {
+        let hub = Hub::new(NOW);
+        let (mut pixel, mut mac) = two(&hub);
+        if !copy {
+            pixel.act(|s, link| s.keep_copy(link, false));
+            settle(&mut [&mut pixel, &mut mac], NOW);
+        }
+        let (phone_id, mac_id) = (id(&pixel), id(&mac));
+        mac.link.drop_connection();
+        settle(&mut [&mut pixel], NOW + 1);
+        rename(&mut pixel, &mac_id, "Desk");
+        rename(&mut pixel, &phone_id, "Pocket");
+        settle(&mut [&mut pixel], NOW + 1);
+        if copy {
+            // The phone is gone before the Mac is back: only the copy can tell.
+            pixel.link.drop_connection();
+        }
+        mac.act(|s, link| s.connect(link));
+        settle(&mut [&mut pixel, &mut mac], NOW + 2);
+        assert_eq!(mac.session().my_name(), "Desk", "copy: {copy}");
+        assert_eq!(called(&mac), [("Pixel".to_string(), "Pocket".to_string())], "copy: {copy}");
+        let kept = serde_json::to_string(&mac.session().kept).unwrap();
+        assert_eq!(serde_json::from_str::<Kept>(&kept).unwrap().group.names.len(), 2, "kept over a restart");
+    }
+}
+
+#[test]
+fn the_newer_of_two_names_wins_and_a_device_that_leaves_takes_its_name_along() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mac_id = id(&mac);
+    mac.link.drop_connection();
+    settle(&mut [&mut pixel], NOW + 1);
+    rename(&mut mac, &mac_id, "First");
+    rename(&mut mac, &mac_id, "Second");
+    rename(&mut pixel, &mac_id, "Once");
+    mac.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!((mac.session().my_name(), called(&pixel)[0].1.clone()), ("Second".into(), "Second".into()));
+    pixel.take_events();
+    mac.act(|s, link| s.reset(link, NOW + 3));
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert_eq!(pixel.take_events(), [SyncEvent::DeviceLeft { name: "Second".into() }]);
+    assert!(pixel.session().group().names.is_empty());
+    assert_eq!(mac.session().my_name(), "Second", "it keeps the name in the group it starts");
+}
+
+#[test]
+fn a_new_device_learns_the_names_and_a_renamed_one_keeps_its_name_in_another_group() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let phone_id = id(&pixel);
+    rename(&mut pixel, &phone_id, "Pocket");
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    assert_eq!(pair(&mut pixel, &mut ipad, NOW + 2).name, "iPad");
+    assert!(called(&ipad).contains(&("Pixel".into(), "Pocket".into())), "from the welcome alone");
+    let mut tv = Device::new(&hub, "TV", phone(), vec![]);
+    let mut pc = Device::new(&hub, "PC", phone(), vec![]);
+    pair(&mut tv, &mut pc, NOW + 3);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad, &mut tv, &mut pc], NOW + 3);
+    pair(&mut tv, &mut pixel, NOW + 4);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad, &mut tv, &mut pc], NOW + 4);
+    assert!(called(&pc).contains(&("Pixel".into(), "Pocket".into())), "{:?}", called(&pc));
+}
+
+#[test]
+fn a_name_taken_back_stays_so_after_another_device_is_removed() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let (phone_id, ipad_id) = (id(&pixel), id(&ipad));
+    rename(&mut pixel, &phone_id, "Kitchen");
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 1);
+    mac.link.drop_connection();
+    settle(&mut [&mut pixel, &mut ipad], NOW + 2);
+    rename(&mut pixel, &phone_id, "");
+    settle(&mut [&mut pixel, &mut ipad], NOW + 2);
+    assert!(pixel.act(|s, link| s.remove_device(link, &ipad_id)));
+    settle(&mut [&mut pixel, &mut ipad], NOW + 3);
+    mac.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel, &mut mac], NOW + 4);
+    assert_eq!((pixel.session().my_name(), called(&mac)), ("Pixel".into(), vec![("Pixel".into(), "Pixel".into())]));
+}
+
+#[test]
+fn a_device_new_in_the_kept_copy_is_announced_by_its_chosen_name() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    pixel.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW + 1);
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    let ipad_id = id(&ipad);
+    rename(&mut mac, &ipad_id, "Couch");
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    mac.link.drop_connection();
+    ipad.link.drop_connection();
+    pixel.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert_eq!(pixel.take_events(), [SyncEvent::NewDevice { name: "Couch".into() }]);
+}
+
+/// A nori without chosen names reads a card and a copy that carry them, and shows a renamed device by its
+/// new name; what it saves without them is made good by the next device that reads it.
+#[test]
+fn an_older_nori_still_reads_what_carries_names() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let phone_id = id(&pixel);
+    rename(&mut pixel, &phone_id, "Pocket");
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    let card = serde_json::to_value(pixel.session().card(&pixel.here)).unwrap();
+    assert_eq!((card["name"].as_str(), card["own"].as_str()), (Some("Pocket"), Some("Pixel")));
+    let mut old = serde_json::to_value(mac.session().card(&mac.here)).unwrap();
+    old.as_object_mut().unwrap().remove("names");
+    assert!(serde_json::from_value::<Card>(old).unwrap().names.is_empty());
+    let room = pixel.session().room();
+    let read = |hub: &Hub| read_copy(pixel.session().key(), &hub.copy(&room).unwrap(), NOW).unwrap().names;
+    assert_eq!(read(&hub).len(), 1);
 }

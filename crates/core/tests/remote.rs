@@ -2471,6 +2471,33 @@ fn active_discovery_follows_the_playing_device() {
     relay.close();
 }
 
+/// The user's name for a device shows wherever remote control names it: the list, the mirror and what
+/// the device renamed says it is.
+#[test]
+fn a_device_renamed_elsewhere_is_listed_and_mirrored_by_its_new_name() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1"], 0);
+    desk.remote.clone().serve(true);
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.remote.clone().watch(true);
+    phone.remote.clone().discover_active(true);
+    phone.until("the desk followed", |r| r.active());
+    let sync = &phone.group.as_ref().unwrap().0;
+    assert!(sync.rename_device(desk.group_id(), "House".into()));
+    phone.until("the new name in the player", |r| r.active().filter(|m| m.name == "House"));
+    phone.until("the new name in the list", |r| r.devices().into_iter().find(|d| d.name == "House"));
+    desk.until("its own new name", |r| (r.me().name == "House").then_some(()));
+    let this = desk.group.as_ref().unwrap().0.this_device().unwrap();
+    assert_eq!((this.name.as_str(), this.own_name.as_str(), this.chosen_name.as_deref()), ("House", "First", Some("House")));
+    // The desk says its new name itself by now. Taken back, that is not what the phone goes on showing.
+    desk.remote.clone().played(Playing { playing: true, position_ms: 90_000, ..Default::default() });
+    relay.sim.settle();
+    assert!(sync.rename_device(desk.group_id(), String::new()));
+    phone.until("its own name again", |r| r.active().filter(|m| m.name == "First"));
+    relay.close();
+}
+
 /// Where the music plays, one answer for every client: another device mirrored outranks a plugin's
 /// cast, which outranks this device; a jam guest's profile plays its jam; a host plays here.
 #[test]

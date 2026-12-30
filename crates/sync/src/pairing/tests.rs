@@ -92,7 +92,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
     let mut m = Meeting { joining, new: &mac, admitting, old: &eve };
     m.run(None, &[]);
     let meeting = Code::parse(&link).unwrap().meeting;
-    let group = Group {
+    let group = Group { names: Default::default(),
         departed: Default::default(),
         seed: GroupKey::new(),
         pins: Default::default(),
@@ -105,7 +105,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
         unpaired_by: None,
     };
     let welcome =
-        serde_json::to_vec(&Welcome { pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
+        serde_json::to_vec(&Welcome { names: Default::default(), pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
             .unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();

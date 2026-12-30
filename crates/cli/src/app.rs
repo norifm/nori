@@ -368,6 +368,8 @@ pub enum SyncCmd {
     Look(bool),
     /// Asks before Reset pairing, with what it does.
     AskReset,
+    /// Calls the group's device `0` `1` on every device; blank, it goes by its own name again.
+    RenameDevice(String, String),
     RemoveDevice(String),
     Reset,
     KeepCopy(bool),
@@ -2738,6 +2740,8 @@ pub enum Target {
     Sleep(Vec<nori_core::menus::SleepChoice>),
     /// Saved profile `0`'s new name.
     ProfileName(String),
+    /// The name of the group's device `id`, which calls itself `own`.
+    DeviceName { id: String, own: String },
     /// A line of saved profile `0`'s scrobbling accounts ([`crate::settings_view::SettingsView::scrobbling_menu`]).
     Scrobbling(String),
     /// Whether group `0`'s items show the member each comes from: `on` or `off`.
@@ -2833,6 +2837,11 @@ pub enum FilterField {
 }
 
 impl Target {
+    /// How many characters it takes: of a device's name, as many as the group keeps.
+    fn most(&self) -> usize {
+        if matches!(self, Target::DeviceName { .. }) { 64 } else { usize::MAX }
+    }
+
     /// The command for picking `value`; None for a non-numeric preset.
     pub fn cmd(self, value: String) -> Option<Cmd> {
         match self {
@@ -2850,6 +2859,7 @@ impl Target {
             }
             Target::Sleep(choices) => value.parse().ok().and_then(|i: usize| choices.get(i).copied()).map(Cmd::Sleep),
             Target::ProfileName(id) => Some(Cmd::RenameProfile(id, value)),
+            Target::DeviceName { id, .. } => Some(Cmd::Sync(SyncCmd::RenameDevice(id, value))),
             Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_REMOVE => Some(Cmd::ProfileIcon(id, nori_core::settings::ProfileIcon::Letter)),
             Target::ProfileIcon(id) => {
                 use nori_core::settings::ProfileIcon;
@@ -5063,7 +5073,9 @@ impl App {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
+        if let Some(Overlay::Input { text: t, target, .. }) = &mut self.overlay {
+            t.extend(text.chars().take(target.most().saturating_sub(t.chars().count())));
+        } else if let Some(Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
             t.push_str(&text);
         } else if let Some(Overlay::PlaylistEditor { name, picture, choosing, .. }) = &mut self.overlay {
             picture.as_mut().filter(|_| *choosing).unwrap_or(name).push_str(&text);
@@ -6492,7 +6504,7 @@ impl App {
                 KeyCode::Backspace => {
                     text.pop();
                 }
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) && text.chars().count() < target.most() => text.push(c),
                 _ => {}
             },
         }

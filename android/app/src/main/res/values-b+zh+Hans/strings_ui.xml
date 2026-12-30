@@ -1274,6 +1274,7 @@
     <string name="sync_reset">取消配对此设备</string>
     <string name="sync_reset_title">取消配对此设备？</string>
     <string name="sync_reset_text">它将停止同步，不会删除任何内容。</string>
+    <string name="sync_rename_note">显示在你的所有设备上。留空则使用设备自己的名称。</string>
     <string name="sync_remove_title">要取消与 %1$s 的配对吗？</string>
     <string name="sync_remove_note">它会保留你的登录信息。如果设备丢失，请更改密码。</string>
     <string name="sync_remove_note_auth_key">它会保留你的登录信息。如果设备丢失，请先更换访问密钥，再更改密码。</string>

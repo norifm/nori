@@ -81,7 +81,7 @@ pub(crate) enum Found {
     /// The home room names this device's group; the one it is to make, with this key, if it has none.
     Own(GroupKey),
     /// The group to join, with what its kept copy says; None when it keeps none.
-    Theirs(GroupKey, Option<Copied>),
+    Theirs(GroupKey, Option<Box<Copied>>),
     /// This device is in another group than the one named there, by a pairing: both stay as they are.
     Elsewhere,
     /// Only a newer nori reads what is there. The look goes on, with a long wait; said once.
@@ -162,7 +162,7 @@ impl Home {
                         Some(Err(())) => return self.newer(now),
                         copied => copied.and_then(Result::ok),
                     };
-                    return Some(Found::Theirs(key, copied));
+                    return Some(Found::Theirs(key, copied.map(Box::new)));
                 }
                 None => return self.pointed(blob, now),
             },

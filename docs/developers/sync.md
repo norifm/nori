@@ -605,6 +605,20 @@ holds everywhere.
 A client certificate is a file on its device. When another device's change gives this one another primary or
 secondary server address, this device drops the profile's certificate and asks the user to choose one again (`SyncEvent::CertificateDropped`).
 
+### What the devices are called
+
+A device says its own name, which the system gives it. `Syncing::rename_device` chooses another for any
+device of the group, on any of them. The choice belongs to the group (`Group::names`) and carries a version
+like a profile's, and the newer one wins. It travels in each introduction, as `Said::Names` the moment it is
+made, and in the kept copy. Taking a name back is a choice too: its version stays, or a device that was away
+would bring the name back.
+
+A renamed device introduces itself by its new name, with its own beside it, so a nori that knows no chosen
+names shows it as well. A device that leaves takes its name along to the next group.
+
+`Seen::name` is what a list shows. A rename field starts from `chosen_name` and shows `own_name` while empty.
+Remote control asks `Syncing::name_given`, because what a device last said of itself may be the name it had before.
+
 ### The kept copy
 
 When the group chose to keep one, the copy is the group's whole state, sealed with the key. A device

@@ -7488,7 +7488,7 @@ fn screens_in_spanish() {
     {
         use nori_core::sync::{PairingRefused as P, PairingView as V, Refusal as R, SyncEvent as E, SyncState as S};
         let words = || vec!["Ana".to_string(), "Lux".into(), "Lumen".into()];
-        let group = || crate::pairing::SyncShown { name: "Mine".into(), devices: vec![seen("Ana", 0, true), seen("Lux", 5, false), seen("Kept", 180, false), seen("bob", 9_000, false)], needed: vec![("Lumen".into(), true)], ..grouped() };
+        let group = || crate::pairing::SyncShown { me: Some(seen("Mine", 0, true)), name: "Mine".into(), devices: vec![seen("Ana", 0, true), seen("Lux", 5, false), seen("Kept", 180, false), seen("bob", 9_000, false)], needed: vec![("Lumen".into(), true)], ..grouped() };
         let states = [S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting, S::Stopped { refused: R::Version }, S::Stopped { refused: R::Invalid }, S::Stopped { refused: R::AuthKey }, S::Refused { refused: R::DailyWall, retry_ms: 0 }];
         for (i, state) in states.into_iter().enumerate() {
             let prefs = StoredPrefs { servers: vec![profile("a", "Mine")], active_server_id: "a".into(), ..StoredPrefs::default() };
@@ -7556,7 +7556,7 @@ fn an_artists_page_offers_its_instant_mix() {
 const SYNC_NOW: i64 = 1_795_525_200_000;
 
 fn seen(name: &str, ago_min: i64, online: bool) -> nori_core::sync::Seen {
-    nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: SYNC_NOW - ago_min * 60_000, online }
+    nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: SYNC_NOW - ago_min * 60_000, online, own_name: name.into(), chosen_name: None }
 }
 
 /// This computer in a group with a phone online and an iPhone seen three hours ago.
@@ -7577,6 +7577,7 @@ fn grouped() -> crate::pairing::SyncShown {
         devices: vec![seen("Pixel 8", 0, true), seen("iPod", 180, false)],
         server: nori_core::sync::ServerInUse { own: None, fixed: true },
         keeps_copy: true,
+        me: Some(seen("Desk", 0, true)),
         name: "Desk".into(),
         now_ms: SYNC_NOW,
         ..Default::default()
@@ -7601,6 +7602,50 @@ fn your_devices(a: &mut App) -> String {
     select_row(a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
     key(a, KeyCode::Enter);
     draw(a, 100, 40)
+}
+
+/// Enter or e on a device of the group asks for its name, from the one chosen for it or its own, which shows
+/// while the field is empty; d unpairs another, not this computer. With sync off neither does anything.
+#[test]
+fn a_device_of_the_group_is_renamed() {
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let kitchen = nori_core::sync::Seen { name: "Kitchen".into(), chosen_name: Some("Kitchen".into()), ..seen("Pixel 8", 0, true) };
+    let group = crate::pairing::SyncShown { devices: vec![kitchen], ..grouped() };
+    let pick = |a: &mut App, name: &str| select_row(a, |r| matches!(r, Row::Action { title, .. } if title == name));
+    let mut a = syncing_app(prefs.clone(), group.clone());
+    your_devices(&mut a);
+    pick(&mut a, "Kitchen");
+    key(&mut a, KeyCode::Char('e'));
+    let s = draw(&mut a, 100, 40);
+    dump("rename-device", &s);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, text, .. }) if title == "Kitchen" && text == "Kitchen"));
+    assert!(said(&s).contains("Shown on all your devices.") && !s.contains("Pixel 8"), "{s}");
+    a.handle(Msg::Paste("x".repeat(80)));
+    key(&mut a, KeyCode::Char('y'));
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text.chars().count() == 64), "no more than the group keeps");
+    while matches!(&a.overlay, Some(Overlay::Input { text, .. }) if !text.is_empty()) {
+        key(&mut a, KeyCode::Backspace);
+    }
+    let s = draw(&mut a, 100, 40);
+    assert!(s.contains("Pixel 8"), "its own name, while the field is empty:\n{s}");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::RenameDevice("pixel 8".into(), String::new()))));
+
+    pick(&mut a, "Desk");
+    key(&mut a, KeyCode::Char('d'));
+    assert!(a.overlay.is_none(), "this computer has a row of its own to unpair it");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('2'));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::RenameDevice("desk".into(), "Desk2".into()))));
+
+    let mut a = syncing_app(StoredPrefs { sync: false, ..prefs }, group);
+    your_devices(&mut a);
+    pick(&mut a, "Kitchen");
+    for k in [KeyCode::Enter, KeyCode::Char('e'), KeyCode::Char('d')] {
+        key(&mut a, k);
+        assert!(a.overlay.is_none(), "{k:?}");
+    }
 }
 
 /// Your devices, in Day and in Night: not paired, what pairing is for over Pair a device, then the sync server
@@ -7638,7 +7683,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
 
     a.sync_shown(grouped());
     select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == "iPod"));
-    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('d'));
     assert!(matches!(&a.overlay, Some(Overlay::Confirm {title,cmd,..}) if title=="Unpair iPod?" && **cmd==Cmd::Sync(SyncCmd::RemoveDevice("ipod".into()))));
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
@@ -7680,7 +7725,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::AuthKey { typed: held[..held.len() - 1].into(), pairing: false })));
     select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == "iPod"));
-    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('d'));
     assert!(draw(&mut a, 100, 40).contains("change the auth key"), "a lost device still knows this one");
 
     let off = StoredPrefs { sync: false, servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };

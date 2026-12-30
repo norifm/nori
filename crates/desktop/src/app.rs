@@ -3368,6 +3368,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         Some(_) => {}
         None => a.slid(&name, v, last),
     });
+    let sheet = ui.as_weak();
+    ui.on_ask_edited(move |text| {
+        let ui = sheet.unwrap();
+        // As much of a device's name as the group keeps.
+        if let Some((end, _)) = text.char_indices().nth(64).filter(|_| ui.get_ask_name().starts_with(crate::settings::RENAME_DEVICE)) {
+            ui.set_ask_text(text[..end].into());
+        }
+    });
     on!(ui.on_setting_typed, h, |a, name, text| match (crate::settings::PluginAct::of(&name), crate::settings::Act::of(&name)) {
         (None, Some(Act::Chore(c))) => a.run_chore(c),
         _ if name == words::REMOVE_DOWNLOADS => a.remove_asked(),
@@ -3384,6 +3392,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         _ if name == crate::settings::EMPTYING_GROUP => a.group_emptied(),
         _ if name.starts_with(crate::settings::SIGN_IN_AGAIN) => a.edit_profile(name[crate::settings::SIGN_IN_AGAIN.len()..].to_string()),
         _ if name.starts_with(crate::settings::REMOVE_PROFILE) => a.remove_profile(&name[crate::settings::REMOVE_PROFILE.len()..]),
+        _ if name.starts_with(crate::settings::RENAME_DEVICE) => {
+            a.sync.rename_device(name[crate::settings::RENAME_DEVICE.len()..].to_string(), text.to_string());
+            a.settings_shown();
+        }
+        _ if name.starts_with(crate::settings::REMOVE_DEVICE) => a.setting_action(&name),
         _ if name.starts_with("sync-unpair:") => {
             if !a.sync.remove_device(name["sync-unpair:".len()..].to_string()) {
                 a.say(words::unpair_failed(), true);
@@ -8839,6 +8852,8 @@ impl App {
         ui.set_ask_name(name.into());
         ui.set_ask_button(button.into());
         ui.set_ask_other("".into());
+        ui.set_ask_other_apart(false);
+        ui.set_ask_hint("".into());
         ui.set_ask_field(field.is_some());
         ui.set_ask_secret(secret);
         ui.set_ask_text(field.unwrap_or_default().into());
@@ -11145,7 +11160,8 @@ impl App {
 
     /// The group's other devices, their names told apart.
     fn group_devices(&self) -> Vec<nori_core::sync::Seen> {
-        let me = nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Desktop };
+        let name = self.sync.this_device().map_or_else(nori_host::device_name, |d| d.name);
+        let me = nori_core::remote::RemoteMe { name, kind: nori_core::remote::wire::DeviceKind::Desktop };
         nori_core::remote::group_devices(self.sync.devices(), me, words::kind_words())
     }
 
@@ -11160,6 +11176,7 @@ impl App {
         self.server.follow(self.sync.server_in_use(), self.sync.auth_key());
         let paired = nori_core::sync::paired(&self.root.app.settings);
         let now_ms = nori_core::db::now_ms();
+        let (device, name) = self.sync.this_device().map_or_else(|| (String::new(), nori_host::device_name()), |d| (d.device, d.name));
         crate::settings::SyncFacts {
             paired,
             state: self.sync.state(),
@@ -11169,7 +11186,8 @@ impl App {
             offers: self.sync.offers(),
             libraries_elsewhere: self.sync.libraries_elsewhere(),
             not_restored: self.not_restored && !paired,
-            name: nori_host::device_name(),
+            device,
+            name,
             needed: self.sync.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, self.plugged.cards.clone(), self.plugged.offers().to_vec()), n.repo.is_none())).collect(),
             installing: self.installing,
             now_ms,
@@ -12295,6 +12313,22 @@ impl App {
             Some(Act::SyncServer { own }) => {
                 self.server.pick(own, &self.sync);
                 self.settings_shown();
+            }
+            Some(Act::RenameDevice(id)) => {
+                let me = self.sync.this_device().filter(|d| d.device == id);
+                let mine = me.is_some();
+                let Some(device) = me.or_else(|| self.group_devices().into_iter().find(|d| d.device == id)) else {
+                    return;
+                };
+                self.ask_sheet(&device.name, "", name, words::save(), Some(device.chosen_name.as_ref().unwrap_or(&device.own_name)), false);
+                let ui = self.ui();
+                ui.set_ask_placeholder(device.own_name.into());
+                ui.set_ask_hint(words::rename_device_note().into());
+                if !mine {
+                    ui.set_ask_other(words::unpair().into());
+                    ui.set_ask_other_name(format!("{}{id}", crate::settings::REMOVE_DEVICE).into());
+                    ui.set_ask_other_apart(true);
+                }
             }
             Some(Act::RemoveDevice(id)) => {
                 let Some(device) = self.group_devices().into_iter().find(|d| d.device == id) else {
@@ -21117,6 +21151,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// Renaming a device: its own name shows while the field is empty, with what the name is for under it;
+    /// Unpair stands apart at the left and leaves the name as it was.
+    #[test]
+    fn the_ask_sheet_renames_a_device_or_unpairs_it() {
+        use nori_core::settings::ThemeMode;
+        testing_platform();
+        for (theme, dress) in [("day", ThemeMode::Light), ("night", ThemeMode::Dark)] {
+            let ui = sync_window(dress);
+            ui.set_view(View::Settings);
+            let typed = Rc::new(RefCell::new(Vec::new()));
+            let h = typed.clone();
+            ui.on_setting_typed(move |name, text| h.borrow_mut().push(format!("{name} {text}")));
+            for (set, v) in [(AppWindow::set_ask_title as fn(&AppWindow, SharedString), "Kitchen"), (AppWindow::set_ask_button, words::save()), (AppWindow::set_ask_name, "sync-rename:p"), (AppWindow::set_ask_text, "Kitchen"), (AppWindow::set_ask_placeholder, "Pixel 8"), (AppWindow::set_ask_hint, words::rename_device_note()), (AppWindow::set_ask_other, words::unpair()), (AppWindow::set_ask_other_name, "sync-remove:p")] {
+                set(&ui, v.into());
+            }
+            ui.set_ask_field(true);
+            ui.set_ask_other_apart(true);
+            ui.show().unwrap();
+            ui.set_ask_open(true);
+            shot(&ui, &format!("rename-device-{theme}"));
+            assert!(shown(&ui, words::rename_device_note()) && !shown(&ui, "Pixel 8"));
+            let at = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).last().unwrap().absolute_position();
+            assert!(at("Unpair").x + 100.0 < at("Cancel").x && at("Cancel").x < at("Save").x, "Unpair stands apart");
+            ui.set_ask_text("".into());
+            shot(&ui, &format!("rename-device-empty-{theme}"));
+            assert!(shown(&ui, "Pixel 8"), "its own name, while the field is empty");
+            click(&ui, "Save");
+            ui.set_ask_open(true);
+            click(&ui, "Unpair");
+            assert!(!ui.get_ask_open());
+            assert_eq!(typed.borrow_mut().split_off(0), ["sync-rename:p ", "sync-remove:p "]);
+        }
+    }
+
     /// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.
     #[test]
     fn the_welcome_offers_pairing() {
@@ -21270,9 +21338,9 @@ pub(crate) mod tests {
         use nori_core::settings::{StoredPrefs, ThemeMode};
         testing_platform();
         let today = crate::look::Today { month: 10, day: 19, southern: false };
-        let seen = |name: &str, kind, online| nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind, online, last_ms: 0 };
+        let seen = |name: &str, kind, online| nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind, online, last_ms: 0, own_name: name.into(), chosen_name: None };
         use nori_core::remote::wire::DeviceKind as K;
-        let group = |server| crate::settings::SyncFacts { paired: true, name: "Desk".into(), state: nori_core::sync::SyncState::Connected, devices: vec![seen("Pixel 8", K::Phone, true), seen("Living room", K::Tv, false), seen("Chrome (macOS)", K::Browser, true)], server, now_ms: 3 * 3_600_000, ..Default::default() };
+        let group = |server| crate::settings::SyncFacts { paired: true, device: "desk".into(), name: "Desk".into(), state: nori_core::sync::SyncState::Connected, devices: vec![seen("Pixel 8", K::Phone, true), seen("Living room", K::Tv, false), seen("Chrome (macOS)", K::Browser, true)], server, now_ms: 3 * 3_600_000, ..Default::default() };
         let fixed = |own: bool| crate::pairing::ServerDraft { own, address: if own { "https://sync.example".into() } else { String::new() }, fixed: true, ..Default::default() };
         for (theme, dress) in [("day", ThemeMode::Light), ("night", ThemeMode::Dark)] {
             let ui = sync_window(dress);
@@ -21315,8 +21383,8 @@ pub(crate) mod tests {
         ui.global::<crate::YourDevices>().set_open(true);
         ui.global::<crate::YourDevices>().set_title(words::your_devices().into());
         let prefs = StoredPrefs { sync: true, ..Default::default() };
-        let device = nori_core::sync::Seen { device: "stable-id".into(), name: "Phone".into(), kind: nori_core::remote::wire::DeviceKind::Phone, online: false, last_ms: 0 };
-        let sync = crate::settings::SyncFacts { paired: true, name: "Desk".into(), devices: vec![device], needed: vec![("YouTube Music".into(), false), ("SoundCloud".into(), false)], ..Default::default() };
+        let device = nori_core::sync::Seen { device: "stable-id".into(), name: "Phone".into(), kind: nori_core::remote::wire::DeviceKind::Phone, online: false, last_ms: 0, own_name: "Phone".into(), chosen_name: None };
+        let sync = crate::settings::SyncFacts { paired: true, device: "desk".into(), name: "Desk".into(), devices: vec![device], needed: vec![("YouTube Music".into(), false), ("SoundCloud".into(), false)], ..Default::default() };
         ui.set_settings(crate::settings::your_devices_rows(&prefs, &crate::settings::Facts { sync, ..Default::default() }, today));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let h = asked.clone();
@@ -21328,8 +21396,10 @@ pub(crate) mod tests {
         shot(&ui, "your-devices-install-day");
         dress(ThemeMode::Dark).paint(&ui);
         shot(&ui, "your-devices-install-night");
-        click(&ui, "Unpair");
-        assert_eq!(*asked.borrow(), ["sync-remove:stable-id"]);
+        for row in ["Desk", "Phone", "Rename"] {
+            click(&ui, row);
+        }
+        assert_eq!(*asked.borrow(), ["sync-rename:desk", "sync-rename:stable-id", "sync-rename:desk"], "a whole row renames its device, the first one's pencil too");
         asked.borrow_mut().clear();
         click(&ui, "Install");
         assert_eq!(*asked.borrow(), ["sync-install"], "one Install for them all");

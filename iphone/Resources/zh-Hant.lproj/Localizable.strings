@@ -1120,6 +1120,7 @@
 "Show source badges" = "顯示來源標記";
 "Show to people nearby" = "向附近的人顯示";
 "Show translations" = "顯示翻譯";
+"Shown on all your devices. Leave empty to use the device’s own name." = "顯示在你的所有裝置上。留空則使用裝置自己的名稱。";
 "Shuffle" = "隨機播放";
 "Shuffle albums" = "隨機播放專輯";
 "Shuffle songs" = "隨機播放歌曲";

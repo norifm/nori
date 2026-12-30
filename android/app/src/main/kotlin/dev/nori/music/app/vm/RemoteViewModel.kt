@@ -51,8 +51,6 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** What other devices can cast to and this phone cannot, each once. */
     val outputs: StateFlow<List<dev.nori.music.ffi.ReachedOutput>> = _outputs.asStateFlow()
 
-    private val me = dev.nori.music.ffi.RemoteMe(dev.nori.music.remote.Remotes.deviceName(app), dev.nori.music.remote.Remotes.deviceKind(app))
-
     /** The jam this phone hosts or is a guest in. */
     val jam: StateFlow<JamView?> = remotes.jam
 
@@ -100,7 +98,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun refresh() = remotes.ask({ r ->
-        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, me, kindWords()) })
+        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, r.me(), kindWords()) })
     }) { shown ->
         _outputs.value = shown.outputs
         _devices.value = shown.devices.first

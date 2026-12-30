@@ -293,17 +293,32 @@ try {
 
   // Remove only Laptop, keeping Desk paired. Closing the prompt must do nothing.
   await page.evaluate(() => (location.hash = "#/devices"));
-  const laptopButton = () => [...document.querySelectorAll("#your-devices .group-row")].find((r) => r.textContent.includes("Laptop"))?.querySelector("button");
-  check(await until(laptopButton), "the laptop has its own unpair action");
-  await (await page.evaluateHandle(laptopButton)).click();
+  const rowOf = (name) => [...document.querySelectorAll("#your-devices button.group-row")].find((r) => r.textContent.includes(name));
+  const openRow = async (name) => {
+    check(await until(rowOf, name), `${name} is listed with its rename dialog`);
+    await (await page.evaluateHandle(rowOf, name)).click();
+    await page.waitForSelector("dialog.menu input");
+  };
+  // Renamed, it goes by that name; left empty, by its own again.
+  await openRow("Laptop");
+  await page.keyboard.type("Lounge");
+  await page.keyboard.press("Enter");
+  await openRow("Lounge");
+  check((await sync()).devices.some((d) => d.chosenName === "Lounge" && d.ownName === "Laptop"), "the chosen name stands beside its own");
+  await shot("rename-laptop");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Enter");
+  await openRow("Laptop");
+  await page.click("dialog.menu .unpair");
   check(await until(() => document.querySelector("#confirm h2")?.textContent.includes("Laptop")), "the prompt names the selected laptop");
   await shot("unpair-laptop");
   await page.click("#confirm button:first-child");
   check((await sync()).devices.length === 2, "cancel keeps both devices paired");
-  await (await page.evaluateHandle(laptopButton)).click();
+  await openRow("Laptop");
+  await page.click("dialog.menu .unpair");
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
-  check(await until(() => document.querySelectorAll("#your-devices .group-row .text-action").length === 1), "only the selected device disappears");
+  check(await until(() => document.querySelectorAll("#your-devices .group-row .pencil").length === 2), "only the selected device disappears");
   check(await desk.until("devices", /^devices Chrome \([^)]+\):online$/), "the remaining terminal reconnects to the browser");
   check(await laptop.until("devices", /^devices\s*$/), "the removed terminal is alone");
   await shot("unpaired-laptop");

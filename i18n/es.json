@@ -3349,6 +3349,7 @@
     "Choose a subfolder of Music or Download on this device or an SD card.": "Elige una subcarpeta de Music o Download en este dispositivo o en una tarjeta SD.",
     "Could not open the folder picker.": "No se pudo abrir el selector de carpetas.",
     "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "Otras apps pueden ver estos archivos. nori los gestiona y los borra cuando eliminas las descargas.",
-    "Use folder": "Usar carpeta"
+    "Use folder": "Usar carpeta",
+    "Shown on all your devices. Leave empty to use the device’s own name.": "Se ve en todos tus dispositivos. Déjalo vacío para usar su propio nombre."
   }
 }

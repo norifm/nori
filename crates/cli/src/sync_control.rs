@@ -20,7 +20,7 @@ use nori_core::transport::{Exchange, FailureKind, Network, Transport, TransportE
 use nori_host::desktop::Root;
 use nori_host::session::Session;
 
-const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups <three words>, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
+const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups <three words>, cancel, devices, device-ids, rename <device id> [<name>], unpair <id>, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
@@ -125,6 +125,10 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 format!("devices {}", devices.join(","))
             }
             ["device-ids"] => syncing.devices().iter().map(|d| format!("{} {:?}", d.device, d.name)).collect::<Vec<_>>().join(","),
+            // Before a profile's `rename`: a name after a device's id is the device's, and none gives it back its own.
+            ["rename", id, name @ ..] if syncing.devices().into_iter().chain(syncing.this_device()).any(|d| d.device == *id) => {
+                format!("rename {}", syncing.rename_device((*id).into(), name.join(" ")))
+            }
             ["unpair", id] => format!("unpair {}", syncing.remove_device((*id).into())),
             ["reset"] => {
                 syncing.reset();

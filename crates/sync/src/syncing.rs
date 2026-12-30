@@ -549,11 +549,20 @@ struct Shown {
     state: SyncState,
     keeps_copy: bool,
     pairing: PairingView,
-    /// The group's devices, and which are online.
-    devices: Vec<(String, bool)>,
+    /// The group's devices, what they are called, and which are online.
+    devices: Vec<(String, String, bool)>,
+    /// What this one is called.
+    name: Option<String>,
     /// The devices waiting nearby.
     nearby: Vec<NearbyDevice>,
     jams: Vec<NearbyJam>,
+}
+
+impl Shown {
+    /// The devices' names, this one's too.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.devices.iter().map(|(_, name, _)| name.as_str()).chain(self.name.as_deref())
+    }
 }
 
 /// What to tell the client once the state is let go.
@@ -828,6 +837,10 @@ impl Syncing {
         let after = self.shown(&inner, now);
         let connected = after.state == SyncState::Connected && shown.state != SyncState::Connected;
         if after != shown {
+            // Remote control lists the devices by these names too.
+            if let Some(a) = inner.remote.as_ref().filter(|_| !after.names().eq(shown.names())) {
+                tells.push(Tell::Remote(a.room.clone(), ToRemote::Elsewhere));
+            }
             tells.push(Tell::Changed);
         }
         let inner_ref = &mut *inner;
@@ -1485,7 +1498,7 @@ impl Syncing {
                 }
             },
             Found::Theirs(key, copied) => {
-                let welcomed = Welcomed::found(key, copied, look.server, auth::name(&self.settings));
+                let welcomed = Welcomed::found(key, copied.map(|c| *c), look.server, auth::name(&self.settings));
                 let joined = match running.paired.take() {
                     Some(Paired { session, link, .. }) => welcomed.join_profiles(Some((session, &link)), self.settings.clone(), Profiles::Stored(&self.settings), &here, unix_ms),
                     None => welcomed.join_profiles(None, self.settings.clone(), Profiles::Stored(&self.settings), &here, unix_ms),
@@ -1523,8 +1536,9 @@ impl Syncing {
     fn shown(&self, inner: &Inner, now: i64) -> Shown {
         let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
         let keeps_copy = paired.is_some_and(|p| p.session.keeps_copy());
-        let devices = paired.map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
-        Shown { state: self.state_of(inner, now), keeps_copy, pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: self.jams_of(inner) }
+        let devices = paired.map(|p| p.session.devices().into_iter().map(|d| (d.device, d.name, d.online)).collect()).unwrap_or_default();
+        let name = paired.map(|p| p.session.my_name());
+        Shown { state: self.state_of(inner, now), keeps_copy, pairing: inner.pairing.clone(), devices, name, nearby: self.nearby_of(inner), jams: self.jams_of(inner) }
     }
 
     fn nearby_of(&self, inner: &Inner) -> Vec<NearbyDevice> {
@@ -1617,7 +1631,7 @@ impl Syncing {
                 *view = if matches!(&running.pair, Some(Pair::Joining { joining, .. }) if joining.merge) {
                     if let Some(name) = running.paired.as_ref().and_then(|p| p.session.missing_key()) {
                         if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) { link.leave_all(); }
-                        PairingView::Refused { reason: PairingRefused::MissingKey { name: name.into() } }
+                        PairingView::Refused { reason: PairingRefused::MissingKey { name } }
                     } else {
                         PairingView::Merge { name, words, side: PairSide::Show }
                     }
@@ -1981,6 +1995,32 @@ impl Syncing {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices()).unwrap_or_default()
     }
 
+    /// This device as its group lists it: `name` is what the others call it. None while not paired.
+    pub fn this_device(&self) -> Option<Seen> {
+        let kind = self.client.here().kind;
+        let inner = self.inner();
+        let unix_ms = Syncing::unix_ms(&inner, Syncing::now(&inner));
+        Some(inner.running.as_ref()?.paired.as_ref()?.session.this_device(kind, unix_ms))
+    }
+
+    /// Calls `device` (its group id, this one's too) `name` on every device of the group; blank, it goes by
+    /// its own name again. Works offline: the others hear of it later. False when it is not in the group.
+    pub fn rename_device(&self, device: String, name: String) -> bool {
+        let mut tells = Vec::new();
+        let renamed = self.with(|s, inner, _| {
+            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return false };
+            let Some((changed, events)) = p.session.rename_device(&p.link, &device, &name) else { return false };
+            tells.extend(events.into_iter().map(Tell::Event));
+            // A device on this network may be in reach while the server is not.
+            if let Some(a) = inner.remote.as_ref().filter(|_| changed) {
+                s.room_tells().waiting.push_back(Tell::Remote(a.room.clone(), ToRemote::Changed(LanTargets::Everyone)));
+            }
+            true
+        });
+        self.tell(tells);
+        renamed
+    }
+
     /// The relay in use can differ from the setting for future codes. Omit credentials and paths.
     pub fn group_origin(&self) -> Option<String> {
         let inner = self.inner();
@@ -2339,6 +2379,7 @@ impl Syncing {
             let link = s.sync_on().then(|| s.link(&server, running.unix_offset, now));
             let here = s.client.here();
             let previous = running.paired.as_ref().map(|p| &p.session);
+            let name = previous.map_or_else(|| crate::group::Kept::previous_name(&s.settings).map(|(_, chosen)| chosen), Session::my_chosen_name).unwrap_or(name);
             let at = Duration::from_micros(now.max(0) as u64);
             let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, &here, previous, at, (now + running.unix_offset) / 1000);
             Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, meet_by: now + MEET_US, joining: Box::new(joining), via: Via::Door { link, outbox: Vec::new() } })
@@ -2557,7 +2598,7 @@ impl Syncing {
                     let reason = match running.paired.as_ref() {
                         Some(p) if p.link.room(&p.session.room()) != Some(RoomState::Open) => Some(PairingRefused::Server { reason: Refusal::Unavailable }),
                         Some(p) if p.session.can_merge_group() => None,
-                        Some(p) => p.session.missing_key().map(|name| PairingRefused::MissingKey { name: name.into() }).or(Some(PairingRefused::Gone)),
+                        Some(p) => p.session.missing_key().map(|name| PairingRefused::MissingKey { name }).or(Some(PairingRefused::Gone)),
                         _ => Some(PairingRefused::Gone),
                     };
                     if let Some(reason) = reason {
@@ -2876,6 +2917,17 @@ impl Syncing {
 }
 
 impl Syncing {
+    /// What `device` (a group id) is called now, if the user ever renamed it.
+    pub fn name_given(&self, device: &str) -> Option<String> {
+        self.inner().running.as_ref()?.paired.as_ref()?.session.name_given(device)
+    }
+
+    /// The name the user chose for this device.
+    pub fn my_chosen_name(&self) -> Option<String> {
+        let inner = self.inner();
+        inner.running.as_ref()?.paired.as_ref()?.session.my_chosen_name()
+    }
+
     /// Enters jam room `room` on sync server `server` for `jam`, which hears what is said there, sync
     /// starting for it if it does not run, paired or not. `hosting`: this device hosts it, and holds its
     /// connection paused in the background as long as a phone holds one, with keep-alives about once a

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::book::{Changes, Notice, MergeOffer};
-use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
+use crate::group::{clean_name, Chosen, Group, KeepCopy, Kept, Names, ResetNotice, Seen};
 use crate::home::AtHome;
 use crate::keys::{b64, random, sha256, GroupKey, RoomName, Sealed};
 use crate::parting::Parting;
@@ -52,7 +52,14 @@ struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public: Option<String>,
     device: String,
+    /// What the user calls it, which is all a nori without [`Card::names`] can show.
     name: String,
+    /// What it calls itself, when that is something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<String>,
+    /// The names chosen for the group's devices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: Names,
     #[serde(default, deserialize_with = "lenient")]
     kind: DeviceKind,
     plays: Plays,
@@ -104,6 +111,13 @@ enum Said {
         keep: KeepCopy,
         whole: bool,
         /// The sender is saving this edit to the kept copy.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        saving: bool,
+    },
+    /// Names chosen for devices just now. A nori that knows none passes it over.
+    Names {
+        names: Names,
+        /// The sender is saving them to the kept copy.
         #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         saving: bool,
     },
@@ -178,6 +192,9 @@ pub(crate) struct Copy {
     /// What the contacts are, for a device that has not met them yet.
     #[serde(default, deserialize_with = "lenient")]
     kinds: BTreeMap<String, DeviceKind>,
+    /// The names chosen for them. An older nori saves the copy without.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: Names,
     v: u32,
     pub(crate) read_by: u32,
     changes: Changes,
@@ -194,6 +211,7 @@ pub(crate) struct Copied {
     /// The group's devices: their public keys, and what a list shows of them.
     pub pins: BTreeMap<String, String>,
     pub seen: Vec<Seen>,
+    pub names: Names,
     pub departed: BTreeSet<String>,
 }
 
@@ -201,21 +219,21 @@ impl Default for Copied {
     /// No copy: the group's own choice comes with its first word, and any of it is newer than this.
     fn default() -> Copied {
         let keep = KeepCopy { on: true, stamp: Default::default(), replaces: None };
-        Copied { profiles: Changes::default(), keep, pins: BTreeMap::new(), seen: Vec::new(), departed: BTreeSet::new() }
+        Copied { profiles: Changes::default(), keep, pins: BTreeMap::new(), seen: Vec::new(), names: Names::new(), departed: BTreeSet::new() }
     }
 }
 
 /// Reads `blob`, the kept copy of the group with `key`; an error when only a newer nori reads it.
 pub(crate) fn read_copy(key: &GroupKey, blob: &[u8], now_ms: i64) -> Result<Copied, ()> {
     let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| serde_json::from_slice(&p).ok()).filter(|c: &Copy| c.read_by <= VERSION).ok_or(())?;
-    let mut copied = Copied { profiles: copy.changes, keep: copy.keep, ..Copied::default() };
+    let mut copied = Copied { profiles: copy.changes, keep: copy.keep, names: copy.names, ..Copied::default() };
     for (device, contact) in copy.contacts {
         let Some((name, public)) = contact else {
             copied.departed.insert(device);
             continue;
         };
         let kind = copy.kinds.get(&device).copied().unwrap_or_default();
-        copied.seen.push(Seen { device: device.clone(), name, kind, last_ms: now_ms, online: false });
+        copied.seen.push(Seen { device: device.clone(), name, kind, last_ms: now_ms, online: false, own_name: String::new(), chosen_name: None });
         copied.pins.insert(device, public);
     }
     Ok(copied)
@@ -581,9 +599,66 @@ impl Session {
     /// recently seen.
     pub fn devices(&self) -> Vec<Seen> {
         let online = |s: &Seen| self.members.values().any(|c| c.device == s.device);
-        let mut seen: Vec<Seen> = self.group().seen.iter().map(|s| Seen { online: online(s), ..s.clone() }).collect();
+        let mut seen: Vec<Seen> = self.group().seen.iter().map(|s| self.named(Seen { online: online(s), ..s.clone() })).collect();
         crate::group::in_order(&mut seen);
         seen
+    }
+
+    /// This device as the group's lists show it, a `kind` of device.
+    pub(crate) fn this_device(&self, kind: DeviceKind, now_ms: i64) -> Seen {
+        let group = self.group();
+        self.named(Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: true, own_name: String::new(), chosen_name: None })
+    }
+
+    /// `seen`, under its own name, as a list shows it.
+    fn named(&self, seen: Seen) -> Seen {
+        let chosen_name = self.group().chosen(&seen.device).map(str::to_string);
+        Seen { name: chosen_name.clone().unwrap_or_else(|| seen.name.clone()), own_name: seen.name, chosen_name, ..seen }
+    }
+
+    /// What the group calls this device.
+    pub(crate) fn my_name(&self) -> String {
+        self.group().called(&self.group().device, &self.group().name)
+    }
+
+    /// The name the user chose for this device.
+    pub(crate) fn my_chosen_name(&self) -> Option<String> {
+        self.group().chosen(&self.group().device).map(str::to_string)
+    }
+
+    /// What `device` is called, if the user ever renamed it: the name chosen, or its own again once that was
+    /// taken back. What the device last said of itself may still be the former name.
+    pub(crate) fn name_given(&self, device: &str) -> Option<String> {
+        self.group().names.contains_key(device).then(|| self.device_name(device)).filter(|name| !name.is_empty())
+    }
+
+    /// Calls `device`, this one or another of the group, `name` on every device; blank or its own name, it
+    /// goes by its own again. Whether that changed it, with what to tell the user; None for a device not in
+    /// the group.
+    pub(crate) fn rename_device(&mut self, relay: &dyn Relay, device: &str, name: &str) -> Option<(bool, Vec<SyncEvent>)> {
+        let group = self.group();
+        let own = if device == group.device { &group.name } else { &group.seen.iter().find(|s| s.device == device)?.name };
+        let name = Some(clean_name(name)).filter(|n| n != own).unwrap_or_default();
+        if group.chosen(device).unwrap_or_default() == name {
+            return Some((false, Vec::new()));
+        }
+        let stamp = self.kept.book.next(&self.kept.group.device);
+        let chosen = Chosen { name, stamp };
+        self.kept.group.names.insert(device.to_string(), chosen.clone());
+        if self.keeps_copy() || !self.peers.is_empty() {
+            relay.probe(&self.room());
+        }
+        let saving = self.keeps_copy() && self.on_server != OnServer::Unreadable;
+        self.say(relay, To::Everyone, &Said::Names { names: Names::from([(device.to_string(), chosen)]), saving });
+        let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
+        self.save();
+        Some((true, events))
+    }
+
+    /// Takes the names chosen elsewhere into the group; whether any was news.
+    fn take_names(&mut self, names: Names) -> bool {
+        names.values().for_each(|c| self.kept.book.seen(&c.stamp));
+        self.kept.group.take_names(names)
     }
 
     /// Whether the group keeps a copy on the server.
@@ -766,7 +841,9 @@ impl Session {
             contacts: self.contacts(),
             public: Some(self.group().seed.device_lock().key().text()),
             device: self.group().device.clone(),
-            name: self.group().name.clone(),
+            name: self.my_name(),
+            own: self.group().chosen(&self.group().device).map(|_| self.group().name.clone()),
+            names: self.group().names.clone(),
             kind: here.kind,
             plays: here.plays,
             version: VERSION,
@@ -838,7 +915,7 @@ impl Session {
     /// The jams the group's other devices in the room host: the device's id in the group, its name and the
     /// invite.
     pub(crate) fn jams(&self) -> Vec<(String, String, String)> {
-        let mut jams: Vec<_> = self.members.values().filter_map(|c| Some((c.device.clone(), c.name.clone(), c.jam.clone().filter(|link| nori_remote::is_invite(link))?))).collect();
+        let mut jams: Vec<_> = self.members.values().filter_map(|c| Some((c.device.clone(), self.group().called(&c.device, &c.name), c.jam.clone().filter(|link| nori_remote::is_invite(link))?))).collect();
         jams.sort();
         jams.dedup();
         jams
@@ -1003,7 +1080,7 @@ impl Session {
             OnServer::Known(replaces) => replaces,
         };
         let kinds = self.group().seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
-        let mut copy = Copy { contacts: self.contacts(), kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone(), noted: !self.kept.note_due };
+        let mut copy = Copy { contacts: self.contacts(), kinds, names: self.group().names.clone(), v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone(), noted: !self.kept.note_due };
         let (key, room) = (&self.group().key, self.room());
         let sealed = |copy: &Copy| key.seal(Sealed::Copy, &serde_json::to_vec(copy).expect("a copy serializes"));
         let (secret, mut blob) = (key.copy_secret(), sealed(&copy));
@@ -1055,9 +1132,9 @@ impl Session {
     /// The name of device `device` of the group: this one's own, or as it last said.
     fn device_name(&self, device: &str) -> String {
         if device == self.group().device {
-            return self.group().name.clone();
+            return self.my_name();
         }
-        self.group().seen.iter().find(|s| s.device == device).map(|s| s.name.clone()).unwrap_or_default()
+        self.group().seen.iter().find(|s| s.device == device).map(|s| self.group().called(device, &s.name)).unwrap_or_default()
     }
 
     fn notice_event(&self, notice: Notice) -> SyncEvent {
@@ -1313,19 +1390,35 @@ impl Session {
                 if card.device == self.group().device || card.public.as_ref().is_some_and(|key| !self.kept.group.pin(&card.device, key)) {
                     return out;
                 }
+                // From here on it is under its own name, as in the list of devices.
+                if let Some(own) = card.own.take() {
+                    card.name = own;
+                }
                 if from != DIRECT && self.note_passed.as_ref().is_some_and(|known| !known.contains(&card.device)) {
                     self.note_passed = None;
                     self.read_note(relay);
                 }
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
                 self.kept.group.saw(&card.device, &card.name, card.kind, now_ms);
+                // First, for the events to name it as the lists do.
+                let names = std::mem::take(&mut card.names);
+                if self.take_names(names.clone()) {
+                    if from == DIRECT {
+                        // Only this device reached that one. It saves them too: the others need not.
+                        let saving = self.keeps_copy() && self.on_server != OnServer::Unreadable;
+                        self.say(relay, To::Everyone, &Said::Names { names, saving });
+                    }
+                    if self.keeps_copy() {
+                        out.events.extend(self.put_copy(relay));
+                    }
+                }
                 if news {
                     self.copy_after_new_contact();
-                    out.events.push(SyncEvent::NewDevice { name: card.name.clone() });
+                    out.events.push(SyncEvent::NewDevice { name: self.device_name(&card.device) });
                 }
                 self.learn(std::mem::take(&mut card.contacts), now_ms, &mut out);
                 if card.version < READ_BY {
-                    out.events.push(SyncEvent::UpdateOther { name: card.name.clone() });
+                    out.events.push(SyncEvent::UpdateOther { name: self.device_name(&card.device) });
                 }
                 if from != DIRECT {
                     out.remote.push(RemoteHeard::Ready { device: card.device.clone() });
@@ -1360,15 +1453,27 @@ impl Session {
                     }
                 }
             }
+            Said::Names { names, saving } => {
+                if self.take_names(names) {
+                    if self.keeps_copy() {
+                        if saving {
+                            self.on_server.saving(from);
+                        } else {
+                            out.events.extend(self.put_copy(relay));
+                        }
+                    }
+                    self.save();
+                }
+            }
             Said::Bye => {
                 self.peers.remove(&from);
                 if let Some(card) = self.members.remove(&from) {
-                    self.kept.group.departed.insert(card.device.clone());
-                    self.kept.group.pins.remove(&card.device);
+                    let name = self.group().called(&card.device, &card.name);
+                    self.kept.group.depart(&card.device);
                     self.kept.group.seen.retain(|s| s.device != card.device);
                     self.save();
                     out.remote.push(RemoteHeard::Left { device: card.device.clone(), for_good: true });
-                    out.events.push(SyncEvent::DeviceLeft { name: card.name });
+                    out.events.push(SyncEvent::DeviceLeft { name });
                     if self.keeps_copy() {
                         out.events.extend(self.put_copy(relay));
                     }
@@ -1423,6 +1528,11 @@ impl Session {
         self.on_server = OnServer::Known(Replaces::Copy(hash));
         let behind_contacts = self.contacts().keys().any(|id| !copy.contacts.contains_key(id)) || self.group().departed.iter().any(|id| matches!(copy.contacts.get(id), Some(Some(_))));
         let mut learned = Outcome::default();
+        // Names first, for the events to name a new device as the lists do.
+        let behind_names = self.group().names_ahead(&copy.names);
+        if self.take_names(copy.names) {
+            self.save();
+        }
         self.learn(copy.contacts, now_ms, &mut learned);
         for seen in &mut self.kept.group.seen {
             seen.kind = copy.kinds.get(&seen.device).copied().unwrap_or(seen.kind);
@@ -1436,7 +1546,7 @@ impl Session {
                 self.read_note(relay);
             }
         }
-        let behind = behind_contacts || unnoted && !self.kept.note_due || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
+        let behind = behind_contacts || behind_names || unnoted && !self.kept.note_due || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if out.profiles_changed() {
             self.lan_targets = Some(LanTargets::Everyone);
@@ -1692,6 +1802,7 @@ impl Session {
         self.removing = None;
         self.kept.group.pins.clear();
         self.kept.group.seen.clear();
+        self.kept.group.only_my_name();
         self.kept.group.unpaired_by = None;
         self.kept.home = None;
         self.kept.note_due = false;
@@ -1734,7 +1845,7 @@ impl Session {
             if let Some((name, key)) = entry {
                 if group.pin(&id, &key) && !group.seen.iter().any(|s| s.device == id) {
                     group.saw(&id, &name, DeviceKind::default(), now);
-                    out.events.push(SyncEvent::NewDevice { name });
+                    out.events.push(SyncEvent::NewDevice { name: group.called(&id, &name) });
                 }
             } else {
                 // A connection of its own still in the room has only yet to be noticed as lost.
@@ -1747,11 +1858,11 @@ impl Session {
                     }
                     stays
                 });
-                group.departed.insert(id.clone());
-                group.pins.remove(&id);
                 if let Some(at) = group.seen.iter().position(|d| d.device == id) {
-                    out.events.push(SyncEvent::DeviceLeft { name: group.seen.remove(at).name });
+                    let own = group.seen.remove(at).name;
+                    out.events.push(SyncEvent::DeviceLeft { name: group.called(&id, &own) });
                 }
+                group.depart(&id);
             }
         }
     }

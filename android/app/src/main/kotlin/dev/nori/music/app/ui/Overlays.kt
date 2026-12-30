@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.union
@@ -241,6 +242,8 @@ fun AlertCard(
     dismissButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
+    /** An action apart from the others, at the left. */
+    startButton: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -260,9 +263,20 @@ fun AlertCard(
                     ProvideTextStyle(MaterialTheme.typography.bodyMedium) { Box(Modifier.weight(1f, fill = false).padding(bottom = 12.dp)) { it() } }
                 }
             }
-            Row(Modifier.align(Alignment.End).offset(x = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                dismissButton?.invoke()
-                confirmButton()
+            if (startButton == null) {
+                Row(Modifier.align(Alignment.End).offset(x = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            } else {
+                // Large text or long words: the end's buttons take a line of their own.
+                FlowRow(Modifier.fillMaxWidth()) {
+                    Box(Modifier.offset(x = (-12).dp)) { startButton() }
+                    Row(Modifier.weight(1f).offset(x = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+                        dismissButton?.invoke()
+                        confirmButton()
+                    }
+                }
             }
         }
     }

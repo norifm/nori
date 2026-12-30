@@ -1343,6 +1343,7 @@
     <string name="sync_reset">Odłącz to urządzenie</string>
     <string name="sync_reset_title">Odłączyć to urządzenie?</string>
     <string name="sync_reset_text">Przestanie się synchronizować. Nic nie zostanie usunięte.</string>
+    <string name="sync_rename_note">Widoczna na wszystkich Twoich urządzeniach. Zostaw puste, aby użyć własnej nazwy urządzenia.</string>
     <string name="sync_remove_title">Odłączyć urządzenie %1$s?</string>
     <string name="sync_remove_note">Zachowa twoje loginy. Jeśli przepadło, zmień hasła.</string>
     <string name="sync_remove_note_auth_key">Zachowa twoje loginy. Jeśli przepadło, zmień klucz dostępu, a potem hasła.</string>
