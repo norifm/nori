@@ -164,6 +164,10 @@ impl SkiaWGPU30Renderer {
         self.surface().gr_context.borrow_mut().set_resource_cache_limit(bytes);
     }
 
+    /// NORI: The Skia context this renderer draws with.
+    pub fn context(&self) -> skia_safe::gpu::DirectContext {
+        self.surface().gr_context.borrow().clone()
+    }
 
     /// Creates a new SkiaWGPU30Renderer.
     ///
@@ -178,18 +182,21 @@ impl SkiaWGPU30Renderer {
         device: wgpu_30::Device,
         queue: wgpu_30::Queue,
     ) -> Result<Self, PlatformError> {
-        Self::offscreen(instance, adapter, device, queue, false)
+        Self::offscreen(instance, adapter, device, queue, None, false)
     }
 
     /// NORI: [`new`](Self::new) for textures that keep their pixels between frames:
     /// [`render_to_texture_kept`](Self::render_to_texture_kept) then repaints only what changed.
+    /// `context` is another such renderer's [`context`](Self::context), on the same device and thread: the
+    /// two then share one glyph atlas, one set of pipelines and one resource cache.
     pub fn retained(
         instance: wgpu_30::Instance,
         adapter: wgpu_30::Adapter,
         device: wgpu_30::Device,
         queue: wgpu_30::Queue,
+        context: Option<skia_safe::gpu::DirectContext>,
     ) -> Result<Self, PlatformError> {
-        Self::offscreen(instance, adapter, device, queue, true)
+        Self::offscreen(instance, adapter, device, queue, context, true)
     }
 
     fn offscreen(
@@ -197,13 +204,14 @@ impl SkiaWGPU30Renderer {
         adapter: wgpu_30::Adapter,
         device: wgpu_30::Device,
         queue: wgpu_30::Queue,
+        context: Option<skia_safe::gpu::DirectContext>,
         retained: bool,
     ) -> Result<Self, PlatformError> {
         use crate::wgpu_30_surface::{Backend, WGPUSurface};
 
         let backend = Backend::new(&adapter, &device)?;
 
-        let gr_context = backend.make_context(&adapter, &device, &queue).ok_or_else(|| {
+        let gr_context = context.or_else(|| backend.make_context(&adapter, &device, &queue)).ok_or_else(|| {
             PlatformError::from("Failed to create Skia graphics context from WGPU")
         })?;
 

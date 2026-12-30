@@ -45,6 +45,8 @@ pub(super) struct Gpu {
     /// The glass pipelines, made by [`Gpu::prepare`] before any window exists, until the window's
     /// [`Draw`] takes them.
     glass: Cell<Option<Glass>>,
+    /// Skia's context, which every layer draws with: made for the first.
+    skia: RefCell<Option<skia_safe::gpu::DirectContext>>,
 }
 
 /// The GPUs to try, with the step each is: the lowest-power one, then the highest-performance one.
@@ -155,7 +157,7 @@ impl Gpu {
             let _running = step.and_then(recovery::step);
             nori_host::desktop::watch::end_gpu_lost();
         });
-        Ok(Gpu { instance, adapter, device, queue, step, glass: Cell::new(None) })
+        Ok(Gpu { instance, adapter, device, queue, step, glass: Cell::new(None), skia: RefCell::new(None) })
     }
 
     /// Compiles the glass pipelines now. Called before the event loop makes its first window: shader
@@ -181,7 +183,9 @@ impl Gpu {
 
     /// A layer that keeps its texture between frames, so a change repaints only what it touched.
     pub(super) fn layer(&self) -> Result<LayerGpu, PlatformError> {
-        let renderer = SkiaWGPU30Renderer::retained(self.instance.clone(), self.adapter.clone(), self.device.clone(), self.queue.clone())?;
+        let mut skia = self.skia.borrow_mut();
+        let renderer = SkiaWGPU30Renderer::retained(self.instance.clone(), self.adapter.clone(), self.device.clone(), self.queue.clone(), skia.clone())?;
+        skia.get_or_insert_with(|| renderer.context());
         renderer.set_resource_cache_limit(16 * 1024 * 1024);
         Ok(LayerGpu { renderer, texture: RefCell::new(None) })
     }
@@ -882,7 +886,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None), skia: RefCell::new(None) });
         let (layer, clock) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Duration::ZERO)));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layer: layer.clone(), clock: clock.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -921,7 +925,7 @@ mod tests {
         impl slint::platform::Platform for TestPlatform {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
                 let gpu = &self.gpu;
-                let renderer = SkiaWGPU30Renderer::retained(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
+                let renderer = SkiaWGPU30Renderer::retained(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone(), None)?;
                 let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
                     window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
                     size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true), ime: Cell::new(None),
@@ -934,7 +938,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None), skia: RefCell::new(None) });
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -1426,7 +1430,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) };
+        let gpu = Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None), skia: RefCell::new(None) };
         let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone()).unwrap();
         let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
             window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
