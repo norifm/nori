@@ -240,8 +240,6 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         onDispose { sheet.panelFlight = false }
     }
 
-    val settingsVm: SettingsViewModel = appViewModel()
-    val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
     // A plugin's sleeve for the song (the artwork slot), asked once per song while the app is in front: a
     // still picture takes the cover's place, a loop plays over it while the sleeve is at rest (SleeveMotion.kt).
     // Kept while the player is put away, so a loop coming back goes on from its last frame.

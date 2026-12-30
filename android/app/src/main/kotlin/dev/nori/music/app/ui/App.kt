@@ -375,15 +375,35 @@ private data class Session(val loggedIn: Boolean, val profile: String?, val gues
     override fun hashCode() = java.util.Objects.hash(loggedIn, profile, guest, kind.javaClass.name, unopened)
 }
 
+/**
+ * The settings the app's root reads, of all there are: any other one changing (a step of an equalizer slider, a
+ * switch) leaves the root, and with it every page and the player, as they are.
+ */
+internal data class RootPrefs(
+    val motion: dev.nori.music.ffi.settings.Motion, val season: dev.nori.music.ffi.settings.ThemeSeason, val theme: dev.nori.music.ffi.settings.ThemeMode,
+    val activeServerId: String, val server: dev.nori.music.ffi.settings.SavedServer?,
+    val hideStatusBar: List<dev.nori.music.ffi.settings.HideBarWhen>, val keepAwake: List<dev.nori.music.ffi.settings.AwakeWhen>,
+    val burnInProtection: Boolean, val dimWhenIdle: dev.nori.music.ffi.settings.DimIdle, val dimLevel: dev.nori.music.ffi.settings.DimLevel,
+    val controlsSide: dev.nori.music.ffi.settings.ControlsSide, val remoteControl: Boolean,
+) {
+    constructor(p: dev.nori.music.ffi.settings.StoredPrefs) : this(
+        p.motion, p.season, p.theme, p.activeServerId, p.server, p.hideStatusBar, p.keepAwake,
+        p.burnInProtection, p.dimWhenIdle, p.dimLevel, p.controlsSide, p.remoteControl,
+    )
+
+    val loggedIn get() = server != null
+}
+
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
     val settings: SettingsViewModel = viewModel()
-    val prefs by settings.effective.collectAsStateWithLifecycle()
+    val prefs by remember(settings) { settings.effective.map(::RootPrefs).distinctUntilChanged() }
+        .collectAsStateWithLifecycle(remember(settings) { RootPrefs(settings.effective.value) })
     androidx.compose.runtime.SideEffect {
         AppMotion.reduce = prefs.motion != dev.nori.music.ffi.settings.Motion.FULL
         AppMotion.still = prefs.motion == dev.nori.music.ffi.settings.Motion.EINK
     }
-    NoriTheme(prefs, settings::look) {
+    NoriTheme(prefs.season, prefs.theme, settings::look) {
         dev.nori.music.app.TestLogin(settings)
         // A persistent notice needs its own space above the page title and controls.
         val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }

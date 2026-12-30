@@ -122,7 +122,7 @@ object Widgets {
         val prefs = Nori.get(context).settings.effective.value
         val system = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val dark = dev.nori.music.ffi.settings.themeIsDark(prefs.theme, system)
-        return Theme(dev.nori.music.ffi.settings.coversTintPages(prefs.theme), dev.nori.music.app.ui.plainLook(dev.nori.music.app.ui.schemeOf(prefs, dark)), dev.nori.music.app.ui.accentsOf(prefs))
+        return Theme(dev.nori.music.ffi.settings.coversTintPages(prefs.theme), dev.nori.music.app.ui.plainLook(dev.nori.music.app.ui.schemeOf(prefs.season, prefs.theme, dark)), dev.nori.music.app.ui.accentsOf(prefs))
     }
 
     /** A cover's look and its wash, as its page in the app has them. */
