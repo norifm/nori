@@ -674,8 +674,32 @@ impl Draw {
         self.blurred = None;
     }
 
+    /// Lets go of what only a window on screen needs: the layers' pixels, the blur, the window's buffers and
+    /// what Skia keeps for reuse. The next frame draws them all anew before it shows.
+    pub(super) fn release(&mut self, shared: &Shared) {
+        for (layer, _) in shared.layers.borrow().iter() {
+            own(layer).texture.take();
+        }
+        self.pyramid = None;
+        self.blurred = None;
+        self.passes = Vec::new();
+        self.changed = Changed::default();
+        #[cfg(target_os = "linux")]
+        let released = self.native.surface.release_window();
+        #[cfg(not(target_os = "linux"))]
+        let released = self.native.surface.with_context(&mut |context| context.free_gpu_resources());
+        if let Err(e) = released {
+            nori_core::alog::info(&format!("the hidden window's buffers stay: {e}"));
+        }
+    }
+
     /// Whether the frame is done with: always, once it is Ok (it is drawn).
     pub(super) fn frame(&mut self, shared: &Shared, mut win: LogicalSize) -> Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        if self.native.surface.released() {
+            let window = self.native.window.borrow().clone();
+            self.replace_window(window)?;
+        }
         self.gpu.prepare_mosaics()?;
         let native = self.native.clone();
         let actual = native.window.borrow().inner_size();

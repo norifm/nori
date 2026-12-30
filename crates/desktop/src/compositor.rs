@@ -84,6 +84,8 @@ enum Wake {
     Show { ask: Option<Ask>, activation: Option<String> },
     /// The window off screen while the app runs on.
     Hide,
+    /// What only a window on screen needs is let go of, if it is still off screen.
+    Rest,
     /// The window hidden if it is in front, else shown as by [`Wake::Show`].
     Toggle(Option<String>),
     /// AppKit took over a scroll after the fingers rested on the pad.
@@ -856,6 +858,12 @@ impl Compositor {
         let _ = self.0.proxy.send_event(Wake::Hide);
     }
 
+    /// Lets go of the GPU memory only a window on screen needs, if it is off screen, and then of the heap's
+    /// unused memory.
+    pub fn rest(&self) {
+        let _ = self.0.proxy.send_event(Wake::Rest);
+    }
+
     /// Puts `text` on the system clipboard, where it stays after the call.
     pub fn copy(&self, text: String) -> Result<(), String> {
         self.0.with_clipboard(|c| c.set_text(text))
@@ -1092,6 +1100,13 @@ type History = Rc<dyn Fn(bool)>;
 type Shortcut = Rc<dyn Fn(&str, crate::keys::Mods) -> bool>;
 /// Called with whether the window is maximized now.
 type Maximized = Rc<dyn Fn(bool)>;
+
+/// Memory freed goes back to the system: glibc keeps it for as long as anything above it is in use.
+/// Elsewhere the system's allocator sees to it.
+fn rest() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    nori_host::spawn("nori-tidy", nori_engine::arriving::give_memory_back);
+}
 
 /// Notes whether the window is off screen, telling `on_shown` when that changes.
 fn set_occluded(s: &Shared, occluded: bool) {
@@ -2102,6 +2117,12 @@ impl ApplicationHandler<Wake> for Runner {
             }
             Wake::Show { ask, activation } => self.show_window(el, ask, activation),
             Wake::Hide => self.hide_window(),
+            Wake::Rest => {
+                if let Some(d) = self.draw.as_mut().filter(|_| self.shared.occluded.get()) {
+                    d.release(&self.shared);
+                }
+                rest();
+            }
             Wake::Toggle(activation) => {
                 if self.focused && !self.shared.hidden.get() {
                     self.hide_window();

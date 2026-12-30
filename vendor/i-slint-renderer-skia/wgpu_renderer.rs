@@ -169,6 +169,11 @@ impl SkiaWGPU30Renderer {
         self.surface().gr_context.borrow().clone()
     }
 
+    /// NORI: Gives the GPU memory Skia holds only for reuse back to the device.
+    pub fn free_gpu_resources(&self) {
+        self.surface().gr_context.borrow_mut().free_gpu_resources();
+    }
+
     /// Creates a new SkiaWGPU30Renderer.
     ///
     /// The `instance`, `adapter`, `device` and `queue` are the WGPU resources used for rendering.

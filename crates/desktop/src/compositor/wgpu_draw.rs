@@ -340,6 +340,23 @@ impl Draw {
         self.stale = true;
     }
 
+    /// Lets go of what only a window on screen needs: the layers' pixels, the blur and what Skia keeps for
+    /// reuse. The next frame draws them all anew before it shows.
+    pub(super) fn release(&mut self, s: &Shared) {
+        for (layer, _) in s.layers.borrow().iter() {
+            let own = own(layer);
+            own.texture.take();
+            own.renderer.free_gpu_resources();
+        }
+        self.glass.pyramid = None;
+        self.glass.blurred = None;
+        self.glass.groups.borrow_mut().clear();
+        // wgpu destroys what was dropped only when asked how far the GPU is.
+        if let Err(e) = self.gpu.device.poll(wgpu::PollType::Poll) {
+            alog::info(&format!("wgpu: letting a hidden window's memory go: {e}"));
+        }
+    }
+
     /// Renders dirty layers, then composites the page, the fades, and the pills on top. Whether the frame
     /// is done with (drawn, or the window hidden); false when the surface had none to give, and it is
     /// drawn again soon.

@@ -1091,7 +1091,6 @@ const FADE: Duration = Duration::from_millis(340);
 /// How long the backdrop takes to cross-fade to another song's wash.
 const WASH_FADE: Duration = Duration::from_millis(800);
 /// How long the app rests before it gives back the memory it freed.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const TIDY_AFTER: Duration = Duration::from_secs(5);
 
 impl Fade {
@@ -1450,7 +1449,6 @@ pub struct App {
     /// Follows the library's sync, each second while it runs.
     library_timer: Timer,
     /// Runs out once no page was opened for a while ([`App::tidy_memory`]).
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     tidy: Timer,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
@@ -2241,7 +2239,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note_asks: Default::default(),
             work: Timer::default(),
             library_timer: Timer::default(),
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
             tidy: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
@@ -4568,12 +4565,11 @@ impl App {
         self.show_page(ask, Spot::default());
     }
 
-    /// Once the app has rested a while, memory it freed goes back to the system: glibc keeps it for as long as
-    /// anything above it is in use, and a start or a long page left 50 MB unused. Elsewhere the system's
-    /// allocator sees to it.
+    /// Once the app has rested a while, memory it freed goes back to the system, and a window off screen lets
+    /// go of what it was drawn with ([`Compositor::rest`]).
     fn tidy_memory(&self) {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        self.tidy.start(TimerMode::SingleShot, TIDY_AFTER, || nori_host::spawn("nori-tidy", nori_engine::arriving::give_memory_back));
+        let compositor = self.compositor.clone();
+        self.tidy.start(TimerMode::SingleShot, TIDY_AFTER, move || compositor.rest());
     }
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
