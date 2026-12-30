@@ -290,8 +290,9 @@ pub fn get_plugins() -> &'static str {
 /// The first run's words: the welcome, its sign-ins, and the questions once a profile is in.
 pub fn first_run() -> crate::FirstRunWords {
     crate::FirstRunWords {
-        title: tr("Welcome to nori").into(),
-        where_music: tr("WHERE'S YOUR MUSIC?").into(),
+        title: tr("Where's your music?").into(),
+        library: tr("Your library").to_uppercase().into(),
+        plugins: tr("Plugins").to_uppercase().into(),
         restore: tr("Restore a backup").into(),
         sign_in: tr("Sign in").into(),
         connect: tr("Connect").into(),

@@ -411,8 +411,14 @@
     <string name="profile_kind_group">Group</string>
     <string name="provider_choose">Choose a provider</string>
     <!-- The first run: the welcome, where the music is, then the questions once it connects (nori-settings setup.rs). -->
-    <string name="welcome_title">Welcome to nori</string>
     <string name="welcome_where">Where\'s your music?</string>
+    <string name="welcome_library">Your library</string>
+    <string name="welcome_navidrome" translatable="false">Navidrome</string>
+    <string name="welcome_navidrome_about">Or another OpenSubsonic server</string>
+    <string name="welcome_youtube" translatable="false">YouTube Music</string>
+    <string name="welcome_soundcloud" translatable="false">SoundCloud</string>
+    <string name="welcome_more">More plugins</string>
+    <string name="welcome_checking">Checking sources…</string>
     <string name="welcome_sign_in">Sign in</string>
     <string name="welcome_connect">Connect</string>
     <string name="welcome_refused">Couldn\'t install %1$s</string>

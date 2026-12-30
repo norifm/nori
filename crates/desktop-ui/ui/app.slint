@@ -29,7 +29,7 @@ import "../../../android/app/src/main/res/font/literata.ttf";
 export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, radio, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
-enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
+enum BackStep { none, page, setup, welcome, collapse-plugins, player, cancel-login, provider-again }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
 export enum PageLayout { album, artist, list }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, jellyfin, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
+export enum MarkGlyph { none, server, jellyfin, files, music, cloud, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
 // The state of an expandable settings link.
 export enum Fold { loose, open, shut }
@@ -546,7 +546,8 @@ export struct EqLine {
 // The first run's words (words.rs).
 export struct FirstRunWords {
     title: string,
-    where-music: string,
+    library: string,
+    plugins: string,
     restore: string,
     sign-in: string,
     connect: string,
@@ -557,7 +558,7 @@ export struct FirstRunWords {
 }
 
 // A source of music on the welcome: its tile, name and what it is, and how its row ends (settings.rs
-// `SourceMark`): 0 not picked, 1 picked, 2 its plugin installing, 3 to sign in, 4 signed in.
+// `SourceMark`): 0 not picked, 1 picked, 2 its plugin installing, 3 to sign in, 4 signed in, 5 unavailable.
 export struct SourceRow {
     title: string,
     detail: string,
@@ -2359,7 +2360,9 @@ component PluginTile inherits Rectangle {
         colorize: Theme.text;
     }
     if root.glyph != MarkGlyph.none: Icon {
-        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
+        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.music ? Icons.music-double-note :
+            root.glyph == MarkGlyph.cloud ? { lines: "M6,19a4.5,4.5 0,0 1,-0.6 -8.96A6.5,6.5 0,0 1,18.3 11a4,4 0,0 1,-0.3 8Z M10,10.5v5L14,13Z" } :
+            root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
         colour: Theme.text;
         width: root.side * 0.6;
         height: root.side * 0.6;
@@ -9558,20 +9561,16 @@ component PickMark inherits Rectangle {
     }
 }
 
-// Sources of music as one grouped card, each row its tile, name and what it is, ending as its `mark` says
-// (`SourceRow`); `picked` reports a row's index.
-component SourceCard inherits Rectangle {
+// Source rows used both above and below the disclosure and again for sign-in.
+component SourceLines inherits Rectangle {
     in property <[SourceRow]> rows;
     in property <string> connect;
     callback picked(int);
-    border-radius: 18px;
-    background: Theme.panel;
-    border-width: 1px;
-    border-color: Theme.hairline;
-    clip: true;
+    in property <bool> divided;
     VerticalLayout {
         for r[i] in root.rows: Rectangle {
             min-height: 64px;
+            opacity: r.mark == 5 ? 0.45 : 1;
             background: Theme.wash(line.has-hover && line.enabled, line.pressed && line.enabled, transparent);
             HorizontalLayout {
                 padding-left: 16px;
@@ -9594,6 +9593,7 @@ component SourceCard inherits Rectangle {
                         text: r.title;
                         color: Theme.text;
                         font-size: 14px;
+                        overflow: elide;
                     }
                     if r.detail != "": Wrapped {
                         text: r.detail;
@@ -9603,7 +9603,7 @@ component SourceCard inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    if r.mark <= 1: PickMark {
+                    if r.mark <= 1 || r.mark == 5: PickMark {
                         picked: r.mark == 1;
                     }
                     if r.mark == 2: Text {
@@ -9625,7 +9625,7 @@ component SourceCard inherits Rectangle {
                     }
                 }
             }
-            if i > 0: Rectangle {
+            if i > 0 || root.divided: Rectangle {
                 x: 16px;
                 y: 0;
                 width: parent.width - 32px;
@@ -9633,10 +9633,96 @@ component SourceCard inherits Rectangle {
                 background: Theme.hairline;
             }
             line := TouchArea {
-                enabled: r.mark != 2 && r.mark != 4;
+                enabled: r.mark <= 1 || r.mark == 3;
                 mouse-cursor: self.enabled ? pointer : default;
                 clicked => { root.picked(i); }
             }
+        }
+    }
+}
+
+component SourceCard inherits Rectangle {
+    in property <[SourceRow]> rows;
+    in property <string> connect;
+    callback picked(int);
+    border-radius: 18px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    clip: true;
+    VerticalLayout {
+        SourceLines {
+            rows: root.rows;
+            connect: root.connect;
+            picked(i) => { root.picked(i); }
+        }
+        @children
+    }
+}
+
+// One slot for the catalog status and the disclosure so the card never grows when the answer arrives.
+component PluginDisclosure inherits Rectangle {
+    in property <bool> checking;
+    in property <bool> expanded;
+    in property <string> failure;
+    in property <bool> more;
+    in property <string> selected;
+    private property <color> ink: root.more ? Theme.text : Theme.dim;
+    callback toggle();
+    callback again();
+    height: 52px;
+    background: Theme.wash(touch.has-hover && touch.enabled, touch.pressed && touch.enabled, transparent);
+    Rectangle {
+        y: 0;
+        height: 1px;
+        width: parent.width - 32px;
+        background: Theme.hairline;
+    }
+    touch := TouchArea {
+        enabled: root.more && !root.checking;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Rectangle {
+            width: 40px;
+            Icon {
+                glyph: Icons.more-horiz;
+                width: 24px;
+                height: 24px;
+                colour: root.ink;
+            }
+        }
+        Text {
+            text: root.checking ? L10n.t("Checking sources…") : root.more ? (root.expanded ? L10n.t("Show less") : L10n.t("More plugins")) : root.failure;
+            vertical-alignment: center;
+            color: root.ink;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.checking ? "•••" : root.selected;
+            vertical-alignment: center;
+            color: root.ink;
+            horizontal-alignment: right;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.failure != "": TextButton {
+            y: (parent.height - self.height) / 2;
+            text: L10n.t("Try again");
+            clicked => { root.again(); }
+        }
+        if root.more: Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: root.expanded ? Icons.nav-arrow-up : Icons.nav-arrow-down;
+            colour: root.ink;
+            width: 20px;
+            height: 20px;
         }
     }
 }
@@ -14824,7 +14910,16 @@ export component AppWindow inherits Window {
     // there went. Once picked, the sources to sign in, over the app once a profile is in, and whether Continue
     // goes on from there, and whether back goes to the sources.
     in property <bool> welcome;
-    in property <[SourceRow]> welcome-sources;
+    in property <[SourceRow]> welcome-library;
+    in property <[SourceRow]> welcome-plugins;
+    in property <[SourceRow]> welcome-more;
+    in property <string> welcome-selected;
+    in property <bool> welcome-checking;
+    in property <string> welcome-failure;
+    private property <bool> welcome-expanded;
+    changed welcome-more => {
+        if self.welcome-more.length == 0 { self.welcome-expanded = false; }
+    }
     in property <bool> welcome-can-continue;
     in property <bool> welcome-installing;
     in property <string> welcome-refused;
@@ -14895,6 +14990,9 @@ export component AppWindow inherits Window {
         if root.welcome-signing && !(root.view == View.login && !root.login-choosing) {
             return root.welcome-can-back ? BackStep.welcome : BackStep.none;
         }
+        if root.view == View.login && root.login-choosing && root.welcome && root.welcome-expanded {
+            return BackStep.collapse-plugins;
+        }
         if root.full-player { return BackStep.player; }
         if !root.login-choosing && (root.login-adding || root.login-editing) && !root.login-busy {
             return root.login-editing ? BackStep.cancel-login : BackStep.provider-again;
@@ -14907,6 +15005,7 @@ export component AppWindow inherits Window {
         if target == BackStep.page { root.back(); }
         else if target == BackStep.setup { root.setup-back(); }
         else if target == BackStep.welcome { root.welcome-back(); }
+        else if target == BackStep.collapse-plugins { root.welcome-expanded = false; }
         else if target == BackStep.player { root.full-player = false; }
         else if target == BackStep.cancel-login { root.cancel-login(); }
         else if target == BackStep.provider-again { root.setting-action("provider-again"); }
@@ -15106,32 +15205,65 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     VerticalLayout {
-                        width: 440px;
+                        width: min(root.width - 40px, 500px);
                         HorizontalLayout {
-                            padding-left: 16px;
+                            padding-left: 2px;
+                            padding-bottom: 12px;
                             Text {
                                 text: root.first-run-words.title;
                                 color: Theme.text;
                                 font-family: Type.title;
-                                font-size: 38px;
+                                font-size: min(38px, root.width * 0.068);
                                 font-weight: 700;
                                 letter-spacing: -0.3px;
                                 wrap: word-wrap;
                             }
                         }
-                        Rectangle {
-                            height: 10px;
-                        }
-                        SettingLine {
-                            item: { kind: 0, title: root.first-run-words.where-music };
-                        }
-                        Flickable {
+                        // Only the list scrolls. Its closed height reserves the status row even with no extras.
+                        sources := Flickable {
                             content-width: self.width;
-                            height: min(sources.preferred-height, root.height - 360px);
-                            content-height: sources.preferred-height;
-                            sources := SourceCard {
-                                rows: root.welcome-sources;
-                                picked(i) => { root.welcome-picked(i); }
+                            height: min(root.height - 248px, 480px);
+                            content-height: welcome-body.preferred-height;
+                            property <length> closed-y;
+                            property <bool> expanded: root.welcome-expanded;
+                            changed expanded => {
+                                if self.expanded {
+                                    self.closed-y = self.content-y;
+                                    self.content-y = max(self.height - self.content-height, min(0px, -plugins.y));
+                                } else {
+                                    self.content-y = clamp(self.closed-y, min(0px, self.height - self.content-height), 0px);
+                                }
+                            }
+                            welcome-body := VerticalLayout {
+                                width: parent.width;
+                                SettingLine { in-group: true; item: { kind: 0, title: root.first-run-words.library }; }
+                                SourceCard {
+                                    rows: root.welcome-library;
+                                    picked(i) => { root.welcome-picked(i); }
+                                }
+                                SettingLine { item: { kind: 0, title: root.first-run-words.plugins }; }
+                                plugins := SourceCard {
+                                    rows: root.welcome-plugins;
+                                    picked(i) => { root.welcome-picked(root.welcome-library.length + i); }
+                                    if root.welcome-checking || root.welcome-failure != "" || root.welcome-more.length > 0: PluginDisclosure {
+                                        checking: root.welcome-checking && root.welcome-more.length == 0;
+                                        failure: root.welcome-more.length > 0 ? "" : root.welcome-failure;
+                                        more: root.welcome-more.length > 0;
+                                        expanded: root.welcome-expanded;
+                                        selected: root.welcome-selected;
+                                        toggle => { root.welcome-expanded = !root.welcome-expanded; }
+                                        again => { root.setting-action("plugin-look"); }
+                                    }
+                                    if root.welcome-expanded: SourceLines {
+                                        divided: true;
+                                        rows: root.welcome-more;
+                                        picked(i) => { root.welcome-picked(root.welcome-library.length + root.welcome-plugins.length + i); }
+                                    }
+                                    if root.welcome-expanded && root.welcome-failure != "": PluginDisclosure {
+                                        failure: root.welcome-failure;
+                                        again => { root.setting-action("plugin-look"); }
+                                    }
+                                }
                             }
                         }
                         if root.welcome-refused != "": HorizontalLayout {
@@ -15151,7 +15283,7 @@ export component AppWindow inherits Window {
                             padding-right: 16px;
                             spacing: 2px;
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: space-around;
                                 spacing: 8px;
                                 TextButton {
                                     text: root.first-run-words.restore;
@@ -15184,7 +15316,7 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         WidePill {
-                            across: 440px;
+                            across: min(root.width - 40px, 500px);
                             text: root.welcome-installing ? root.first-run-words.installing : root.first-run-words.next;
                             on: root.welcome-can-continue;
                             clicked => { root.welcome-continue(); }

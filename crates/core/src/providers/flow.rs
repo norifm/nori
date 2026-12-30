@@ -244,6 +244,58 @@ pub enum WelcomeSource {
     Offered { plugin: String },
 }
 
+/// These two provider slots exist even before the first catalog response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum WelcomeService {
+    YouTubeMusic,
+    SoundCloud,
+}
+
+impl WelcomeService {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "fm.nori.youtube-music",
+            Self::SoundCloud => "fm.nori.soundcloud",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct WelcomePin {
+    pub service: WelcomeService,
+    /// Only a running plugin or an actual compatible offer can be picked.
+    pub source: Option<WelcomeSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct WelcomeChoices {
+    pub library: Vec<WelcomeSource>,
+    pub featured: Vec<WelcomePin>,
+    pub more: Vec<WelcomeSource>,
+}
+
+/// Keep the built-ins in provider order and each plugin in one place through installation.
+/// A running provider wins if the host still has an offer for the same ID.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn welcome_choices(kinds: Vec<ServerKind>, offered: Vec<String>) -> WelcomeChoices {
+    let mut plugins: std::collections::BTreeMap<_, _> = offered.into_iter().map(|plugin| (plugin.clone(), WelcomeSource::Offered { plugin })).collect();
+    let mut library = Vec::new();
+    for kind in kinds {
+        match &kind {
+            ServerKind::Plugin { id } => {
+                plugins.insert(id.clone(), WelcomeSource::Kind { kind });
+            }
+            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Local => library.push(WelcomeSource::Kind { kind }),
+            ServerKind::Group => {}
+        }
+    }
+    let featured = [WelcomeService::YouTubeMusic, WelcomeService::SoundCloud].into_iter().map(|service| WelcomePin { service, source: plugins.remove(service.id()) }).collect();
+    WelcomeChoices { library, featured, more: plugins.into_values().collect() }
+}
+
 /// The welcome's page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -373,26 +425,6 @@ pub fn welcome_on(flow: WelcomeFlow, event: WelcomeEvent) -> WelcomeStep {
     let mut flow = flow;
     let then = flow.on(event);
     WelcomeStep { flow, then }
-}
-
-/// The welcome's sources from the kinds the app has (`kinds`, as the providers list them) and the provider
-/// plugins a repo offers that aren't on (`offered`, by id): nori's own kinds, then every plugin's by its id,
-/// installed or offered, so a plugin keeps its row as it installs.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn welcome_sources(kinds: Vec<ServerKind>, offered: Vec<String>) -> Vec<WelcomeSource> {
-    let mut plugins: Vec<(String, WelcomeSource)> = offered.into_iter().map(|id| (id.clone(), WelcomeSource::Offered { plugin: id })).collect();
-    let mut sources = Vec::new();
-    for kind in kinds {
-        match &kind {
-            ServerKind::Plugin { id } => plugins.push((id.clone(), WelcomeSource::Kind { kind })),
-            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Local => sources.push(WelcomeSource::Kind { kind }),
-            // Made of saved profiles, never a place music is found.
-            ServerKind::Group => {}
-        }
-    }
-    plugins.sort_by(|a, b| a.0.cmp(&b.0));
-    sources.extend(plugins.into_iter().map(|(_, s)| s));
-    sources
 }
 
 /// [`WelcomeFlow::one`].
@@ -685,10 +717,26 @@ mod tests {
     #[test]
     fn a_plugin_keeps_its_row_as_it_installs() {
         let server = WelcomeSource::Kind { kind: ServerKind::Subsonic };
-        let offered_both = welcome_sources(vec![ServerKind::Subsonic], vec!["sc".into(), "yt".into()]);
-        assert_eq!(offered_both, [server.clone(), offered("sc"), offered("yt")]);
-        let yt_installed = welcome_sources(vec![ServerKind::Subsonic, kind("yt")], vec!["sc".into()]);
-        assert_eq!(yt_installed, [server, offered("sc"), WelcomeSource::Kind { kind: kind("yt") }]);
+        let yt = "fm.nori.youtube-music";
+        let sc = "fm.nori.soundcloud";
+        let pending = welcome_choices(vec![ServerKind::Subsonic, ServerKind::Group], vec![]);
+        assert_eq!(pending.library, [server]);
+        assert_eq!(pending.featured, [
+            WelcomePin { service: WelcomeService::YouTubeMusic, source: None },
+            WelcomePin { service: WelcomeService::SoundCloud, source: None },
+        ]);
+        assert!(pending.more.is_empty());
+        let offers = vec!["a.podcast".to_owned(), sc.into(), yt.into(), "z.radio".into()];
+        let ready = welcome_choices(vec![ServerKind::Subsonic], offers.clone());
+        assert_eq!(ready.library, pending.library);
+        assert_eq!(ready.featured[0].source, Some(offered(yt)));
+        assert_eq!(ready.featured[1].source, Some(offered(sc)));
+        assert_eq!(ready.more, [offered("a.podcast"), offered("z.radio")]);
+
+        let installed = welcome_choices(vec![ServerKind::Subsonic, kind(yt), kind("z.radio")], offers);
+        assert_eq!(installed.featured[0].source, Some(WelcomeSource::Kind { kind: kind(yt) }));
+        assert_eq!(installed.featured[1], ready.featured[1]);
+        assert_eq!(installed.more, [offered("a.podcast"), WelcomeSource::Kind { kind: kind("z.radio") }]);
     }
 
     #[test]

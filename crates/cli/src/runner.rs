@@ -713,7 +713,13 @@ impl Runner {
                 host.cast_button(nori_plugins::CastButton::Stop);
             }
             PluginCmd::Look => {
-                app.settings.own.shelf = crate::settings_view::Shelf::Asking;
+                use crate::settings_view::Shelf;
+                let previous = match (app.welcome(), std::mem::take(&mut app.settings.own.shelf)) {
+                    (true, Shelf::Read(o)) => o.offers,
+                    (true, Shelf::Asking(offers)) => offers,
+                    _ => Vec::new(),
+                };
+                app.settings.own.shelf = Shelf::Asking(previous);
                 nori_host::spawn("nori-plugin-offers", move || {
                     let _ = tx.send(Msg::Offers(block_on(host.offers())));
                 });

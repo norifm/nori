@@ -257,7 +257,7 @@ pub fn provider_about(kind: &ServerKind) -> Option<&'static str> {
 }
 #[cfg(test)]
 pub fn welcome_title() -> &'static str {
-    tr("Welcome to nori")
+    tr("Where's your music?")
 }
 pub fn welcome_keys() -> &'static str {
     tr("↑ ↓ choose · enter pick · c continue · r restore · d pair · q quit")

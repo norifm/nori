@@ -91,6 +91,8 @@ enum Ask {
     Plugins { lang: String },
     /// What the repos offer: `{offers, failed, categories}`.
     PluginOffers,
+    /// The first screen's rows, given the provider plugin IDs in the last catalog.
+    WelcomeChoices { offered: Vec<String> },
     /// An offer's README as blocks.
     PluginReadme { id: String },
     /// A plugin's icon, a PNG in base64; null without one.
@@ -369,6 +371,7 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::Account { id } => account::state(dir, &id)?,
         Ask::AccountLeft => account::left(),
         Ask::FirstStep { kind } => account::first_step(&kind),
+        Ask::WelcomeChoices { offered } => account::welcome_choices(offered),
         Ask::SignInDue { added } => account::due(added.as_deref())?,
         Ask::SignInWay => account::way()?,
         Ask::SignInQuiet => account::quiet()?,

@@ -400,8 +400,11 @@
     <string name="profile_waiting_for_files">Estos archivos están en otro dispositivo. Abre nori allí.</string>
     <string name="profile_kind_group">Grupo</string>
     <string name="provider_choose">Elige un proveedor</string>
-    <string name="welcome_title">Te damos la bienvenida a nori</string>
     <string name="welcome_where">¿Dónde está tu música?</string>
+    <string name="welcome_library">Tu biblioteca</string>
+    <string name="welcome_navidrome_about">U otro servidor OpenSubsonic</string>
+    <string name="welcome_more">Más plugins</string>
+    <string name="welcome_checking">Comprobando fuentes…</string>
     <string name="welcome_sign_in">Iniciar sesión</string>
     <string name="welcome_connect">Conectar</string>
     <string name="welcome_refused">No se pudo instalar %1$s</string>

@@ -527,9 +527,13 @@ and multiple accounts affect reconciliation.
 - When removing a song from a downloaded playlist, delete its offline copy only if playlist sync
   downloaded it and no other downloaded playlist needs it.
 
-- **The first run starts with no profile.** The welcome lists the client's sources and the provider
-  plugins its repos offer. Users can choose several. nori installs and enables the plugins they choose
-  without opening each plugin's sheet. One source opens its own sign-in page. Several open a list.
+- **The first run starts with no profile.** Use [`welcome_choices`](../../crates/core/src/providers/flow.rs)
+  to show the library immediately. Clients that support provider plugins reserve the featured rows
+  while checking repositories. Enable a row when its source is available. Replace the progress row
+  in place with **More plugins** when there are other providers. Expand them inline and keep recovery
+  actions visible. The web client shows only the library.
+  Users can choose several sources. Install only the plugins they select, keeping the platform’s
+  download confirmation or install preview. One source opens its own sign-in page. Several open a list.
   The app opens under that list once the first profile connects.
   The questions follow. Each answer changes settings by name. Only devices with mobile data ask
   about its quality. The AutoMix question plays the same four covers on every client.

@@ -19,6 +19,7 @@ struct Ask {
 
     static var plugins: Ask { Ask(name: "plugins", fields: ["lang": Say.lang]) }
     static let pluginOffers = Ask(name: "pluginOffers")
+    static func welcomeChoices(_ offered: [String]) -> Ask { Ask(name: "welcomeChoices", fields: ["offered": offered]) }
     static func pluginReadme(_ id: String) -> Ask { Ask(name: "pluginReadme", fields: ["id": id]) }
     static func pluginIcon(_ id: String) -> Ask { Ask(name: "pluginIcon", fields: ["id": id]) }
     static func pluginTurn(_ id: String, _ on: Bool) -> Ask { Ask(name: "pluginTurn", fields: ["id": id, "on": on]) }

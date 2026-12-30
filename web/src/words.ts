@@ -137,8 +137,9 @@ export const W = localized({
   playbackFailed,
   signOut: "Sign out",
   // The first run: the welcome, where the music is, then the questions once it signs in (the core's `setup`).
-  welcomeTitle: "Welcome to nori",
   welcomeWhere: "Where's your music?",
+  welcomeLibrary: "Your library",
+  welcomeServerAbout: "Or another OpenSubsonic server",
   subsonic: "OpenSubsonic",
   jellyfin: "Jellyfin",
   jellyfinAbout: "Music on your Jellyfin server",

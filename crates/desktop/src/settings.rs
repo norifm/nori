@@ -11,7 +11,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use nori_look::theme;
 
-use nori_core::providers::flow::WelcomeSource;
+use nori_core::providers::flow::{WelcomeChoices, WelcomeService, WelcomeSource};
 use nori_core::providers::Kinds;
 use nori_core::settings::{ProfileIcon, ProfilePlace, SavedServer, ServerKind};
 use nori_plugins::{AssetLine, AssetState, Category, ControlledDevice, Offer, OfferState, Offers, PluginCard, PluginRow, ReadmeBlock, Repo, RowKind, Value};
@@ -1789,7 +1789,8 @@ impl Plugged {
     pub fn offers(&self) -> &[Offer] {
         match &self.shelf {
             Shelf::Read(o) => &o.offers,
-            _ => &[],
+            Shelf::Asking(offers) => offers,
+            Shelf::Unasked => &[],
         }
     }
 
@@ -1937,7 +1938,8 @@ pub enum DialogRoot {
 pub enum Shelf {
     #[default]
     Unasked,
-    Asking,
+    /// Keep a partial catalog usable on the welcome while retrying the other repositories.
+    Asking(Vec<Offer>),
     Read(Offers),
 }
 
@@ -2173,12 +2175,11 @@ pub fn first_run(prefs: &StoredPrefs) -> bool {
     prefs.servers.is_empty()
 }
 
-/// Every source the first run's welcome offers, on an equal footing: nori's own and the plugins' kinds, and
-/// the provider plugins a repo offers that aren't on, in the core's order.
-pub fn welcome_sources(p: &Plugged, kinds: &Kinds) -> Vec<WelcomeSource> {
+/// The first run keeps a place for each featured plugin while the repositories are being read.
+pub fn welcome_choices(p: &Plugged, kinds: &Kinds) -> WelcomeChoices {
     let active = kinds.providers().into_iter().map(|i| i.kind).collect();
     let offered = nori_plugins::provider_offers(p.offers().to_vec(), p.cards.clone(), p.all_off).into_iter().map(|o| o.id).collect();
-    nori_core::providers::flow::welcome_sources(active, offered)
+    nori_core::providers::flow::welcome_choices(active, offered)
 }
 
 /// How a welcome source's row ends, as app.slint's `SourceRow::mark` numbers it.
@@ -2192,6 +2193,8 @@ pub enum SourceMark {
     Connect,
     /// Its profile in.
     Added,
+    /// Waiting for an offer, or no compatible version here.
+    Unavailable,
 }
 
 impl SourceMark {
@@ -2202,6 +2205,7 @@ impl SourceMark {
             SourceMark::Installing => 2,
             SourceMark::Connect => 3,
             SourceMark::Added => 4,
+            SourceMark::Unavailable => 5,
         }
     }
 }
@@ -2210,10 +2214,9 @@ impl SourceMark {
 pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: SourceMark) -> crate::SourceRow {
     let mark = mark.number();
     match source {
-        WelcomeSource::Kind { kind: kind @ ServerKind::Subsonic } => {
-            let title = words::provider_of(kinds, kind).name.into();
-            crate::SourceRow { title, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, mark, ..Default::default() }
-        }
+        WelcomeSource::Kind { kind: ServerKind::Subsonic } => crate::SourceRow {
+            title: "Navidrome".into(), detail: tr("Or another OpenSubsonic server").into(), glyph: MarkGlyph::Server, mark, ..Default::default()
+        },
         WelcomeSource::Kind { kind: kind @ ServerKind::Jellyfin } => {
             let title = words::provider_of(kinds, kind).name.into();
             crate::SourceRow { title, detail: tr("Music on your Jellyfin server").into(), glyph: MarkGlyph::Jellyfin, mark, ..Default::default() }
@@ -2223,10 +2226,19 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
             crate::SourceRow { title, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, mark, ..Default::default() }
         }
         WelcomeSource::Kind { kind: kind @ ServerKind::Plugin { id } } => plugin_source(p, id, &words::provider_of(kinds, kind).name, mark),
-        // Never a place music is found (`welcome_sources`).
+        // Never a place music is found (`welcome_choices`).
         WelcomeSource::Kind { kind: ServerKind::Group } => crate::SourceRow::default(),
         WelcomeSource::Offered { plugin } => plugin_source(p, plugin, &nori_plugins::plugin_display_name(plugin.clone(), p.cards.clone(), p.offers().to_vec()), mark),
     }
+}
+
+/// Use the same local tile before and after the catalog replies.
+pub fn featured_source(service: WelcomeService, mark: SourceMark) -> crate::SourceRow {
+    let (name, glyph) = match service {
+        WelcomeService::YouTubeMusic => ("YouTube Music", MarkGlyph::Music),
+        WelcomeService::SoundCloud => ("SoundCloud", MarkGlyph::Cloud),
+    };
+    crate::SourceRow { title: name.into(), glyph, mark: mark.number(), ..Default::default() }
 }
 
 fn plugin_source(p: &Plugged, id: &str, name: &str, mark: i32) -> crate::SourceRow {
@@ -2425,7 +2437,7 @@ pub fn found(p: &Plugged) -> Vec<Offer> {
 fn browser(p: &Plugged) -> Vec<(String, Vec<Row>)> {
     let mut rows = Vec::new();
     match &p.shelf {
-        Shelf::Unasked | Shelf::Asking => rows.push(note(tr("Looking…"))),
+        Shelf::Unasked | Shelf::Asking(_) => rows.push(note(tr("Looking…"))),
         Shelf::Read(Offers { offers, failed }) => {
             rows.extend(failed.iter().map(|f| note(&words::repo_failed(f))));
             let found = found(p);
@@ -3751,11 +3763,12 @@ mod tests {
     fn the_welcome_offers_every_source() {
         let installed = PluginCard { enabled: false, ..plugin_card("b.off", Vec::new()) };
         let plugged = offering(vec![provider_offer("a.new"), provider_offer("b.off"), offer("d.sound", &official(), OfferState::New)], vec![installed]);
-        let sources = welcome_sources(&plugged, &Kinds::builtin());
+        let choices = welcome_choices(&plugged, &Kinds::builtin());
+        let sources: Vec<_> = choices.library.into_iter().chain(choices.more).collect();
         let offered = |id: &str| WelcomeSource::Offered { plugin: id.into() };
         assert_eq!(sources, [WelcomeSource::Kind { kind: ServerKind::Subsonic }, WelcomeSource::Kind { kind: ServerKind::Jellyfin }, offered("a.new"), offered("b.off")], "no sound plugin");
         let rows: Vec<(String, MarkGlyph, i32)> = sources.iter().zip([SourceMark::Pick(true), SourceMark::Pick(false), SourceMark::Installing, SourceMark::Pick(false)]).map(|(s, m)| source_row(&plugged, &Kinds::builtin(), s, m)).map(|r| (r.title.to_string(), r.glyph, r.mark)).collect();
-        assert_eq!(rows, [("OpenSubsonic".into(), MarkGlyph::Server, 1), ("Jellyfin".into(), MarkGlyph::Jellyfin, 0), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
+        assert_eq!(rows, [("Navidrome".into(), MarkGlyph::Server, 1), ("Jellyfin".into(), MarkGlyph::Jellyfin, 0), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
     }
 
     /// An active plugin's provider is chosen as its kind, in ink.
@@ -3774,7 +3787,7 @@ mod tests {
     #[test]
     fn providers_show_without_the_repos() {
         let failed = Plugged { shelf: Shelf::Read(Offers { offers: Vec::new(), failed: vec![nori_plugins::RepoFailure { repo: official(), problem: nori_plugins::RepoProblem::Unreachable }] }), ..Default::default() };
-        for p in [failed, Plugged { shelf: Shelf::Asking, ..Default::default() }] {
+        for p in [failed, Plugged { shelf: Shelf::Asking(Vec::new()), ..Default::default() }] {
             assert_eq!(provider_choices(&p, &Kinds::builtin()).iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["OpenSubsonic", "Jellyfin"]);
         }
     }
