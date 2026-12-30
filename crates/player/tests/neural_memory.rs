@@ -111,21 +111,28 @@ fn pieces(secs: usize, mut each: impl FnMut(&[f32])) {
     }
 }
 
-/// One song measured with the model, as the measurer does it: the peak of each step over what was live before it.
-fn measure(model: &RhythmModel, secs: usize) -> [isize; 3] {
+/// One song measured with the model, as the measurer does it: the peak of each step over what was live before the song.
+fn measure(model: &RhythmModel, secs: usize) -> [isize; 4] {
     let base = mark();
     let mut a = Analyzer::new(44_100, secs as u64 * 1000);
     let mut ends = Ends::new(44_100);
     pieces(secs, |x| {
         a.feed_interleaved(x, 2, |v| v);
-        ends.feed(x, 2);
+        ends.feed_beside(x, 2, || a.music_ms());
     });
     let decoded = peak() - base;
     drop(a);
-    let before = mark();
+    mark();
     let mut windows = 0;
+    let before = LIVE.load(Ordering::Relaxed);
     let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
-    let mut read = ends.reader(model, &row);
+    let sounds = ends.listen(&row);
+    let heard = peak() - base;
+    let kept = mark() - base;
+    assert!(before > kept, "listening let go of nothing");
+    assert!(kept < 4 << 20, "a song waiting for the model held {:.1} MiB", mb(kept));
+    eprintln!("waiting for the model: {:.2} MiB", mb(kept));
+    let mut read = sounds.reader(model);
     for end in [MixEnd::Intro, MixEnd::Outro] {
         let (from, to) = beats::window(&row, end, (0, row.silence_end_ms)).unwrap();
         let g = read(end);
@@ -136,11 +143,10 @@ fn measure(model: &RhythmModel, secs: usize) -> [isize; 3] {
         windows += 1;
     }
     assert_eq!(windows, 2);
-    let run = peak() - before;
+    let run = peak() - base;
     drop(read);
-    drop(ends);
     let left = LIVE.load(Ordering::Relaxed) - base;
-    [decoded, run, left]
+    [decoded, heard, run, left]
 }
 
 /// Even at exactly 58 seconds both reads cover the same recording.
@@ -149,7 +155,7 @@ fn short_song(model: &RhythmModel, secs: usize) {
     let mut ends = Ends::new(44_100);
     pieces(secs, |x| ends.feed(x, 2));
     let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
-    let mut read = ends.reader(model, &row);
+    let mut read = ends.listen(&row).reader(model);
     let intro = read(MixEnd::Intro);
     let before = mark();
     let outro = read(MixEnd::Outro);
@@ -166,7 +172,7 @@ fn coda(model: &RhythmModel) {
     let mut ends = Ends::new(44_100);
     pieces(66, |x| ends.feed(x, 2));
     let row = nori_player::types::TrackAnalysis { silence_end_ms: 66_000, exit_ms: 58_000, ..Default::default() };
-    let mut read = ends.reader(model, &row);
+    let mut read = ends.listen(&row).reader(model);
     let intro = read(MixEnd::Intro);
     let before = mark();
     let outro = read(MixEnd::Outro);
@@ -176,6 +182,8 @@ fn coda(model: &RhythmModel) {
     assert_eq!(outro.voice.sure.len(), 66 * 50);
     assert_eq!(outro.shares.len(), 66 * 25);
     assert_eq!(intro.shares, outro.shares[..58 * 25]);
+    let mut ends = Ends::new(44_100);
+    pieces(66, |x| ends.feed(x, 2));
     let cut = ends.cuts(&row).pop().unwrap();
     assert_eq!(cut.coda, 8 * cut.rate as usize);
     let worker = beats::read_with_coda(model, &cut.x, cut.rate, cut.end, cut.from_ms, cut.coda);
@@ -224,15 +232,18 @@ fn beat_model_heap_is_bounded() {
     assert!(load_peak < 10 << 20, "model load held {:.1} MiB", mb(load_peak));
     let mut runs = Vec::new();
     for secs in [360, 900] {
-        let [decoded, run, left] = measure(&model, secs);
+        let [decoded, heard, run, left] = measure(&model, secs);
         eprintln!(
-            "{} min song: decode into the analyzer and the ends {:.1} MiB, the two windows {:.1} MiB over them, {:.1} MiB left after",
+            "{} min song: decode into the analyzer and the ends {:.1} MiB, their spectrum {:.1} MiB, the model {:.1} MiB, {:.1} MiB left after",
             secs / 60,
             mb(decoded),
+            mb(heard),
             mb(run),
             mb(left)
         );
-        assert!(run < 32 << 20, "analysis allocated {:.1} MiB above the input", mb(run));
+        assert!(heard < 13 << 20, "the ends and their spectrum held {:.1} MiB", mb(heard));
+        // 13.1 MiB on x86-64, whose matrix product packs into larger blocks. Samples still held would add about 8.
+        assert!(run < 14 << 20, "the model ran over {:.1} MiB: are the samples still there?", mb(run));
         runs.push(run);
         let held = rss_mb();
         give_back();

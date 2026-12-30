@@ -315,12 +315,12 @@ class Downloads(
      * What comes from the network is analysed as it downloads (MeasuringSink): AutoMix, the lyrics' sync and
      * the loudness of an untagged song read it later, and a song so measured is not read back from the disk.
      */
-    private fun downloadNetwork(owner: String?, publicFile: Boolean): androidx.media3.datasource.DataSource.Factory {
+    private fun downloadNetwork(owner: String?, publicFile: Boolean, files: dev.nori.music.playback.WrittenFiles?): androidx.media3.datasource.DataSource.Factory {
         val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.downloadNetwork(owner, publicFile)) { spec ->
             spec.withUri(Uri.parse(clientOf().resolveStreamUrl(spec.uri.toString(), spec.position.toULong())))
         }
         return androidx.media3.datasource.DataSource.Factory {
-            androidx.media3.datasource.TeeDataSource(resolved.createDataSource(), dev.nori.music.playback.MeasuringSink(analyses()))
+            androidx.media3.datasource.TeeDataSource(resolved.createDataSource(), dev.nori.music.playback.MeasuringSink(analyses(), files))
         }
     }
 
@@ -1415,10 +1415,11 @@ class Downloads(
                 sources.downloadTarget(key, folder)
             }
             val tree = folder?.takeIf { it.startsWith("content://") }
-            val network = downloadNetwork(downloadOwner(request.id), cache == null && tree != null)
+            val files = cache?.let { dev.nori.music.playback.WrittenFiles(it) }
+            val network = downloadNetwork(downloadOwner(request.id), cache == null && tree != null, files)
             val downloader = when {
-                cache != null -> {
-                    val upstream = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(network)
+                files != null -> {
+                    val upstream = CacheDataSource.Factory().setCache(files).setUpstreamDataSourceFactory(network)
                     DefaultDownloaderFactory(upstream, Runnable::run).createDownloader(request)
                 }
                 tree != null && owner != null && id != null -> sources.publicDownloads.downloader(key, tree, request, network) { prefix ->

@@ -31,6 +31,7 @@ pub mod eqfit;
 pub mod focus;
 pub mod gain;
 pub mod graphic;
+pub mod heap;
 pub mod key;
 pub mod outputs;
 #[cfg(feature = "std")]

@@ -12,6 +12,7 @@
 //! minute.
 
 use rustfft::num_complex::Complex32;
+use wide::f32x8;
 
 /// The voice band, Hz.
 pub(crate) const LO_HZ: f64 = 300.0;
@@ -78,6 +79,8 @@ pub struct Tracker {
     pow: Vec<f32>,
     /// The band's power the frame before.
     prev: Vec<f32>,
+    /// Which bins of the band are clear peaks this frame.
+    clear: Vec<bool>,
     /// The mid's and the side's power per bin of `pow`, averaged over about [`CENTRE_SMOOTH_S`].
     mid_pow: Vec<f32>,
     side_pow: Vec<f32>,
@@ -282,6 +285,7 @@ impl Tracker {
             amp_norm,
             pow: vec![0.0; w + 6],
             prev: vec![0.0; w],
+            clear: vec![false; w],
             mid_pow: vec![0.0; w + 6],
             side_pow: vec![0.0; w + 6],
             keep: (-(hop as f64) / sr / CENTRE_SMOOTH_S).exp() as f32,
@@ -333,10 +337,14 @@ impl Tracker {
         let mut done = 0usize;
         self.peaks.clear();
         let (mut last, mut prior) = (&self.before[0][..], &self.before[1][..]);
+        // Every bin is tested without a branch: which are peaks cannot be predicted.
+        for (clear, p) in self.clear.iter_mut().zip(self.pow.array_windows::<7>()) {
+            *clear = (p[3] >= p[2]) & (p[3] >= p[4]) & (p[3] > PEAK_OVER * 0.5 * (p[0] + p[6]));
+        }
         for j in 0..w {
-            let k = j + 3;
-            let p = self.pow[k];
-            if p >= self.pow[k - 1] && p >= self.pow[k + 1] && p > PEAK_OVER * 0.5 * (self.pow[k - 3] + self.pow[k + 3]) {
+            if self.clear[j] {
+                let k = j + 3;
+                let p = self.pow[k];
                 let mut level_move = 0f32;
                 for i in j.saturating_sub(1).max(done)..(j + 2).min(w) {
                     let now = 1.0 + g * self.pow[i + 3].sqrt();
@@ -436,24 +444,31 @@ impl Tracker {
         let (lo, hi) = self.f0_bins;
         let lasting = &self.lasting;
         let mut best: Option<(f32, f32)> = None;
+        const { assert!(HARMONICS == 8) };
+        let step = f32x8::from(std::array::from_fn(|h| (h + 1) as f32));
         for &(at, _) in &top[..top_len] {
-            for h in 1..=HARMONICS {
-                let f0 = at / h as f32;
-                if !(lo..=hi).contains(&f0) {
+            let f0 = f32x8::splat(at) / step;
+            let inv_f0 = f32x8::ONE / f0;
+            let mut sums = [0.0f32; HARMONICS];
+            for &(pat, pamp) in lasting {
+                // `f32::round`, which moves halves away from zero.
+                let turns = f32x8::splat(pat) * inv_f0;
+                let whole = turns.trunc();
+                let r = whole + ((turns - whole).simd_ge(f32x8::HALF) & f32x8::ONE);
+                let near = (f32x8::splat(pat) - r * f0).abs().simd_le(f32x8::splat(HARMONIC_BINS + HARMONIC_SHARE * pat));
+                let mut fits = (near & r.simd_ge(f32x8::ONE)).to_bitmask();
+                if fits == 0 {
                     continue;
                 }
-                let inv_f0 = 1.0 / f0;
-                let mut s = 0.0f32;
-                for &(pat, pamp) in lasting {
-                    let r = (pat * inv_f0).round();
-                    // This is the hot loop. Computing the weight before
-                    // the test lets the CPU select it without branching
-                    // on every possible partial. r can round down to 0.
-                    let idx = (r as usize).saturating_sub(1);
-                    let decay = HARMONIC_POW.get(idx).copied().unwrap_or_else(|| HARMONIC_DECAY.powf(r - 1.0));
-                    s += if (pat - r * f0).abs() <= HARMONIC_BINS + HARMONIC_SHARE * pat && r >= 1.0 { pamp * decay } else { 0.0 };
+                let r = r.to_array();
+                while fits != 0 {
+                    let h = fits.trailing_zeros() as usize;
+                    fits &= fits - 1;
+                    sums[h] += pamp * HARMONIC_POW.get(r[h] as usize - 1).copied().unwrap_or_else(|| HARMONIC_DECAY.powf(r[h] - 1.0));
                 }
-                if s > best.map_or(0.0, |b| b.1) {
+            }
+            for (f0, s) in f0.to_array().into_iter().zip(sums) {
+                if (lo..=hi).contains(&f0) && s > best.map_or(0.0, |b| b.1) {
                     best = Some((f0, s));
                 }
             }

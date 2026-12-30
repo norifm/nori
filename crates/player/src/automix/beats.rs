@@ -451,14 +451,17 @@ pub struct Cut {
 /// The rate the model reads at, near which [`Ends`] keeps its samples.
 const MODEL_RATE: f64 = 22_050.0;
 
-/// The first and last [`ENDS_MS`] of a song as it is decoded, mono, decimated by averaging to about 22 kHz. Sized
-/// once, so feeding never allocates.
+/// The first and last [`ENDS_MS`] of a song as it is decoded, mono, decimated by averaging to about 22 kHz: 8 MB for
+/// each end. The first is let go of once the last needs its room, if by then it is known what the model reads of it.
 pub struct Ends {
     /// Samples averaged into one.
     k: usize,
     rate: u32,
-    /// The two ends overlap until we have twice `end_len` samples. Then the second half becomes a ring.
+    /// The last `end_len` samples, a ring once full.
     samples: Vec<f32>,
+    opening: Opening,
+    /// Where the music heard so far starts and ends, ms, told as the opening is about to be written over.
+    music: Option<(i64, i64)>,
     end_len: usize,
     at: usize,
     /// Decimated samples so far, including those overwritten.
@@ -467,17 +470,36 @@ pub struct Ends {
     summed: usize,
 }
 
+/// The first `end_len` samples of a song.
+enum Opening {
+    /// Not written over yet: `Ends::samples` start with them.
+    There,
+    Kept(Vec<f32>),
+    /// Done with: this is what the model reads of them.
+    #[cfg(feature = "neural-beats")]
+    Heard(Sound),
+}
+
 impl Ends {
     pub fn new(rate: u32) -> Ends {
         let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
         let rate = (rate as usize / k) as u32;
         let len = (ENDS_MS as u64 * rate as u64 / 1000) as usize;
-        Ends { k, rate, samples: Vec::with_capacity(2 * len), end_len: len, at: 0, total: 0, sum: 0.0, summed: 0 }
+        Ends { k, rate, samples: Vec::with_capacity(len), opening: Opening::There, music: None, end_len: len, at: 0, total: 0, sum: 0.0, summed: 0 }
     }
 
     /// The rate the samples are kept at.
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// [`Ends::feed`] beside the analyser, which knows where the `music` so far starts and ends, ms.
+    pub fn feed_beside(&mut self, x: &[f32], channels: usize, music: impl FnOnce() -> (i64, i64)) {
+        let more = x.len() / channels.max(1) / self.k + 1;
+        if matches!(self.opening, Opening::There) && self.samples.len() + more > self.end_len {
+            self.music = Some(music());
+        }
+        self.feed(x, channels);
     }
 
     /// Interleaved samples of `channels` channels.
@@ -529,42 +551,70 @@ impl Ends {
 
     fn store(&mut self, mut values: impl ExactSizeIterator<Item = f32>) {
         self.total += values.len() as u64;
-        let free = 2 * self.end_len - self.samples.len();
+        let free = self.end_len - self.samples.len();
         self.samples.extend(values.by_ref().take(free));
+        if values.len() != 0 && matches!(self.opening, Opening::There) {
+            self.opening = self.keep_opening();
+        }
         while self.end_len != 0 && values.len() != 0 {
             let n = values.len().min(self.end_len - self.at);
-            for (slot, v) in self.samples[self.end_len + self.at..].iter_mut().zip(values.by_ref().take(n)) {
+            for (slot, v) in self.samples[self.at..].iter_mut().zip(values.by_ref().take(n)) {
                 *slot = v;
             }
             self.at = (self.at + n) % self.end_len;
         }
     }
 
-    /// The song's first samples; they start at 0 ms.
+    /// What is kept of the opening, about to be written over. The end of the song can no longer change what is read of
+    /// it once there is music up to where the reading stops: where the music starts is told by its first loud moment.
+    fn keep_opening(&self) -> Opening {
+        #[cfg(feature = "neural-beats")]
+        if let Some((start, end)) = self.music {
+            let limit = self.samples.len() as i64 * 1000 / i64::from(self.rate.max(1));
+            let row = TrackAnalysis { silence_start_ms: start, silence_end_ms: end, ..Default::default() };
+            if end > start && end >= (start + READ_MS).min(limit) {
+                let heard = Self::cut_of(&self.samples, 0, self.rate, &row, MixEnd::Intro).and_then(|(from, _, x)| Sound::of(x, self.rate, from));
+                if let Some(sound) = heard {
+                    return Opening::Heard(sound);
+                }
+            }
+        }
+        Opening::Kept(self.samples.clone())
+    }
+
+    /// The song's first samples; they start at 0 ms. None once they are done with.
     pub fn head(&self) -> &[f32] {
-        &self.samples[..self.samples.len().min(self.end_len)]
+        match &self.opening {
+            Opening::There => &self.samples,
+            Opening::Kept(x) => x,
+            #[cfg(feature = "neural-beats")]
+            Opening::Heard(_) => &[],
+        }
     }
 
     /// The song's last samples, oldest first, and their start in ms. Reorders the ring: call when the song is done.
     pub fn tail(&mut self) -> (&[f32], i64) {
-        let kept = self.samples.len().min(self.end_len);
-        let first = self.samples.len() - kept;
-        let tail = &mut self.samples[first..];
-        tail.rotate_left(self.at);
+        self.samples.rotate_left(self.at);
         self.at = 0;
-        let start_ms = ((self.total - kept as u64) * 1000 / self.rate.max(1) as u64) as i64;
-        (tail, start_ms)
+        let start_ms = ((self.total - self.samples.len() as u64) * 1000 / self.rate.max(1) as u64) as i64;
+        (&self.samples, start_ms)
     }
 
     /// Leave the grid on the last steady bars. A singer can come back
     /// after the drums stop, where repeating the last bar's levels would
     /// invent a band under the line or miss it altogether.
     fn cut(&mut self, row: &TrackAnalysis, end: MixEnd) -> Option<(i64, usize, &[f32])> {
-        let rate = i64::from(self.rate.max(1));
+        let rate = self.rate;
         let (x, start) = match end {
             MixEnd::Intro => (self.head(), 0),
             MixEnd::Outro => self.tail(),
         };
+        Self::cut_of(x, start, rate, row, end)
+    }
+
+    /// [`Ends::cut`] of the samples `x`, which start `start` ms into the song.
+    fn cut_of<'x>(x: &'x [f32], start: i64, rate: u32, row: &TrackAnalysis, end: MixEnd) -> Option<(i64, usize, &'x [f32])> {
+        let rate = i64::from(rate.max(1));
         let limit = start + x.len() as i64 * 1000 / rate;
         let (from, to) = window(row, end, (start, limit))?;
         let at = |ms: i64| ((ms - start) * rate / 1000).clamp(0, x.len() as i64) as usize;
@@ -582,54 +632,130 @@ impl Ends {
         }).collect()
     }
 
-    /// Read each end on demand. On short songs the two cuts can be
-    /// identical. Run the network once, still fitting a grid at each end.
+    /// All the model needs of the ends of `row`'s song, for the samples: a fifth of them. On short songs the two cuts
+    /// can be identical.
     #[cfg(feature = "neural-beats")]
-    pub fn reader<'a>(&'a mut self, model: &'a super::neural::RhythmModel, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
+    pub fn listen(mut self, row: &TrackAnalysis) -> Sounds {
         let rate = self.rate.max(1);
         let same = self.total <= self.end_len as u64 && needs_end(row, MixEnd::Outro) && {
             let have = (0, self.total as i64 * 1000 / i64::from(rate));
             window(row, MixEnd::Intro, have) == window(row, MixEnd::Outro, have)
         };
-        let mut outro = None;
-        move |end| {
-            let Some((from, coda, x)) = self.cut(row, end) else { return EndRead::default() };
-            if same && end == MixEnd::Intro {
-                let (read, other) = read_window(model, x, rate, end, from, true);
-                outro = other;
-                return read;
+        let intro = match std::mem::replace(&mut self.opening, Opening::There) {
+            Opening::Heard(sound) => Some(sound),
+            opening => {
+                self.opening = opening;
+                self.cut(row, MixEnd::Intro).and_then(|(from, _, x)| Sound::of(x, rate, from))
             }
-            let saved = if end == MixEnd::Outro { outro.take() } else { None };
-            read_cut(model, x, rate, end, from, coda, saved)
+        };
+        // Gone before the closing takes more.
+        self.opening = Opening::There;
+        let (closing, coda) = self.cut(row, MixEnd::Outro).map_or((None, None), |(from, coda, x)| {
+            let sound = if same { None } else { Sound::of(&x[..x.len() - coda], rate, from) };
+            (sound, coda_of(x, rate, coda))
+        });
+        Sounds { intro, closing, coda, same }
+    }
+
+    #[cfg(not(feature = "neural-beats"))]
+    pub fn listen(self, _: &TrackAnalysis) -> Sounds {
+        Sounds
+    }
+}
+
+/// What the model hears of both ends of a song, kept until it reads them.
+#[cfg(feature = "neural-beats")]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Sounds {
+    intro: Option<Sound>,
+    /// None where it is the `same` as the intro.
+    closing: Option<Sound>,
+    coda: Option<Vec<super::neural::Bands>>,
+    same: bool,
+}
+
+#[cfg(not(feature = "neural-beats"))]
+pub struct Sounds;
+
+#[cfg(feature = "neural-beats")]
+impl Sounds {
+    /// Read each end on demand. The network runs once where both are the same, still fitting a grid at each end.
+    pub fn reader(self, model: &super::neural::RhythmModel) -> impl FnMut(MixEnd) -> EndRead + '_ {
+        let Sounds { mut intro, closing, coda, same } = self;
+        let mut outro = None;
+        move |end| match end {
+            MixEnd::Intro => {
+                let Some(sound) = &intro else { return EndRead::default() };
+                let (read, other) = read_window(model, sound, end, same);
+                outro = other;
+                if !same {
+                    intro = None;
+                }
+                read
+            }
+            MixEnd::Outro => {
+                let sound = if same { &intro } else { &closing };
+                let read = outro.take().or_else(|| Some(read_window(model, sound.as_ref()?, end, false).0));
+                with_coda(model, read.unwrap_or_default(), coda.as_deref())
+            }
         }
     }
+}
+
+/// All the model and its grid need of a cut but its coda.
+#[cfg(feature = "neural-beats")]
+#[cfg_attr(test, derive(PartialEq))]
+struct Sound {
+    from_ms: i64,
+    seconds: f64,
+    spectrum: Vec<super::neural::Bands>,
+    /// The attacks its beats are moved onto, and what a run's beats are checked against: how strong they are, how many
+    /// a second, and the first one's time in the cut.
+    onset: Vec<f32>,
+    fps: f64,
+    t0: f64,
+}
+
+#[cfg(feature = "neural-beats")]
+impl Sound {
+    /// Of samples from `from_ms` into the song.
+    fn of(x: &[f32], rate: u32, from_ms: i64) -> Option<Self> {
+        if x.is_empty() || rate < super::neural::FPS as u32 { return None; }
+        let (onset, fps, t0) = super::analysis::Analyzer::onsets(rate, x);
+        Some(Self { from_ms, seconds: x.len() as f64 / rate as f64, spectrum: super::neural::spectrum(x, rate), onset, fps, t0 })
+    }
+}
+
+/// The spectrum of the last `coda` samples and of [`LEAD_IN_MS`] before them; None without a coda.
+#[cfg(feature = "neural-beats")]
+fn coda_of(x: &[f32], rate: u32, coda: usize) -> Option<Vec<super::neural::Bands>> {
+    let lead = (LEAD_IN_MS * i64::from(rate) / 1000) as usize;
+    let start = x.len().checked_sub(coda + lead).filter(|_| coda > 0 && rate >= super::neural::FPS as u32)?;
+    Some(super::neural::spectrum(&x[start..], rate))
+}
+
+#[cfg(feature = "neural-beats")]
+fn with_coda(model: &super::neural::RhythmModel, mut heard: EndRead, coda: Option<&[super::neural::Bands]>) -> EndRead {
+    if let Some(coda) = coda.filter(|_| !heard.shares.is_empty()) {
+        model.hear_coda(coda, (LEAD_IN_MS / Parts::STEP_MS) as usize, &mut heard);
+    }
+    heard
 }
 
 /// Read one end of a song. The mono samples in `x` start `from_ms` into the file.
 /// Keep beats over the full cut and fit a grid to the [`GRID_MS`] next to the mix.
 #[cfg(feature = "neural-beats")]
 pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
-    read_window(model, x, rate, end, from_ms, false).0
-}
-
-#[cfg(feature = "neural-beats")]
-fn read_cut(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize, saved: Option<EndRead>) -> EndRead {
-    if coda >= x.len() || rate < super::neural::FPS as u32 { return EndRead::default(); }
-    let split = x.len() - coda;
-    let mut heard = saved.unwrap_or_else(|| read(model, &x[..split], rate, end, from_ms));
-    if end == MixEnd::Outro && coda > 0 && !heard.shares.is_empty() {
-        let lead = (LEAD_IN_MS * i64::from(rate) / 1000) as usize;
-        if let Some(start) = split.checked_sub(lead) {
-            model.hear_coda(&x[start..], rate, (LEAD_IN_MS / Parts::STEP_MS) as usize, &mut heard);
-        }
-    }
-    heard
+    read_with_coda(model, x, rate, end, from_ms, 0)
 }
 
 /// Read a [`Cut`] sent to another worker, including its optional coda.
 #[cfg(feature = "neural-beats")]
 pub fn read_with_coda(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize) -> EndRead {
-    read_cut(model, x, rate, end, from_ms, coda, None)
+    let Some(split) = x.len().checked_sub(coda) else { return EndRead::default() };
+    let Some(sound) = Sound::of(&x[..split], rate, from_ms) else { return EndRead::default() };
+    let coda = coda_of(x, rate, coda).filter(|_| end == MixEnd::Outro);
+    with_coda(model, read_window(model, &sound, end, false).0, coda.as_deref())
 }
 
 /// On a syncopated stretch the model may slip onto the off-beats: half a beat too soon, and after some bars half a beat
@@ -818,25 +944,23 @@ pub(super) fn whole_bars(beats: &[f64], mut downbeats: Vec<f64>) -> Vec<f64> {
 const COUNT_BEATS: usize = 8;
 
 #[cfg(feature = "neural-beats")]
-fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
-    let (mut t, whole) = model.track_end(x, rate, end);
+fn read_window(model: &super::neural::RhythmModel, sound: &Sound, end: MixEnd, both: bool) -> (EndRead, Option<EndRead>) {
+    let &Sound { from_ms, seconds: span, ref onset, fps, t0, .. } = sound;
+    let (mut t, whole) = model.track_end(&sound.spectrum, end);
     (t.beats, t.downbeats) = back_on_the_beat(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats));
     (t.beats, t.downbeats) = one_count(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats), end);
     t.downbeats = whole_bars(&t.beats, std::mem::take(&mut t.downbeats));
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
-    // The window's onsets: the attacks its beats are moved onto, and what a run's beats are checked against.
-    let (onset, fps, t0) = super::analysis::Analyzer::onsets(rate, x);
-    let beats: Vec<_> = super::refine(&t.beats, &onset, fps, t0 + from_s)
+    let beats: Vec<_> = super::refine(&t.beats, onset, fps, t0 + from_s)
         .into_iter()
         .zip(&t.beats)
         .map(|((at, sure), b)| Beat { at_ms: (at * 1000.0).round() as i64, downbeat: t.downbeats.iter().any(|d| (d - b).abs() < 1e-6), sure })
         .collect();
     let heard = |g: &super::neural::NeuralGrid| {
-        g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(&onset, fps, t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
+        g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(onset, fps, t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
     };
-    let span = x.len() as f64 / rate as f64;
     let fit = |end: MixEnd| {
         let near = if end == MixEnd::Intro { from_s..from_s + GRID_MS as f64 / 1000.0 } else { from_s + span - GRID_MS as f64 / 1000.0..from_s + span };
         let near = super::neural::Tracked {
@@ -891,6 +1015,48 @@ mod tests {
         let remaining = ends.cuts(&half);
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].end, MixEnd::Outro);
+    }
+
+    /// The opening is done with as the song goes on, and the model hears the same as of the samples of both ends.
+    #[cfg(feature = "neural-beats")]
+    #[test]
+    fn an_opening_let_go_of_sounds_the_same() {
+        use crate::automix::{analysis::Analyzer, finish};
+        const RATE: usize = 22_050;
+        // Lengths of silence and music in turn, seconds, and whether the opening is known when its room is needed.
+        for (parts, early) in [
+            (&[0, 200][..], true),
+            (&[7, 150], true),
+            (&[0, 91], true),
+            // Music that stops early may go on or not: only the end tells.
+            (&[3, 40, 60, 50], false),
+            (&[40, 100], true),
+            (&[95, 80], false),
+            (&[1, 60], false),
+        ] {
+            let (mut song, mut noise) = (Vec::new(), 7_u32);
+            for (k, secs) in parts.iter().enumerate() {
+                song.extend((0..secs * RATE + 777).map(|i| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let beat = if i % 11_025 < 900 { 0.5 } else { 0.05 };
+                    if k % 2 == 1 { noise as i32 as f32 / 2e9 * beat } else { 0.0 }
+                }));
+            }
+            let mut analyser = Analyzer::new(RATE as u32, 0);
+            let [mut ends, mut plain] = [Ends::new(RATE as u32), Ends::new(RATE as u32)];
+            for x in song.chunks(4_001) {
+                analyser.feed(x);
+                ends.feed_beside(x, 1, || analyser.music_ms());
+                plain.feed(x, 1);
+            }
+            assert_eq!(matches!(ends.opening, Opening::Heard(_)), early, "{parts:?}");
+            assert!(ends.samples.capacity() <= ends.end_len);
+            let row = finish("s", &analyser.take_features()).track;
+            let intro = plain.cut(&row, MixEnd::Intro).map(|(from, _, x)| Sound::of(x, RATE as u32, from).unwrap());
+            let [ends, plain] = [ends, plain].map(|e| e.listen(&row));
+            assert!(ends.same || ends.intro == intro, "{parts:?}");
+            assert!(ends == plain, "{parts:?}");
+        }
     }
 
     #[test]

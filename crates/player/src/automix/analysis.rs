@@ -189,6 +189,8 @@ impl Features {
 
 pub struct Analyzer {
     onsets_only: bool,
+    /// Only the loudness is measured ([`Analyzer::loudness`]).
+    loudness_only: bool,
     rate: f64,
     dec: usize,
     sr: f64,
@@ -260,10 +262,57 @@ fn hann(n: usize) -> Vec<f32> {
     (0..n).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32).collect()
 }
 
+/// Whether every sample is a number.
+fn all_finite(x: &[f32]) -> bool {
+    x.iter().fold(0, |most, v| most.max(v.to_bits() & 0x7fff_ffff)) < f32::INFINITY.to_bits()
+}
+
+/// Each pair's mean.
+fn halve(pairs: &[[f32; 2]], out: &mut [f32]) {
+    for (o, [a, b]) in out.iter_mut().zip(pairs) {
+        *o = (a + b) * 0.5;
+    }
+}
+
+/// The sum of each of `x`, added in order, the three side by side.
+fn sums(x: [&[f32]; 3]) -> [f32; 3] {
+    let n = x[0].len().min(x[1].len()).min(x[2].len());
+    let [mut a, mut b, mut c] = [-0.0f32; 3];
+    for ((&p, &q), &r) in x[0][..n].iter().zip(&x[1][..n]).zip(&x[2][..n]) {
+        a += p;
+        b += q;
+        c += r;
+    }
+    let m = x[0].len().min(x[1].len());
+    for (&p, &q) in x[0][n..].iter().zip(&x[1][n..]) {
+        a += p;
+        b += q;
+    }
+    let from = |i: usize, at: usize, sum: f32| x[i][at..].iter().fold(sum, |s, v| s + v);
+    [from(0, m, a), from(1, m, b), from(2, n, c)]
+}
+
 impl Analyzer {
     /// `expected_ms` (0 if unknown) only sizes the buffers up front.
     pub fn new(rate: u32, expected_ms: u64) -> Self {
         Self::with_mode(rate, expected_ms, false)
+    }
+
+    /// Measures nothing but the loudness, for [`Analyzer::lufs`]: the same as a full pass finds, at a fraction of the work.
+    pub fn loudness(rate: u32, expected_ms: u64) -> Self {
+        Analyzer { loudness_only: true, ..Self::with_mode(rate, expected_ms, false) }
+    }
+
+    /// Where the music heard so far starts and ends, ms, as `TrackAnalysis::silence_start_ms` and `silence_end_ms`; (0, 0) while
+    /// all of it is silent.
+    pub fn music_ms(&self) -> (i64, i64) {
+        super::loudness::silence_trim(&self.meter.blocks_raw)
+    }
+
+    /// The integrated loudness of what was heard, as `TrackAnalysis::lufs`.
+    pub fn lufs(mut self) -> f32 {
+        self.meter.finish();
+        super::loudness::integrated(&self.meter.blocks_k) as f32
     }
 
     /// Beat This! needs only the attacks on which to place its beats. Keep
@@ -348,6 +397,7 @@ impl Analyzer {
         let blocks = (expected_ms / 100) as usize + 4;
         Analyzer {
             onsets_only,
+            loudness_only: false,
             rate,
             dec,
             sr,
@@ -440,6 +490,10 @@ impl Analyzer {
         if !self.onsets_only {
             self.meter.feed(x);
         }
+        if self.loudness_only {
+            self.samples += x.len() as u64;
+            return;
+        }
         for v in x {
             let v = if v.is_finite() { *v } else { 0.0 };
             self.acc += v;
@@ -458,7 +512,11 @@ impl Analyzer {
     fn feed_stereo(&mut self, mid: &[f32], side: &[f32]) {
         self.meter.feed_stereo(mid, side);
         let len = mid.len().min(side.len());
-        if self.dec == 2 && self.acc_n == 0 && mid[..len].iter().all(|v| v.is_finite()) && side[..len].iter().all(|v| v.is_finite()) {
+        if self.loudness_only {
+            self.samples += len as u64;
+            return;
+        }
+        if self.dec == 2 && self.acc_n == 0 && all_finite(&mid[..len]) && all_finite(&side[..len]) {
             let pairs = len / 2;
             let (m_pairs, m_rem) = mid[..len].as_chunks::<2>();
             let (s_pairs, s_rem) = side[..len].as_chunks::<2>();
@@ -467,19 +525,20 @@ impl Analyzer {
             let mut k = 0;
             while k < pairs {
                 let run = (self.hop - self.since_hop).min(pairs - k);
-                let mut written = self.written;
-                let mut side_until = self.side_until;
-                for (&[m0, m1], &[s0, s1]) in m_pairs[k..k + run].iter().zip(&s_pairs[k..k + run]) {
-                    let s = (s0 + s1) * 0.5;
-                    self.ring[written & cn_mask] = (m0 + m1) * 0.5;
-                    self.side_ring[written & n_mask] = s;
-                    if s != 0.0 {
-                        side_until = written + self.n;
+                let (mut mids, mut sides) = (&m_pairs[k..k + run], &s_pairs[k..k + run]);
+                // In stretches neither ring wraps in, so they vectorize.
+                while !mids.is_empty() {
+                    let (at, side_at) = (self.written & cn_mask, self.written & n_mask);
+                    let n = mids.len().min(self.cn - at).min(self.n - side_at);
+                    let side = &mut self.side_ring[side_at..side_at + n];
+                    halve(&mids[..n], &mut self.ring[at..at + n]);
+                    halve(&sides[..n], side);
+                    if let Some(last) = side.iter().rposition(|s| *s != 0.0) {
+                        self.side_until = self.written + last + self.n;
                     }
-                    written += 1;
+                    self.written += n;
+                    (mids, sides) = (&mids[n..], &sides[n..]);
                 }
-                self.written = written;
-                self.side_until = side_until;
                 self.since_hop += run;
                 k += run;
                 if self.since_hop == self.hop {
@@ -520,10 +579,10 @@ impl Analyzer {
             let mut side = [0f32; 256];
             for chunk in x.chunks(512) {
                 let frames = chunk.len() / 2;
-                for (i, p) in chunk.as_chunks::<2>().0.iter().enumerate() {
+                for ((p, m), s) in chunk.as_chunks::<2>().0.iter().zip(&mut mono).zip(&mut side) {
                     let (l, r) = (load(p[0]), load(p[1]));
-                    mono[i] = (l + r) * scale;
-                    side[i] = (l - r) * scale;
+                    *m = (l + r) * scale;
+                    *s = (l - r) * scale;
                 }
                 self.feed_stereo(&mono[..frames], &side[..frames]);
             }
@@ -617,10 +676,16 @@ impl Analyzer {
             let n = self.n;
             Self::window_pair_into(&self.ring, &self.side_ring, self.written, &self.win, &mut self.input[..n]);
             self.fft.process_immutable_with_scratch(&self.input[..n], &mut self.buf, &mut self.scratch);
-            for k in 0..=n / 2 {
-                let (a, b) = (self.buf[k], self.buf[(n - k) & (n - 1)].conj());
-                self.buf[k] = (a + b) * 0.5;
-                self.side_buf[k] = (a - b) * Complex32::new(0.0, -0.5);
+            let split = |a: Complex32, b: Complex32| {
+                let (b, half) = (b.conj(), Complex32::new(0.0, -0.5));
+                ((a + b) * 0.5, (a - b) * half)
+            };
+            for k in [0, n / 2] {
+                (self.buf[k], self.side_buf[k]) = split(self.buf[k], self.buf[k]);
+            }
+            let (low, high) = self.buf.split_at_mut(n / 2 + 1);
+            for ((a, b), side) in low[1..n / 2].iter_mut().zip(high.iter().rev()).zip(&mut self.side_buf[1..n / 2]) {
+                (*a, *side) = split(*a, *b);
             }
             self.voice.frame_stereo(&self.buf, &self.side_buf);
         } else {
@@ -634,38 +699,46 @@ impl Analyzer {
 
         let mut total = 0f32;
         let mut low = 0f32;
-        let mut vocal = 0f32;
         let mut fsum = 0f64;
         let mut flux_low = 0f32;
         let bin_hz = self.sr / self.n as f64;
         let half = self.n / 2;
         let bp = &mut self.bin_pow[..half];
         bp[0] = 0.0;
-        for (bin, (dst, c)) in bp[1..].iter_mut().zip(&self.buf[1..half]).enumerate() {
-            let p = c.norm_sqr();
-            *dst = p;
-            total += p;
-            fsum += (bin + 1) as f64 * p as f64;
+        for (p, c) in bp[1..].iter_mut().zip(&self.buf[1..half]) {
+            *p = c.norm_sqr();
         }
+        // A sum in order goes no faster than one addition after another, so several are made side by side.
+        let mut whole = |bins: std::ops::Range<usize>| {
+            let mut sum = -0.0f32;
+            for (k, &p) in bins.clone().zip(&bp[bins]) {
+                total += p;
+                fsum += k as f64 * p as f64;
+                sum += p;
+            }
+            sum
+        };
         let mut flux = 0f32;
+        let mut next = 1;
         for (b, &(lo, hi)) in self.bands.iter().enumerate() {
             if hi <= lo {
                 continue;
             }
-            let p: f32 = bp[lo..hi].iter().sum();
+            // The bands follow on from each other, with bins of none only below and above them all.
+            whole(next..lo);
+            let p = whole(lo..hi);
+            next = hi;
             let l = (1.0 + GAMMA * (p / (hi - lo) as f32).sqrt() * self.amp_norm).ln();
             flux += (l - self.prev[b]).max(0.0);
             self.level[b] = l;
         }
+        whole(next..half);
         self.prev = self.level;
         self.f.onset.push(flux);
         if self.onsets_only {
             return;
         }
         fsum *= bin_hz;
-        for &p in &bp[self.vocal_bins.clone()] {
-            vocal += p;
-        }
         for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
             low += p;
             let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
@@ -673,11 +746,16 @@ impl Analyzer {
             *prev = l;
         }
         // A whole frame (its window all inside the file) counts towards its edges.
-        let edge: [f32; EDGE_BANDS] = core::array::from_fn(|i| {
-            let (lo, hi) = self.edge_bins[i];
+        let band = |i: usize| &bp[self.edge_bins[i].0..self.edge_bins[i].1];
+        // The longest together.
+        let [e7, e6, vocal] = sums([band(7), band(6), &bp[self.vocal_bins.clone()]]);
+        let [e5, e4, e3] = sums([band(5), band(4), band(3)]);
+        let [e2, e1, e0] = sums([band(2), band(1), band(0)]);
+        let mut edge: [f32; EDGE_BANDS] = [e0, e1, e2, e3, e4, e5, e6, e7];
+        for (e, (lo, hi)) in edge.iter_mut().zip(self.edge_bins) {
             // At low sample rates a whole band can lie above Nyquist.
-            bp[lo..hi].iter().sum::<f32>() / (hi - lo).max(1) as f32 * self.pow_norm
-        });
+            *e = *e / (hi - lo).max(1) as f32 * self.pow_norm;
+        }
         let step = |p: f32| ((10.0 * (p + 1e-12).log10() - TIMBRE_FLOOR_DB) * TIMBRE_STEPS_PER_DB).round().clamp(0.0, 255.0) as u8;
         self.f.timbre.push(edge.map(step));
         if self.written >= self.n {
@@ -702,13 +780,12 @@ impl Analyzer {
             Self::window_real_into(&self.ring, self.written, &self.cwin, &mut self.input[..chalf]);
             self.cfft.process_immutable_with_scratch(&self.input[..chalf], &mut self.cbuf, &mut self.scratch);
             let (lo, hi) = self.mag_range;
-            for k in lo..=hi {
-                let z = self.cbuf[k];
-                let zc = self.cbuf[chalf - k].conj();
+            let mirrored = self.cbuf[chalf - hi..=chalf - lo].iter().rev();
+            for (((&z, zc), &twiddle), mag) in self.cbuf[lo..=hi].iter().zip(mirrored).zip(&self.ctwiddle[lo..=hi]).zip(&mut self.mags[lo..=hi]) {
+                let zc = zc.conj();
                 let even = (z + zc) * 0.5;
                 let odd = Complex32::new((z.im - zc.im) * 0.5, (zc.re - z.re) * 0.5);
-                let xk = even + self.ctwiddle[k] * odd;
-                self.mags[k] = xk.norm() * self.camp_norm;
+                *mag = (even + twiddle * odd).norm() * self.camp_norm;
             }
             let mut c = [0f32; 12];
             for &(bin, pc, w) in &self.chroma_map {

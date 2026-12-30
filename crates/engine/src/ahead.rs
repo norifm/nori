@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::arriving::{Abandon, Listening};
+use crate::arriving::{Abandon, Listening, Written};
 use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, Waits, LOCKED_REST, LOCKED_TRIES};
 
 /// Read size, as the loader's.
@@ -49,6 +49,10 @@ pub trait Entry: Send {
     fn write(&mut self, from: u64, bytes: &[u8]) -> bool;
     /// Bytes held.
     fn written(&self) -> u64;
+    /// The file it writes to, where that can be read meanwhile.
+    fn file(&self) -> Option<Written> {
+        None
+    }
     /// The song ended at `len` bytes; returns whether it is kept whole.
     fn finish(self: Box<Self>, len: u64) -> bool;
     /// Left half way: keep what it holds, if the keeping can.
@@ -95,7 +99,7 @@ struct Fetch {
     key: String,
     /// A hung server never sends the next chunk.
     request: Cancel,
-    /// The measuring it feeds, which it may be waiting for.
+    /// The measuring it feeds, which it may be waiting for where the song is in no file.
     measuring: Option<Abandon>,
 }
 
@@ -326,7 +330,7 @@ impl Ahead {
                             return;
                         }
                         if let Some(t) = taker.as_mut() {
-                            t.take(&chunk[..n]);
+                            t.take_written(&chunk[..n], || entry.file().or_else(|| bytes.written(&song.url, Some(&song.key))));
                         }
                     }
                     // First: a request called off stays so, though its song is asked for again.

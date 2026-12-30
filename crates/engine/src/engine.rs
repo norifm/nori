@@ -4060,6 +4060,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if pending_target {
             s.pace = 0.0;
         }
+        let speed = if s.state == State::Playing { s.speed } else { 0.0 };
+        drop(s);
+        if let Some((_, id)) = &self.told.heard {
+            self.p.app.placed(id, ms, speed);
+        }
         was
     }
 

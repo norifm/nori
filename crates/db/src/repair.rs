@@ -85,7 +85,7 @@ const ASIDE_KEY: &str = "repair.aside";
 
 /// Tables a sync, a scan or playing fills again: the library index and its search, cached reads, song
 /// analysis, the server's play history, the songs in the stream cache and the AutoEQ list.
-const REFILLS: [&str; 10] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing", "stream_cached"];
+const REFILLS: [&str; 11] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "song_loudness", "server_plays", "autoeq", "autoeq_missing", "stream_cached"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
 const READ_AT_OPEN: [&str; 7] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "queue_songs", "downloads"];

@@ -2,7 +2,7 @@
 
 use nori_automix::beats::EndRead;
 use nori_automix::analysis::{Analyzer, Features};
-use nori_automix::store::{get, get_voice, measure, missing, neural_missing, put, put_finished, AnalysisStream};
+use nori_automix::store::{get, get_voice, loudness_missing, measure, missing, neural_missing, put, put_finished, put_loudness, AnalysisStream};
 
 use std::sync::Arc;
 
@@ -190,6 +190,50 @@ impl Core {
         Ok(picked(song_ids, missing))
     }
 
+    /// The analysable songs of `song_ids` whose loudness is not known.
+    pub fn loudness_missing(&self, song_ids: Vec<ItemKey>) -> Result<Vec<ItemKey>> {
+        let missing = self.in_rows(&song_ids, loudness_missing)?;
+        Ok(picked(song_ids, missing))
+    }
+
+    /// Stores what `stream`, which heard only the loudness of one whole song, made of it: whether it did, as
+    /// [`Core::analysis_finish_whole`] says.
+    pub fn loudness_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<bool> {
+        let a = stream.into_analyzer();
+        let heard_ms = (a.samples() as f64 * 1000.0 / a.rate()).round() as i64;
+        if !nori_player::transitions::whole_song(heard_ms, expected_ms) || a.samples() < (a.rate() * 30.0) as u64 {
+            return Ok(false);
+        }
+        let Some(db) = self.rows(&song_id.source) else { return Ok(false) };
+        let lufs = a.lufs();
+        {
+            let c = db.lock();
+            if self.recording_length(song_id, heard_ms, expected_ms).is_none() {
+                return Ok(false);
+            }
+            put_loudness(&c, &song_id.id, heard_ms, lufs)?;
+        }
+        self.session.planner.analyses_changed();
+        Ok(true)
+    }
+
+    /// [`Core::analysis_finish_whole`] for a song decoded again only for the ends the rhythm model reads: with the analysis
+    /// stored of it, as long as that one still counts ([`Core::analysis_missing`]), and nothing is worked out or stored twice.
+    pub fn analysis_again(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<Option<Measured>> {
+        let stored = match self.analysis_missing(vec![song_id.clone()])?.is_empty() {
+            true => self.analysis_get(song_id.clone())?,
+            false => None,
+        };
+        let Some(track) = stored else { return self.analysis_finish_whole(song_id, stream, expected_ms) };
+        let mut a = stream.into_analyzer();
+        let heard_ms = (a.samples() as f64 * 1000.0 / a.rate()) as i64;
+        // Another recording than the row is of.
+        if heard_ms.abs_diff(track.duration_ms) > 1000 {
+            return self.store_measurement(song_id, a, expected_ms);
+        }
+        Ok(Some(Measured { track, features: a.take_features() }))
+    }
+
     /// Finishes `stream` (one whole song from its start) into the store; dropped unless its length matches
     /// `expected_ms` (0: unknown).
     pub fn analysis_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<Option<Measured>> {
@@ -247,6 +291,7 @@ impl Core {
     /// that measures nothing, an analysis without a curve, or out of the play window).
     pub(crate) async fn voice_measured(&self, song_id: &ItemKey) -> Option<nori_player::automix::vocal::VocalCurve> {
         let planner = &self.session.planner;
+        let mut wanted = None;
         loop {
             let changed = planner.changed.notified();
             if let Some(voice) = self.analysis_voice(song_id).ok().flatten() {
@@ -254,6 +299,9 @@ impl Core {
             }
             if !planner.may_measure(song_id) {
                 return None;
+            }
+            if wanted.is_none() {
+                wanted = Some(self.session.voice_wanted(song_id));
             }
             changed.await;
         }

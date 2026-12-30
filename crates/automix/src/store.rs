@@ -268,7 +268,7 @@ fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
 /// Version 39 has the same measurements, except where the model stopped at a
 /// breakdown and filled the rest from its last second. In that case all four
 /// parts stay exactly the same distance below the mix even as it fades.
-pub(crate) const COMPATIBLE_FROM: i32 = 39;
+pub const COMPATIBLE_FROM: i32 = 39;
 
 fn repeated_ending(levels: &[u8], parts: &[u8], duration: i64, stop: i64) -> bool {
     let n = levels.len();
@@ -316,11 +316,47 @@ pub fn measure(song_id: &str, features: &crate::analysis::Features) -> (TrackAna
     (crate::finish(song_id, features).track, features.voice_curve())
 }
 
+/// Of how [`loudness`] is measured: a row of an earlier one is not used.
+const LOUDNESS_VERSION: i32 = 1;
+
+/// Stores the loudness of a song nothing else was measured of.
+pub fn put_loudness(c: &Connection, song_id: &str, duration_ms: i64, lufs: f32) -> rusqlite::Result<()> {
+    c.prepare_cached("INSERT OR REPLACE INTO song_loudness(server, song_id, version, duration_ms, lufs) VALUES(sid(), ?1, ?2, ?3, ?4)")?.execute(params![song_id, LOUDNESS_VERSION, duration_ms, lufs]).map(|_| ())
+}
+
+/// A song's integrated loudness, by itself or with the rest of its analysis, whichever was measured last.
+pub fn loudness(c: &Connection, song_id: &str) -> rusqlite::Result<Option<f32>> {
+    let alone = c.prepare_cached("SELECT lufs FROM song_loudness WHERE server=sid() AND song_id=?1 AND version=?2")?.query_row(params![song_id, LOUDNESS_VERSION], |r| r.get(0)).optional()?;
+    match alone {
+        Some(lufs) => Ok(Some(lufs)),
+        None => c.prepare_cached("SELECT lufs FROM track_analysis WHERE server=sid() AND song_id=?1")?.query_row([song_id], |r| r.get(0)).optional(),
+    }
+}
+
+/// Which songs (id, expected ms or 0) lack their loudness, by itself or in a current analysis.
+pub fn loudness_missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
+    let mut st = c.prepare_cached(
+        "SELECT duration_ms FROM song_loudness WHERE server=sid() AND song_id=?1 AND version=?2 \
+         UNION ALL SELECT duration_ms FROM track_analysis WHERE server=sid() AND song_id=?1 AND analysis_version>=?3",
+    )?;
+    songs.iter().map(|&(id, ms)| {
+        let mut rows = st.query(params![id, LOUDNESS_VERSION, COMPATIBLE_FROM])?;
+        while let Some(r) = rows.next()? {
+            if matches_duration(r.get(0)?, ms) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }).collect()
+}
+
 /// Stores a measured song: its analysis ([`put_measured`]) and vocal curve.
 pub fn put_finished(c: &Connection, track: TrackAnalysis, curve: &VocalCurve, expected_ms: i64) -> rusqlite::Result<TrackAnalysis> {
     let song_id = track.song_id.clone();
     let stored = put_measured(c, track, expected_ms)?;
     put_voice(c, &song_id, curve)?;
+    // Of an earlier recording, maybe.
+    c.prepare_cached("DELETE FROM song_loudness WHERE server=sid() AND song_id=?1")?.execute([&song_id])?;
     Ok(stored)
 }
 
@@ -433,9 +469,19 @@ impl AnalysisStream {
         AnalysisStream { a: Analyzer::new(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
     }
 
+    /// One that measures only the song's loudness.
+    pub fn loudness(rate: u32, channels: usize, expected_ms: u64) -> Self {
+        AnalysisStream { a: Analyzer::loudness(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
+    }
+
     /// Interleaved float samples.
     pub fn feed_f32(&mut self, x: &[f32]) {
         self.a.feed_interleaved(x, self.channels, |v| v);
+    }
+
+    /// [`Analyzer::music_ms`].
+    pub fn music_ms(&self) -> (i64, i64) {
+        self.a.music_ms()
     }
 
     pub fn into_analyzer(self) -> Analyzer {

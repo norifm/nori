@@ -688,9 +688,14 @@ fn bass_fraction(b: &TrackAnalysis, ms: i64) -> Option<f64> {
 /// The share of the outgoing song's power at `t` ms into `m` that is left once its bass has gone over; 1 without a swap
 /// or a measured ending.
 fn left_without_bass(m: &TransitionPlan, a: &TrackAnalysis, t: f64) -> f64 {
+    left_without_bass_at(m, a, t, m.out_start_ms + m.out_heard_ms(t) as i64)
+}
+
+/// [`left_without_bass`] where the outgoing song is heard `at` ms of it.
+fn left_without_bass_at(m: &TransitionPlan, a: &TrackAnalysis, t: f64, at: i64) -> f64 {
     let Some((swap, tail)) = m.bass_swap.zip(a.tail.as_ref()) else { return 1.0 };
     let from = (a.duration_ms - tail.levels.len() as i64 * STEP).max(0);
-    let at = (m.out_start_ms + m.out_heard_ms(t) as i64 - from).div_euclid(STEP);
+    let at = (at - from).div_euclid(STEP);
     let Some(&pct) = usize::try_from(at).ok().and_then(|i| tail.bass_percent.get(i)) else { return 1.0 };
     let gone = ((t - swap.at_ms as f64) / swap.len_ms.max(1) as f64).clamp(0.0, 1.0);
     1.0 - gone * if pct <= 100 { f64::from(pct) / 100.0 } else { 0.0 }
@@ -1388,15 +1393,16 @@ pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
     // From where it is alone; `left` of the outgoing song counted by what the swap leaves of it, or whole: the swap itself
     // is no reason to swap sooner.
     let alone = |m: &TransitionPlan, left: bool| {
-        let gains = deck_gains(m);
+        let (gains, clocks) = (deck_gains(m), m.clocks());
         let words = if a.vocal_end_ms > m.out_start_ms { m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64) as i64 } else { 0 };
         // Backwards while the incoming song, whole, is the louder of the two over a second.
         let leads = |t: i64| {
             let (mut out, mut inc) = (0.0, 0.0);
             for i in -2..=2 {
                 let t = (t + i * STEP) as f64;
-                out += gains(t).0.powi(2) * if left { left_without_bass(m, a, t) } else { 1.0 } * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0);
-                inc += head.power(m.in_start_ms + m.in_sample_ms(t) as i64).unwrap_or(0.0);
+                let at = m.out_start_ms + clocks.out_heard_ms(t) as i64;
+                out += gains(t).0.powi(2) * if left { left_without_bass_at(m, a, t, at) } else { 1.0 } * tail.power(at).unwrap_or(0.0);
+                inc += head.power(m.in_start_ms + clocks.in_sample_ms(t) as i64).unwrap_or(0.0);
             }
             inc >= out * 10f64.powf(ALONE_DB / 10.0)
         };
@@ -1505,17 +1511,17 @@ pub(super) fn lift(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
 fn heard(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, to: i64) -> Option<Vec<(i64, f64, f64)>> {
     let tail = Levels::outro(a)?;
     let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
-    let gains = deck_gains(m);
+    let (gains, clocks) = (deck_gains(m), m.clocks());
     let loud = |power: f64| 10.0 * (power + 1e-9).log10();
     Some((STEP / 2..to).step_by(STEP as usize).map(|t| {
         let wall = t as f64;
-        let entry = m.in_start_ms + m.in_sample_ms(wall) as i64;
+        let entry = m.in_start_ms + clocks.in_sample_ms(wall) as i64;
         let (x, y) = if t < m.duration_ms { gains(wall) } else { (0.0, 1.0) };
         // Counted for a little less than measured: the cut has a slope, and what is left is turned up by this.
         let bass = bass_fraction(b, entry).unwrap_or(0.5).min(BASS_GONE);
-        let at = m.out_start_ms + m.out_heard_ms(wall) as i64;
+        let at = m.out_start_ms + clocks.out_heard_ms(wall) as i64;
         // Its mids and highs let down ([`present`]) leave the bass, for as long as it has it.
-        let (whole, body) = (left_without_bass(m, a, wall), 1.0 - out_bass(a, at));
+        let (whole, body) = (left_without_bass_at(m, a, wall, at), 1.0 - out_bass(a, at));
         let let_down = m.out_eq.and_then(|e| e.mid).map_or(0.0, |e| 1.0 - power_of(e.db * ((t - e.window.start_ms) as f32 / (e.window.end_ms - e.window.start_ms).max(1) as f32).clamp(0.0, 1.0)));
         let old = x * x * tail.power(at).unwrap_or(0.0) * (whole - let_down * body.min(whole));
         let ducked = m.vocal_duck.filter(|d| t < d.until_ms).map_or(1.0, |d| 1.0 - VOICE_SHARE * (1.0 - 10f64.powf(f64::from(d.db) / 10.0)));
@@ -1539,8 +1545,15 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     let lands = m.in_song_ms((swap.at_ms + swap.len_ms) as f64);
     let up = m.in_fade_end_ms.max(m.in_heard_ms());
     let len = (bar.round() as i64).max(STEP);
-    let mut best = (together(m, a, b).unwrap_or(0.0) + SOONER_WORTH_S, swap);
-    let whole = heard(m, a, b, swap.at_ms);
+    // Each moment is heard by itself, so one pass serves the whole mix and the part up to the landing.
+    let pass = |m: &TransitionPlan| {
+        let mut all = heard(m, a, b, m.duration_ms.max(swap.at_ms))?;
+        let side = side_by_side(&all[..all.partition_point(|x| x.0 < m.duration_ms)], a, b);
+        all.truncate(all.partition_point(|x| x.0 < swap.at_ms));
+        Some((side, all))
+    };
+    let (side, whole) = pass(m).unzip();
+    let mut best = (side.unwrap_or(0.0) + SOONER_WORTH_S, swap);
     for bars in SOONER_SWAPS {
         let at = m.wall_of_in_song(lands - bars * bar).round() as i64 - swap.len_ms;
         if at < up {
@@ -1564,9 +1577,10 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
         // Where its bass comes in is the landing, whatever the bars said: a bar later the old one is still on top of it.
         let low = |from: i64| -> f64 { (0..5).map(|i| m.in_start_ms + m.in_sample_ms((from + i * STEP) as f64) as i64).map(|y| head.power(y).unwrap_or(0.0) * bass_fraction(b, y).unwrap_or(0.0)).sum() };
         let arrives = low(at + swap.len_ms + STEP) > low(at - 6 * STEP) * power_of(ARRIVES_DB);
-        let side = together(m, a, b).unwrap_or(0.0) + if bars == 1.0 && arrives { SOONER_WORTH_S + 1.0 } else { 0.0 };
+        let (side, now) = pass(m).unzip();
+        let side = side.unwrap_or(0.0) + if bars == 1.0 && arrives { SOONER_WORTH_S + 1.0 } else { 0.0 };
         // Taken from a song at full level for one still quiet, the bass leaves a hole.
-        let sinks = whole.as_ref().zip(heard(m, a, b, swap.at_ms)).map_or(0.0, |(whole, now)| {
+        let sinks = whole.as_ref().zip(now).map_or(0.0, |(whole, now)| {
             let loud = |x: &(i64, f64, f64)| 10.0 * (power_of(x.1 as f32) + power_of(x.2 as f32)).log10();
             let sunk: Vec<f64> = whole.iter().zip(&now).filter(|(x, _)| x.0 >= at + swap.len_ms).map(|(x, y)| (loud(x) - loud(y)).clamp(0.0, 12.0)).collect();
             sunk.iter().sum::<f64>() / sunk.len().max(1) as f64
@@ -2783,7 +2797,11 @@ pub(super) fn voices_clash(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
 /// How long both songs are heard side by side in `m`, seconds: a second counts whole while they are within
 /// [`SIDE_BY_SIDE_DB`] of each other and not at all from [`HIDDEN_DB`] on. None without levels.
 pub(super) fn together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<f64> {
-    let heard = heard(m, a, b, m.duration_ms)?;
+    Some(side_by_side(&heard(m, a, b, m.duration_ms)?, a, b))
+}
+
+/// [`together`] of a mix [`heard`] to its end.
+fn side_by_side(heard: &[(i64, f64, f64)], a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     // Over about a beat and a half: a kick between two notes hides nobody.
     let power = |db: f64| 10f64.powf(db / 10.0);
     let near = |i: usize| {
@@ -2793,7 +2811,7 @@ pub(super) fn together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
         let there = 10.0 * (old.min(new) / around.len() as f64).log10() >= f64::from(a.lufs.min(b.lufs)) - SILENT_DB;
         if there { ((HIDDEN_DB - apart) / (HIDDEN_DB - SIDE_BY_SIDE_DB)).clamp(0.0, 1.0) } else { 0.0 }
     };
-    Some((0..heard.len()).map(near).sum::<f64>() * STEP as f64 / 1000.0)
+    (0..heard.len()).map(near).sum::<f64>() * STEP as f64 / 1000.0
 }
 
 /// The most of an opening its bass is taken for.
@@ -3038,7 +3056,8 @@ impl RunUp {
         }
         let old = Levels { start: (a.duration_ms - old.len() as i64 * STEP).max(0), data: old };
         let new = Levels { start: 0, data: new };
-        let song = |t: i64| m.out_start_ms + m.out_heard_ms(t as f64) as i64;
+        let clocks = m.clocks();
+        let song = |t: i64| m.out_start_ms + clocks.out_heard_ms(t as f64) as i64;
         let start = song(enters);
         let mut before = [0.0; (UNDER_BEFORE_MS / STEP) as usize];
         let mut n = 0;
@@ -3053,7 +3072,7 @@ impl RunUp {
         }
         let usual = before[..n].select_nth_unstable_by(n * 3 / 5, f64::total_cmp).1.max(1e-9);
         let levels = (enters..swap).step_by(STEP as usize).map(|t| {
-            let incoming = m.in_start_ms + m.in_sample_ms(t as f64) as i64;
+            let incoming = m.in_start_ms + clocks.in_sample_ms(t as f64) as i64;
             (old.power(song(t)).unwrap_or(0.0), new.power(incoming).unwrap_or(0.0))
         }).collect();
         Some(Self { enters, run, high, usual, levels })
@@ -5995,7 +6014,7 @@ mod tests {
         b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + 30..][..3].fill(32);
         assert!(after_fade(&m, &a, &b, &grid).is_none(), "an earlier recorded pickup");
         b.head.as_mut().unwrap().parts = sung_parts(70..150);
-        let few = warp::Kept { out: grid.out, inc: grid.inc[..3].to_vec() };
+        let few = warp::Kept { out: grid.out, inc: grid.inc[..3].to_vec(), moves: Default::default() };
         assert!(after_fade(&m, &a, &b, &few).is_none(), "only two beats after the cue");
         for beat in &mut b.intro_beats { beat.at_ms += 180; }
         assert!(after_fade(&m, &a, &b, &warp::Kept::of(&a, &b)).is_none(), "the two grids disagree");

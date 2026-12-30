@@ -2367,8 +2367,11 @@ pub(super) fn next_leads(m: &TransitionPlan, b: &TrackAnalysis, wall: f64) -> bo
 
 /// Whether both songs' leads sing at `wall` ms of the mix.
 pub(super) fn both_lead(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, wall: f64) -> bool {
-    let x = m.out_start_ms as f64 + m.out_heard_ms(wall);
-    let y = m.in_start_ms as f64 + m.in_sample_ms(wall);
+    both_lead_at(a, b, m.out_start_ms as f64 + m.out_heard_ms(wall), m.in_start_ms as f64 + m.in_sample_ms(wall))
+}
+
+/// [`both_lead`] at `x` ms of the outgoing song and `y` ms of the incoming one.
+fn both_lead_at(a: &TrackAnalysis, b: &TrackAnalysis, x: f64, y: f64) -> bool {
     if let Some((old, new)) = heard_singing(a, a.tail.as_ref(), true, x).zip(heard_singing(b, b.head.as_ref(), false, y)) {
         return old && new;
     }
@@ -2398,11 +2401,13 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     let from = m.held_back.filter(|h| h.part == Part::Voice).map_or(m.in_heard_ms(), |h| h.at_ms) as f64;
     let mut t = from;
     let mut both = 0.0;
+    let clocks = m.clocks();
     let resolution = if a.vocals.is_empty() && b.vocals.is_empty() { 125.0 } else { 50.0 };
     while t < end {
         let step = (end - t).min(resolution);
         let mid = t + step * 0.5;
-        if m.out_sung(mid) && both_lead(m, a, b, mid) {
+        let x = m.out_start_ms as f64 + clocks.out_heard_ms(mid);
+        if m.out_unsung_from_ms.is_none_or(|from| x < from as f64) && both_lead_at(a, b, x, m.in_start_ms as f64 + clocks.in_sample_ms(mid)) {
             both += step;
         }
         t += step;

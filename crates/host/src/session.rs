@@ -767,6 +767,8 @@ impl Session {
         let guest = nori_remote::is_guest_key(&o.profile.api_key);
         let passing = nori_remote::is_passing_key(&o.profile.api_key);
         let rules = core.rules();
+        // What was not measured as it came is on no disk to be measured later.
+        core.session.songs_come_once(store.is_none());
         let app = CoreApp::new(core.session.clone(), analyses.clone()).per_device(core.clone()).bridging();
         // A guest plays its host's transitions.
         let app = match &store {
@@ -2207,6 +2209,9 @@ impl Handle {
         }
         if effect & REPLAN != 0 {
             self.engine.replan();
+        }
+        if effect & (APPLY_AUDIO | APPLY_GAIN | PLAYER | REPLAN) != 0 {
+            self.core.session.needs_changed();
         }
     }
 

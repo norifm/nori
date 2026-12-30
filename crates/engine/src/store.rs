@@ -176,6 +176,11 @@ impl<'a> DownloadWriter<'a> {
         }
     }
 
+    /// The file the song is written to, whole from its first byte, where it is a plain one.
+    pub fn written(&self) -> Option<crate::arriving::Written> {
+        self.file.as_ref().map(|_| crate::arriving::Written { path: self.part.path.clone(), from: 0, late: 0 })
+    }
+
     pub fn begin(&mut self, append: bool, len: Option<u64>) -> io::Result<()> {
         self.file = None;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1148,6 +1153,12 @@ impl Writer {
         File::open(store.stream_path(&key)).ok().filter(|f| f.metadata().is_ok_and(|m| m.len() == len))
     }
 
+    /// Where its bytes can be read back meanwhile: all of them once written.
+    pub fn file(&self) -> Option<crate::arriving::Written> {
+        self.file.as_ref()?;
+        Some(crate::arriving::Written { path: self.part.clone()?, from: 0, late: 0 })
+    }
+
     /// Bytes written.
     pub fn written(&self) -> u64 {
         self.at
@@ -1199,6 +1210,10 @@ impl crate::ahead::Entry for Writer {
 
     fn written(&self) -> u64 {
         self.at
+    }
+
+    fn file(&self) -> Option<crate::arriving::Written> {
+        Writer::file(self)
     }
 
     fn finish(self: Box<Self>, len: u64) -> bool {
