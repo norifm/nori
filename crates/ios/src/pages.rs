@@ -2115,7 +2115,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
 /// or a jam guest's host's (`jam`), each song
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
 /// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as the device playing it has them
-/// (`queue_settings`, `[{ name, options, value, on }]`), none in a jam.
+/// (`queue_settings`, `[{ name, options, value, on }]`), none in a jam; `previous`: the queue played before it there,
+/// `{ id, songs }`, while it can be restored.
 fn queue_json(s: &nori_host::session::Session) -> Value {
     let mut q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
@@ -2132,6 +2133,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
         .into_iter()
         .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
         .collect();
+    v["head"]["previous"] = json!(q.previous);
     if q.mirrored {
         v["head"]["remote"] = json!(true);
     }
@@ -2201,12 +2203,15 @@ fn now_json(s: &nori_host::session::Session) -> Value {
         // The network is gone and downloads play in the queue's place.
         "bridging": here && s.core.session.playlist(|p| p.bridging()),
         "sleep": sleep_json(s),
+        // Which queue the panel offers to restore: it reads the queue again when that changes.
+        "previous": s.core.previous_queue().filter(|_| here).map(|p| p.id),
     });
     if let Some(device) = &n.device {
         v["device"] = json!(device);
         // The device's kind (`DeviceKind`), for its glyph.
         if let Some(e) = s.elsewhere() {
             v["kind"] = json!(e.mirror.kind as u8);
+            v["previous"] = json!(e.mirror.previous_queue.map(|p| p.id));
             v["modes"] = json!(e.mirror.modes.map(|m| format!("{} {}", m.auto_mix, m.auto_fill)));
         }
     }

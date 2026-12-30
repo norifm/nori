@@ -390,6 +390,9 @@ pub struct Mirror {
     pub repeat: u8,
     /// How its queue plays on, which [`Op::QueueMode`] changes; None when it doesn't say, and in a jam.
     pub modes: Option<QueueModes>,
+    /// The queue it played before this one, which [`Op::RestoreQueue`] takes back; None when it has none,
+    /// and in a jam.
+    pub previous_queue: Option<nori_model::PreviousQueue>,
     /// The rows the next and previous buttons go to; None when they go nowhere.
     pub next: Option<u32>,
     pub previous: Option<u32>,
@@ -2021,6 +2024,7 @@ impl Mirrored {
             shuffle: st.shuffle,
             repeat: st.repeat,
             modes: st.modes.clone(),
+            previous_queue: st.previous,
             volume: st.volume,
             refused,
         };
@@ -4300,6 +4304,7 @@ impl Remote {
             shuffle: st.shuffle,
             repeat: st.repeat,
             modes: None,
+            previous_queue: None,
             volume: None,
             refused: None,
         })
@@ -6106,8 +6111,9 @@ impl Remote {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, mut state, at, by } = how {
                     let dest = i.state_of(&m.id).map(|(s, _)| s);
-                    // The queue goes there; how it plays on is that device's own setting.
+                    // The queue goes there; how it plays on and what it played before are that device's own.
                     state.modes = dest.and_then(|s| s.modes.clone());
+                    state.previous = dest.and_then(|s| s.previous);
                     let (by, wait) = match by {
                         HandedBy::Here { rev, index, whole } => {
                             // A shortened queue cannot be checked against the original list.
@@ -7247,6 +7253,7 @@ impl Remote {
             shuffle: q.shuffle,
             repeat: q.repeat,
             modes: Some(self.client.core.session.settings.prefs(crate::settings_model::queue_modes)),
+            previous: self.client.core.previous_queue(),
             jam,
             handed_to: i.handed_to.clone(),
             received_queue: i.received_queue.as_ref().filter(|(_, before)| *before != q.rev).map(|(command, _)| command.clone()),
@@ -8141,7 +8148,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page, apart } = last;
+    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, previous, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page, apart } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -8171,6 +8178,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *shuffle == now.shuffle
         && *repeat == now.repeat
         && *modes == now.modes
+        && *previous == now.previous
         && *handed_to == now.handed_to
         && *received_queue == now.received_queue
         && *obeyed == now.obeyed
@@ -8345,7 +8353,7 @@ mod tests {
         Mirror {
             id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0,
             duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None,
-            position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None,
+            position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, previous_queue: None, next: None, previous: None, volume: Some(40), refused: None,
         }
     }
 

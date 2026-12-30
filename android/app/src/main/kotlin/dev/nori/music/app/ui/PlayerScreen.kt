@@ -3326,6 +3326,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 }
             }
         }
+        // The queue played before this one, for a tap in the library that replaced it by accident. It stays above
+        // the list, whose rows are all this queue's.
+        state.previousQueue?.let { previous ->
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                LookText(say.previousQueue(previous.songs.toInt()), quiet, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                LookTextAction(say.queueRestore, ink, { undo.shown?.let(undo::expire); vm.restoreQueue(previous.id) }, Modifier.offset(x = 12.dp)) // Out by its own padding.
+            }
+        }
     // A jam admin moves songs in the host's queue (the songs it plays next).
     val reorderable = rows.reorderable && (edits || state.offersReorder)
     val rowsNow by rememberUpdatedState(rows)

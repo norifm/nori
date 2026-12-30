@@ -1025,6 +1025,16 @@ pub struct PlayQueue {
     pub auto: Vec<u32>,
 }
 
+/// The queue played before this one, which the queue view offers to restore.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PreviousQueue {
+    /// When it was replaced, ms since the epoch on the device it played on. A restore names it, so a press
+    /// meant for one queue never brings back another.
+    pub id: i64,
+    pub songs: u32,
+}
+
 /// How a device's queue plays on: the values of its AutoMix and autofill settings, as they are stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]

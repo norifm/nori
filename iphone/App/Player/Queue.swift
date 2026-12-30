@@ -39,6 +39,7 @@ struct QueuePanel: View {
         VStack(spacing: 0) {
             header
             modes
+            previous
             ScrollViewReader { reader in
                 List {
                     SwiftUI.Group {
@@ -114,7 +115,7 @@ struct QueuePanel: View {
         }
         .overlay(alignment: .bottom) { undoBar }
         .onAppear { page.reload() }
-        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.modes) \(now.song?.key ?? "")") { changed() }
+        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.modes) \(now.previousQueue) \(now.song?.key ?? "")") { changed() }
         .onChange(of: nori.changes) { changed() }
         .onChange(of: PlayerSheet.shared.shown) { _, shown in if shown, stale { changed() } }
     }
@@ -208,6 +209,17 @@ struct QueuePanel: View {
             }
         }
         .padding(.bottom, 2)
+    }
+
+    /// The queue played before this one, for a tap in the library that replaced it by accident. It stays above the
+    /// list, whose rows are all this queue's.
+    @ViewBuilder private var previous: some View {
+        if let kept = page.head["previous"] as? [String: Any], let id = kept["id"] as? NSNumber, let songs = kept["songs"] as? Int {
+            HStack(spacing: 12) {
+                Text(Say.previousQueue(songs)).type(13, most: 19).foregroundStyle(look.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Button(Say.restoreQueue) { undo = nil; nori_ios_restore_queue(id.int64Value) }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).frame(minHeight: 44)
+            }
+        }
     }
 
     /// Autoplay or AutoMix, on the device playing the queue.

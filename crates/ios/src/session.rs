@@ -976,6 +976,14 @@ pub extern "C" fn nori_ios_put_back_cleared() {
     })
 }
 
+/// Takes back the queue played before this one, by the `id` the queue's head gave it.
+#[no_mangle]
+pub extern "C" fn nori_ios_restore_queue(id: i64) {
+    nori_core::door::door(|| {
+        with_session(|s| s.restore_previous(id));
+    })
+}
+
 /// # Safety
 /// `id` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]

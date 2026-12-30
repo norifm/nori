@@ -8594,6 +8594,9 @@ component QueueView inherits Rectangle {
     // song playing, and keeping it all as a playlist.
     in property <bool> clearable;
     in property <bool> keepable;
+    // "Previous queue · 14 songs", the queue played before this one while it can be restored.
+    in property <string> previous;
+    callback restore-queue;
     // AutoMix and autofill as Settings has them (`queue_settings`), each a choice row; one picked.
     in property <[SettingRow]> settings;
     callback setting-chosen(string, int);
@@ -8801,6 +8804,30 @@ component QueueView inherits Rectangle {
                     accessible-label: L10n.t("Repeat");
                     clicked => { root.cycle-repeat(); }
                 }
+            }
+        }
+        // Above the list, whose rows are all this queue's: a click in the library that replaced a queue by
+        // accident is taken back here.
+        if root.previous != "": HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: root.artwork-inset;
+            padding-bottom: 4px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.previous;
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TextButton {
+                y: (parent.height - self.height) / 2;
+                text: L10n.t("Restore");
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-action-default => { root.restore-queue(); }
+                clicked => { root.restore-queue(); }
             }
         }
         // A queue can hold thousands of songs, so opening it and drawing a frame must cost the same for
@@ -14264,6 +14291,8 @@ export component AppWindow inherits Window {
     callback keep-queue();
     in property <bool> queue-clearable;
     in property <bool> queue-keepable;
+    in property <string> queue-previous;
+    callback restore-queue();
     // AutoMix and autofill over the queue (settings.rs `queue_settings`).
     in property <[SettingRow]> queue-settings;
     // The playing song's menu with the player's own lines, and one chosen.
@@ -19622,6 +19651,8 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                restore-queue => { root.restore-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;
@@ -20406,6 +20437,8 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                previous: root.queue-previous;
+                restore-queue => { root.restore-queue(); }
                 settings: root.queue-settings;
                 setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;

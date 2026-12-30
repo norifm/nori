@@ -2670,7 +2670,16 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             buttons(f, &mut app.hits, right_of(modes, &order), &order);
         }
     }
-    let body = below(area, 2);
+    // Above the list, whose rows are all this queue's.
+    let previous = app.queue.as_ref().and_then(|q| q.previous);
+    if let Some(p) = previous {
+        let line = row_of(area, 2);
+        let restore = [(Span::styled(format!("z {}", tr("Restore")), Style::default().fg(t.ink)), Button::RestoreQueue)];
+        let button = right_of(line, &restore);
+        put(f, Paragraph::new(Span::styled(crate::text::previous_queue(p.songs), t.dim())), Rect { width: line.width.saturating_sub(button.width + 2), ..line });
+        buttons(f, &mut app.hits, button, &restore);
+    }
+    let body = below(area, if previous.is_some() { 3 } else { 2 });
     let App { queue, queue_sel, hits, devices, .. } = app;
     let current = queue.as_ref().map_or(-1, |q| q.index);
     let cur = t.current();

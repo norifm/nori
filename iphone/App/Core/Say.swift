@@ -928,6 +928,8 @@ enum Say {
         return seconds > 0 ? "\(songs(n)) · \(Fmt.clock(ms: seconds * 1000))" : songs(n)
     }
     static var clear: String { L("Clear") }
+    static func previousQueue(_ n: Int) -> String { "\(L("Previous queue")) · \(songs(n))" }
+    static var restoreQueue: String { L("Restore") }
     static var remove: String { L("Remove") }
     static var undo: String { L("Undo") }
     static func queueRemoved(_ title: String) -> String { LF("Removed “%@”", title) }

@@ -3274,6 +3274,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_storage, h, |a| a.open_settings_page(nori_core::settings_pages::SettingsPage::Data));
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
+    on!(ui.on_restore_queue, h, |a| a.restore_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
     on!(ui.on_download_library, h, |a| {
         let ui = a.ui();
@@ -10642,6 +10643,13 @@ impl App {
 
     /// Takes the songs after the one playing out of the queue shown (here, or on the device playing), and
     /// offers their undo for a few seconds.
+    /// Takes back the queue played before the one shown.
+    fn restore_queue(&mut self) {
+        if let Some(id) = self.queue.as_ref().and_then(|q| q.previous).map(|p| p.id) {
+            self.on_session(|s| s.restore_previous(id));
+        }
+    }
+
     fn clear_queue(&mut self) {
         let count = self.queue.as_ref().map_or(0, |q| q.upcoming().count());
         if count == 0 {
@@ -12577,6 +12585,7 @@ impl App {
             let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
+            ui.set_queue_previous(q.previous.map(|p| words::previous_queue(p.songs as usize)).unwrap_or_default().into());
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
             ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
             self.queue_settings_shown();

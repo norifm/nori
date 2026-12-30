@@ -37,6 +37,8 @@ pub(crate) struct Queue {
     pub(crate) flow: crate::flow::Flow,
     /// The list last read by [`Session::view_for`].
     sent: Option<Sent>,
+    /// The play order of list `list_rev` before a new queue's shuffle was set on it ([`Session::replacing`]).
+    order_before: Option<(u64, Option<Vec<usize>>)>,
 }
 
 /// A list handed out: which one, and the entries it had.
@@ -78,6 +80,7 @@ impl Queue {
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
         self.flow = Default::default();
+        self.order_before = None;
     }
 
     pub(crate) fn change(&self, at: Option<usize>) -> QueueChange {
@@ -259,6 +262,13 @@ impl Session {
         let q = self.queue.lock();
         let marked = |by: fn(Hand) -> bool| (0..q.list.len()).filter(|&i| by(q.list.hand(i))).map(|i| i as u32).collect();
         nori_model::QueueMarks { origin: q.origin.clone(), queued: marked(Hand::by_user), auto: marked(|h| h == Hand::Auto) }
+    }
+
+    /// The play order the queue had before [`Session::replacing`], while it is still the same list.
+    pub fn order_before(&self) -> Option<Option<Vec<u32>>> {
+        let q = self.queue.lock();
+        let (_, order) = q.order_before.as_ref().filter(|(rev, _)| *rev == q.list.list_rev())?;
+        Some(order.as_ref().map(|o| o.iter().map(|&i| i as u32).collect()))
     }
 
     /// Changes with every new queue (`PlaylistJni.origin`).
@@ -471,6 +481,15 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_bridge_state"))]
     pub fn bridge_state(&self) -> BridgeState {
         self.playlist(|p| BridgeState { bridging: p.bridging(), next_is_parked: p.next_is_parked(), parked: p.parked_id().cloned(), current: p.current_id().cloned() })
+    }
+
+    /// A player that sets a new queue's shuffle before its songs is about to: the queue it replaces keeps
+    /// the play order it has now, to be restored in (`Core::queue_replaced`).
+    #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_replacing"))]
+    pub fn replacing(&self) {
+        let mut q = self.queue.lock();
+        let order = q.list.queued_by_user().next().is_some().then(|| q.list.shuffle_order().map(<[usize]>::to_vec));
+        q.order_before = order.map(|o| (q.list.list_rev(), o));
     }
 
     /// Sets a new queue starting at `start` (None: wherever shuffle starts), from page `origin`.

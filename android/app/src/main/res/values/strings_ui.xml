@@ -30,6 +30,9 @@
         <item quantity="one">Cleared %1$d song</item>
         <item quantity="other">Cleared %1$d songs</item>
     </plurals>
+    <!-- The queue: the one played before it, how many songs it has beside, and its button. -->
+    <string name="queue_previous">Previous queue</string>
+    <string name="queue_restore">Restore</string>
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>
     <string name="close">Close</string>

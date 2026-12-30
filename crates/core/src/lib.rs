@@ -40,6 +40,7 @@ pub mod autofill;
 mod similar;
 pub mod car;
 pub mod playlist;
+mod previous;
 pub mod library;
 mod discover;
 /// What plugins add to Home and Search.
@@ -317,6 +318,8 @@ pub struct Core {
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
     saved_queue: Mutex<Option<queue::SavedQueue>>,
+    /// The queue played before this one, while it can be restored (previous.rs).
+    previous: Mutex<previous::Previous>,
     /// What the server says it is, as its last answer naming itself said ([`Core::heard_from_server`]).
     server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
@@ -330,7 +333,7 @@ crosses_threads!(Core {
     artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
-    artist_twins, imports_updating, kinds, saved_queue, server_said, lyrics_here, words,
+    artist_twins, imports_updating, kinds, saved_queue, previous, server_said, lyrics_here, words,
     #[cfg(not(target_arch = "wasm32"))] favorites_version,
 });
 
@@ -487,6 +490,7 @@ impl Core {
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
+            previous: Mutex::default(),
             server_said: Mutex::default(),
             lyrics_here: Default::default(),
             words: Default::default(),
@@ -561,18 +565,10 @@ impl Core {
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
+        self.read_previous();
         let q = self.read_queue()?;
         let (stored, len) = (q.stored(), q.songs.len());
-        let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
-        let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
-        let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
-        let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
-        let q = queue_without(saved, |song| !self.restores_song(song));
-        self.session.register(q.songs.clone());
-        // Set again, the queue follows its songs list as before it was saved.
-        if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
-            self.session.songs_listed(list);
-        }
+        let q = self.register_restored(self.restorable(q));
         if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
             self.queue_loaded(stamp, rows, &q.songs);
         }

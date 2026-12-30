@@ -204,6 +204,9 @@ pub struct QueueShown {
     pub jam: bool,
     /// Another device's rows as numbered there (`Mirror::rows_rev`); 0 for this device's own.
     pub rows_rev: u64,
+    /// The queue played before this one on the same device, which [`Handle::restore_previous`] takes back;
+    /// None in a jam.
+    pub previous: Option<nori_core::PreviousQueue>,
 }
 
 impl QueueShown {
@@ -261,7 +264,7 @@ impl QueueShown {
             }
         };
         let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0, listable: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
-        let mut queue = QueueShown { view, songs, seqs: Arc::default(), rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev };
+        let mut queue = QueueShown { view, songs, seqs: Arc::default(), rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev, previous: e.mirror.previous_queue.filter(|_| !jam) };
         queue.seqs = seqs.unwrap_or_else(|| queue.legacy_sequences(before));
         queue
     }
@@ -362,13 +365,13 @@ impl Handle {
             Playback::Jam(Some(e)) => QueueShown::mirrored(&e, true, by, there),
             Playback::Jam(None) => {
                 let view = PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len: 0, list_rev: 0, order: Vec::new(), queued: Vec::new(), index: -1, shuffle: false, repeat: 0, bridging: false, rev: 0 };
-                QueueShown { view, songs: Arc::default(), seqs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true, rows_rev: 0 }
+                QueueShown { view, songs: Arc::default(), seqs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true, rows_rev: 0, previous: None }
             }
             Playback::Here => {
                 let SharedView { view, songs, seqs } = self.core.session.view_shared(before.map_or(u64::MAX, |q| q.view.list_rev));
                 let songs = songs.map(Arc::from).or(before.map(|q| q.songs.clone())).unwrap_or_default();
                 let rows = nori_core::stage::rows_of_view(&view, &songs, self.heard_index(view.index));
-                QueueShown { view, songs, seqs, rows, by, mirrored: false, jam: false, rows_rev: 0 }
+                QueueShown { view, songs, seqs, rows, by, mirrored: false, jam: false, rows_rev: 0, previous: self.core.previous_queue() }
             }
         }
     }
@@ -380,14 +383,14 @@ impl Handle {
         match self.playback() {
             Playback::There(e) => {
                 let m = &e.mirror;
-                return q.rows_rev == 0 || q.rows_rev != m.rows_rev || (q.view.rev, q.view.repeat, q.view.shuffle) != (m.rev, m.repeat, m.shuffle) || q.rows.now != m.at.map_or(-1, |a| a as i32);
+                return q.rows_rev == 0 || q.rows_rev != m.rows_rev || (q.view.rev, q.view.repeat, q.view.shuffle) != (m.rev, m.repeat, m.shuffle) || q.rows.now != m.at.map_or(-1, |a| a as i32) || q.previous != m.previous_queue;
             }
             Playback::Jam(_) => return true,
             Playback::Here if q.mirrored => return true,
             Playback::Here => {}
         }
         let (rev, repeat, index) = self.core.session.playlist(|p| (p.rev(), p.repeat(), p.current().map_or(-1, |c| c as i32)));
-        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index)
+        q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index) || q.previous != self.core.previous_queue()
     }
 
     /// The song heard, which during a mix is not yet the queue's current one (`current`).

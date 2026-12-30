@@ -140,6 +140,7 @@ impl RemotePlayer for HostPlayer {
             Op::RestoreCleared => {
                 h.restore_all_here();
             }
+            Op::RestoreQueue { id } => h.restore_previous_here(id),
             Op::Move { from, to, .. } => h.move_here(from as usize, to as usize),
             Op::Restore { song, index } => h.put_back_from_afar(song, index as usize),
             Op::Add { songs, next } => h.enqueue_here(songs, next),
@@ -908,6 +909,7 @@ pub(crate) mod tests {
             shuffle: true,
             repeat: 0,
             modes: None,
+            previous_queue: None,
             next: Some(2),
             previous: Some(0),
             volume: Some(40),

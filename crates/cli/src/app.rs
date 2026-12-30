@@ -155,6 +155,8 @@ pub enum Cmd {
     Clear,
     /// Undo the last removal while it is on offer (`Session::undo`).
     Undo,
+    /// Takes back this queue, played before the one shown (`Session::restore_previous`).
+    RestoreQueue(i64),
     Move(usize, usize),
     Shuffle(bool),
     /// The next repeat mode after the one shown.
@@ -3046,6 +3048,7 @@ pub enum Button {
     Repeat,
     Clear,
     Keep,
+    RestoreQueue,
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
@@ -3171,6 +3174,8 @@ impl Seals {
 pub struct Queued {
     pub view: PlaylistView,
     pub songs: std::sync::Arc<[std::sync::Arc<Song>]>,
+    /// The queue played before it, while it can be restored.
+    pub previous: Option<nori_core::PreviousQueue>,
 }
 
 impl std::ops::Deref for Queued {
@@ -6827,8 +6832,9 @@ impl App {
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
             Action::Clear if self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() => self.stop_all_downloads(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
+            Action::RestoreQueue if self.queue_in_focus() => self.restore_queue(),
             Action::QueueSetting(i) if self.queue_in_focus() => self.queue_setting(i),
-            Action::Clear | Action::Keep | Action::QueueSetting(_) => self.dirty = false,
+            Action::Clear | Action::Keep | Action::RestoreQueue | Action::QueueSetting(_) => self.dirty = false,
             Action::MoveUp | Action::MoveDown if self.on_settings() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
                 Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
                 None => match self.settings.move_here(a == Action::MoveUp) {
@@ -8252,6 +8258,14 @@ impl App {
         }
     }
 
+    /// Takes back the queue played before the one shown, while it is on offer.
+    fn restore_queue(&mut self) {
+        match self.queue.as_ref().and_then(|q| q.previous) {
+            Some(p) => self.cmds.push(Cmd::RestoreQueue(p.id)),
+            None => self.dirty = false,
+        }
+    }
+
     /// The queue's songs in play order go into a playlist picked next, where the queue offers it.
     fn keep_queue(&mut self) {
         let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| Song::clone(s))).collect()).unwrap_or_default();
@@ -9124,6 +9138,7 @@ impl App {
             Button::Clear => self.clear_queue(),
             Button::JamAnswer(yes) => self.jam_answer(yes),
             Button::Keep => self.keep_queue(),
+            Button::RestoreQueue => self.restore_queue(),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
             Button::DevicePage(i) => self.device_page_open(i),

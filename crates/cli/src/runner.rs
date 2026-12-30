@@ -1358,7 +1358,7 @@ impl Runner {
         }
         if stale {
             let q = s.queue_shown(self.queue.as_ref());
-            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone() });
+            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone(), previous: q.previous });
             app.queue_from = q.rows.from.clone();
             app.queue_next = (q.rows.next_songs, q.rows.next_seconds);
             self.queue = Some(q);
@@ -1827,6 +1827,7 @@ impl Runner {
             Cmd::Jump(i) => s.jump(i),
             Cmd::Remove(i) => s.remove(i),
             Cmd::Undo => s.undo(),
+            Cmd::RestoreQueue(id) => s.restore_previous(id),
             Cmd::Clear => s.clear_upcoming(),
             Cmd::Move(from, to) => s.move_song(from, to),
             Cmd::Shuffle(on) => s.shuffle(on),

@@ -462,6 +462,8 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | The queue to save | `rules::queue_keep(QueueMoment)` | The session |
 | Network failure during playback | `Core::bridge_take` gives a `BridgeTake` | The session |
 | A song removed or the queue cleared | `undo::UNDO_MS`, `playlist_restore`, `playlist_restore_all` | `Session::put_back`, `put_back_cleared` |
+| Something else plays in place of the queue | Before setting the new queue, `Core::queue_replaced`. A player that sets the new queue's shuffle first calls `playlist_replacing` before that, or the old play order is lost. | The session |
+| Restore the queue played before | `Core::previous_queue` to show it, `previous_load`, then `previous_swap` in the step that sets it | `QueueShown::previous`, `Handle::restore_previous` |
 | The queue's own actions | `menus::queue_actions` | The same |
 | Load a page | `Client::read_cached(read, PageShown)` | `crates/host/src/pages.rs` |
 | A list read a page at a time | `paged::Paged` | The same |

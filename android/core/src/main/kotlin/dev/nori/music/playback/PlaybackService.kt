@@ -104,6 +104,8 @@ class PlaybackService : MediaLibraryService() {
         /** The queue's Clear, and its undo: the songs after the one playing go, or come back where they were. */
         const val CMD_CLEAR = "nori.clear"
         const val CMD_PUT_BACK_CLEARED = "nori.putBackCleared"
+        const val CMD_RESTORE_QUEUE = "nori.restoreQueue"
+        const val ARG_QUEUE = "queue"
         /** Broadcast inside the package on every track or play-state change while a home-screen widget is placed (PlacedWidgets). */
         const val ACTION_STATE = "dev.nori.music.STATE"
         const val EXTRA_TITLE = "title"
@@ -919,6 +921,7 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Remove -> controls.removeMediaItem(op.index.toInt())
                 dev.nori.music.ffi.remote.Op.Clear -> controls.clearUpcoming()
                 dev.nori.music.ffi.remote.Op.RestoreCleared -> controls.restoreAll()
+                is dev.nori.music.ffi.remote.Op.RestoreQueue -> controls.restoreQueue(op.id)
                 is dev.nori.music.ffi.remote.Op.Move -> controls.moveMediaItem(op.from.toInt(), op.to.toInt())
                 // Where it was, if the core still has it as taken out (MediaItems.restored), else at its index.
                 is dev.nori.music.ffi.remote.Op.Restore -> {
@@ -1076,16 +1079,31 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             claim()
+            replacing(mediaItems.filter { it.queuedAs().let { h -> h == Hand.NEXT || h == Hand.LAST } }.keys())
+            install(mediaItems, startIndex, startPositionMs)
+        }
+
+        /** The queue held is about to go: one with songs added by hand can be restored, unless they are all among [handed], those of the new one. */
+        private fun replacing(handed: List<ItemKey>) {
+            holder?.core?.queueReplaced(place(), handed)
+        }
+
+        /** Where the queue held goes on from: a song played out starts again rather than at its end. */
+        private fun place(): ULong = if (playbackState == Player.STATE_ENDED) 0uL else currentPosition.coerceAtLeast(0).toULong()
+
+        /** [mediaItems] as the new queue, shuffled as the player is set now ([shuffle]) or as they say. */
+        private fun install(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, shuffle: Boolean = wrappedPlayer.shuffleModeEnabled) {
             offlineBridge?.abandon()
             // A list shuffled ahead (a weighted shuffle, a saved queue) plays in its order (MediaItems.shuffled).
             val order = mediaItems.firstOrNull()?.shuffledAs()
             // The page it was started from, if any (MediaItems.origin): a new queue replaces the last one's.
             val origin = mediaItems.firstOrNull()?.origin()
             val c = if (order != null) nori.session.playlistSetShuffled(ids(mediaItems), order.map { it.toUInt() }, startIndex.takeIf { it >= 0 }?.toUInt(), origin)
-            else nori.session.playlistSet(ids(mediaItems), startIndex.coerceAtMost(mediaItems.size - 1).takeIf { it >= 0 }?.toUInt(), wrappedPlayer.shuffleModeEnabled, origin)
+            else nori.session.playlistSet(ids(mediaItems), startIndex.coerceAtMost(mediaItems.size - 1).takeIf { it >= 0 }?.toUInt(), shuffle, origin)
             // Songs that say how they came in (a saved queue's, MediaItems.queued) keep it.
             val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
             if (hands.any { it != Hand.NO }) nori.session.playlistMark(hands)
+            if (shuffle != wrappedPlayer.shuffleModeEnabled) super.setShuffleModeEnabled(shuffle)
             super.setMediaItems(mediaItems, c.at?.toInt() ?: 0, if (startIndex == C.INDEX_UNSET) C.TIME_UNSET else startPositionMs)
             onQueueSet?.invoke()
             if (c.follows) follow()
@@ -1104,6 +1122,7 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             claim()
+            replacing(op.marks?.queued.orEmpty().mapNotNull { op.songs.getOrNull(it.toInt())?.key })
             offlineBridge?.abandon()
             val made = items(op.songs).toMutableList()
             val at = op.index.toInt().coerceIn(0, made.lastIndex)
@@ -1154,6 +1173,36 @@ class PlaybackService : MediaLibraryService() {
             if (back.isEmpty()) return
             player.putBack(back.map { it.at.toInt() }.zip(items(back.map { it.song })))
             if (playbackState == Player.STATE_IDLE) prepare()
+        }
+
+        /**
+         * Previous queue [id] back as it was (the core's `previous_load`), and the one held in its place. It
+         * plays on while music plays and waits paused otherwise. Read and made off the main thread; a queue
+         * installed meanwhile, or another profile's, stays.
+         */
+        fun restoreQueue(id: Long) {
+            val h = holder ?: return
+            val core = h.core ?: return
+            if (player.receiving) return
+            val held = PlaylistJni.origin(nori.sessionHandle)
+            scope.launch {
+                val q = withContext(saves) { dev.nori.music.logged("previous queue") { core.previousLoad(id) } }
+                val items = q?.let { withContext(Dispatchers.Default) { resumed(it) } }.orEmpty().toMutableList()
+                if (holder !== h || h.core !== core || player.receiving || PlaylistJni.origin(nori.sessionHandle) != held) return@launch
+                // No longer on offer: the page stops offering it.
+                if (q == null || items.isEmpty() || !core.previousSwap(id, place())) return@launch onQueueSet?.invoke() ?: Unit
+                val at = q.index.toInt()
+                // Both queues are on the same song after a tap on the one playing in a list: it goes on.
+                val goesOn = playbackState != Player.STATE_ENDED && currentMediaItem?.key == items[at].key
+                if (goesOn) items[at] = items[at].kept()
+                nori.session.playlistRepeat(q.repeat)
+                super.setRepeatMode(q.repeat.toInt())
+                install(items, at, if (goesOn) currentPosition else q.positionMs.toLong(), q.order != null)
+                if (playbackState == Player.STATE_IDLE && playWhenReady) prepare()
+                keepQueue(dev.nori.music.ffi.queue.QueueMoment.EDITED)
+                dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
+                onQueueSet?.invoke()
+            }
         }
 
         override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)
@@ -1407,6 +1456,8 @@ class PlaybackService : MediaLibraryService() {
         val h = holder ?: return false
         if (h.key == key) {
             val unsaved = h.core == null
+            // Opened again with its queue playing on, it has loaded none.
+            if (h.core !== core) scope.launch { withContext(saves) { core.previousRead() }; onQueueSet?.invoke() }
             h.core = core
             if (unsaved) persistQueue(push = false)
         }
@@ -1687,7 +1738,7 @@ class PlaybackService : MediaLibraryService() {
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(SessionCommand(CMD_SLEEP, Bundle.EMPTY)).add(SessionCommand(CMD_TUNING, Bundle.EMPTY))
                 .add(SessionCommand(CMD_FAVOURITE, Bundle.EMPTY)).add(SessionCommand(CMD_UNFAVOURITE, Bundle.EMPTY)).add(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_FILL_NEXT, Bundle.EMPTY)).add(SessionCommand(CMD_REPEAT, Bundle.EMPTY)).add(SessionCommand(CMD_RADIO, Bundle.EMPTY))
-                .add(SessionCommand(CMD_CLEAR, Bundle.EMPTY)).add(SessionCommand(CMD_PUT_BACK_CLEARED, Bundle.EMPTY)).add(SessionCommand(CMD_CLOSE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CLEAR, Bundle.EMPTY)).add(SessionCommand(CMD_PUT_BACK_CLEARED, Bundle.EMPTY)).add(SessionCommand(CMD_RESTORE_QUEUE, Bundle.EMPTY)).add(SessionCommand(CMD_CLOSE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_PLUGIN_BUTTON, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_NEXT, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_QUEUE, Bundle.EMPTY))
                 .add(SessionCommand(CarTree.CMD_ITEM_FAVOURITE, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_DOWNLOAD, Bundle.EMPTY)).build()
             if (controller.packageName != packageName) dev.nori.music.NoriLog.i("session: ${controller.packageName} connects")
@@ -1727,6 +1778,7 @@ class PlaybackService : MediaLibraryService() {
                 if (command.customAction == CMD_CLOSE && closable()) close()
                 if (command.customAction == CMD_CLEAR) controls.clearUpcoming()
                 if (command.customAction == CMD_PUT_BACK_CLEARED) controls.restoreAll()
+                if (command.customAction == CMD_RESTORE_QUEUE) controls.restoreQueue(args.getLong(ARG_QUEUE))
                 if (command.customAction == CMD_TUNING) tuning(controller, args.getBoolean(ARG_ON))
                 if (command.customAction == CMD_REPEAT) shown.repeatMode = when (shown.repeatMode) {
                     Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -1863,6 +1915,7 @@ class PlaybackService : MediaLibraryService() {
         letGo()
         if (shown === elsewhere) elsewhere.startsShuffled = q.shuffle
         else if (!useReceiver()) {
+            nori.session.playlistReplacing()
             nori.session.playlistShowShuffle(q.shuffle)
             controls.shuffleModeEnabled = q.shuffle
         }

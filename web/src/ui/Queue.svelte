@@ -204,6 +204,15 @@
     {/if}
   </div>
 {/if}
+{#if n?.previousQueue}
+  {@const previous = n.previousQueue}
+  <!-- The queue played before this one, for a click in the library that replaced it by accident. It stays
+       above the list, whose rows are all this queue's. -->
+  <div class="previous">
+    <span class="from clip">{W.previousQueue(previous.songs)}</span>
+    <button class="clear restore" onclick={() => void player.restoreQueue(previous.id)}>{W.restoreQueue}</button>
+  </div>
+{/if}
 <ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:near.watch use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true, long: () => (near.long ? { first: current + 1, count: after } : null), hold: (at) => near.hold(at === null ? null : items.findIndex((item) => item.q && item.at === at)) }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
@@ -298,7 +307,8 @@
     width: 16px;
     height: 16px;
   }
-  .top {
+  .top,
+  .previous {
     display: flex;
     align-items: center;
   }
@@ -338,6 +348,14 @@
   .clear:hover,
   .keep:hover {
     background: var(--hover);
+  }
+  .previous {
+    margin-top: -4px;
+    padding-bottom: 6px;
+  }
+  .restore {
+    color: var(--ink);
+    font-weight: 600;
   }
   /* Keep the mode controls on one line. */
   /* On the rows' edges, as the line above: from where a row's cover starts to where its buttons end. */

@@ -1219,6 +1219,15 @@ impl Handle {
             alog::crash(empty);
             return self.engine.queue_changed();
         };
+        let (index, position_ms) = (q.index, q.position_ms as i64);
+        let at = self.set_kept(q);
+        self.engine.go_to(at.at.unwrap_or(index) as usize, position_ms);
+        self.after_kept(&at);
+    }
+
+    /// Sets kept queue `q`: its order, repeat, page and marks as they were.
+    fn set_kept(&self, q: nori_core::PlayQueue) -> nori_core::playlist::QueueChange {
+        let session = &self.core.session;
         let ids = q.songs.iter().map(Keyed::key).collect();
         let at = match q.order {
             Some(order) => session.set_shuffled(ids, order, Some(q.index), q.origin),
@@ -1228,14 +1237,68 @@ impl Handle {
         session.repeat(q.repeat);
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
-        self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
-        if at.follows {
+        at
+    }
+
+    /// Brings a kept queue up to date: the rest of its page's songs, and its seals as they are now.
+    fn after_kept(&self, change: &nori_core::playlist::QueueChange) {
+        if change.follows {
             self.follow();
         }
         if !self.offline {
             let (client, hearts) = (self.client.clone(), self.hearts());
             self.run(async move { client.queue_favourites(hearts).await });
         }
+    }
+
+    /// Takes back queue `id`, played before this one on the device playing ([`crate::player::QueueShown::previous`]).
+    /// The two swap, so it is undone the same way.
+    pub fn restore_previous(&self, id: i64) {
+        match self.playback() {
+            crate::player::Playback::Here => self.restore_previous_here(id),
+            crate::player::Playback::There(e) => e.send(Op::RestoreQueue { id }),
+            crate::player::Playback::Jam(_) => {}
+        }
+    }
+
+    /// [`Handle::restore_previous`] here: it plays on while music plays and waits paused otherwise. The
+    /// stored songs are read among the session's tasks. A song picked meanwhile plays instead.
+    pub(crate) fn restore_previous_here(&self, id: i64) {
+        let pressed = self.picked();
+        let me = self.clone();
+        self.run(async move {
+            let kept = me.core.previous_load(id);
+            let plays = me.plays.lock();
+            if plays.closed || plays.pressed != pressed {
+                return;
+            }
+            let (heard, ms, state, song) = me.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s), s.state, s.id.clone()));
+            let Some(q) = kept.ok().flatten().filter(|_| me.core.previous_swap_at(id, heard, ms)) else {
+                drop(plays);
+                return me.note(Note::NothingToPutBack);
+            };
+            let (index, position_ms) = (q.index, q.position_ms as i64);
+            // Both queues are on the same song after a tap on the one playing in a list: it goes on.
+            let goes_on = matches!(state, State::Playing | State::Paused) && q.songs.get(index as usize).map(Keyed::key) == song;
+            let change = me.set_kept(q);
+            let at = change.at.unwrap_or(index) as usize;
+            if goes_on {
+                // Nothing to move.
+            } else if state == State::Playing {
+                me.engine.play_at(at, position_ms);
+            } else {
+                me.engine.park_at(at, position_ms);
+            }
+            me.told_of_edit();
+            me.after_kept(&change);
+        });
+    }
+
+    /// Something else is about to play here: a queue with songs added by hand can be taken back
+    /// (`Core::queue_replaced_at`). `handed`: the songs added by hand in a queue another device hands over.
+    fn queue_replaced(&self, handed: &[ItemKey]) {
+        let (heard, ms) = self.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s)));
+        self.core.queue_replaced_at(heard, ms, handed);
     }
 
     /// A new group takes a copy of this library's queue in the pairing
@@ -3019,6 +3082,8 @@ impl Handle {
         let st = self.engine.status();
         let goes_on = play && !shuffle && st.state == State::Playing && st.id == Some(songs[index].key())
             && (st.position_now() - position_ms).abs() < GOES_ON_MS;
+        let added = marks.iter().flat_map(|m| &m.queued).filter_map(|&i| songs.get(i as usize)).map(Keyed::key).collect::<Vec<_>>();
+        self.queue_replaced(&added);
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
         self.engine.queue_changed();
@@ -3079,6 +3144,7 @@ impl Handle {
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
+        self.queue_replaced(&[]);
         let q = &self.core.session;
         q.register(songs.clone());
         let ids: Vec<_> = songs.iter().map(Keyed::key).collect();
@@ -3173,6 +3239,11 @@ impl Handle {
     }
 }
 
+
+/// Where a queue left now goes on from: its last song played out starts again rather than at its end.
+fn played_ms(s: &nori_engine::Status) -> u64 {
+    if s.state == State::Ended { 0 } else { s.position_now().max(0) as u64 }
+}
 
 /// `songs` as they may be added to a queue: a single picked song may be a provider's; lists never include
 /// them (the server downloads whatever is requested).

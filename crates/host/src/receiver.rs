@@ -161,7 +161,7 @@ impl Receiver {
                 }
                 true
             }
-            Op::RestoreCleared | Op::Restore { .. } => true,
+            Op::RestoreCleared | Op::RestoreQueue { .. } | Op::Restore { .. } => true,
             _ => false,
         }
     }

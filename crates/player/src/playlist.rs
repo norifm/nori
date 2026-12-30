@@ -397,6 +397,8 @@ impl Playlist {
         self.list_rev += 1;
         self.taken.clear();
         self.taken_parked = None;
+        // The entry that plays on is part of the new list now.
+        self.first_batch = 0..0;
         self.hand = vec![Hand::No; n];
         self.parked = None;
         self.lit = shuffling;

@@ -151,6 +151,9 @@ class Say(private val r: Resources) {
     val undo: String = r.getString(R.string.undo)
     fun queueRemoved(title: String): String = r.getString(R.string.queue_removed, title)
     fun queueCleared(n: Int): String = r.getQuantityString(R.plurals.queue_cleared, n, n)
+    private val queuePrevious: String = r.getString(R.string.queue_previous)
+    fun previousQueue(songs: Int): String = "$queuePrevious · ${songs(songs)}"
+    val queueRestore: String = r.getString(R.string.queue_restore)
     fun coversFailed(n: Int): String = r.getQuantityString(R.plurals.settings_covers_failed, n, n)
     val cancel: String = r.getString(R.string.cancel)
     val done: String = r.getString(R.string.done)

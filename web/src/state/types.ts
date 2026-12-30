@@ -141,6 +141,8 @@ export type Now = {
   deviceKind: string | null;
   /** That device's AutoMix and autofill, if it tells them. */
   modes: string | null;
+  /** The queue played before this one on the same device, while it can be restored. */
+  previousQueue: { id: number; songs: number } | null;
   jam: boolean;
   /** The browser's media session shows it: not while another device plays. */
   system: boolean;

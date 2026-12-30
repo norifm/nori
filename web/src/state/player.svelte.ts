@@ -360,6 +360,14 @@ class Player {
     await this.refresh();
   }
 
+  /** Takes back queue `id`, played before the one shown; the two swap. */
+  async restoreQueue(id: number) {
+    if (!rpc.player) return;
+    ui.takeUndo();
+    await ask("restore_queue", id);
+    await this.refresh();
+  }
+
   async seek(ms: number) {
     // Shown there at once; the session's answer follows.
     this.anchor = { ...this.anchor, ms, at: performance.now() };

@@ -4,7 +4,7 @@
 //! the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use nori_model::{PageOrigin, QueueMarks, QueueModes, Song};
+use nori_model::{PageOrigin, PreviousQueue, QueueMarks, QueueModes, Song};
 use serde::{Deserialize, Serialize};
 
 /// How long the door holds a poll with nothing new. Under the 60 s read timeout of common
@@ -280,6 +280,9 @@ pub enum Op {
     /// Undoes the last [`Op::Clear`]: the songs it took out go back where they were in the device's
     /// queue, if it still offers their undo.
     RestoreCleared,
+    /// Takes back the queue the device played before this one, while it still offers that
+    /// [`DeviceState::previous`]. Sent only to a device that does, so never to an older one.
+    RestoreQueue { id: i64 },
     /// Undoes a [`Op::Remove`]: `song` goes back where it was in the device's queue (its turn under
     /// shuffle too), or at list index `index` if the device no longer has it as taken out.
     Restore { song: Song, index: u32 },
@@ -634,6 +637,10 @@ pub struct DeviceState {
     /// How its queue plays on, for the user's own devices; None in a jam or from an older device.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub modes: Option<QueueModes>,
+    /// The queue it played before this one, which [`Op::RestoreQueue`] takes back, for the user's own
+    /// devices; None in a jam or from an older device.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousQueue>,
     /// The jam this device hosts.
     #[serde(skip_serializing_if = "unset")]
     pub jam: Option<JamState>,
