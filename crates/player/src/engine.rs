@@ -33,6 +33,8 @@ use crate::pcm::{ByteStretcher, Format};
 const DRY_US: i64 = 1_500_000;
 /// Read this far past the start of a plan that comes only now, a song keeps to the plan it had.
 const LATE_PLAN_US: i64 = 1_000_000;
+/// A mix's buffers (up to 16 MB) are made once the song is read to this close to it, and until then the last mix's are gone.
+const PREPARE_AHEAD_US: i64 = 10_000_000;
 /// A hold younger than this is exempt from [`DRY_US`] (a seek into a transition starts with no runway).
 const HOLD_GRACE_MS: i64 = 10_000;
 /// Maximum gain applied to a song's buffers ([`TransitionEngine::set_gain`]): +24 dB.
@@ -616,8 +618,9 @@ struct Flight {
     repeat: Option<Repeat>,
     /// The outgoing song's glide under a bend.
     out_glide: Option<OutGlide>,
-    /// Built with the plan (keep_pitch), used when the next track begins; see `prepare`.
-    pending_stretch: Option<(ByteStretcher, bool)>,
+    /// Built with the plan, used when the next track begins, with the pitch setting and format it was built for (in
+    /// `prepare`).
+    pending_stretch: Option<(ByteStretcher, bool, Format)>,
     /// The stream the mix is consuming; `None` while mixing until it is announced (after the boundary, as media3 does).
     mix_source_id: Option<StreamId>,
 }
@@ -691,6 +694,8 @@ pub struct TransitionEngine {
     /// What a flush drops.
     flight: Flight,
 
+    /// The buffers of a mix are made ([`TransitionEngine::prepare`]) and not let go of yet.
+    prepared: bool,
     tail: Vec<u8>,
     /// The held stream's stream offset.
     held_offset_us: i64,
@@ -795,6 +800,7 @@ impl TransitionEngine {
             landing: Landing::None,
             offset_us: 0,
             flight: Flight::default(),
+            prepared: false,
             tail: Vec::new(),
             held_offset_us: 0,
             held_gain: 1.0,
@@ -834,7 +840,7 @@ impl TransitionEngine {
     /// After a jump, ask for the new stream's ending as soon as its queue window is known.
     pub(crate) fn plan_opening<H: Host>(&mut self, host: &mut H, stream: StreamId) {
         self.playing_id = Some(stream);
-        self.refresh_plan(host);
+        self.refresh_plan(host, None);
     }
 
     /// Asks for the playing track's plan again now (e.g. a new analysis arrived), so that the mix out
@@ -847,7 +853,7 @@ impl TransitionEngine {
         }
         let same = self.flight.plan_for == self.playing_id;
         let had = std::mem::replace(&mut self.flight.ending, Ending::Ask);
-        self.refresh_plan(host);
+        self.refresh_plan(host, Some(read_us));
         let (Ending::Planned(mut had), Ending::Planned(new), Plans::Own) = (had, &self.flight.ending, &self.plans) else { return };
         let late = read_us - new.out_start_us() > LATE_PLAN_US;
         if !same || !late || had.incoming_id != new.incoming_id || had.out_start_us() < read_us {
@@ -1323,13 +1329,13 @@ impl TransitionEngine {
             Landing::Mix(us) => Some(us),
             _ => None,
         };
-        let mut p = self.refresh_plan(host);
+        let track_pos = pts_us - self.offset_us;
+        let mut p = self.refresh_plan(host, Some(track_pos));
         if p.is_none() && self.playing_id != self.current_id {
             // A stale playing id (rapid skips): trust the decoder's id; costs one replan.
             self.playing_id = self.current_id.clone();
-            p = self.refresh_plan(host);
+            p = self.refresh_plan(host, Some(track_pos));
         }
-        let track_pos = pts_us - self.offset_us;
         let fb = out.frame_bytes();
         let frames = (buf.len() / fb) as i64;
         let start_of = |p: Option<(i64, i64)>| p.map_or(i64::MAX, |(start_us, _)| {
@@ -1341,7 +1347,7 @@ impl TransitionEngine {
             // It begins before the player had its say (read anew right there): this is the mix, for whoever asks.
             host.parting(&id.song, id.seq, Parting::Refused);
             self.flight.ending = Ending::Ask;
-            p = self.refresh_plan(host);
+            p = self.refresh_plan(host, Some(track_pos));
             start_frame = start_of(p);
         }
         // Past the start but inside the transition (a seek): hold what is left. At or past its end: nothing to hold.
@@ -1457,7 +1463,8 @@ impl TransitionEngine {
 
     /// The playing song's plan as (start, duration) µs, asked for when unknown. A gapless answer is
     /// often transient (queue edits, analyses landing), so it is asked again after [`NULL_PLAN_RETRY_MS`].
-    fn refresh_plan<H: Host>(&mut self, host: &mut H) -> Option<(i64, i64)> {
+    /// `at_us`: how far the song is read, where that is known; its mix is prepared only near it.
+    fn refresh_plan<H: Host>(&mut self, host: &mut H, at_us: Option<i64>) -> Option<(i64, i64)> {
         let id = self.playing_id.as_ref()?;
         let now = host.now_ms();
         let known = self.flight.plan_for.as_ref() == Some(id)
@@ -1479,8 +1486,10 @@ impl TransitionEngine {
             }
         }
         if !known || self.flight.prepare_on_audio {
-            self.flight.prepare_on_audio = self.fresh;
-            if !self.fresh {
+            // While the output still waits to open in another format, all of it would be made for the old one.
+            let early = self.plan().is_some_and(|p| at_us.is_none_or(|at| p.out_start_us() - at > PREPARE_AHEAD_US));
+            self.flight.prepare_on_audio = self.fresh || self.pending_format.is_some() || early;
+            if !self.flight.prepare_on_audio {
                 if let Some(p) = self.plan().cloned() {
                     self.prepare(&p);
                 } else if let Some((m, ..)) = self.mixer.as_mut() {
@@ -1488,13 +1497,34 @@ impl TransitionEngine {
                 }
             }
         }
+        if self.prepared && (self.flight.prepare_on_audio || self.plan().is_none()) {
+            self.free_mix_buffers();
+        }
         self.plan().map(|p| (p.out_start_us(), p.held_us()))
     }
 
-    /// Allocates what the transition needs when the plan arrives, not when the mix starts (allocating
+    /// Lets go of what the last mix was made in, once nothing of it is still to be made. What is queued of it is its own.
+    fn free_mix_buffers(&mut self) {
+        let f = &self.flight;
+        if f.phase != Phase::Pass || f.release.is_some() || f.repeat.is_some() || !self.drum_input.data.is_empty() || !self.stash.is_empty() {
+            return;
+        }
+        self.prepared = false;
+        self.mixer = None;
+        self.drum_input = DrumInput::default();
+        self.flight.pending_stretch = None;
+        self.out_stretch = None;
+        for buffer in [&mut self.tail, &mut self.loop_buf, &mut self.seam, &mut self.loop_in, &mut self.stash] {
+            *buffer = Vec::new();
+        }
+        self.pool.truncate(POOL_BLOCKS);
+    }
+
+    /// Allocates what the transition needs a while before it, not when the mix starts (allocating
     /// between two buffers can starve the output).
     fn prepare(&mut self, p: &Plan) {
         let Some(out) = self.out else { return };
+        self.prepared = true;
         self.buffered.reserve(1);
         let bytes = out.bytes(p.tail_us());
         if bytes > 0 && self.tail.len() < bytes {
@@ -1529,13 +1559,8 @@ impl TransitionEngine {
             // What two stretched buffers past the slice can hold (the slice's seam may end in the second).
             self.stash.reserve(1 << 18);
         }
-        if p.stretching() {
-            if self.flight.pending_stretch.as_ref().is_some_and(|(_, k)| *k != p.mixer.keep_pitch) {
-                self.flight.pending_stretch = None;
-            }
-            if self.flight.pending_stretch.is_none() {
-                self.flight.pending_stretch = Some((ByteStretcher::new(out.rate, out.channels, p.mixer.keep_pitch), p.mixer.keep_pitch));
-            }
+        if p.stretching() && !self.flight.pending_stretch.as_ref().is_some_and(|(_, k, f)| *k == keep && *f == out) {
+            self.flight.pending_stretch = Some((ByteStretcher::new(out.rate, out.channels, keep), keep, out));
         }
         // Even a decoder feeding one frame at a time needs at most
         // TAPS more queued pieces. Reserve small buffers for those.
@@ -1563,6 +1588,7 @@ impl TransitionEngine {
 
     /// Holds the ending from now (`at_ms`), `late_us` into the transition.
     fn begin_hold(&mut self, p: &Plan, out: Format, late_us: i64, before: Before, at_ms: i64) {
+        self.prepared = true;
         if let (Some(start_us), Some(end_us), Some(held)) =
             (self.flight.mix_from_us.take(), self.flight.mixed_end_us.take(), self.flight.held_from_us)
         {
@@ -1831,7 +1857,7 @@ impl TransitionEngine {
         // The repeats are copies, so the stretcher makes that much less of the mix.
         let repeats_us = m.repeats_ms() * 1000;
         if p.stretching() {
-            let taken = if !self.converting() { self.flight.pending_stretch.take().filter(|(_, k)| *k == m.keep_pitch).map(|(s, _)| s) } else { None };
+            let taken = if !self.converting() { self.flight.pending_stretch.take().filter(|(_, k, f)| *k == m.keep_pitch && *f == out).map(|(s, ..)| s) } else { None };
             self.flight.pending_stretch = None;
             let mut s = taken.unwrap_or_else(|| ByteStretcher::new(s_fmt.rate, s_fmt.channels, m.keep_pitch));
             let (glide_us, ramp_us) = match m.bend {
@@ -2425,7 +2451,7 @@ impl TransitionEngine {
 
     /// Whether the song flowing reaches its plan's start within `us` of `pts_us`.
     fn reaches_ending<H: Host>(&mut self, host: &mut H, pts_us: i64, us: i64) -> bool {
-        let Some((start_us, _)) = self.refresh_plan(host) else { return false };
+        let Some((start_us, _)) = self.refresh_plan(host, Some(pts_us - self.offset_us)) else { return false };
         let left = start_us - (pts_us - self.offset_us);
         if let Some(st) = &mut self.flight.stretch {
             st.s.limit_key_return((left.max(0) as f64 * st.format.rate as f64 / 1_000_000.0) as u64);
@@ -2571,7 +2597,8 @@ impl TransitionEngine {
     }
 
     fn recycle(&mut self, b: Vec<u8>) {
-        if self.pool.len() < peak::TAPS + POOL_BLOCKS + self.drum_input.data.capacity() / MIX_BLOCK {
+        let taps = if self.prepared { peak::TAPS } else { 0 };
+        if self.pool.len() < taps + POOL_BLOCKS + self.drum_input.data.capacity() / MIX_BLOCK {
             self.pool.push(b);
         }
     }
@@ -2813,6 +2840,7 @@ impl TransitionEngine {
         self.mixer = None;
         self.drum_input = DrumInput::default();
         self.pool.clear();
+        self.prepared = false;
         self.tail = Vec::new();
         self.loop_buf = Vec::new();
         self.seam = Vec::new();

@@ -15,7 +15,8 @@ use nori_core::transfers::{self, Needs, Saved, Work};
 use nori_core::{Core, ItemKey};
 use parking_lot::{Condvar, Mutex};
 
-use crate::core::{decode, listen, tempo, Analyses, Decoded, Model, Shelf};
+use crate::core::{decode, listen, listens, tempo, Analyses, Decode, Decoded, Shelf};
+use crate::cores::Cores;
 
 /// Saved songs waiting to be read back, and whether a thread works through them.
 #[derive(Debug, Default)]
@@ -235,12 +236,10 @@ impl Analyses {
 
     fn run(&self) {
         crate::arriving::lower_priority();
-        // Share the model across consecutive songs that need it.
-        let mut model = Model::new(&self.models);
         loop {
             let next = self.read_back.line.lock().next(|id| self.arrivals.lock().has(id));
             let Some(id) = next else { break };
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.process(&mut model, &id)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.process(&id)));
             if let Err(p) = done {
                 nori_core::alog::info(&format!("reading {id} back: {}", crate::panic_words(&*p)));
                 if let Some(c) = self.client() {
@@ -248,12 +247,11 @@ impl Analyses {
                 }
             }
         }
-        drop(model);
         self.read_back.ended.notify_all();
     }
 
     /// Reads `id` back for its pending analysis and beat model run.
-    fn process(&self, model: &mut Model, id: &ItemKey) {
+    fn process(&self, id: &ItemKey) {
         let Some(client) = self.client() else { return };
         let core = client.core();
         let tracker = core.transfers();
@@ -274,13 +272,23 @@ impl Analyses {
         if !classical && !read {
             return;
         }
+        if !classical && self.has_kept(core, id) && listens(core, read) {
+            let _turn = self.turn_for(id, true);
+            if let Some((measured, sounds)) = self.take_kept(core, id) {
+                tracker.with(|t| t.working(id, Work::Beats));
+                listen(self, core, id, sounds, measured);
+                crate::arriving::give_memory_back();
+                tracker.with(|t| t.work_done(id, Work::Beats));
+                return self.replan();
+            }
+        }
         let shelf = self.read_back.shelf.get().expect("a song is lined up only once a shelf is installed");
         let Some((pieces, hint)) = shelf.whole(id).and_then(|w| Some((crate::pieces::Pieces::open(&w.files).ok()?, w.hint))) else {
             nori_core::alog::info(&format!("reading {id} back: not whole on the disk"));
             return finish(core, id);
         };
         tracker.with(|t| t.working(id, if classical { Work::Analysis } else { Work::Beats }));
-        let listen_now = model.ready(core, read);
+        let listen_now = listens(core, read);
         if read && !listen_now {
             tracker.with(|t| t.work_done(id, Work::Beats));
             if !classical {
@@ -292,36 +300,47 @@ impl Analyses {
         let hint = hint.or_else(|| song.map(|s| s.suffix).filter(|s| !s.is_empty()));
         let cpu = crate::arriving::thread_cpu_ms();
         // Abandoned once it no longer waits (cancelled or timed out).
-        let decoded = decode(id, "reading back", Box::new(pieces), hint.as_deref(), expected_ms, listen_now, || tracker.with(|t| t.waits(id, Work::Analysis) || t.waits(id, Work::Beats)));
+        let cores = Cores::default();
+        let turn = self.turn_for(id, !classical);
+        let decoded = decode(id, "reading back", Box::new(pieces), hint.as_deref(), expected_ms, if listen_now { Decode::WholeAndEnds } else { Decode::Whole }, || {
+            cores.choose(|| !self.needs_soon(id, !classical));
+            tracker.with(|t| t.waits(id, Work::Analysis) || t.waits(id, Work::Beats))
+        });
         let Some(Decoded { stream, ends }) = decoded else { return };
-        let measured = stream.and_then(|s| core.analysis_finish_whole(id, s, expected_ms).ok().flatten());
+        let measured = stream.and_then(|s| if classical { core.analysis_finish_whole(id, s, expected_ms) } else { core.analysis_again(id, s, expected_ms) }.ok().flatten());
         nori_core::alog::info(&match &measured {
             Some(m) => format!("analysed {id} from the disk: {}", tempo(&m.track)),
             None => format!("analysed {id} from the disk: not stored"),
         });
         let stored = measured.is_some();
+        let sounds = measured.as_ref().zip(ends).map(|(m, ends)| ends.listen(&m.track));
         if classical {
             tracker.with(|t| t.work_done(id, Work::Analysis));
         }
         if listen_now {
-            if let Some((ends, measured)) = ends.zip(measured) {
+            if let Some((sounds, measured)) = sounds.zip(measured) {
                 if classical {
                     tracker.with(|t| t.working(id, Work::Beats));
                 }
-                listen(core, id, &*model, ends, measured);
+                listen(self, core, id, sounds, measured);
                 crate::arriving::give_memory_back();
             }
             tracker.with(|t| t.work_done(id, Work::Beats));
         }
+        drop(turn);
         if let (Some(a), Some(b)) = (cpu, crate::arriving::thread_cpu_ms()) {
             nori_core::alog::info(&format!("reading {id} back took {} ms of CPU", b.saturating_sub(a)));
         }
         if stored {
-            // Replan what was planned without it.
-            let measurers = self.arrivals.lock().measurers();
-            for m in measurers {
-                m.stored_elsewhere();
-            }
+            self.replan();
+        }
+    }
+
+    /// Replans what was planned without a song just stored.
+    fn replan(&self) {
+        let measurers = self.arrivals.lock().measurers();
+        for m in measurers {
+            m.stored_elsewhere();
         }
     }
 }

@@ -115,6 +115,9 @@ impl Core {
                 ear.listen();
             }
         }
+        if open != was {
+            self.session.lyrics_viewed(open);
+        }
     }
 
     fn words_ear(&self) -> Option<Arc<dyn Ear>> {

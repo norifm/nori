@@ -56,15 +56,20 @@ pub fn window_song_of(song: Option<&Song>, id: &ItemKey) -> WindowSong {
     }
 }
 
-fn window_song(s: &Store, id: &ItemKey) -> WindowSong {
+pub(crate) fn window_song(s: &Store, id: &ItemKey) -> WindowSong {
     window_song_of(s.song(id).map(|s| &**s), id)
 }
 
-/// AutoMix's measured mid-signal loudness of `id`, if analysed: in its source's rows of `db`.
+/// Whether `song` has no volume of its own and is leveled by what is measured of it.
+pub(crate) fn untagged(song: Option<&Song>) -> bool {
+    song.and_then(|s| s.replay_gain.as_ref()).is_none_or(|g| g.track_gain.is_none() && g.album_gain.is_none() && g.fallback_gain.is_none())
+}
+
+/// The measured mid-signal loudness of `id`, if any: in its source's rows of `db`.
 fn measured_lufs(db: &nori_db::Profile, id: &ItemKey) -> Option<f32> {
     let db = db.rows(&id.source)?;
-    let a = nori_automix::store::get(&db.lock(), &id.id).ok().flatten()?;
-    Some(a.lufs)
+    let found = nori_automix::store::loudness(&db.lock(), &id.id).ok().flatten();
+    found
 }
 
 /// Releases already in the queue, including the songs that can change ids after a download.
@@ -161,7 +166,7 @@ impl Session {
         if bit_perfect {
             return 1.0;
         }
-        let (run, mut song, channels) = self.store(|s| {
+        let (run, mut song, channels, untagged) = self.store(|s| {
             let w = |p: &Option<ItemKey>| p.as_ref().map(|i| window_song(s, i));
             let (b, c, a) = (w(&before), window_song(s, &current), w(&after));
             let run = in_album_order(b.as_ref(), &c, a.as_ref(), shuffling);
@@ -174,9 +179,8 @@ impl Session {
                 album_peak: g.album_peak,
             });
             let song = SongLoudness { tags, fallback_db: rg.and_then(|g| g.fallback_gain), measured_lufs: None };
-            (run, song, known.map_or(0, |s| s.channel_count))
+            (run, song, known.map_or(0, |s| s.channel_count), untagged(known.map(|song| &**song)))
         });
-        let untagged = song.tags.is_none_or(|g| g.track_gain.is_none() && g.album_gain.is_none()) && song.fallback_db.is_none();
         if untagged && prefs.mode != PlayerGainMode::Off {
             // Outside the store's lock: the database's is never taken inside it.
             song.measured_lufs = measured_lufs(&self.db, &current).map(|mid| stereo_loudness_of_mid(mid, channels));

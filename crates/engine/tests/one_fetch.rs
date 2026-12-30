@@ -112,6 +112,11 @@ impl Rig {
 
     /// `measures`: songs on the device are measured and listened to, too. Not so on the web.
     fn made(name: &str, ids: &[&str], measures: bool) -> Rig {
+        Rig::of(name, ids, measures, |k| (40, "wav", beat_wav(k * 17)))
+    }
+
+    /// `song`: how long the song at an index is, s, its suffix and its bytes.
+    fn of(name: &str, ids: &[&str], measures: bool, song: impl Fn(u32) -> (u32, &'static str, Vec<u8>)) -> Rig {
         let dir = nori_testdir::TempDir::new(name);
         let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
         let prefs = core.session.settings.current().unwrap();
@@ -122,9 +127,11 @@ impl Rig {
         let w = whole.clone();
         store.on_whole(Box::new(move |_| w.bump()));
         let mut net = Net::default();
-        let songs: Vec<Song> = ids.iter().map(|id| Song { id: id.to_string(), title: id.to_string(), duration: 40, suffix: "wav".into(), ..Default::default() }).collect();
+        let mut songs = Vec::new();
         for (k, id) in ids.iter().enumerate() {
-            net.files.insert(id.to_string(), Arc::new(beat_wav(k as u32 * 17)));
+            let (duration, suffix, bytes) = song(k as u32);
+            net.files.insert(id.to_string(), Arc::new(bytes));
+            songs.push(Song { id: id.to_string(), title: id.to_string(), duration, suffix: suffix.into(), ..Default::default() });
         }
         let net = Arc::new(net);
         core.session.register(songs);
@@ -191,9 +198,9 @@ fn one_fetch_per_song() {
     }
     // s3-s5 were measured as they arrived; only s1 and s2 may have been read back from disk.
     assert!(rig.analyses.measured_as_they_came() >= 3, "{} measured as they came: {:?}", rig.analyses.measured_as_they_came(), rig.net.requests.lock());
-    // With the rhythm model in the build, once more for the ends of each song whose turn comes.
-    let again = if nori_player::automix::beats::AVAILABLE { 5 } else { 2 };
-    assert!(rig.measurer.decoded() <= again, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
+    // The first three come together, where only one song's samples are kept for the rhythm model: the others are read back.
+    // s4 and s5 are not: it reads what was kept of their one decoding.
+    assert!(rig.measurer.decoded() <= 3, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
     let asked: Vec<String> = rig.net.requests.lock().iter().map(|(id, _)| id.clone()).collect();
     for id in ["s3", "s4", "s5"] {
         assert_eq!(asked.iter().filter(|a| *a == id).count(), 1, "{id} in one request, one burst: {asked:?}");
@@ -309,4 +316,68 @@ fn a_song_never_read_is_listened_to_again() {
     let (id, _) = stored("x2");
     rig.analyses.reads_no_ends();
     assert!(!listens(&id), "nothing to read it");
+}
+
+/// `secs` of beats, chords and a voice-like lead that differ by song, as `args` (ffmpeg's) encode them.
+fn long_song(k: u32, secs: usize, ext: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let mut noise = 7 + k;
+    let beat = 44_100 * 60 / (100 + 9 * k as usize);
+    let pcm: Vec<i16> = (0..44_100 * secs).flat_map(|i| {
+        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let t = i as f64 / 44_100.0;
+        let hit = (1.0 - (i % beat) as f64 / 3_000.0).max(0.0) * if i / beat % 4 == 0 { 0.5 } else { 0.3 };
+        let tone = |hz: f64| (t * hz * std::f64::consts::TAU).sin();
+        let root = [110.0, 146.8, 98.0, 130.8][i / beat / 8 % 4];
+        let lead = if i / beat % 32 > 12 { 0.12 * tone(root * 4.0 + 3.0 * tone(5.5)) } else { 0.0 };
+        let v = hit * (noise as i32 as f64 / 2e9) + 0.1 * (tone(root) + tone(root * 1.5)) + lead;
+        [v * 0.8, v * 0.7].map(|v| (v * 30_000.0) as i16)
+    }).collect();
+    let input = ["-f", "s16le", "-ar", "44100", "-ac", "2", "-i"];
+    let raw: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+    common::ffmpeg_cached(ext, &input, Some(&raw), args)
+}
+
+/// What the heap holds at its peak while songs arrive and are analysed, by owner: one song, and the queue's start with
+/// `NORI_SONGS`; then what stays while paused. With a digest of each analysis, equal when it is the same bit for bit.
+///
+///   tools/check.sh rust --cargo-profile release -p nori-engine --test engine arriving_heap --run-ignored only --no-capture
+#[test]
+#[ignore = "a report"]
+fn arriving_heap() {
+    use std::hash::{Hash, Hasher};
+    let kbps = std::env::var("NORI_KBPS").unwrap_or("320k".into());
+    let songs = std::env::var("NORI_SONGS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
+    let secs = std::env::var("NORI_SECONDS").ok().and_then(|n| n.parse().ok()).unwrap_or(240);
+    let ids = ["h1", "h2", "h3", "h4", "h5"];
+    let rig = Rig::of("arriving-heap", &ids[..songs], true, |k| (secs, "mp3", long_song(k, secs as usize, "mp3", &["-b:a", &kbps]).expect("ffmpeg")));
+    let mb = |b: i64| b as f64 / 1_048_576.0;
+    // Only what its songs bring is counted.
+    crate::perf_alloc::start_ledger();
+    let base = crate::perf_alloc::restart_peak();
+    let (t0, cpu) = (std::time::Instant::now(), crate::engine::cpu_ms());
+    rig.engine.play_at(0, 0);
+    assert!(rig.until(60, |r| r.engine.status().position_ms > 1_000), "{:?}", rig.engine.status());
+    rig.engine.pause();
+    rig.store.wait_ahead();
+    let fetched = t0.elapsed();
+    rig.settle();
+    let (all, cpu) = (t0.elapsed(), crate::engine::cpu_ms() - cpu);
+    let peak = crate::perf_alloc::peak() - base;
+    let left = crate::perf_alloc::restart_peak() - base;
+    println!("heap: {songs} songs | peak {:.2} MiB | left {:.2} MiB | fetched ahead in {fetched:.0?} | all in {all:.0?} | {cpu:.0} ms of CPU", mb(peak), mb(left));
+    for (what, rows) in ["peak", "left"].iter().zip(crate::perf_alloc::ledger()) {
+        for (size, by) in rows.iter().take(16) {
+            println!("heap:   {what} {:6.2} MiB  {by}", mb(*size as i64));
+        }
+    }
+    println!("heap:   {} measured as they came, {} decoded from the disk", rig.analyses.measured_as_they_came(), rig.measurer.decoded());
+    for id in &rig.ids {
+        let mut h = std::hash::DefaultHasher::new();
+        let row = rig.core.analysis_get(ItemKey::own(id)).unwrap().map(|r| nori_core::TrackAnalysis { analysed_ms: 0, ..r });
+        format!("{row:?}").hash(&mut h);
+        if let Some(dir) = std::env::var_os("NORI_ROWS") {
+            std::fs::write(std::path::Path::new(&dir).join(id), format!("{row:#?}")).unwrap();
+        }
+        println!("heap:   {id} {:016x} {:?}", h.finish(), row.map(|r| (r.bpm, r.intro_grid_source, r.outro_grid_source)));
+    }
 }

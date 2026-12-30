@@ -489,6 +489,10 @@ impl<T: Track> Sink<T> {
         }
         let at = self.splice(Remake::Sound);
         self.apply(to);
+        // Faster, more input is kept: room for it now, not on the buffer path.
+        if let Some(f) = self.format {
+            self.kept.make_room(self.kept_frames(f));
+        }
         // A later change made again from here runs the new settings, not those before.
         if at.is_some() {
             self.kept.mark_changed(self.run, self.made, self.run_media, &self.runner.chain, &mut self.runner.stages);
@@ -864,10 +868,12 @@ impl<T: Track> Sink<T> {
         }
     }
 
-    /// Input frames kept at `f`, played at 1x: what the track and its device hold and what they may reach
-    /// back to, from the mark before it to the end of a buffer being run.
+    /// Input frames kept at `f`: what the track and its device hold and what they may reach back to, from
+    /// the mark before it to the end of a buffer being run.
     fn kept_frames(&self, f: Format) -> u64 {
         let reach = (f.rate as i64 * (self.capacity_us + self.track.depth_us() + KEPT_BEHIND_US) / 1_000_000) as u64;
+        // Played faster, the same sound is made of more input.
+        let reach = (reach as f64 * f64::from(self.settings.speed).max(1.0)) as u64;
         reach + crate::chain::MARK_FRAMES + 2 * BUFFER_FRAMES_MOST
     }
 
@@ -1116,6 +1122,32 @@ mod tests {
         assert!(sink.kept.held() > 0);
         sink.reset();
         assert_eq!(sink.kept.held(), 0);
+    }
+
+    /// Regression: the kept input had room for 1x only, so played faster it doubled its memory while playing.
+    #[test]
+    fn kept_input_has_room_for_the_speed() {
+        let format = Format { rate: 48_000, ..F };
+        let fast = ChainSettings { speed: 2.0, keep_eq: true, ..ChainSettings::default() };
+        for changed_at in [0, 100] {
+            let mut sink = Sink::new(10_000_000, ChainSettings { keep_eq: true, ..ChainSettings::default() }, AudioTrack::new());
+            sink.configure(format);
+            sink.track.play();
+            let mut held = 0;
+            let mut buffer = 0;
+            for turn in 0..400 {
+                if turn == changed_at {
+                    sink.change(fast.clone());
+                    held = sink.kept.held();
+                }
+                while sink.fill() && sink.handle_buffer(&[0; 4_800 * 2], 0, buffer * 100_000).0 {
+                    buffer += 1;
+                }
+                sink.advance(100_000);
+            }
+            assert!(buffer > 700, "it played at twice the speed: {buffer} buffers");
+            assert_eq!(sink.kept.held(), held, "changed at turn {changed_at}");
+        }
     }
 
     #[test]

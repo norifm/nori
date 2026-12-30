@@ -628,9 +628,9 @@ impl Ear {
 
     fn played(&self, m: &TransitionPlan, incoming: f64, rank: bool) -> Heard {
         let dur = m.duration_ms as f64;
-        let faders = faders(m, incoming);
+        let (faders, clocks) = (faders(m, incoming), m.clocks());
         let past = |t: f64, f: &dyn Fn(f64) -> f64| if t < 0.0 { t } else if t > dur { f(dur) + t - dur } else { f(t) };
-        let places = |t: f64| (m.out_start_ms as f64 + past(t, &|t| m.out_heard_ms(t)), m.in_start_ms as f64 + past(t, &|t| m.in_sample_ms(t)));
+        let places = |t: f64| (m.out_start_ms as f64 + past(t, &|t| clocks.out_heard_ms(t)), m.in_start_ms as f64 + past(t, &|t| clocks.in_sample_ms(t)));
         self.listen(Times::of(m), places, faders, rank)
     }
 
@@ -651,7 +651,7 @@ impl Ear {
     }
 
     fn hole_between(&self, m: &TransitionPlan, from: i64, until: i64) -> f64 {
-        let gains = super::super::mixer::deck_gains(m);
+        let (gains, clocks) = (super::super::mixer::deck_gains(m), m.clocks());
         let (dur, last) = (m.duration_ms as f64, gains(m.duration_ms as f64).1);
         let square = |x: f64| x * x;
         let sum = |p: [f32; 4]| p.iter().map(|&x| f64::from(x)).sum::<f64>();
@@ -674,9 +674,9 @@ impl Ear {
             let t = (i * STEP + STEP / 2) as f64;
             let (x, y) = gains(t.max(0.0));
             let heard = |p: [f32; 4], [low, high]: [f64; 2]| f64::from(p[BASS]) * low + f64::from(p[DRUMS] + p[BAND] + p[VOICE]) * high;
-            let at = m.out_start_ms as f64 + if t < 0.0 { t } else { m.out_heard_ms(t) };
+            let at = m.out_start_ms as f64 + if t < 0.0 { t } else { clocks.out_heard_ms(t) };
             let mut out = self.old.power(at);
-            let mut inc = if t < times.enters as f64 { [0.0; 4] } else { self.new.power(m.in_start_ms as f64 + m.in_sample_ms(t)) };
+            let mut inc = if t < times.enters as f64 { [0.0; 4] } else { self.new.power(m.in_start_ms as f64 + clocks.in_sample_ms(t)) };
             times.apply_separation(t, at, &mut out, &mut inc);
             let [low, high] = cut(m.high_pass, m.low_pass, t);
             let bass = if m.bass_swap.is_some() { low * square(1.0 - swapped(t)) } else { low };

@@ -79,13 +79,89 @@ fn folded(trace: &str) -> String {
     frames[asked..].iter().rev().map(name).collect::<Vec<_>>().join(";")
 }
 
+/// Allocations this large are named in [`Ledger`].
+const LARGE: usize = 32 * 1024;
+static LEDGER_ON: AtomicBool = AtomicBool::new(false);
+static LEDGER: Mutex<Option<Ledger>> = Mutex::new(None);
+
+/// The large allocations live now and those that were at the peak, by who asked for them.
+#[derive(Default)]
+struct Ledger {
+    live: HashMap<usize, (usize, String)>,
+    peak: i64,
+    at_peak: HashMap<String, usize>,
+}
+
+/// Keeps [`Ledger`] as `ptr` of `size` bytes replaces `old`.
+fn note(old: usize, ptr: usize, size: usize, live: i64) {
+    if !LEDGER_ON.load(Ordering::Relaxed) || IN_SAMPLE.try_with(Cell::get).unwrap_or(true) {
+        return;
+    }
+    IN_SAMPLE.with(|s| s.set(true));
+    let by = (size >= LARGE).then(|| {
+        let stack = folded(&std::backtrace::Backtrace::force_capture().to_string());
+        let plain = |f: &str| {
+            let mut depth = 0;
+            let kept: String = f.chars().filter(|c| { depth += (*c == '<') as i32; let out = depth <= 1; depth -= (*c == '>') as i32; out && !"<>".contains(*c) }).collect();
+            kept.rsplit("::").take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("::")
+        };
+        let frames: Vec<String> = stack.split(';').filter(|f| f.contains("nori")).map(plain).collect();
+        frames[frames.len().saturating_sub(4)..].join(" > ")
+    });
+    if let Some(l) = LEDGER.lock().unwrap().as_mut() {
+        l.live.remove(&old);
+        if let Some(by) = by {
+            l.live.insert(ptr, (size, by));
+            if live > l.peak {
+                l.peak = live;
+                l.at_peak.clear();
+                for (size, by) in l.live.values() {
+                    *l.at_peak.entry(by.clone()).or_default() += size;
+                }
+            }
+        }
+    }
+    IN_SAMPLE.with(|s| s.set(false));
+}
+
+/// Starts naming the large allocations.
+pub fn start_ledger() {
+    *LEDGER.lock().unwrap() = Some(Ledger::default());
+    LEDGER_ON.store(true, Ordering::Relaxed);
+}
+
+/// The large allocations at the peak since [`start_ledger`], and those live now, the largest first.
+pub fn ledger() -> [Vec<(usize, String)>; 2] {
+    IN_SAMPLE.with(|s| s.set(true));
+    LEDGER_ON.store(false, Ordering::Relaxed);
+    let l = LEDGER.lock().unwrap().take().unwrap_or_default();
+    let mut now = HashMap::<String, usize>::new();
+    for (size, by) in l.live.into_values() {
+        *now.entry(by).or_default() += size;
+    }
+    let both = [l.at_peak, now].map(|m| {
+        let mut v: Vec<_> = m.into_iter().map(|(by, size)| (size, by)).collect();
+        v.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+        v
+    });
+    IN_SAMPLE.with(|s| s.set(false));
+    both
+}
+
 /// A failed realloc leaves the original allocation live.
 fn allocated(ptr: *mut u8, size: usize, previous: usize) -> *mut u8 {
+    replaced(0, ptr, size, previous)
+}
+
+fn replaced(old: usize, ptr: *mut u8, size: usize, previous: usize) -> *mut u8 {
     if !ptr.is_null() {
         let delta = size as i64 - previous as i64;
         let live = LIVE.fetch_add(delta, Ordering::Relaxed) + delta;
         if delta > 0 {
             PEAK.fetch_max(live, Ordering::Relaxed);
+        }
+        if size >= LARGE || previous >= LARGE {
+            note(old, ptr as usize, size, live);
         }
         count(size);
     }
@@ -103,11 +179,14 @@ unsafe impl GlobalAlloc for Counted {
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-        allocated(unsafe { System.realloc(p, l, size) }, size, l.size())
+        replaced(p as usize, unsafe { System.realloc(p, l, size) }, size, l.size())
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         LIVE.fetch_sub(l.size() as i64, Ordering::Relaxed);
+        if l.size() >= LARGE {
+            note(p as usize, 0, 0, 0);
+        }
         unsafe { System.dealloc(p, l) }
     }
 }

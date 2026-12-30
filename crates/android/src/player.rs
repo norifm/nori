@@ -24,7 +24,7 @@ use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, jvalue};
 use jni::{JNIEnv, JavaVM};
 use nori_engine::ahead::{Ahead, Entry, Keeping};
-use nori_engine::arriving::Listening;
+use nori_engine::arriving::{Listening, Written};
 use nori_core::client::CurrentClient;
 use nori_core::queue::is_radio;
 use nori_engine::core::{ahead_songs, checked_stream, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
@@ -103,6 +103,7 @@ struct Java {
     downloaded: JMethodID,
     open_public: JMethodID,
     streamed: JMethodID,
+    written: JMethodID,
     cached: JMethodID,
     kept: JMethodID,
     busy: JMethodID,
@@ -195,6 +196,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         open_public: env.get_method_id(&bridge, "openPublic", "(Ljava/lang/String;)I")?,
         downloaded: env.get_method_id(&bridge, "downloaded", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         streamed: env.get_method_id(&bridge, "streamed", "(Ljava/lang/String;)[Ljava/lang/String;")?,
+        written: env.get_method_id(&bridge, "written", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         cached: env.get_method_id(&bridge, "cached", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         kept: env.get_method_id(&bridge, "kept", "(Ljava/lang/String;)Z")?,
         busy: env.get_method_id(&bridge, "busy", "(Ljava/lang/String;)Z")?,
@@ -1036,6 +1038,22 @@ impl ByteSource for JavaBytes {
         }
         cache_files(&self.bridge, &self.key, |j| j.streamed)
     }
+
+    fn written(&self, _url: &str, _key: Option<&str>) -> Option<Written> {
+        written_file(&self.bridge, &self.key)
+    }
+}
+
+/// The file media3 is writing `key`'s bytes to (`RustBridge.written(key)`), if any.
+fn written_file(bridge: &Bridge, key: &str) -> Option<Written> {
+    /// media3 holds up to this many bytes back (`WrittenFiles.LATE`).
+    const LATE: u64 = 20 << 10;
+    if key.is_empty() {
+        return None;
+    }
+    let said = cache_files(bridge, key, |j| j.written)?;
+    let [path, from] = said.try_into().ok()?;
+    Some(Written { path, from: from.to_str()?.parse().ok()?, late: LATE })
 }
 
 /// `RustBridge.open` from byte `from` (download, then stream cache, then network; what is read is cached
@@ -1108,6 +1126,10 @@ impl ByteSource for AheadBytes {
     fn open_plain(&self, url: &str, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
         open_java(&self.0, url, "", from, None, cancel)
     }
+
+    fn written(&self, _url: &str, key: Option<&str>) -> Option<Written> {
+        written_file(&self.0, key?)
+    }
 }
 
 /// media3's stream cache, which stores what [`AheadBytes`] reads by itself; `kept`/`busy` ask Kotlin.
@@ -1161,7 +1183,7 @@ impl Entry for Counted {
     }
 }
 
-/// `RustBridge.downloaded(key)` / `streamed(key)` / `cached(key)`: the files that hold all of `key` in the download or
+/// `RustBridge.downloaded(key)` / `streamed(key)` / `cached(key)` / `written(key)`: the files that hold all of `key` in the download or
 /// stream cache, in order; None while any of it is missing.
 fn cache_files(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Option<Vec<PathBuf>> {
     let (java, mut env) = env()?;
@@ -1839,6 +1861,7 @@ extern "system" fn replan(h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
             p.engine.replan();
+            p.queue.needs_changed();
         }
     })
 }
@@ -1855,6 +1878,7 @@ extern "system" fn gain_changed(h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
             p.engine.gain_changed();
+            p.queue.needs_changed();
         }
     })
 }

@@ -765,6 +765,12 @@ pub trait ByteSource: Send + Sync {
         None
     }
 
+    /// The file the client's own cache writes `url` (cache `key`) into as it is read through here, if it can be read
+    /// meanwhile. Asked now and then while a song is measured as it arrives.
+    fn written(&self, _url: &str, _key: Option<&str>) -> Option<crate::arriving::Written> {
+        None
+    }
+
     /// Takes a loader's fetching to run on the platform's own events, where nothing may block (the
     /// web's fetch). Given back, the loader reads [`ByteSource::open`]'s bodies on a thread of its own.
     fn push(&self, fill: Filling) -> Option<Filling> {
@@ -1348,6 +1354,8 @@ struct Run {
     go_on: bool,
     keep: Option<Writer>,
     taker: Option<Listening>,
+    /// The source and the song's address there: its cache may write what the taker hears ([`ByteSource::written`]).
+    source: (Arc<dyn ByteSource>, String),
 }
 
 impl Run {
@@ -1512,7 +1520,7 @@ impl Filling {
         match k.read_back() {
             Ok(bytes) => {
                 if let Some(t) = self.run.taker.as_mut() {
-                    t.take(&bytes);
+                    t.take_written(&bytes, || k.file());
                 }
                 let mut s = self.loaded.state.lock();
                 s.data = bytes.into();
@@ -1768,7 +1776,7 @@ impl Loader {
         };
         let loaded = Arc::new(Loaded::new(fetching, State { ranges, budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
-        let run = Run { load, duration_ms, open: false, failures: 0, locked: 0, brought: false, go_on: false, keep: None, taker: None };
+        let run = Run { load, duration_ms, open: false, failures: 0, locked: 0, brought: false, go_on: false, keep: None, taker: None, source: (source.clone(), url.clone()) };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
@@ -2553,7 +2561,8 @@ impl Loaded {
                 run.keep = None;
             }
             if let Some(t) = run.taker.as_mut() {
-                t.take(kept);
+                let (source, url) = &run.source;
+                t.take_written(kept, || run.keep.as_ref().map_or_else(|| source.written(url, None), Writer::file));
             }
         }
         None

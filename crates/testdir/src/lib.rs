@@ -76,22 +76,27 @@ macro_rules! count_allocations {
 
         ::std::thread_local! {
             static ALLOCS: ::std::cell::Cell<u64> = const { ::std::cell::Cell::new(0) };
+            static LIVE: ::std::cell::Cell<i64> = const { ::std::cell::Cell::new(0) };
         }
 
         unsafe impl ::std::alloc::GlobalAlloc for Counting {
             unsafe fn alloc(&self, l: ::std::alloc::Layout) -> *mut u8 {
                 let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                let _ = LIVE.try_with(|c| c.set(c.get() + l.size() as i64));
                 unsafe { ::std::alloc::System.alloc(l) }
             }
             unsafe fn alloc_zeroed(&self, l: ::std::alloc::Layout) -> *mut u8 {
                 let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                let _ = LIVE.try_with(|c| c.set(c.get() + l.size() as i64));
                 unsafe { ::std::alloc::System.alloc_zeroed(l) }
             }
             unsafe fn realloc(&self, p: *mut u8, l: ::std::alloc::Layout, n: usize) -> *mut u8 {
                 let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                let _ = LIVE.try_with(|c| c.set(c.get() + n as i64 - l.size() as i64));
                 unsafe { ::std::alloc::System.realloc(p, l, n) }
             }
             unsafe fn dealloc(&self, p: *mut u8, l: ::std::alloc::Layout) {
+                let _ = LIVE.try_with(|c| c.set(c.get() - l.size() as i64));
                 unsafe { ::std::alloc::System.dealloc(p, l) }
             }
         }
@@ -104,6 +109,12 @@ macro_rules! count_allocations {
             let before = ALLOCS.with(::std::cell::Cell::get);
             f();
             ALLOCS.with(::std::cell::Cell::get) - before
+        }
+
+        /// Bytes this thread allocated and has not freed; what another thread frees stays counted.
+        #[allow(dead_code)]
+        fn live_bytes() -> i64 {
+            LIVE.with(::std::cell::Cell::get)
         }
     };
 }

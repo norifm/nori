@@ -241,9 +241,12 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      * warms what they answer: a loop's poster into the cover cache and the start of the loop into the
      * loop's cache, so both are there the moment the song comes. Covers, not the song: its source is never asked.
      */
-    /** The player is on screen and the app in front, or not: plugins' while-visible timers run only then. */
+    /** The player is on screen and the app in front, or not: plugins' while-visible timers run only then, and its song is made ready for the lyrics. */
     fun playerShown(shown: Boolean) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { logged("plugins: player shown") { nori.plugins.playerShown(shown) } }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            logged("plugins: player shown") { nori.plugins.playerShown(shown) }
+            logged("player shown") { nori.clientNow?.playerView(shown) }
+        }
     }
 
     fun warmArtwork(song: dev.nori.music.ffi.model.Song, posterSize: Int): kotlinx.coroutines.Job = viewModelScope.launch {

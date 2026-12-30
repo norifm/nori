@@ -17,6 +17,7 @@ pub mod deciders;
 mod flow;
 pub mod follow;
 pub mod heard;
+pub mod measuring;
 pub mod mix_view;
 pub mod playlist;
 pub mod queue;
@@ -51,6 +52,8 @@ pub struct Session {
     /// Music handed here that a jam's guests go on hearing: its place, ms, and when it was there
     /// ([`nori_time::device_us`]).
     running: Mutex<Option<(i64, i64)>>,
+    /// Who reads songs' vocal curves now (measuring.rs).
+    voices: Mutex<measuring::Voices>,
     /// The wall clock, ms since the epoch, that times an undo's window and how long songs stay registered.
     clock: fn() -> i64,
 }
@@ -78,7 +81,7 @@ impl Session {
         let records = store.clone();
         let duration = move |id: &nori_model::ItemKey| records.lock().song(id).map_or(0, |song| song.duration as i64 * 1000);
         let planner = Planner::with_durations(db.clone(), Box::new(move || read.transition_prefs()), Box::new(duration));
-        Session { settings, db, planner, queue: Default::default(), next_cancelled: Arc::default(), store, controls: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
+        Session { settings, db, planner, queue: Default::default(), next_cancelled: Arc::default(), store, controls: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), voices: Mutex::default(), clock }
     }
 
     /// Guests play in step with this device: its player says its place to the ms.
