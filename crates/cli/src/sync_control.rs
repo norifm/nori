@@ -23,7 +23,7 @@ use nori_host::session::Session;
 const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups <three words>, cancel, devices, device-ids, rename <device id> [<name>], unpair <id>, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
-enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, remote connect <name>|*, remote disconnect, \
 jam host, jam join <link> [share-server], jam listen on|off, jam peer yes|no, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
@@ -523,6 +523,20 @@ fn remote(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
             }
             None => "remote no such device".into(),
         },
+        ["connect", name] => match id_of(name) {
+            Some(id) => {
+                r.clone().connect(id);
+                "remote connected".into()
+            }
+            None => "remote no such device".into(),
+        },
+        ["disconnect"] => {
+            if !r.devices().iter().any(|d| d.page == Some(nori_core::remote::DevicePage::Disconnect)) {
+                return "remote nothing to disconnect".into();
+            }
+            r.clone().disconnect();
+            "remote disconnected".into()
+        }
         _ => format!("unknown: {HELP}"),
     }
 }

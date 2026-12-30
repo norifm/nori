@@ -22,7 +22,7 @@ use nori_core::setup::{SetupAnswer, SetupStep};
 use nori_core::client::Starrable;
 use nori_core::playlist::PlaylistView;
 use nori_core::remote::wire::Pending;
-use nori_core::remote::{Controls, JamControls, JamStart, JamView, Listening, Reach, RemoteDevice};
+use nori_core::remote::{Controls, DevicePage, JamControls, JamStart, JamView, Listening, Reach, RemoteDevice};
 use nori_core::search::SearchView;
 use nori_core::settings::{EqLevel, SavedServer, ServerKind, SoundBand, StoredPrefs, TapAction};
 use nori_core::settings_store::SoundTool;
@@ -309,6 +309,10 @@ pub enum Cmd {
     ChooseIdentity(u32),
     /// Moves the music to this device, or here (None).
     Pick(Option<String>),
+    /// Leaves the device controlled here playing.
+    Disconnect,
+    /// Controls this device, which goes on with what it plays.
+    Connect(String),
     /// The music goes to this speaker, through the device reaching it.
     CastOn(nori_core::remote::ReachedOutput),
     JamStart,
@@ -496,6 +500,8 @@ impl Cmd {
             Cmd::Images(on) => format!("images {on}"),
             Cmd::Device(d) => format!("device {d}"),
             Cmd::Pick(d) => format!("play on {d:?}"),
+            Cmd::Disconnect => "disconnect".into(),
+            Cmd::Connect(d) => format!("connect to {d}"),
             Cmd::CastOn(o) => format!("cast on {} through {}", o.output.name, o.via),
             Cmd::JamStart => "start a jam".into(),
             Cmd::JamEnd => "end the jam".into(),
@@ -2352,6 +2358,24 @@ impl Devices {
         self.rows_for(&self.places())
     }
 
+    /// Device `id`, while it has a page.
+    pub fn with_page(&self, id: &str) -> Option<&RemoteDevice> {
+        self.list.iter().find(|d| d.id == id && d.page.is_some())
+    }
+
+    /// The place in [`Devices::list`] of the device selected, when it has a page.
+    pub fn page_selected(&self) -> Option<usize> {
+        match self.rows().get(self.sel.at) {
+            Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) => Some(*i).filter(|&i| self.list[i].page.is_some()),
+            _ => None,
+        }
+    }
+
+    /// Whether the device at `i` is the one controlled here.
+    pub fn controls_at(&self, i: usize) -> bool {
+        self.active.as_ref().is_some_and(|(id, _)| self.list.get(i).is_some_and(|d| d.id == *id))
+    }
+
     pub fn local_audio(&self) -> bool {
         self.jam.as_ref().is_some_and(|j| !j.hosting) || (self.active.is_none() && self.cast.is_none())
     }
@@ -2593,6 +2617,8 @@ pub enum Overlay {
     NewPlaylist { text: String, songs: Vec<Song> },
     /// The jam's invite: its link and QR code.
     Invite { link: String },
+    /// The page of the device with this id, in the devices panel's place.
+    DevicePage { id: String },
     /// Pair a device, in `role`: the link typed or pasted, the nearby device picked (`at`), whether to keep
     /// an encrypted copy at a first pairing, and the code shown last.
     Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<crate::pairing::ShownCode> },
@@ -3023,6 +3049,8 @@ pub enum Button {
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
+    /// Opens the page of the device at this place of [`Devices::list`].
+    DevicePage(usize),
     FollowLyrics,
     Full,
     PlayAll,
@@ -4040,7 +4068,8 @@ impl App {
         let waited = matches!(d.rows().get(d.sel.at), Some(DeviceRow::Knock(_) | DeviceRow::Ask(_)));
         d.order = d.places().order;
         update(d);
-        if !d.local_audio() && matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. })) {
+        let page_gone = matches!(&self.overlay, Some(Overlay::DevicePage { id }) if d.with_page(id).is_none());
+        if page_gone || (!d.local_audio() && matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. }))) {
             self.overlay = None;
         }
         if let Some((kind, source, id)) = selected {
@@ -6167,6 +6196,18 @@ impl App {
                     _ => {}
                 }
             }
+            Overlay::DevicePage { id } => match k.code {
+                KeyCode::Enter | KeyCode::Char('l') => {
+                    let act = self.devices.with_page(id).and_then(|d| d.page).map(|page| match page {
+                        DevicePage::Disconnect => Cmd::Disconnect,
+                        DevicePage::Connect => Cmd::Connect(id.clone()),
+                    });
+                    self.cmds.extend(act);
+                    self.overlay = None;
+                }
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') | KeyCode::Backspace => self.overlay = None,
+                _ => self.dirty = false,
+            },
             Overlay::Invite { .. } if k.code == KeyCode::Char('s') => self.overlay = Some(Overlay::JamSettings),
             Overlay::Share(d) => match k.code {
                 KeyCode::Left | KeyCode::Char('h') if !d.busy => d.lasts = d.lasts.saturating_sub(1),
@@ -6772,7 +6813,10 @@ impl App {
                     });
                 }
             }
-            Action::Menu => self.open_menu(),
+            Action::Menu => match self.devices.page_selected().filter(|_| self.devices_in_focus()) {
+                Some(i) => self.device_page_open(i),
+                None => self.open_menu(),
+            },
             Action::Undo if self.queue_in_focus() => self.cmds.push(Cmd::Undo),
             Action::Undo => self.dirty = false,
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
@@ -8261,6 +8305,19 @@ impl App {
         matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. }))
     }
 
+    /// A page stands in the devices' place: the outputs, or a device's own.
+    pub fn over_devices(&self) -> bool {
+        self.choosing_output() || matches!(self.overlay, Some(Overlay::DevicePage { .. }))
+    }
+
+    fn device_page_open(&mut self, i: usize) {
+        self.focus = Focus::Panel;
+        match self.devices.list.get(i).filter(|d| d.page.is_some()) {
+            Some(d) => self.overlay = Some(Overlay::DevicePage { id: d.id.clone() }),
+            None => self.dirty = false,
+        }
+    }
+
     pub fn output_selected(&mut self, name: String) {
         // Moving between the default and its named card sends no new Output event.
         self.update_devices(|d| d.output = if name.is_empty() { d.reported_output.clone() } else { name });
@@ -8300,6 +8357,8 @@ impl App {
                     self.cmds.push(Cmd::Plugin(PluginCmd::CastTo(t)));
                 }
             }
+            // The music is there already: all there is to open is its page.
+            Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) if d.controls_at(i) => self.device_page_open(i),
             Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) => {
                 if let Some(id) = d.list.get(i).map(|x| x.id.clone()) {
                     self.cmds.push(Cmd::Pick(Some(id)));
@@ -8939,7 +8998,7 @@ impl App {
     }
 
     fn click(&mut self, h: Hit, col: u16, row: u16, again: bool) {
-        if self.choosing_output() && !matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)) {
+        if self.over_devices() && !matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)) {
             self.overlay = None;
             if !self.full || matches!(h, Hit::Button(Button::Full)) {
                 return;
@@ -9062,6 +9121,7 @@ impl App {
             Button::Keep => self.keep_queue(),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
+            Button::DevicePage(i) => self.device_page_open(i),
             Button::FollowLyrics => self.lyrics_sel = None,
             Button::Full => self.toggle_full(),
             Button::PlayAll => self.play_all(false),

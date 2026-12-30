@@ -1660,6 +1660,11 @@ pub fn this_computer() -> &'static str {
     tr("This computer")
 }
 
+/// The local device's line while another one is controlled.
+pub fn move_here() -> &'static str {
+    tr("Move the music here")
+}
+
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> nori_core::remote::KindWords {
     nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into(), guest: tr("guest").into(), tv: tr("TV").into(), browser: tr("browser").into() }
@@ -1718,11 +1723,15 @@ pub fn reached_id(r: &nori_core::remote::ReachedOutput) -> String {
     format!("{CAST_ROW}:{}:{}:{}", r.device, r.output.plugin, r.output.id)
 }
 
+pub fn playing_song(title: &str) -> String {
+    tr("Playing {title}").replace("{title}", title)
+}
+
 pub fn device_line(d: &nori_core::remote::RemoteDevice, detail: nori_core::places::PlaceDetail) -> String {
     use nori_core::remote::wire::Refusal;
     use nori_core::places::PlaceDetail;
     match detail {
-        PlaceDetail::Playing => return tr("Playing {title}").replace("{title}", d.now.as_ref().map_or("", |e| &e.title)),
+        PlaceDetail::Playing => return playing_song(d.now.as_ref().map_or("", |e| &e.title)),
         PlaceDetail::Offline => return tr("Offline").into(),
         PlaceDetail::Refused => {}
         _ => return String::new(),

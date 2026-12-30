@@ -1982,6 +1982,16 @@ impl Runner {
                     r.pick(device);
                 }
             }
+            Cmd::Disconnect => {
+                if let Some(r) = s.remote() {
+                    r.disconnect();
+                }
+            }
+            Cmd::Connect(device) => {
+                if let Some(r) = s.remote() {
+                    r.connect(device);
+                }
+            }
             Cmd::CastOn(output) => {
                 if let Some(r) = s.remote() {
                     r.cast_on(output);

@@ -224,6 +224,9 @@ export struct LyricPiece {
     swell: float,
 }
 
+// What a device's page does; none: it has no page.
+export enum DevicePage { none, disconnect, connect }
+
 // A place the music can play (remote control), as the devices panel lists it: this computer (no id) or one
 // of the account's other devices.
 
@@ -237,6 +240,12 @@ export struct DeviceRow {
     // The music plays there.
     active: bool,
     controls: string,
+    page: DevicePage,
+    // For its page: whether it plays, and its song.
+    playing: bool,
+    song: string,
+    artist: string,
+    art: string,
 }
 
 // Someone in the jam this computer hosts: their initial for the avatar, and their role in words.
@@ -10531,6 +10540,74 @@ component SettingLine inherits VerticalLayout {
     }
 }
 
+// What another device plays, over the one thing its page does.
+component DevicePageView inherits VerticalLayout {
+    in property <DeviceRow> device;
+    in property <image> cover;
+    callback back();
+    callback act();
+    alignment: start;
+    HorizontalLayout {
+        height: 40px;
+        // The arrow stands over the rows' icons, the name over their words.
+        padding-left: 2px;
+        spacing: 6px;
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            accessible-label: L10n.t("Back");
+            glyph: Icons.nav-arrow-left;
+            clicked => { root.back(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.device.name;
+            color: Theme.text;
+            font-weight: 600;
+            font-size: 17px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.device.song != "": HorizontalLayout {
+        height: 60px;
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 10px;
+        Art {
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 7px;
+            source: root.cover;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            Text {
+                text: root.device.song;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.device.artist != "": Text {
+                text: root.device.artist;
+                color: Theme.dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+    PanelRow {
+        property <bool> leaves: root.device.page == DevicePage.disconnect;
+        icon: self.leaves ? Icons.link-slash : Icons.link;
+        title: self.leaves ? L10n.t("Disconnect") : L10n.t("Connect");
+        line: !self.leaves ? L10n.t("Control what plays there") : root.device.playing ? L10n.t("Keeps playing there") : L10n.t("Your own queue comes back");
+        clicked => { root.act(); }
+    }
+}
+
 // The first row chooses a local output or brings playback back from another device.
 component DevicesView inherits Rectangle {
     in property <length> foot;
@@ -10549,7 +10626,25 @@ component DevicesView inherits Rectangle {
     in property <[string]> jams;
     in property <bool> joining;
     callback join-one(int);
+    // The device whose page stands in the list's place; no id: none.
+    in-out property <DeviceRow> page;
+    in property <image> cover;
+    callback disconnect();
+    callback connect(string);
+    if root.page.id != "": DevicePageView {
+        x: 10px;
+        width: parent.width - 20px;
+        device: root.page;
+        cover: root.cover;
+        back => { root.page = {}; }
+        act => {
+            if root.page.page == DevicePage.disconnect { root.disconnect(); }
+            else { root.connect(root.page.id); }
+            root.page = {};
+        }
+    }
     Flickable {
+        visible: root.page.id == "";
         x: 10px;
         width: parent.width - 20px;
         content-width: self.width;
@@ -10570,7 +10665,7 @@ component DevicesView inherits Rectangle {
                 visible: root.devices.length > 0;
                 icon: Glyphs.device(0);
                 title: root.devices.length > 0 ? root.devices[0].name : "";
-                line: root.here && root.chosen > 0 && root.chosen < root.options.length ? root.options[root.chosen] : "";
+                line: root.here && root.chosen > 0 && root.chosen < root.options.length ? root.options[root.chosen] : root.devices.length > 0 ? root.devices[0].line : "";
                 lit: root.here;
                 accessible-description: root.here ? L10n.t("Audio output") : "";
                 clicked => {
@@ -10605,6 +10700,7 @@ component DevicesView inherits Rectangle {
                 clicked => {
                     if self.d.controls != "" { root.control-action(self.d.controls); }
                     else if !self.d.active { root.pick(self.d.id); }
+                    else if self.d.page != DevicePage.none { root.page = self.d; }
                 }
                 if root.devices[i + 1].controls != "": VerticalLayout {
                     alignment: center;
@@ -10613,6 +10709,19 @@ component DevicesView inherits Rectangle {
                 if root.devices[i + 1].active: VerticalLayout {
                     alignment: center;
                     Icon { glyph: Icons.check; colour: Theme.text; width: 18px; height: 18px; }
+                }
+                // As wide as the other rows' arrows, for them to line up; its button is larger.
+                if root.devices[i + 1].page != DevicePage.none: Rectangle {
+                    width: 18px;
+                    IconButton {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        accessible-label: L10n.f("Options for %1$s", root.devices[i + 1].name);
+                        glyph: Icons.nav-arrow-right;
+                        icon: 18px;
+                        ink: Theme.dim;
+                        clicked => { root.page = root.devices[i + 1]; }
+                    }
                 }
             }
             if root.more != "": PanelRow {
@@ -13830,6 +13939,8 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices;
     // A device row was clicked: the music moves there ("" for this computer).
     callback pick-device(string);
+    callback disconnect-device();
+    callback connect-device(string);
     // "Playing on <device>" while another device plays: the player shows and controls it.
     in property <string> playing-on;
     // The panel shown last, which a narrow player pill's one panel button opens again.
@@ -14312,11 +14423,13 @@ export component AppWindow inherits Window {
     in property <int> audio-chosen;
     callback refresh-outputs();
     in-out property <bool> output-expanded;
+    // The device whose page the panel shows, kept as it is now by app.rs.
+    in-out property <DeviceRow> output-page;
     in property <[string]> output-order;
     in property <string> output-more;
     in property <bool> output-pair;
     changed output-open => {
-        if !self.output-open { self.output-expanded = false; }
+        if !self.output-open { self.output-expanded = false; self.output-page = {}; }
         else { self.refresh-outputs(); }
     }
     // One's settings in a dialog, or a page of a plugin's the panel opened; its plugin's pages open in it,
@@ -19473,6 +19586,10 @@ export component AppWindow inherits Window {
                         } else { root.setting-action(name); }
                     }
                     pick(id) => { root.pick-device(id); }
+                    page <=> root.output-page;
+                    cover: root.art(root.output-page.art, 0, root.covers-rev);
+                    disconnect => { root.disconnect-device(); }
+                    connect(id) => { root.connect-device(id); }
                     join-jam => { root.join-open = true; }
                     jams: root.join-nearby;
                     joining: root.join-busy;
@@ -20330,6 +20447,10 @@ export component AppWindow inherits Window {
                     } else { root.setting-action(name); }
                 }
                 pick(id) => { root.pick-device(id); }
+                page <=> root.output-page;
+                cover: root.art(root.output-page.art, 0, root.covers-rev);
+                disconnect => { root.disconnect-device(); }
+                connect(id) => { root.connect-device(id); }
                 join-jam => { root.join-open = true; }
                 jams: root.join-nearby;
                 joining: root.join-busy;
