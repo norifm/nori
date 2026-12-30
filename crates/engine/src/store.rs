@@ -440,7 +440,7 @@ impl Store {
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
     pub(crate) fn finish_download(&self, part: &Path, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-        visible::publish(&self.dir, part, &file_name(name), request, layout)
+        visible::publish(&self.dir, part, &file_name(name), None, request, layout)
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -561,8 +561,7 @@ impl Store {
             if temp.try_exists()? {
                 fs::remove_file(&temp)?;
             }
-            stage_move(from, &temp)?;
-            visible::finish(dir, &temp, &file, |prefix| {
+            visible::finish_move(dir, &temp, &file, from, |prefix| {
                 let db = settings.app_db()?;
                 let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
                 layout

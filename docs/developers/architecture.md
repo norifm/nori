@@ -299,7 +299,10 @@ Desktop and terminal stage partial downloads separately under `.nori-downloads`.
 selection enables visible audio files in that folder. Existing selections keep the previous
 layout until reselected. The store keeps private files for unknown formats and filesystems
 where it cannot publish safely. A private record identifies each visible file so removal can
-skip files the user replaced.
+skip files the user replaced. On macOS and Linux, exFAT file IDs can change after a remount.
+The store checks a card marker and file metadata for playback, and verifies a SHA-256 digest
+before removal. An exclusive copy on exFAT needs temporary space for a second copy of the
+track during download finalization. Moves copy directly from the old location.
 For private downloads, `Settings` records removals from absent drives in `app_kv`.
 Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
 measure storage or start a download.
