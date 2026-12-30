@@ -20,10 +20,6 @@ struct Welcome: View {
 
     private enum Step: Hashable { case form(String), signIns, pair }
     private static let column: CGFloat = 540
-    /// Android's welcome_cloud with the arcs converted by tools/glyphs.py.
-    private static let cloudPlay = [
-        GlyphPart("M6 19 C3.631 19.001 1.667 17.164 1.509 14.801 C1.35 12.437 3.052 10.355 5.4 10.04 C5.978 6.751 8.954 4.434 12.284 4.682 C15.615 4.93 18.216 7.661 18.3 11 C20.509 11.083 22.233 12.941 22.15 15.15 C22.067 17.359 20.209 19.083 18 19 Z M10 10.5 L10 15.5 L14 13 Z"),
-    ]
 
     /// The flow's handle, freed with the page.
     final class Flow {
@@ -161,8 +157,8 @@ struct Welcome: View {
         let id = item.id, offer = offers[id], on = state.picked.contains(id)
         let available = item.running || offer != nil
         let (name, glyph): (String?, [GlyphPart]?) = switch item.service {
-        case "YouTubeMusic": ("YouTube Music", Iconoir.musicDoubleNote)
-        case "SoundCloud": ("SoundCloud", Self.cloudPlay)
+        case "YouTubeMusic": ("YouTube Music", Iconoir.youTubeMusic)
+        case "SoundCloud": ("SoundCloud", Iconoir.soundCloud)
         default: (item.running ? nil : offer?["name"] as? String, nil)
         }
         return SourceLine(id: id, name: name, glyph: glyph, open: {

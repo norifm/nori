@@ -83,7 +83,10 @@ GLYPHS = {
     "CreditCard": ("credit-card", "regular", False),
     "Folder": ("folder", "regular", False),
     "Server": ("server", "regular", False),
+    "Subsonic": ("subsonic", "brand", False),
     "Jellyfin": ("jellyfin", "brand", False),
+    "YouTubeMusic": ("youtube-music", "brand", False),
+    "SoundCloud": ("soundcloud", "brand", False),
     "Play": ("play", "regular", False),
     "ControlSlider": ("control-slider", "regular", False),
     "Palette": ("palette", "regular", False),
@@ -503,7 +506,7 @@ enum Iconoir {
 
 
 def main(icons: Path):
-    # Brand marks are kept locally, with their sources and licenses in NOTICE.
+    # Provider glyphs live in tools/glyphs. NOTICE credits third-party designs.
     shapes = {name: parts((ROOT / "tools/glyphs" if style == "brand" else icons / style) / f"{icon}.svg")
               for name, (icon, style, _) in GLYPHS.items()}
     heights = {name: FRAME[3] - FRAME[1] for name in FITTED} | SHRUNK
