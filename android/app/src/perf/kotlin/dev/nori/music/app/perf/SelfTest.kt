@@ -761,7 +761,7 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             val key = sources.downloadKey(id) ?: return@withContext skip(s, "no profile is open")
             if (!sources.isDownloadWhole(key)) return@withContext fail(s, "the download of $id is not whole on the phone")
             val t = SystemClock.elapsedRealtime()
-            val (source, length) = sources.openResolved(sources.downloadUrl(id) ?: return@withContext fail(s, "no address for $id"), key, 0)
+            val (source, length) = sources.openResolved(sources.downloadRequest(id)?.first ?: return@withContext fail(s, "no address for $id"), key, 0)
             val buf = ByteArray(64 * 1024)
             var got = 0
             try {
