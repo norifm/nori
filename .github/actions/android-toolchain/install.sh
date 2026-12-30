@@ -5,7 +5,8 @@ cd "$RUNNER_TEMP"
 
 unpack() {
   local url=$1 checksum=$2 folder=$3 target=$4 zip=${1##*/}
-  time curl -fsSL --retry 3 "https://dl.google.com/android/repository/$url" -o "$zip"
+  # A dropped connection (curl's 18, 56 or 92) counts as a retry only with --retry-all-errors.
+  time curl -fsSL --retry 4 --retry-all-errors "https://dl.google.com/android/repository/$url" -o "$zip"
   echo "$checksum  $zip" | sha256sum --check
   time unzip -q "$zip"
   rm "$zip"
@@ -30,7 +31,12 @@ case "$1" in
     fi
     # avdmanager requires the emulator's SDK package registration before creating a device.
     if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
-      (set +o pipefail; yes 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator >/dev/null)
+      # sdkmanager does not download a damaged archive again.
+      for try in 1 2 3; do
+        if (set +o pipefail; yes 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator >/dev/null); then break; fi
+        if ((try == 3)); then exit 1; fi
+        sleep $((try * 5))
+      done
     fi
     if [[ -n ${download:-} ]]; then wait "$download"; fi
     ;;
