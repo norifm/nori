@@ -73,6 +73,8 @@ fn main() {
     writeln!(out, "        #[cfg(target_arch = \"wasm32\")]\n        #[unsafe(export_name = \"nori:plugin/sound-stage@10.0.0#save\")]\n        unsafe extern \"C\" fn __nori_stage_save() -> *const u32 {{\n            unsafe {{ $crate::stage_abi::save::<$crate::__pick!(sound_stage, $plugin, [$($point)*])>() }}\n        }}\n    }};\n}}\n").unwrap();
     writeln!(out, "/// The bit of extension point `$point` in the manifest, in `wit/`'s order.\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __point_bit {{").unwrap();
     for (k, n) in names.iter().enumerate() {
+        // API 10 reserved bit 13 for the retired onboard-eq export.
+        let k = if k >= 13 { k + 1 } else { k };
         writeln!(out, "    ({n}) => {{ 1u32 << {k} }};").unwrap();
     }
     writeln!(out, "}}\n").unwrap();

@@ -104,7 +104,7 @@ downloads run with the screen off, and battery use over an hour of playback.
 | Waking a paused phone for remote control | Needs push, which a free account can't sign |
 | `https` links opening the app | Needs associated domains. `nori://` links work |
 | Finding DLNA speakers | Needs the multicast entitlement |
-| Plugins over USB and classic Bluetooth | iOS offers apps neither |
+| Plugins over classic Bluetooth | iOS does not expose arbitrary RFCOMM connections to apps |
 | Resuming when Bluetooth connects | iOS doesn't wake a suspended app for it |
 | White clock over a pale cover | iOS picks the clock's color from what is behind it |
 | Audio offload and guaranteed bit-perfect USB | iOS has no public interface for them |

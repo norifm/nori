@@ -2130,14 +2130,7 @@ impl Runner {
                 });
             }
             Cmd::AnalyseDownloads => s.analyse_downloads(),
-            Cmd::SoundPage(page, on) => {
-                // Opening the Equalizer reads the device again.
-                if on && page == nori_core::tuning::SoundPage::Equalizer {
-                    crate::onboard::run(s, crate::onboard::OnboardCmd::Read);
-                }
-                s.sound_page(page, on)
-            }
-            Cmd::OnboardEq(c) => crate::onboard::run(s, c),
+            Cmd::SoundPage(page, on) => s.sound_page(page, on),
             Cmd::SearchTyped(text) => {
                 // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
                 if let Some(v) = s.search_typed_soon(&text) {

@@ -601,7 +601,7 @@ class Say(private val r: Resources) {
             "lyrics" -> R.string.plugins_kind_lyrics
             "automix" -> R.string.plugins_kind_automix
             "scrobbler" -> R.string.plugins_kind_scrobbler
-            "device-control", "onboard-eq" -> R.string.plugins_kind_devices
+            "device-control" -> R.string.plugins_kind_devices
             "slots" -> R.string.plugins_kind_slots
             "deciders" -> R.string.plugins_kind_deciders
             "preparation" -> R.string.plugins_kind_preparation
@@ -621,8 +621,6 @@ class Say(private val r: Resources) {
         },
         r.getString(R.string.plugins_may_pipes).takeIf { c.pipes.isNotEmpty() },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
-        r.getString(R.string.plugins_may_usb).takeIf { c.usb },
-        r.getString(R.string.plugins_may_usb_save).takeIf { c.usbWrites },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
         r.getString(R.string.plugins_may_sound).takeIf { "sound-stage" in c.points },
         c.overrides.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_change, it.joinToString(", ")) },
@@ -1572,7 +1570,6 @@ class Say(private val r: Resources) {
         ).joinToString(" · ")
     /** An output's name with its battery: "WH-1000XM5 · 80%". */
     fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name, level.toInt())
-    val allowUsb: String get() = r.getString(R.string.plugins_allow_usb)
     val allowBluetooth: String get() = r.getString(R.string.plugins_allow_bluetooth)
 
     /** The words under a device's name in its sheet. */

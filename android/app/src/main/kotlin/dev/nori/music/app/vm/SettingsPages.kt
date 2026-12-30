@@ -126,8 +126,6 @@ data class SettingsFacts(
     val pluginNames: Map<String, String> = emptyMap(),
     val backup: BackupUi = BackupUi.Idle,
     val librariesElsewhere: Set<String> = emptySet(),
-    /** The device the equalizer runs on; null while it runs in nori. */
-    val eqOn: String? = null,
 )
 
 /** Where making or restoring a backup stands; [restore] tells which row says it. */
@@ -744,7 +742,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SettingsLink.EQUALIZER -> {
             // The chain is taken out of the path by the same rule the transitions are, so the row says so
             // rather than reading "On" over sound it is not touching.
-            val status = f.eqOn?.let { str(R.string.onboard_on, it) } ?: str(when (s.eqStatus) {
+            val status = str(when (s.eqStatus) {
                 EqStatus.BIT_PERFECT -> R.string.settings_equalizer_off_now
                 EqStatus.NO_PROCESSING -> R.string.settings_equalizer_no_processing
                 EqStatus.ON -> R.string.settings_on

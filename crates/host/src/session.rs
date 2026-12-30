@@ -40,8 +40,6 @@ use nori_remote::wire::Op;
 /// What a session reports from any thread.
 pub enum Said {
     Engine(Event),
-    /// The playing device's own equalizer changed ([`Handle::onboard`]): draw its section again.
-    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What the lyrics view shows changed ([`Handle::lyrics_heard`]).
     Lyrics(LyricsNow),
     Search(SearchView),
@@ -893,9 +891,6 @@ impl Session {
             let me = h.weak();
             crate::netwatch::on_change(move || me.upgrade().map(|parts| Handle::of(parts).network_back()).is_some());
         }
-        // A silent output never says what it plays on.
-        #[cfg(feature = "fake-usb")]
-        h.onboard_route("");
         h.account.keep_picture();
         Ok(Session { h })
     }
@@ -2805,8 +2800,6 @@ impl Handle {
             Event::State(State::Ended) => self.ended(),
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
-            #[cfg(feature = "plugins")]
-            Event::Output { name } => self.onboard_route(name),
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
