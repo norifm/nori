@@ -14,6 +14,62 @@ use crate::{Core, ItemKey, Keyed};
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
 
+/// A single portable path component, also safe on Windows and removable drives.
+fn component(value: &str, fallback: &str) -> String {
+    let mut name = String::new();
+    for c in value.trim().trim_start_matches('.').chars() {
+        let c = if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c };
+        if name.len() + c.len_utf8() > 160 {
+            break;
+        }
+        name.push(c);
+    }
+    let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if name.is_empty() {
+        return fallback.into();
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+    if device { format!("_{name}") } else { name.into() }
+}
+
+/// Identify the returned container. The requested quality and the server's original
+/// extension can both differ from the bytes that actually arrived.
+fn audio_extension(bytes: &[u8]) -> Option<&'static str> {
+    let bytes = &bytes[..bytes.len().min(4096)];
+    match bytes {
+        [b'f', b'L', b'a', b'C', ..] => Some("flac"),
+        [b'O', b'g', b'g', b'S', ..] => Some(if bytes.windows(8).any(|w| w == b"OpusHead") { "opus" } else { "ogg" }),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("m4a"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some("wav"),
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Some(if bytes.windows(4).any(|w| w == b"webm") { "webm" } else { "mka" }),
+        [0xff, b, c, ..] if b & 0xf6 == 0xf0 && (c >> 2) & 15 < 13 => Some("aac"),
+        [0xff, b, c, ..] if b & 0xe6 == 0xe2 && b & 0x18 != 8 && c & 0xf0 != 0xf0 && c & 12 != 12 => Some("mp3"),
+        [b'I', b'D', b'3', 2..=4, _, flags, a, b, c, d, ..] if (a | b | c | d) < 128 => {
+            let size = [a, b, c, d].into_iter().fold(0usize, |size, n| (size << 7) + usize::from(*n));
+            let offset = 10 + size + if flags & 0x10 != 0 { 10 } else { 0 };
+            // A large ID3 tag can fill the entire prefix of an MP3.
+            bytes.get(offset..).filter(|tail| !tail.starts_with(b"ID3")).and_then(audio_extension).or(Some("mp3"))
+        }
+        _ => None,
+    }
+}
+
+/// Relative components only. The destination owns collision handling.
+pub fn download_layout(song: &crate::Song, prefix: &[u8]) -> Option<Vec<String>> {
+    let extension = audio_extension(prefix)?;
+    let artist = component(&song.artist, "Unknown Artist");
+    let album = component(&song.album, "Unknown Album");
+    let title = component(&song.title, "Untitled");
+    let number = match (song.disc_number, song.track) {
+        (_, 0) => String::new(),
+        (0 | 1, track) => format!("{track:02} - "),
+        (disc, track) => format!("{disc}-{track:02} - "),
+    };
+    Some(vec![artist, album, format!("{number}{title}.{extension}")])
+}
+
 const LIBRARY_SNAPSHOT: &str = "downloads.library";
 
 fn library_snapshot(keys: &[String]) -> String {
@@ -86,6 +142,14 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
+    /// Includes queued rows so clients can name the file before marking it complete.
+    pub fn download_layout(&self, id: &ItemKey, prefix: Vec<u8>) -> Option<Vec<String>> {
+        let sql = format!(concat!("{} WHERE ", crate::db::of_key!()), LAYOUT_COLUMNS);
+        let db = self.db.lock();
+        let song = db.prepare_cached(&sql).ok()?.query_row(crate::db::key_params(id), layout_song).ok()?;
+        download_layout(&song, &prefix)
+    }
+
     pub fn library_download_mode(&self) -> LibraryDownload {
         let mode = self.rules().library_download;
         if mode != LibraryDownload::Indexed {
@@ -229,6 +293,32 @@ impl Client {
 pub struct ProfileDownloads {
     pub profile: String,
     pub files: Vec<String>,
+}
+
+const LAYOUT_COLUMNS: &str = "SELECT artist, album, title, disc_number, track FROM downloads";
+
+fn layout_song(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::Song> {
+    Ok(crate::Song {
+        artist: r.get::<_, Option<_>>(0)?.unwrap_or_default(),
+        album: r.get::<_, Option<_>>(1)?.unwrap_or_default(),
+        title: r.get::<_, Option<_>>(2)?.unwrap_or_default(),
+        disc_number: r.get::<_, Option<_>>(3)?.unwrap_or_default(),
+        track: r.get::<_, Option<_>>(4)?.unwrap_or_default(),
+        ..Default::default()
+    })
+}
+
+/// Moving an inactive profile's files uses the app connection, which has no sid().
+pub fn moved_download_layout(c: &rusqlite::Connection, name: &str, prefix: &[u8]) -> Option<Vec<String>> {
+    let key = ItemKey::from_text(name);
+    let song = if let Some(owner) = key.source {
+        let sql = format!("{LAYOUT_COLUMNS} WHERE server=?1 AND id=?2 AND done=1 AND named=1");
+        c.prepare_cached(&sql).ok()?.query_row((owner, key.id), layout_song).ok()?
+    } else {
+        let sql = format!("{LAYOUT_COLUMNS} WHERE id=?1 AND done=1 AND coalesce(named,0)=0");
+        c.prepare_cached(&sql).ok()?.query_row([key.id], layout_song).ok()?
+    };
+    download_layout(&song, prefix)
 }
 
 /// Completed files across profiles, also used when changing the device's download location.
@@ -394,6 +484,11 @@ impl Core {
     /// Every profile's finished downloads on this device, from the one database they share.
     pub fn downloads_by_profile(&self) -> crate::Result<Vec<ProfileDownloads>> {
         downloads_by_profile(&self.db.lock())
+    }
+
+    /// Android moves finished downloads from all profiles, including inactive ones.
+    pub fn moved_download_layout(&self, name: String, prefix: Vec<u8>) -> Option<Vec<String>> {
+        moved_download_layout(&self.db.lock(), &name, &prefix)
     }
 
     /// The names the downloads from before 1.3 may be saved under, for those whose names are not settled
@@ -1093,6 +1188,23 @@ mod tests {
 
     fn core() -> std::sync::Arc<Core> {
         Core::new(String::new(), "t".into(), Default::default()).unwrap()
+    }
+
+    #[test]
+    fn download_layout_names_queued_bytes_and_bounds_each_component() {
+        let c = core();
+        let song = Song { artist: "../Band\\A".into(), album: "CON. ".into(), title: "Song? ".into(), track: 3, disc_number: 2, suffix: "flac".into(), ..song("a") };
+        c.download_queue(vec![song.clone()]).unwrap();
+        assert_eq!(c.download_layout(&song.key(), b"OggSxxOpusHead".to_vec()).unwrap(), ["_Band_A", "_CON", "2-03 - Song_.opus"]);
+        let blank = Song { artist: "..".into(), album: ".".into(), title: "🎵".repeat(200), ..song };
+        let layout = download_layout(&blank, b"fLaC").unwrap();
+        assert_eq!(layout[..2], ["Unknown Artist", "Unknown Album"]);
+        assert!(layout[2].len() < 200);
+        assert!(download_layout(&blank, b"not music").is_none());
+        assert_eq!(audio_extension(b"ID3\x04\0\0\0\0\0\0fLaC"), Some("flac"));
+        assert_eq!(audio_extension(b"\xff\xfb\x90"), Some("mp3"));
+        assert_eq!(audio_extension(b"\xff\xf1\x50"), Some("aac"));
+        assert_eq!(audio_extension(b"\0\0\0 ftypM4A "), Some("m4a"));
     }
 
     #[test]

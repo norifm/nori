@@ -325,8 +325,11 @@ Offline mode and the offline bridge also play songs that are whole in the stream
 for its `Store`. A client with its own cache implements `StreamCache`, passes it to
 `Core::stream_cache_opened` and calls `Core::stream_cached` for each song that becomes whole.
 
-Use `Core::download_name` for filenames. It combines the song ID with the owning profile ID,
+Use `Core::download_name` as the storage key. It combines the song ID with the owning profile ID,
 so groups see the same file as their members. Preserve legacy filenames from before 1.3.
+For a user-visible file, pass the first 4 KiB of downloaded audio to `Core::download_layout`.
+It returns the artist, album and filename when it recognizes the container. Store the association
+with the key privately and reserve the path exclusively. Different recordings can have identical tags.
 `Downloader::new` checks the store on startup. Clients with separate storage, such as Android's
 Media3 cache, use `Core::download_names_unsettled` and `Core::download_names_settled`.
 
