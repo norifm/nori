@@ -1757,7 +1757,7 @@ if want unopened; then section "a profile that does not open: the app stays up a
     tapnode text Remove
     tapnode text Remove
     # The welcome page has no test driver: the state read there is the player's alone, without loggedIn.
-    check "removed, the first run's welcome" wait_until 20 on_screen 'text="Welcome to nori"'
+    check "removed, the first run's welcome" wait_until 20 on_screen 'resource-id="welcome-where"'
     open_fault_off
     "$app" login "$APP_URL|$USER|$PASS" >/dev/null
     check "the fixture's profile signs in again" wait_for user "$USER" 30
@@ -2992,7 +2992,7 @@ if want first-sign-in; then section "the first sign-in: the playback service sta
     fixture_logged_in=0
     grant_prompts
     "$app" wake >/dev/null; "$app" launch >/dev/null
-    check "the app opens signed out" wait_until 20 on_screen 'text="Welcome to nori"'
+    check "the app opens signed out" wait_until 20 on_screen 'resource-id="welcome-where"'
     service_stopped() { ! service_runs; }
     check "with no playback service" service_stopped
     check "the sign-in succeeds" app_up

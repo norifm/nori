@@ -5870,7 +5870,11 @@ fn a_repo_failing_leaves_the_kinds() {
     let mut a = app_with_provider(&dir);
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: Vec::new(), failed: vec![nori_plugins::RepoFailure { repo: official(), problem: nori_plugins::RepoProblem::Unreachable }] });
     let s = draw(&mut a, 100, 40);
-    assert!(s.contains("OpenSubsonic") && s.contains("Test"), "{s}");
+    assert!(s.contains("OpenSubsonic") && !s.contains("Test"), "{s}");
+    let more = s.lines().position(|line| line.contains("More plugins")).unwrap();
+    click(&mut a, 22, more as u16);
+    let expanded = draw(&mut a, 100, 40);
+    assert!(expanded.contains("OpenSubsonic") && expanded.contains("Test") && expanded.contains("Try again"), "{expanded}");
 }
 
 /// Choosing an offer not installed opens its page; installed from there it is turned on, and back
@@ -6414,11 +6418,41 @@ fn a_plugin_safe_mode_stopped_restarts() {
 }
 
 
-/// The welcome, in Day and in Night: where the music is, every source on an equal footing with a mark
-/// for whether it is picked; Continue once one is; restoring a backup by key and by mouse, its failure
-/// said under it.
+/// A delayed catalog replaces the checking row in place, even with more sources than fit on screen.
+#[test]
+fn welcome_catalog_keeps_the_card_and_footer_still() {
+    use crate::settings_view::Shelf;
+    let mut a = app();
+    a.choose_provider();
+    a.settings.own.shelf = Shelf::Asking(vec![]);
+    let waiting = draw(&mut a, 80, 20);
+    let line = |screen: &str, label: &str| screen.lines().position(|l| l.contains(label)).unwrap();
+    let footer = hit_rect(&a, Hit::Button(Button::WelcomePair));
+    let mut offers: Vec<_> = (0..20).map(|i| nori_plugins::Offer { points: vec!["provider".into()], ..offer(&format!("Radio {i:02}"), &official(), None) }).collect();
+    offers.push(nori_plugins::Offer { id: "fm.nori.soundcloud".into(), points: vec!["provider".into()], ..offer("SoundCloud", &official(), None) });
+    a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers, failed: vec![] });
+    let ready = draw(&mut a, 80, 20);
+    assert_eq!(line(&waiting, "Checking sources…"), line(&ready, "More plugins"));
+    assert_eq!(line(&waiting, "SoundCloud"), line(&ready, "SoundCloud"));
+    assert!(!ready.contains("Radio"));
+    let more = line(&ready, "More plugins") as u16;
+    click(&mut a, 14, more);
+    for _ in 0..24 {
+        key(&mut a, KeyCode::Down);
+    }
+    let end = draw(&mut a, 80, 20);
+    assert!(end.contains("Radio 19"), "{end}");
+    assert_eq!(hit_rect(&a, Hit::Button(Button::WelcomePair)), footer);
+    key(&mut a, KeyCode::Esc);
+    let closed = draw(&mut a, 80, 20);
+    assert_eq!(line(&closed, "More plugins"), more as usize);
+    assert!(!closed.contains("Radio"));
+}
+
+/// A third provider stays behind More even when installed, and collapsing keeps the pick.
 #[test]
 fn the_welcome_picks_where_the_music_is() {
+    use crate::settings_view::Shelf;
     use nori_core::providers::flow::{WelcomePage, WelcomeSource};
     use nori_core::settings::ThemeMode;
     let dir = nori_testdir::TempDir::new("cli-welcome");
@@ -6426,22 +6460,31 @@ fn the_welcome_picks_where_the_music_is() {
         let mut a = app_with_provider(&dir);
         let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
         a.prefs_changed(p.clone(), p);
+        a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![], failed: vec![] });
         let s = draw(&mut a, 90, 30);
-        assert!(s.contains(crate::text::welcome_title()) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
-        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Jellyfin") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
-        assert_eq!(marks(&s), [(true, false), (true, false), (true, false)], "nothing picked:\n{s}");
+        assert!(s.contains(crate::text::welcome_title()) && s.contains("Your library") && s.contains("Navidrome") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
+        assert!(s.contains("YouTube Music") && s.contains("SoundCloud") && s.contains("More plugins") && !s.contains("Test"), "{s}");
+        let restore = hit_rect(&a, Hit::Button(Button::WelcomeRestore));
         key(&mut a, KeyCode::Char('c'));
         assert_eq!(a.welcome.page, WelcomePage::Picking, "no Continue before a pick");
-        key(&mut a, KeyCode::Down);
+        for _ in 0..4 {
+            key(&mut a, KeyCode::Down);
+        }
+        key(&mut a, KeyCode::Enter);
+        let open = draw(&mut a, 90, 30);
+        assert!(open.contains("Show less") && open.lines().any(|l| l.contains("Test") && l.contains('○')), "{open}");
+        assert_eq!(hit_rect(&a, Hit::Button(Button::WelcomeRestore)), restore);
         key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Enter);
         let s = draw(&mut a, 90, 30);
         dump(&format!("welcome-{name}"), &s);
-        assert_eq!(marks(&s), [(true, false), (true, false), (false, true)], "Test picked:\n{s}");
+        assert!(s.lines().any(|l| l.contains("Test") && l.contains('●')), "{s}");
         let buf = LAST.with(|l| l.borrow().clone()).unwrap();
         let at = s.lines().position(|l| l.contains('●')).unwrap() as u16;
         let x = (0..buf.area.width).find(|&x| buf[(x, at)].symbol() == "●").unwrap();
         assert_eq!(buf[(x, at)].fg, a.look.accent, "picked in the accent");
+        key(&mut a, KeyCode::Esc);
+        assert!(!a.quit && !draw(&mut a, 90, 30).contains("Test"));
         assert_eq!(a.welcome.picked, [WelcomeSource::Kind { kind: nori_core::settings::ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() } }]);
     }
     let mut a = app_with_provider(&dir);
@@ -6490,8 +6533,11 @@ fn several_sources_sign_in_from_a_list() {
     let mut a = app_with_provider(&dir);
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio.clone()], failed: Vec::new() });
-    for _ in 0..4 {
-        key(&mut a, KeyCode::Enter);
+    // Both servers, the disclosure after the two pins, then both other plugins.
+    for i in 0..7 {
+        if i != 2 && i != 3 {
+            key(&mut a, KeyCode::Enter);
+        }
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);

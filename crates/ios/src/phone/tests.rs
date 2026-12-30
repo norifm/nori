@@ -76,6 +76,19 @@ fn the_smart_editor_opens_blank_and_says_what_is_wrong() {
     assert_eq!(refused["refused"], "SmartNotNumber", "{refused}");
 }
 
+/// The first frame can render before loading any repository or opening a session.
+#[test]
+fn welcome_has_library_and_service_rows_before_the_catalog() {
+    let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = nori_testdir::TempDir::new("ios-phone-welcome");
+    let response = ask(dir.path(), json!({ "ask": "welcomeChoices", "offered": [] }));
+    let rows = &response["value"];
+    assert_eq!(rows["library"][0], json!({ "id": "subsonic", "running": true }));
+    assert_eq!(rows["featured"][0], json!({ "id": "fm.nori.youtube-music", "service": "YouTubeMusic", "running": false }));
+    assert_eq!(rows["featured"][1], json!({ "id": "fm.nori.soundcloud", "service": "SoundCloud", "running": false }));
+    assert_eq!(rows["more"], json!([]));
+}
+
 /// A plugin is shown before it is installed, installed as shown, set and removed, all interpreted.
 #[test]
 fn a_plugin_installs_runs_and_goes() {
@@ -116,6 +129,8 @@ fn sources_are_heard_of() {
         assert!(plugins::sources_moved(), "{change}");
         assert!(!plugins::sources_moved(), "told once: {change}");
         assert_eq!(crate::kinds().providers().iter().any(|p| p.kind.id() == id), offered, "{change}");
+        let choices = ask(dir.path(), json!({ "ask": "welcomeChoices", "offered": [id] }));
+        assert_eq!(choices["value"]["more"], json!([{ "id": id, "running": offered }]), "{change}");
     }
 }
 

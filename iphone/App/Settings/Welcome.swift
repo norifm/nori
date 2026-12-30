@@ -7,7 +7,10 @@ struct Welcome: View {
     @State private var pairing = ""
     @State private var flow = Flow()
     @State private var path: [Step] = []
-    @State private var offers: [[String: Any]] = []
+    @State private var offers: [String: [String: Any]] = [:]
+    @State private var checking = true
+    @State private var problem: String?
+    @State private var expanded = false
     @State private var restoring = false
     @State private var preview: Preview?
     @State private var fetching = ""
@@ -16,6 +19,7 @@ struct Welcome: View {
     @Environment(\.look) private var look
 
     private enum Step: Hashable { case form(String), signIns, pair }
+    private static let column: CGFloat = 540
 
     /// The flow's handle, freed with the page.
     final class Flow {
@@ -44,7 +48,7 @@ struct Welcome: View {
         .backupRestore(isPresented: $restoring)
         .sheet(item: $preview) { InstallSheet(preview: $0) }
         .onAppear { if !Nori.shared.signingIn { flow.on(NORI_WELCOME_BACK) }; state = flow.state }
-        .task { offers = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
+        .task { await loadOffers() }
         .onChange(of: path) { if path.isEmpty, state.added.isEmpty { flow.on(NORI_WELCOME_BACK); state = flow.state } }
         // A plugin picked and installed is a source like the others, picked already.
         .onChange(of: Nori.shared.changes.plugins) { if !fetching.isEmpty, Sources.kinds.contains(fetching) { flow.on(NORI_WELCOME_TOGGLED, fetching); fetching = ""; state = flow.state } }
@@ -56,35 +60,139 @@ struct Welcome: View {
         }
     }
 
-    /// Where the music is: nori's own and the plugins' sources, and those a repo offers, on an equal footing.
-    private var sources: some View {
-        let kinds = Sources.kinds.filter { $0 != needsLibrary?.kind }
-        let more = offers.filter { ($0["points"] as? [String] ?? []).contains("provider") && !Sources.kinds.contains($0["id"] as? String ?? "") }
-        return ActionPage {
-            head(needsLibrary.map { LF("%@ needs a library", $0.called) } ?? Say.welcomeTitle)
-            Group(title: Say.welcomeWhere) {
-                ForEach(kinds, id: \.self) { k in
-                    let on = state.picked.contains(k)
-                    SourceLine(id: k, open: { flow.on(NORI_WELCOME_TOGGLED, k); state = flow.state }) { PickMark(on: on) }.accessibilityAddTraits(on ? .isSelected : [])
-                }
-                ForEach(more.indices, id: \.self) { i in
-                    let id = more[i]["id"] as? String ?? ""
-                    SourceLine(id: id, name: more[i]["name"] as? String, open: { fetching = id; Task { preview = await Preview.of(more[i]) } }) { PickMark(on: false) }
-                }
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                Button(SettingWords.restore) { restoring = true }.frame(minHeight: 44)
-                Button(Say.syncPair) { pairing = ""; path.append(.pair) }.frame(minHeight: 44)
-            }
-            .type(14, .semibold, most: 21).foregroundStyle(look.text).buttonStyle(Pressed()).padding(.horizontal, Space.gutter).padding(.top, 10)
-        } foot: {
-            Pill(title: Say.continueLabel, wide: true) {
-                flow.on(NORI_WELCOME_CONTINUE)
-                state = flow.state
-                if let kind = state.one { path.append(.form(kind)) } else if !state.picked.isEmpty { path.append(.signIns) }
-            }
-            .disabled(state.picked.isEmpty)
+    private func loadOffers() async {
+        checking = true
+        let result = (try? await Ask.pluginOffers.answer()) as? [String: Any]
+        guard !Task.isCancelled else { return }
+        let providers = (result?["offers"] as? [[String: Any]] ?? []).filter { ($0["points"] as? [String] ?? []).contains("provider") }
+        offers = Dictionary(providers.compactMap { offer in (offer["id"] as? String).map { ($0, offer) } }, uniquingKeysWith: { first, _ in first })
+        let failure = (result?["failed"] as? [[String: Any]])?.first
+        problem = result == nil || failure != nil ? PluginReposPage.problem(failure?["problem"] as? String) : nil
+        checking = false
+    }
+
+    private struct Choice: Identifiable {
+        let id: String
+        let running: Bool
+        let service: String?
+
+        init?(_ row: [String: Any]) {
+            guard let id = row["id"] as? String, let running = row["running"] as? Bool else { return nil }
+            self.id = id
+            self.running = running
+            service = row["service"] as? String
         }
+    }
+
+    private var sources: some View {
+        let choices = (try? Ask.welcomeChoices(Array(offers.keys)).send().get()) as? [String: [[String: Any]]] ?? [:]
+        func rows(_ part: String) -> [Choice] {
+            (choices[part] ?? []).compactMap(Choice.init).filter { $0.id != needsLibrary?.kind }
+        }
+        let library = rows("library"), featured = rows("featured"), more = rows("more")
+        return ScrollViewReader { scroll in
+            ActionPage(column: Self.column) {
+                question
+                Group(title: L("Your library")) {
+                    ForEach(library) { source($0) }
+                }
+                Group(title: L("Plugins")) {
+                    ForEach(featured) { source($0) }
+                    if !more.isEmpty {
+                        let count = more.filter { state.picked.contains($0.id) }.count
+                        pluginAction(expanded ? L("Show less") : L("More plugins"), action: {
+                            withAnimation(Theme.shared.motion) { expanded.toggle() }
+                        }) {
+                            if count > 0 { Text(verbatim: String(count)).type(14, .semibold, most: 21) }
+                            Glyph(Iconoir.navArrowDown, 20).rotationEffect(.degrees(expanded ? 180 : 0))
+                        }
+                        if expanded {
+                            ForEach(more) { item in source(item).id(item.id) }
+                        }
+                    }
+                    if checking && more.isEmpty {
+                        pluginAction(L("Checking sources…")) { LoadingDots(dot: 5) }
+                    } else if !checking, more.isEmpty || expanded, let problem {
+                        pluginAction(problem, action: { Task { await loadOffers() } }) {
+                            Text(L("Try again")).type(14, .semibold, most: 21).foregroundStyle(look.lit).lineLimit(1)
+                        }
+                    }
+                }
+                .onChange(of: expanded) { _, open in
+                    if open, let first = more.first { withAnimation(Theme.shared.motion) { scroll.scrollTo(first.id) } }
+                }
+            } foot: {
+                HStack(spacing: 8) {
+                    Button { restoring = true } label: {
+                        Text(SettingWords.restore).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    Button { pairing = ""; path.append(.pair) } label: {
+                        Text(Say.syncPair).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                }
+                .type(14, .semibold, most: 21).foregroundStyle(look.text).buttonStyle(Pressed())
+                Pill(title: Say.continueLabel, wide: true) {
+                    flow.on(NORI_WELCOME_CONTINUE)
+                    state = flow.state
+                    if let kind = state.one { path.append(.form(kind)) } else if !state.picked.isEmpty { path.append(.signIns) }
+                }
+                .disabled(state.picked.isEmpty)
+            }
+        }
+    }
+
+    private var question: some View {
+        let title = needsLibrary.map { LF("%@ needs a library", $0.called) } ?? Say.welcomeWhere
+        let narrow = needsLibrary == nil && title.contains(" "), size: CGFloat = 38
+        let measure = min(Fonts.title(size).pointSize, 58) * 8
+        return Text(title).type(size, .bold, .title, most: 58).tracking(-0.3).foregroundStyle(look.text)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                let available = min(width, Self.column) - Space.gutter * 2
+                return narrow && width < 600 ? min(available, measure) : available
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, 20).accessibilityAddTraits(.isHeader)
+    }
+
+    private func source(_ item: Choice) -> some View {
+        let id = item.id, offer = offers[id], on = state.picked.contains(id)
+        let available = item.running || offer != nil
+        let (name, glyph): (String?, [GlyphPart]?) = switch item.service {
+        case "YouTubeMusic": ("YouTube Music", Iconoir.youTubeMusic)
+        case "SoundCloud": ("SoundCloud", Iconoir.soundCloud)
+        default: (item.running ? nil : offer?["name"] as? String, nil)
+        }
+        return SourceLine(id: id, name: name, glyph: glyph, open: {
+            if item.running {
+                flow.on(NORI_WELCOME_TOGGLED, id)
+                state = flow.state
+            } else if let offer {
+                fetching = id
+                Task {
+                    preview = await Preview.of(offer)
+                    if preview == nil { fetching = "" }
+                }
+            }
+        }) {
+            PickMark(on: on)
+        }
+        .disabled(!available)
+        .opacity(available ? 1 : 0.45)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// One row for checking the catalog, retrying and expanding the remaining plugins.
+    private func pluginAction<End: View>(_ title: String, action: (() -> Void)? = nil, @ViewBuilder end: () -> End) -> some View {
+        Button(action: { action?() }) {
+            HStack(spacing: 12) {
+                Glyph(Iconoir.moreHoriz, 22).frame(width: 44)
+                Text(title).type(16, most: 24).lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength: 0)
+                end()
+            }
+            .frame(height: 52).padding(.horizontal, Space.groupInset).contentShape(Rectangle())
+        }
+        .foregroundStyle(action == nil ? look.soft : look.text).buttonStyle(Pressed()).disabled(action == nil)
+        ._trait(RowInset.self, Space.groupInset + 56)
     }
 
     /// Several sources picked: each with Connect, or a check once its profile is in; Continue once one is.
@@ -134,19 +242,20 @@ struct Welcome: View {
     }
 }
 
-/// A page whose one action stands at the foot; what scrolls fades out above it.
+/// The page's actions stand at the foot. What scrolls fades out above them.
 private struct ActionPage<Content: View, Foot: View>: View {
+    var column: CGFloat = .infinity
     @ViewBuilder let content: Content
     @ViewBuilder let foot: Foot
     @Environment(\.look) private var look
 
     var body: some View {
-        ScrollView { VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24) }
+        ScrollView { VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: column, alignment: .leading).frame(maxWidth: .infinity).padding(.bottom, 24) }
             .scrollBounceBehavior(.basedOnSize)
             .modifier(UnderClock())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 8) { foot }
-                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12).frame(maxWidth: column).frame(maxWidth: .infinity)
                     .background(alignment: .top) { LinearGradient(colors: [look.paper.opacity(0), look.paper], startPoint: .top, endPoint: .bottom).frame(height: 18).offset(y: -18) }
                     .background(look.paper.ignoresSafeArea())
             }
@@ -158,23 +267,25 @@ private struct ActionPage<Content: View, Foot: View>: View {
 private struct SourceLine<End: View>: View {
     let id: String
     var name: String?
+    var glyph: [GlyphPart]?
     let open: () -> Void
     @ViewBuilder let end: End
     @Environment(\.look) private var look
 
     var body: some View {
-        let own = Sources.builtIn(id), words = Sources.words(id)
+        let own = Sources.builtIn(id)
+        let title = id == "subsonic" ? "Navidrome" : name ?? Sources.words(id).name
         Button(action: open) {
             HStack(spacing: 12) {
-                PluginMark(id: own ? "" : id, name: name ?? words.name, glyph: own ? Sources.glyph(id) : nil)
+                PluginMark(id: own || glyph != nil ? "" : id, name: title, glyph: glyph ?? (own ? Sources.glyph(id) : nil))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(name ?? words.name).type(16).foregroundStyle(look.text)
-                    if own { Text(words.about).type(13).foregroundStyle(look.soft).multilineTextAlignment(.leading) }
+                    Text(title).type(16).foregroundStyle(look.text)
+                    if own { Text(id == "subsonic" ? L("Or another OpenSubsonic server") : Sources.words(id).about).type(13).foregroundStyle(look.soft).multilineTextAlignment(.leading) }
                 }
                 Spacer(minLength: 0)
                 end
             }
-            .padding(.horizontal, Space.groupInset).padding(.vertical, 12).contentShape(Rectangle())
+            .padding(.horizontal, Space.groupInset).padding(.vertical, 8).contentShape(Rectangle())
         }
         .buttonStyle(Pressed())
         ._trait(RowInset.self, Space.groupInset + 56)

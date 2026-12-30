@@ -457,6 +457,7 @@ impl Own {
     pub fn offers(&self) -> &[Offer] {
         match &self.shelf {
             Shelf::Read(o) => &o.offers,
+            Shelf::Asking(previous) => previous,
             _ => &[],
         }
     }
@@ -485,7 +486,8 @@ pub enum PluginPage {
 pub enum Shelf {
     #[default]
     Unasked,
-    Asking,
+    /// Keep the first run's available sources selectable while retrying a partial failure.
+    Asking(Vec<Offer>),
     Read(Offers),
 }
 
@@ -1280,7 +1282,7 @@ fn browser(own: &Own) -> Vec<Section> {
     tools.push(Row::Button { title: tr("Install from a file").into(), action: Act::InstallPlugin });
     let mut rows = Vec::new();
     match &own.shelf {
-        Shelf::Unasked | Shelf::Asking => rows.push(Row::Note { text: tr("Looking…").into() }),
+        Shelf::Unasked | Shelf::Asking(_) => rows.push(Row::Note { text: tr("Looking…").into() }),
         Shelf::Read(Offers { offers, failed }) => {
             rows.extend(failed.iter().map(|f| Row::Note { text: text::repo_failed(f) }));
             let found = nori_plugins::offers_found(offers.clone(), own.query.clone(), own.repo_shown.clone());

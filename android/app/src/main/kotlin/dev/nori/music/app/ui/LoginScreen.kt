@@ -653,7 +653,7 @@ private fun ProviderChoice(vm: SettingsViewModel, onClose: (() -> Unit)?, choose
                     val tag = Modifier.testTag("kind-${kindTag(k.kind)}")
                     when (val kind = k.kind) {
                         is ServerKind.Plugin -> ProviderLine(plugins, kind.id, null, words.name, null, divider, tag) { choose(kind) }
-                        ServerKind.Subsonic -> ProviderLine(Iconoir.Server, words.name, say.providerSubsonicAbout, divider, tag) { choose(kind) }
+                        ServerKind.Subsonic -> ProviderLine(Iconoir.Subsonic, words.name, say.providerSubsonicAbout, divider, tag) { choose(kind) }
                         ServerKind.Jellyfin -> ProviderLine(Iconoir.Jellyfin, words.name, say.providerJellyfinAbout, divider, tag) { choose(kind) }
                         ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag) { choose(kind) }
                         // A group is made of saved profiles, never added as one.

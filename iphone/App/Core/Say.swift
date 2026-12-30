@@ -708,7 +708,6 @@ enum Say {
         }
     }
     // The first run: the welcome, then the questions once its first profile is in (nori-settings setup.rs).
-    static var welcomeTitle: String { L("Welcome to nori") }
     static var welcomeWhere: String { L("Where's your music?") }
     static var setupBack: String { L("Back") }
     static var setupSkip: String { L("Skip") }

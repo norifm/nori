@@ -13,7 +13,7 @@ Icons (android/app/src/main/kotlin/dev/nori/music/app/ui/Iconoir.kt, the widget,
   the desktop's crates/desktop-ui/ui/icons.slint, the web's web/src/ui/Icon.svelte, the iPhone's
   iphone/Shared/Iconoir.swift)
   Iconoir — Copyright (c) 2021 Luca Burgio, MIT (full text: android/app/src/main/assets/licences/MIT.txt)
-  Jellyfin source icon — Jellyfin Project, flat logo scaled to the icon grid and tinted with the theme
+  Jellyfin source icon — Jellyfin Project, flat logo redrawn as two rounded outlines on the icon grid
     https://github.com/jellyfin/jellyfin-ux/blob/master/logos/SVG/jellyfin-icon--flat-on-light.svg
     CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
 

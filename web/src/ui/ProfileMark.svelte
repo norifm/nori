@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A profile's mark on a circle, as its icon says: its letter, its provider's mark (a server's glyph, a
+  // A profile's mark on a circle, as its icon says: its letter, its provider's mark (a source's glyph, a
   // folder for local files, people for a group, the letter of a plugin, whose own mark a browser hasn't
   // got), one of Iconoir's faces, or a picture: the one picked for it (`picture`, its name), on the bare
   // circle while it is read, or its account's (`picture`, its address) in the letter's place; its letter
@@ -10,7 +10,7 @@
 
   let { icon, letter, kind = "subsonic", picture = null, side = 40 }: { icon: ProfileIcon; letter: string; kind?: string; picture?: string | null; side?: number } = $props();
   const glyphs: Record<Exclude<ProfileIcon, "Letter" | "Picture">, string> = {
-    Provider: "server",
+    Provider: "subsonic",
     Sing: "emoji-sing-right",
     Surprise: "emoji-surprise-alt",
     Talking: "emoji-talking-happy",

@@ -3,11 +3,16 @@ package dev.nori.music.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,18 +21,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -48,9 +61,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +83,7 @@ import dev.nori.music.ffi.WelcomeDo
 import dev.nori.music.ffi.WelcomeEvent
 import dev.nori.music.ffi.WelcomeFlow
 import dev.nori.music.ffi.WelcomePage
+import dev.nori.music.ffi.WelcomeService
 import dev.nori.music.ffi.WelcomeSource
 import dev.nori.music.ffi.settings.SetupAnswer
 import dev.nori.music.ffi.settings.SetupStep
@@ -99,19 +119,16 @@ fun WelcomePages(vm: SettingsViewModel, launchRoute: MutableState<LaunchRoute?>?
     }
 }
 
-/**
- * Where the music is: the welcome, then nori's own and the plugins' sources and those a repo offers, all on an
- * equal footing, any number picked. Continue installs the plugins picked (each row says while it installs)
- * and goes on to the sign-ins.
- */
+/** The library is usable while the plugin catalog loads. Continue installs only the selected providers. */
 @Composable
 private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow, onPair: () -> Unit) {
-    val providers by vm.providers.collectAsStateWithLifecycle()
-    val offers by plugins.providerOffers.collectAsStateWithLifecycle()
+    val catalog by plugins.welcomeCatalog.collectAsStateWithLifecycle()
+    val (choices, offers, checking, problem) = catalog
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { plugins.loadOffers() }
     val installing = (flow.page as? WelcomePage.Installing)?.left.orEmpty()
-    val sources = remember(providers, offers) { dev.nori.music.ffi.welcomeSources(providers.map { it.kind }, offers.map { it.id }) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(expanded && choices.more.isNotEmpty()) { expanded = false }
     val requestDownload = rememberPluginDownload()
     val next = {
         val then = vm.welcomeOn(WelcomeEvent.Continue)
@@ -123,32 +140,118 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
         }
         Unit
     }
-    Surface(Modifier.fillMaxSize()) {
-        ActionPage(Modifier.systemBarsPadding(), reserveAction = true, content = {
+    @Composable
+    fun Mark(source: WelcomeSource?) {
+        if ((source as? WelcomeSource.Offered)?.plugin in installing) LoadingDots(dot = 5.dp)
+        else PickMark(source in flow.picked)
+    }
+    @Composable
+    fun Pick(source: WelcomeSource, divider: Boolean) {
+        SourceLine(vm, plugins, source, offers, divider, trailing = { Mark(source) }) {
+            vm.welcomeOn(WelcomeEvent.Toggled(source))
+        }
+    }
+    @Composable
+    fun Retry() {
+        if (!checking && problem != null) {
+            WelcomePluginAction(problem.words(), Modifier.testTag("welcome-retry"), plugins::loadOffers) {
+                Text(say.retry, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+        ActionPage(Modifier.systemBarsPadding().wrapContentWidth().widthIn(max = 540.dp), reserveAction = true, content = {
             WelcomeHead()
-            GroupLabel(say.welcomeWhere)
+            GroupLabel(say.welcomeLibrary)
             GroupCard(Modifier.takesRemote()) {
-                sources.forEachIndexed { i, source ->
-                    val waiting = (source as? WelcomeSource.Offered)?.plugin in installing
-                    SourceLine(vm, plugins, source, offers, i < sources.lastIndex, trailing = { if (waiting) LoadingDots(dot = 5.dp) else PickMark(source in flow.picked) }) {
-                        vm.welcomeOn(WelcomeEvent.Toggled(source))
+                choices.library.forEachIndexed { i, source -> Pick(source, i < choices.library.lastIndex) }
+            }
+            GroupLabel(say.plugins)
+            GroupCard {
+                val hasMore = choices.more.isNotEmpty()
+                choices.featured.forEachIndexed { i, pin ->
+                    val (glyph, name) = when (pin.service) {
+                        WelcomeService.YOU_TUBE_MUSIC -> Iconoir.YouTubeMusic to say.welcomeYouTube
+                        WelcomeService.SOUND_CLOUD -> Iconoir.SoundCloud to say.welcomeSoundCloud
                     }
+                    val source = pin.source
+                    val tag = when (source) {
+                        is WelcomeSource.Kind -> "source-${kindTag(source.kind)}"
+                        is WelcomeSource.Offered -> "source-offered-${source.plugin}"
+                        null -> "source-pending-${pin.service}"
+                    }
+                    ProviderLine(
+                        glyph, name, null, i < choices.featured.lastIndex || checking || problem != null || hasMore,
+                        Modifier.alpha(if (source == null) 0.5f else 1f).testTag(tag),
+                        trailing = { Mark(source) },
+                        open = if (source == null) null else ({ vm.welcomeOn(WelcomeEvent.Toggled(source)) }),
+                    )
                 }
+                if (hasMore) {
+                    val picked = choices.more.count { it in flow.picked }
+                    WelcomePluginAction(
+                        if (expanded) say.showLess else say.welcomeMore, Modifier.testTag("welcome-more"),
+                        toggle = { expanded = !expanded },
+                    ) {
+                        if (picked > 0) Text(picked.toString(), Modifier.padding(end = 8.dp))
+                        Icon(if (expanded) Iconoir.NavArrowUp else Iconoir.NavArrowDown, null, Modifier.size(GROUP_ICON))
+                    }
+                    AnimatedVisibility(
+                        expanded, enter = expandVertically(AppMotion.move(), Alignment.Top) + AppMotion.appear(),
+                        exit = shrinkVertically(AppMotion.move(), Alignment.Top) + AppMotion.vanish(),
+                    ) {
+                        val first = remember { BringIntoViewRequester() }
+                        LaunchedEffect(transition.currentState) {
+                            if (transition.currentState == EnterExitState.Visible) first.bringIntoView()
+                        }
+                        Column {
+                            Hairline(startIndent = GROUP_INSET + 44.dp + 12.dp)
+                            choices.more.forEachIndexed { i, source ->
+                                Box(if (i == 0) Modifier.bringIntoViewRequester(first) else Modifier) {
+                                    Pick(source, i < choices.more.lastIndex || (!checking && problem != null))
+                                }
+                            }
+                            // A partial catalog failure must not add another row to the closed card.
+                            Retry()
+                        }
+                    }
+                } else if (checking) {
+                    WelcomePluginAction(say.welcomeChecking, Modifier.testTag("welcome-checking")) { LoadingDots(dot = 5.dp) }
+                } else Retry()
             }
             Refused(flow, offers)
-            WelcomeRestore(vm)
-            Column(Modifier.padding(start = Space.gutter - 12.dp, top = 0.dp, bottom = 24.dp)) {
-                TextAction(say.syncPair, onPair, Modifier.testTag("welcome-pair"))
-            }
         }) { place ->
-            PillButton(
-                if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, {
-                    // Ask before advancing so Cancel keeps the selection and never enters Installing.
-                    if (flow.picked.any { it is WelcomeSource.Offered }) requestDownload(next) else next()
-                },
-                place.padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-continue"),
-                prominent = true, enabled = flow.page == WelcomePage.Picking && flow.picked.isNotEmpty(),
-            )
+            Column(place.padding(horizontal = GROUP_MARGIN)) {
+                WelcomeRecovery(vm, onPair)
+                PillButton(
+                    if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, {
+                        // Ask before advancing so Cancel keeps the selection and never enters Installing.
+                        if (flow.picked.any { it is WelcomeSource.Offered }) requestDownload(next) else next()
+                    },
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 16.dp).testTag("welcome-continue"),
+                    prominent = true, enabled = flow.page == WelcomePage.Picking && flow.picked.isNotEmpty(),
+                )
+            }
+        }
+    }
+}
+
+/** Loading, retry and disclosure use the same one-line row, including its tap target and icon slot. */
+@Composable
+private fun WelcomePluginAction(text: String, modifier: Modifier, toggle: (() -> Unit)? = null, trailing: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val color = if (toggle == null) scheme.onSurfaceVariant else scheme.onSurface
+    CompositionLocalProvider(LocalContentColor provides color) {
+        Row(
+            modifier.fillMaxWidth().heightIn(min = 52.dp)
+                .then(if (toggle == null) Modifier else Modifier.clickable(onClick = toggle))
+                .padding(horizontal = GROUP_INSET, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) { Icon(Iconoir.MoreHoriz, null, Modifier.size(GROUP_ICON)) }
+            Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            trailing()
         }
     }
 }
@@ -197,7 +300,7 @@ private fun SourceLine(
             val tag = Modifier.testTag("source-${kindTag(source.kind)}")
             when (val kind = source.kind) {
                 is dev.nori.music.ffi.settings.ServerKind.Plugin -> ProviderLine(plugins, kind.id, offers.firstOrNull { it.id == kind.id }, words.name, null, divider, tag, trailing, onClick)
-                dev.nori.music.ffi.settings.ServerKind.Subsonic -> ProviderLine(Iconoir.Server, words.name, say.providerSubsonicAbout, divider, tag, trailing, onClick)
+                dev.nori.music.ffi.settings.ServerKind.Subsonic -> ProviderLine(Iconoir.Subsonic, say.welcomeNavidrome, say.welcomeNavidromeAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Jellyfin -> ProviderLine(Iconoir.Jellyfin, words.name, say.providerJellyfinAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Group -> {}
@@ -214,7 +317,7 @@ private fun SourceLine(
 private fun PickMark(picked: Boolean) {
     val scheme = MaterialTheme.colorScheme
     Box(
-        Modifier.size(24.dp).then(
+        Modifier.size(24.dp).semantics { selected = picked }.then(
             if (picked) Modifier.background(scheme.primary, androidx.compose.foundation.shape.CircleShape)
             else Modifier.border(1.5.dp, scheme.onSurface.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape),
         ),
@@ -230,13 +333,17 @@ private fun Refused(flow: WelcomeFlow, offers: List<dev.nori.music.ffi.plugins.O
     Text(say.welcomeRefused(names), Modifier.padding(start = Space.gutter, end = Space.gutter, top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 }
 
-/** The first run's head over where the music is. */
+/** Balance the question on narrow screens. Let the translation use one line when there is room. */
 @Composable
 private fun WelcomeHead() {
-    val top = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 720) Space.gutter else 72.dp
+    val title = say.welcomeWhere
+    val width = LocalConfiguration.current.screenWidthDp
+    val narrow = width < 600 && ' ' in title
+    val size = (width / 10f).coerceIn(30f, 38f).sp
+    val measure = if (narrow) with(LocalDensity.current) { (size * 8).toDp() } else Dp.Infinity
     Text(
-        say.welcomeTitle, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = top, bottom = 10.dp),
-        style = titled(MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp, lineHeight = 44.sp)),
+        title, Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.gutter).widthIn(max = measure).testTag("welcome-where"),
+        style = titled(MaterialTheme.typography.displaySmall.copy(fontSize = size, lineHeight = size * 1.12f, lineBreak = LineBreak.Heading)),
     )
 }
 
@@ -259,9 +366,9 @@ private fun WelcomePair(pairing: Boolean, close: () -> Unit) {
     }
 }
 
-/** Under where the music is: restoring a backup brings back its profiles, which open the app. */
+/** These actions stay above Continue even when the plugin list expands or scrolls. */
 @Composable
-private fun WelcomeRestore(vm: SettingsViewModel) {
+private fun WelcomeRecovery(vm: SettingsViewModel, onPair: () -> Unit) {
     val backup by vm.backup.collectAsStateWithLifecycle()
     var file by rememberKept<android.net.Uri?> { null }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) file = uri }
@@ -269,12 +376,13 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
         BackupPasswordDialog(true, { file = null }) { password, plugins -> vm.restoreBackup(uri, password, plugins); file = null }
     }
     val said = say.backup(backup, restore = true)
-    Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp)) {
-        TextAction(say.restoreBackup, { open.launchPicker(arrayOf("*/*")) }, Modifier.testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
-        if (said != null) Text(
-            said, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
-            color = if (backup is dev.nori.music.app.vm.BackupUi.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    if (said != null) Text(
+        said, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
+        color = if (backup is dev.nori.music.app.vm.BackupUi.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextAction(say.restoreBackup, { open.launchPicker(arrayOf("*/*")) }, Modifier.weight(1f).testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
+        TextAction(say.syncPair, onPair, Modifier.weight(1f).testTag("welcome-pair"))
     }
 }
 

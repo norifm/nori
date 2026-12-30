@@ -12,7 +12,7 @@ use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, Libr
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
-use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, SignInWhy, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
+use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, SignInWhy, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeService, WelcomeSource};
 use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
@@ -1959,6 +1959,15 @@ impl Setup {
     }
 }
 
+/// Rows shared by keyboard navigation, mouse hits and the first-run picker.
+pub enum WelcomeLine {
+    Source(WelcomeSource),
+    Unavailable(WelcomeService),
+    Checking,
+    Retry(nori_plugins::RepoProblem),
+    More { selected: usize },
+}
+
 /// A line of the first screen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderLine {
@@ -3232,6 +3241,7 @@ pub struct App {
     pub login: Login,
     /// The first run's welcome: the sources picked, their plugins installing, their sign-ins.
     pub welcome: WelcomeFlow,
+    pub more_plugins: bool,
     /// The first run's questions while they show.
     pub setup: Option<Setup>,
     pub lyrics: Words,
@@ -5593,9 +5603,12 @@ impl App {
         self.login_choosing() && (self.prefs.servers.is_empty() || self.welcome.page != WelcomePage::Picking)
     }
 
-    /// What the welcome offers: the kinds a profile can be of and the provider plugins the repos offer, in the
-    /// core's order.
-    pub fn welcome_sources(&self) -> Vec<WelcomeSource> {
+    /// The split between the two groups, and the rows the cursor moves through.
+    pub fn welcome_lines(&self) -> (usize, Vec<WelcomeLine>) {
+        use crate::settings_view::Shelf;
+        if self.welcome.page == WelcomePage::SigningIn {
+            return (0, self.welcome.picked.iter().cloned().map(WelcomeLine::Source).collect());
+        }
         let (mut kinds, mut offered) = (Vec::new(), Vec::new());
         for line in self.provider_lines() {
             match line {
@@ -5604,7 +5617,28 @@ impl App {
                 ProviderLine::NewGroup => {}
             }
         }
-        nori_core::providers::flow::welcome_sources(kinds, offered)
+        let choices = nori_core::providers::flow::welcome_choices(kinds, offered);
+        let mut lines: Vec<_> = choices.library.into_iter().map(WelcomeLine::Source).collect();
+        let split = lines.len();
+        lines.extend(choices.featured.into_iter().map(|pin| pin.source.map_or(WelcomeLine::Unavailable(pin.service), WelcomeLine::Source)));
+        let has_more = !choices.more.is_empty();
+        if has_more {
+            let selected = choices.more.iter().filter(|s| self.welcome.picked.contains(s)).count();
+            lines.push(WelcomeLine::More { selected });
+            if self.more_plugins {
+                lines.extend(choices.more.into_iter().map(WelcomeLine::Source));
+            }
+        }
+        match &self.settings.own.shelf {
+            Shelf::Asking(_) | Shelf::Unasked if !has_more => lines.push(WelcomeLine::Checking),
+            Shelf::Read(read) if !has_more || self.more_plugins => {
+                if let Some(failed) = read.failed.first() {
+                    lines.push(WelcomeLine::Retry(failed.problem));
+                }
+            }
+            _ => {}
+        }
+        (split, lines)
     }
 
     /// Takes `event` on the welcome and does what it asks: installs the plugins picked, or once a profile
@@ -5615,6 +5649,7 @@ impl App {
             WelcomeDo::Install { plugins } => self.cmds.push(Cmd::Plugin(PluginCmd::InstallPicked(plugins))),
             WelcomeDo::Questions => {
                 self.welcome = WelcomeFlow::default();
+                self.more_plugins = false;
                 self.go(View::Home);
                 self.setup_start();
             }
@@ -5645,39 +5680,44 @@ impl App {
     /// picks a source, or opens a picked one's sign-in.
     fn welcome_key(&mut self, k: KeyEvent) {
         let signing = self.welcome.page == WelcomePage::SigningIn;
-        let lines = if signing { self.welcome.picked.len() } else { self.welcome_sources().len() };
+        let (_, rows) = self.welcome_lines();
+        let lines = rows.len();
         let at = self.login.choice.at;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.login.choice.by(-1, lines + 1),
             KeyCode::Down | KeyCode::Char('j') => self.login.choice.by(1, lines + 1),
             KeyCode::Enter | KeyCode::Char(' ') if at == lines => self.welcome_on(WelcomeEvent::Continue),
-            KeyCode::Enter | KeyCode::Char(' ') => self.welcome_line(at),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(row) = rows.into_iter().nth(at) {
+                    self.welcome_line(row);
+                }
+            }
             KeyCode::Char('c') => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Char('r') if !signing => self.overlay = Some(crate::settings_view::backup_asked(true)),
             KeyCode::Char('d') if !signing => self.pair_open(),
             KeyCode::Char('p') if !signing => self.plugins_alone(Alone::Plugins),
             KeyCode::Esc if signing => self.welcome_on(WelcomeEvent::Back),
+            KeyCode::Esc if self.more_plugins => {
+                self.more_plugins = false;
+                if let Some(i) = rows.iter().position(|row| matches!(row, WelcomeLine::More { .. })) {
+                    self.login.choice.at = i;
+                }
+            }
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             _ => self.dirty = false,
         }
     }
 
-    /// The welcome's line `at`: a source picked or dropped, or on the sign-ins, a picked one's form.
-    fn welcome_line(&mut self, at: usize) {
-        match self.welcome.page {
-            WelcomePage::Picking => {
-                if let Some(source) = self.welcome_sources().into_iter().nth(at) {
-                    self.welcome_on(WelcomeEvent::Toggled { source });
-                }
+    /// Activate the row as drawn. A picked source opens its form on the sign-in page.
+    fn welcome_line(&mut self, row: WelcomeLine) {
+        match (&self.welcome.page, row) {
+            (WelcomePage::Picking, WelcomeLine::Source(source)) => self.welcome_on(WelcomeEvent::Toggled { source }),
+            (WelcomePage::Picking, WelcomeLine::More { .. }) => self.more_plugins = !self.more_plugins,
+            (WelcomePage::Picking, WelcomeLine::Retry(_)) => self.cmds.push(Cmd::Plugin(PluginCmd::Look)),
+            (WelcomePage::SigningIn, WelcomeLine::Source(WelcomeSource::Kind { kind })) if !self.welcome.added.contains(&kind) => {
+                self.provider_chosen(kind);
             }
-            WelcomePage::SigningIn => {
-                if let Some(WelcomeSource::Kind { kind }) = self.welcome.picked.get(at).cloned() {
-                    if !self.welcome.added.contains(&kind) {
-                        self.provider_chosen(kind);
-                    }
-                }
-            }
-            WelcomePage::Installing { .. } | WelcomePage::Done => {}
+            _ => {}
         }
     }
 
