@@ -668,6 +668,12 @@ impl Engine {
         }
     }
 
+    /// Whether the engine has yet to take a press. The status shows what a press asks for before then.
+    #[cfg(feature = "testing")]
+    pub fn presses_wait(&self) -> bool {
+        self.pressed.load(Ordering::Acquire) != 0
+    }
+
     /// Sends a jump; returns its number ([`Event::Song`]'s `jumps`).
     fn jump(&self, c: Command) -> u64 {
         let n = self.jumps.fetch_add(1, Ordering::AcqRel) + 1;

@@ -31,13 +31,22 @@ fn kinds(dir: &Path, settings: Arc<Settings>) -> Arc<nori_core::providers::Kinds
 
 /// A device's mDNS: what it last announced.
 #[derive(Default)]
-struct Announced(Mutex<Option<Announcement>>);
+struct Announced(Mutex<Option<Announcement>>, std::sync::Condvar);
 
 impl Discovery for Announced {
     fn announce(&self, door: Option<Announcement>) {
         *self.0.lock().unwrap() = door;
+        self.1.notify_all();
     }
     fn browse(&self, _: bool) {}
+}
+
+impl Announced {
+    /// The door announced. It closes and opens again, on the sync's thread, as the group's key comes.
+    fn door(&self) -> Announcement {
+        let (door, _) = self.1.wait_timeout_while(self.0.lock().unwrap(), nori_testdir::STUCK, |door| door.is_none()).unwrap();
+        door.clone().expect("the door is announced")
+    }
 }
 
 struct Quiet;
@@ -75,7 +84,7 @@ fn phone(dir: &Path, settings: Arc<Settings>, sync: Arc<nori_core::sync::Syncing
     let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Commands(send)), Arc::new(Quiet), Some(door.clone()), Some(sync), Standing::new());
     phone.clone().serve(true);
     phone.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
-    let announced = door.0.lock().unwrap().clone().expect("the phone's door is announced");
+    let announced = door.door();
     (phone, announced, commands)
 }
 
@@ -291,10 +300,10 @@ impl Desk {
     }
 
     fn follow(&self, phone: &Desk, shown: &mut Vec<Showing>) {
-        let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
+        let door = phone.door.door();
         self.s.in_sight(true);
         self.remote().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
-        let mac_door = self.door.0.lock().unwrap().clone().expect("the Mac's door is announced");
+        let mac_door = self.door.door();
         phone.remote().lan_found("mac".into(), vec!["127.0.0.1".into()], mac_door.port, mac_door.txt);
         self.until("the Mac finds the phone playing", shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().state == State::Playing);
     }
@@ -350,9 +359,10 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
         assert!((target..target + 1000).contains(&now.position_now()));
         assert_eq!(now.mix_marks(), marks);
 
-        // Delivery runs on the LAN's clock. Hold audio time until the last seek arrives.
+        // Delivery runs on the LAN's clock. Hold audio time until the engine takes the last seek: the
+        // status shows it from the press on.
         let engine = phone.s.engine.clone();
-        let pending = phone.time.clock.hang_while(move || engine.status().position_ms.abs_diff(target) > 250, nori_testdir::STUCK);
+        let pending = phone.time.clock.hang_while(move || engine.status().position_ms.abs_diff(target) > 250 || engine.presses_wait(), nori_testdir::STUCK);
         assert!(!pending.held(), "phone never sought to {target}");
         drop(pending);
         phone.time.run(Duration::from_millis(1500));
@@ -568,9 +578,13 @@ fn a_replaced_queue_plays_on_where_it_was() {
     assert_eq!(queue_of(&d), queue(&["old"], 0, &[], Some(3)));
     assert!(d.time.until(Duration::from_secs(5), || (d.card.last_second_hz() - 880.0).abs() < 5.0), "the tapped song plays");
 
-    let left_at = d.s.engine.status().position_now();
-    let left = d.s.core.previous_queue().unwrap().id;
-    let was = d.s.core.previous_load(left).unwrap().unwrap().position_ms as i64;
+    // Where a queue was left, as it is kept. The engine's status runs on by the wall clock, which the test's
+    // clock is ahead of, so two readings of it can't be compared.
+    let kept_at = || {
+        let id = d.s.core.previous_queue().unwrap().id;
+        d.s.core.previous_load(id).unwrap().unwrap().position_ms as i64
+    };
+    let was = kept_at();
     assert!((12_000..16_000).contains(&was), "{was}");
     restore(&d);
     assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3));
@@ -580,6 +594,7 @@ fn a_replaced_queue_plays_on_where_it_was() {
     assert!(st.state == State::Playing && (was..was + 6_000).contains(&st.position_now()), "at {} from {was}", st.position_now());
 
     // Paused, the other one comes back paused at its place.
+    let left_at = kept_at();
     d.s.halt();
     assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().state == State::Paused));
     restore(&d);
@@ -589,7 +604,7 @@ fn a_replaced_queue_plays_on_where_it_was() {
     d.time.run(Duration::from_secs(2));
     assert_eq!((d.secs(), d.s.engine.status().state), (quiet, State::Paused));
     let at = d.s.engine.status().position_now();
-    assert!((left_at - 100..left_at + 1_000).contains(&at), "at {at}, left at {left_at}");
+    assert_eq!(at, left_at, "where it was left");
     assert_eq!(queue_of(&d).3, Some(3), "and back again");
 
     // Tapped in another list, the song playing goes on, and does again as its queue comes back.
@@ -630,10 +645,12 @@ fn the_previous_queue_is_the_one_of_the_device_playing() {
     let phone = desk("Phone", DeviceKind::Phone, devices.next().unwrap(), &["a"], &files);
     let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
     let song = |d: &Desk, id: &str| d.s.core.session.song(&ItemKey::own(id)).unwrap();
-    // The Mac has one of its own from before.
+    // The Mac has one of its own from before. It is not played for that: the phone would hear of it and
+    // follow the Mac, adding its songs there.
     mac.s.enqueue(vec![song(&mac, "b")], false);
-    mac.s.play(vec![song(&mac, "old")], 0, false, None);
-    mac.s.halt();
+    mac.s.core.queue_replaced_at(None, 0, &[]);
+    mac.s.core.session.set(vec![ItemKey::own("old")], Some(0), false, None);
+    mac.s.engine.queue_changed();
     assert_eq!(queue_of(&mac).3, Some(2));
 
     phone.s.enqueue(vec![song(&phone, "b"), song(&phone, "old")], false);
