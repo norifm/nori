@@ -221,8 +221,6 @@
 "Bit depth" = "Głębia bitowa";
 "Bit rate" = "Bitrate";
 "Bitrate limit on the second address" = "Limit bitrate na drugim adresie";
-"Blends each song into the next, on the beat" = "Łączy każdy utwór z następnym, w rytm";
-"Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops" = "Łączy utwory w rytm: płynnie albo miksy DJ-skie z pętlami, zmianą tempa, riserami i podwójnymi dropami";
 "Blends the left and right channels slightly." = "Delikatnie miesza lewy i prawy kanał.";
 "Both channels summed, for one-earbud listening" = "Łączy oba kanały, gdy słuchasz przez jedną słuchawkę";
 "Both sides" = "Oba kanały";
@@ -1174,7 +1172,6 @@
 "Smart playlist" = "Inteligentna playlista";
 "Smart playlists" = "Inteligentne playlisty";
 "Smiling" = "Uśmiech";
-"Smooth" = "Płynnie";
 "Song" = "Utwór";
 "Song actions" = "Akcje utworów";
 "Song names kept on this device so search works without a connection" = "Tytuły zapisane na urządzeniu, by wyszukiwanie działało bez sieci";

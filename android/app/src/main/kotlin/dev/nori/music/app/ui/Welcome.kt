@@ -507,12 +507,10 @@ private const val PLAYHEAD_MS = 900
 
 /**
  * Where each of [style]'s songs starts after the last, as a share of a cover's side, and how much of each
- * cover fades in over the one before it: unmixed apart with a cut between them; AutoMix overlapping, blended;
- * its DJ drawn close, blended longer.
+ * cover fades in over the one before it. AutoMix blends the covers. Otherwise they stay apart.
  */
 private fun spacing(style: SetupAnswer): Pair<Float, Float> = when (style) {
-    SetupAnswer.AUTO_MIX -> 0.72f to 0.28f
-    SetupAnswer.AUTO_MIX_DJ -> 0.5f to 0.5f
+    SetupAnswer.AUTO_MIX -> 0.5f to 0.5f
     else -> 1.12f to 0f
 }
 
@@ -527,7 +525,7 @@ private fun ListeningPreview(covers: List<android.graphics.Bitmap>, style: Setup
     val (step, fade) = spacing(style)
     val stepNow by androidx.compose.animation.core.animateFloatAsState(step, AppMotion.move(), label = "step")
     val fadeNow by androidx.compose.animation.core.animateFloatAsState(fade, AppMotion.move(), label = "fade")
-    val beat by androidx.compose.animation.core.animateFloatAsState(if (style == SetupAnswer.AUTO_MIX_DJ) 1f else 0f, AppMotion.move(), label = "beat")
+    val beat by androidx.compose.animation.core.animateFloatAsState(if (style == SetupAnswer.AUTO_MIX) 1f else 0f, AppMotion.move(), label = "beat")
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 14.dp, start = 18.dp, end = 18.dp)) {
         // Sized so the widest arrangement fits.
         val shown = remember(covers) { covers.map { it.asImageBitmap() } }

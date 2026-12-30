@@ -36,7 +36,6 @@
     <string name="settings_held_by_dac">比特完美模式下关闭。</string>
     <string name="settings_crossfade">淡入淡出</string>
     <string name="settings_automix">AutoMix</string>
-    <string name="settings_automix_smooth">平滑</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">分析歌曲时更耗电</string>
     <string name="settings_keep_albums">专辑无缝播放</string>
@@ -371,7 +370,7 @@
     <string name="settings_alt_bitrate_none">不限</string>
     <string name="settings_hint_crossfade">一首歌淡入下一首</string>
     <string name="settings_hint_keep_albums">同一专辑的歌曲之间不混音</string>
-    <string name="settings_hint_automix">按节拍衔接歌曲：平滑，或带循环、变速、Riser 和双 Drop 的 DJ 混音</string>
+    <string name="settings_hint_automix">循环、变速和 Drop，像 DJ 一样</string>
     <string name="settings_hint_skip_explicit">服务器标记为露骨的歌曲</string>
     <string name="settings_hint_auto_fill">继续播放、自动填充、歌曲、专辑、更多音乐</string>
     <string name="settings_hint_auto_fill_basis">相似音乐，同一艺人、流派或年代</string>

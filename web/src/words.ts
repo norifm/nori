@@ -172,8 +172,7 @@ export const W = localized({
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],
-    AutoMix: ["AutoMix", "Blends each song into the next, on the beat"],
-    AutoMixDj: ["DJ", "Loops, tempo bends and drops, like a DJ"],
+    AutoMix: ["AutoMix", "Loops, tempo bends and drops, like a DJ"],
   } as Record<string, [string, string]>,
   home: "Home",
   library: "Library",
@@ -812,7 +811,7 @@ export const W = localized({
   /** A setting's value in words, by setting and value. */
   choices: {
     autoFill: { OFF: "Stop", SONGS: "Add songs", ALBUMS: "Add albums" },
-    autoMix: { OFF: "Off", SMOOTH: "Smooth", DJ: "DJ" },
+    autoMix: { OFF: "Off", DJ: "DJ" },
     autoFillBasis: { SIMILAR: "Similar music", ARTIST: "The same artist", GENRE: "The same genre", ERA: "The same era" },
     compressor: { OFF: "Off", LIGHT: "Light", CAR: "Car", NIGHT: "Night" },
     replayGain: { OFF: "Off", TRACK: "Song", ALBUM: "Album", AUTO: "Auto" },

@@ -14,6 +14,7 @@ use crate::engine::{Host, Plan};
 use crate::key::ItemKey;
 use crate::pcm::{Depth, Encoding, Finish, Format};
 use crate::pipeline::{self, Reading as _, Remake, Sink, Songs};
+use crate::played::{Answer, Step};
 use crate::playlist::Playlist;
 use crate::transitions::{engine_plan, pick, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 use crate::types::{AutoMixSettings, HeldBack, InLoop, TrackAnalysis, TransitionKind, TransitionPlan};
@@ -589,6 +590,8 @@ impl Default for AudioTrack {
 impl pipeline::Track for AudioTrack {
     fn open(&mut self, format: Format) {
         self.format = Some(format);
+        // As a card opened anew: it has played nothing yet.
+        (self.played, self.played_media) = (0, 0.0);
         // The clock counts frames at the new rate from here.
         self.clock_frames = (self.clock_us as i128 * format.rate as i128 / 1_000_000) as u64;
     }
@@ -751,6 +754,9 @@ pub struct App {
     none: Option<(u64, Option<Skip>)>,
     /// The next song's singer waits in every mix.
     pub held_back: Option<HeldBack>,
+    /// A prepared alternate for an opening still sung, and which pairs needed one.
+    pub alternate_opening: bool,
+    pub openings: Vec<(u64, u64)>,
     /// The next song comes in on this loop in every mix.
     pub in_loop: Option<InLoop>,
     /// A mix that begins at the first ms of the song and has it without its singer from the second on is the better one.
@@ -765,6 +771,8 @@ pub struct App {
     pub measure_ahead: bool,
     /// Per-song ReplayGain; 1 if absent.
     pub gains: std::collections::HashMap<String, f32>,
+    /// What became of each transition, once one is put here.
+    pub trace: Option<crate::played::Trace>,
     /// Output devices seen, and per-device sounds.
     pub outputs: Vec<String>,
     pub device_sounds: std::collections::HashMap<String, Sound>,
@@ -783,7 +791,7 @@ pub fn prefs_off() -> TransitionPrefs {
         keep_pitch: true,
         keep_albums: true,
         replay_gain: false,
-        style: crate::types::MixStyle::Smooth,
+        style: crate::types::MixStyle::ShortBlend,
     }
 }
 
@@ -802,6 +810,8 @@ impl App {
             now_ms: 0,
             none: None,
             held_back: None,
+            alternate_opening: false,
+            openings: Vec::new(),
             in_loop: None,
             parts: None,
             partings: Vec::new(),
@@ -809,6 +819,7 @@ impl App {
             measure_playing: false,
             measure_ahead: true,
             gains: Default::default(),
+            trace: None,
             outputs: Vec::new(),
             device_sounds: Default::default(),
         }
@@ -844,6 +855,12 @@ impl Host for App {
         self.partings.push((seq, parting));
     }
 
+    fn mix_step(&mut self, from: u64, step: Step) {
+        if let Some(over) = self.trace.as_mut().and_then(|t| t.step(from, step)) {
+            self.log.push(over.to_string());
+        }
+    }
+
     fn ends_by(&mut self, _: &ItemKey, seq: u64, plan: Option<&Plan>) {
         self.ends_by.push((seq, plan.map(|p| p.out_start_us() / 1000)));
     }
@@ -864,9 +881,19 @@ impl Host for App {
         let (a, b) = if self.prefs.auto_mix { (self.analyses.get(&o.id.id), self.analyses.get(&n.id.id)) } else { (None, None) };
         let gapless = chosen.gapless(a, b, o.duration_ms, n.duration_ms);
         let settings = AutoMixSettings { gapless, previous: self.kinds_into.get(&seq).copied(), ..chosen.settings };
-        let mut t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
+        let mut offers = self.trace.as_ref().map(|_| Default::default());
+        let mut t = plan::plan_telling(a, b, o.duration_ms, n.duration_ms, &settings, offers.as_mut());
         t.held_back = self.held_back.or(t.held_back);
         t.in_loop = self.in_loop.or(t.in_loop);
+        // Give the simulated delayed opening eight slices, even when
+        // the ordinary crossfade would be shorter than its repeats.
+        if let Some(slice) = self.in_loop.filter(|_| self.alternate_opening) {
+            let duration = 8 * slice.ms;
+            t.out_start_ms += t.duration_ms - duration;
+            t.duration_ms = duration;
+            t.in_fade_end_ms = duration;
+            t.out_fade_end_ms = duration;
+        }
         self.kinds_into.insert(self.seqs[chosen.next], t.kind);
         let mut p = engine_plan(&t, &n.id);
         let parting = self.partings.iter().rev().find(|(s, _)| *s == seq).map_or(Parting::Open, |(_, parting)| *parting);
@@ -887,6 +914,9 @@ impl Host for App {
             self.log.push(line);
         }
         self.none = p.is_none().then_some((seq, None));
+        if let Some(trace) = &mut self.trace {
+            trace.answered(Answer { seq, offers, chosen: t, changes: Vec::new(), plugin_refused: false, given: p.clone() });
+        }
         p
     }
 
@@ -911,6 +941,20 @@ impl Host for App {
 }
 
 impl pipeline::App for App {
+    fn sung_opening(&mut self, pair: (u64, u64), p: &Plan) -> Option<TransitionPlan> {
+        self.openings.push(pair);
+        self.alternate_opening.then(|| {
+            let mut m = TransitionPlan { held_back: None, ..p.mixer.clone() };
+            if let Some(slice) = &mut m.in_loop {
+                slice.repeats += 1;
+                m.in_delay_ms = slice.ms;
+                m.in_fade_start_ms = slice.ms;
+                m.takeover_ms = Some(6 * slice.ms);
+            }
+            m
+        })
+    }
+
     fn clock(&mut self, now_ms: i64) {
         self.now_ms = now_ms;
     }

@@ -406,6 +406,33 @@ fn holding_and_mixing() {
     }
 }
 
+#[test]
+fn repeated_pickup_uses_only_the_prepared_loop_and_blocks() {
+    let mut m = short_plan();
+    m.kind = crate::types::TransitionKind::BeatMatched;
+    m.in_loop = Some(crate::types::InLoop { ms: 1_800, repeats: 2 });
+    let plain = hold_and_mix(&m, 1.0, 1.0, 0);
+    m.loop_pickup = Some(crate::types::LoopPickup { cue_ms: m.in_start_ms, slice_ms: 1_800, tempo_ratio: 1.0 });
+    let protected = hold_and_mix(&m, 1.0, 1.0, 0);
+    assert_eq!(protected, plain);
+    let end = FMT.bytes(2_400_000) / CHUNK;
+    assert!(protected.2.iter().all(|&(i, _)| i.abs_diff(end) <= 1), "{protected:?}");
+
+    // A short read also goes through the pool, including the first
+    // partial pass that must be returned before the reader wakes.
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: m, awaits_analysis: false, parted: None };
+    let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+    e.configure(&mut d, &mut h, stream("a", FMT));
+    feed(&mut e, &mut d, &mut h, &tone(10.0, 440.0), 0, 0);
+    e.configure(&mut d, &mut h, stream("b", FMT));
+    e.handle_discontinuity(&mut d, &mut h);
+    feed(&mut e, &mut d, &mut h, &tone(1.81, 330.0), 10_000_000, 0);
+    assert!(e.pickup_pending());
+    assert_eq!(allocations(|| assert!(e.finish_pickup(&mut d, &mut h, crate::played::PickupFallback::ReaderPending))), 0);
+    // The usual peak guard holds the final partial decoder buffer.
+    assert_eq!(d.bytes, FMT.bytes(4_000_000) + FMT.bytes(1_800_000) / CHUNK * CHUNK);
+}
+
 /// Every transition effect at once: once the plan is prepared, configuring and mixing it allocate nothing.
 #[test]
 fn transition_effects() {

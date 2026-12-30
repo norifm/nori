@@ -746,6 +746,21 @@ mod tests {
         assert!(!Decoder::new(Codec::Aac, 22_050, 2, None, false).unwrap().on_platform(), "the core alone, when asked for");
     }
 
+    /// A setup announcing SBR first is only ever decoded whole, by the platform, which gets it as it is. Where the
+    /// platform cannot, it is refused: the core alone would play without its treble and be measured off its place.
+    #[test]
+    fn he_aac_announced_first_is_whole_or_refused() {
+        // A 22.05 kHz stereo AAC-LC core under SBR at 44.1 kHz.
+        const SBR: [u8; 4] = [0x2b, 0x92, 0x08, 0x00];
+        let whole: PlatformAac = |s| (s.config == Some(&SBR) && (s.rate, s.channels) == (44_100, 2)).then(|| Box::new(Echo) as Box<dyn PlatformDecoder>);
+        assert!(Decoder::whole_aac(Some(whole), 44_100, 2, Some(&SBR)).unwrap().on_platform());
+        let refusing: PlatformAac = |_| None;
+        for platform in [Some(refusing), None] {
+            assert!(Decoder::whole_aac(platform, 44_100, 2, Some(&SBR)).is_err());
+        }
+        assert!(Decoder::new(Codec::Aac, 44_100, 2, Some(&SBR), false).is_err(), "nor by its core for measuring");
+    }
+
     /// Outputs each unit's first byte as 2048 stereo frames at 44.1 kHz.
     struct Echo;
 

@@ -2,7 +2,7 @@
 //! These use stored track analysis and run only while planning.
 
 use super::edge_power;
-use crate::automix::mixer::{balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, outgoing_fader, pickup_share, raised_cos};
+use crate::automix::mixer::{balance_pad, balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, loud_shares, outgoing_fader, raised_cos, songs_up};
 use crate::types::{Edge, TrackAnalysis, TransitionPlan};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -97,8 +97,11 @@ pub(super) fn descent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
     Some(result)
 }
 
-/// Momentary headroom above the bass. Approximate the mixer's two
-/// second release at the resolution of the recorded levels.
+/// What a level still counts for a step later: the mixer's two second
+/// release at the resolution of the recorded levels.
+pub(super) const RELEASE: f64 = 0.9;
+
+/// Momentary headroom, above the bass where that changes hands.
 #[derive(Default)]
 struct Balance {
     held: [f64; 2],
@@ -107,15 +110,13 @@ struct Balance {
 impl Balance {
     fn shares(&mut self, m: &TransitionPlan, bands: [[f64; 3]; 2], trims: [f64; 2]) -> (f64, f64) {
         let pickup = balance_pickup(m);
-        if !pickup && !m.kind.beat_matched() { return (1.0, 1.0); }
-        for (prev, [_, mid, high]) in self.held.iter_mut().zip(bands) {
-            *prev = (mid + high).max(0.9 * *prev);
+        let pad = balance_pad(m);
+        if !pickup && !pad && !m.kind.beat_matched() { return (1.0, 1.0); }
+        for (prev, [bass, mid, high]) in self.held.iter_mut().zip(bands) {
+            let level = if pad { bass + mid + high } else { mid + high };
+            *prev = level.max(RELEASE * *prev);
         }
-        let a = self.held[0] * trims[0].powi(2);
-        let b = self.held[1] * trims[1].powi(2);
-        if pickup { return (1.0, pickup_share(a, b)); }
-        let most = a.max(b);
-        if most > 0.0 { (a / most, b / most) } else { (1.0, 1.0) }
+        loud_shares(self.held[0] * trims[0].powi(2), self.held[1] * trims[1].powi(2), pickup)
     }
 }
 
@@ -168,7 +169,7 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
         let (x, y) = gains(t as f64);
         let inc = fade(m.fade_curve, progress(m.in_fade_start_ms, m.in_fade_end_ms), false);
         let (l, r) = balance.shares(m, [old, new], [x / out.max(1e-6), y / inc.max(1e-6)]);
-        let held = 1.0 / (out * out * l + inc * inc * r).max(1.0);
+        let held = 1.0 / songs_up((out * out, l), (inc * inc, r));
         let mut left = [x * x * held; 3];
         let mut right = [y * y * held; 3];
         if let Some(s) = m.bass_swap {
@@ -241,7 +242,11 @@ pub(super) fn impact(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, a
 }
 
 pub(super) fn forecast(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64) -> Option<Shape> {
-    let [level, mid, high, incoming] = passage::<{ 2 * SIDE }>(m, a, b, at - SIDE as i64 * STEP, Some(at))?;
+    at_gain(m, a, b, at, 1.0)
+}
+
+pub(super) fn at_gain(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, power: f64) -> Option<Shape> {
+    let [level, mid, high, incoming] = monitor::<{ 2 * SIDE }>(m, a, b, at - SIDE as i64 * STEP, Some(at), power)?;
     // Both halves of the incoming phrase must stay brighter than
     // the approach. A single cymbal is a musical accent.
     let rise = |power: &[f64]| {

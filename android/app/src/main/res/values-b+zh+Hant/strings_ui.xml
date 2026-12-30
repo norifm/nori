@@ -410,9 +410,7 @@
     <string name="setup_no_mixing">不混音</string>
     <string name="setup_no_mixing_detail">歌曲完整播放，一首接一首</string>
     <string name="setup_automix">AutoMix</string>
-    <string name="setup_automix_detail">踩著節拍將每首歌銜接到下一首</string>
-    <string name="setup_automix_dj">DJ</string>
-    <string name="setup_automix_dj_detail">循環、變速和 Drop，像 DJ 一樣</string>
+    <string name="setup_automix_detail">循環、變速和 Drop，像 DJ 一樣</string>
     <string name="setup_data">使用行動數據時</string>
     <string name="setup_online">線上附加功能</string>
     <string name="setup_original">原始音質</string>

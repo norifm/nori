@@ -7,6 +7,8 @@ use super::{
 };
 use super::super::{harmony_fit, sung_cut_s, warp};
 
+mod guard;
+
 struct Line {
     busy: usize,
     buried: usize,
@@ -223,33 +225,59 @@ pub(super) fn leaves_room(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
 }
 
 /// If the short phrase cannot preserve both cues, keep the same beat
-/// and exchange the lead instruments before the bass changes hands.
+/// and exchange the lead instruments as the first line arrives.
 fn pass_riff(first: &TransitionPlan, records: &Records, voice: i64) -> Option<TransitionPlan> {
     let (a, b) = (records.a, records.b);
     let ride = first.fader_ride?;
-    if ride.outgoing || ride.approach.is_some() || ride.db > -6.0 || first.out_eq.is_some()
+    if ride.outgoing || ride.approach.is_some() || first.out_eq.is_some()
         || first.in_eq.is_some() || first.mid_dip.is_some() || first.highs_in.is_some()
         || !(65.0..=185.0).contains(&a.outro_bpm) || b.vocal_start_ms <= first.in_start_ms { return None; }
     let end_ms = first.wall_of_in_song((b.vocal_start_ms - first.in_start_ms) as f64).round() as i64;
     let four_beats = (240_000.0 / a.outro_bpm / first.out_ratio_at(end_ms as f64)).round() as i64;
     let start_ms = end_ms - four_beats;
     let old = first.out_start_ms + first.out_heard_ms(start_ms as f64).round() as i64;
-    if start_ms < first.in_delay_ms || end_ms > first.out_fade_start_ms || end_ms + 3_000 > first.out_fade_end_ms
+    // If the singer enters after the ride, leave the pickup alone. The
+    // old riff can still be at full volume just into the outgoing fade.
+    let settled = ride.window.end_ms <= start_ms && first.in_fade_end_ms <= start_ms;
+    if (!settled && ride.db > -6.0) || start_ms < first.in_delay_ms
+        || end_ms > first.out_fade_start_ms + if settled { four_beats / 2 } else { 0 }
+        || end_ms + 3_000 > first.out_fade_end_ms
         || old < a.vocal_end_ms || a.vocals.iter().any(|v| v.end_ms > old) { return None; }
     let window = Window { start_ms, end_ms };
     let mut next = first.clone();
     next.out_eq = Some(DeckEq {
-        low: None, mid: Some(BandMove { window, db: -10.0 }), high: Some(BandMove { window, db: -7.0 }),
+        low: None, mid: Some(BandMove { window, db: if settled { -15.0 } else { -10.0 } }),
+        high: Some(BandMove { window, db: -7.0 }),
     });
-    next.fader_ride = Some(crate::types::FaderRide { window, db: -5.0, ..ride });
+    if !settled {
+        next.fader_ride = Some(crate::types::FaderRide { window, db: -5.0, ..ride });
+    }
     let (remaining, _) = competing_parts(&next, records)?;
     if remaining * 2 > voice { return None; }
     let before = measure(records, first, end_ms)?;
     let after = measure(records, &next, end_ms)?;
-    if after.level < before.level - 4.0 || after.jump > before.jump + 2.0 { return None; }
+    if after.level < before.level - 4.0 || after.jump > before.jump + 2.0
+        || (settled && (before.buried < 4 || after.buried * 2 > before.buried)) { return None; }
     next.takeover_ms = takeover(&next, a, b);
     next.reason += ", passing the riff to the incoming singer";
     Some(next)
+}
+
+// Count the opening on the incoming clock, including the part the
+// mixer reads at zero gain. Require the vocal cue and recorded voice
+// to agree so a lone guitar attack cannot force a new arrangement.
+fn muted_opening(m: &TransitionPlan, b: &TrackAnalysis) -> Option<i64> {
+    if m.in_fade_start_ms < m.in_delay_ms + 2_000 || b.vocal_end_ms <= b.vocal_start_ms { return None; }
+    let lead = moves::first_lead(b)?;
+    if lead < m.in_start_ms || lead.abs_diff(b.vocal_start_ms) > 1_000 { return None; }
+    // A single short tag over a percussion break should not pull a
+    // full verse forward. Verify the voice continues past the attack.
+    let voice = Levels::starting(b.head.as_ref()?.part(VOICE));
+    let active = (0..10).filter(|i| voice.db(lead - STEP / 2 + i * STEP, 1)
+        .is_some_and(|db| db >= b.lufs - moves::LEAD_UNDER_DB)).count();
+    if active < 4 { return None; }
+    let wall = m.wall_of_in_song((lead - m.in_start_ms) as f64);
+    (wall + 2_000.0 <= m.in_fade_start_ms as f64).then_some(lead)
 }
 
 pub(in super::super) fn separate_parts(
@@ -258,16 +286,27 @@ pub(in super::super) fn separate_parts(
     let (a, b, room) = (alternatives.a, alternatives.b, alternatives.room);
     let clear = |p: &TransitionPlan| p.in_loop.is_none() && p.out_loop.is_none() && p.roll.is_none()
         && p.held_back.is_none() && p.out_unsung_from_ms.is_none() && p.vocal_duck.is_none() && p.in_key.is_none();
-    if first.kind != TransitionKind::BeatMatched || first.out_fade_end_ms - first.in_delay_ms < 24_000
-        || !clear(first) || room.max_len <= 14_000 { return None; }
+    if first.kind != TransitionKind::BeatMatched || !clear(first) || room.max_len <= 14_000
+        || first.out_fade_end_ms - first.in_delay_ms <= 14_000 { return None; }
+    // A closed fader hides the whole line from the overlap count.
+    let muted = muted_opening(first, b);
+    if muted.is_none() && first.out_fade_end_ms - first.in_delay_ms < 24_000 { return None; }
     let records = Records::new(a, b, s.match_loudness)?;
     let (voice, band) = competing_parts(first, &records)?;
-    if voice < 3_000 || band < 1_000 { return None; }
     let mut shorter = || {
-        let trial = AutoMixSettings { max_transition_s: 14.0, ..s.clone() };
+        let trial = AutoMixSettings { max_transition_s: if muted.is_some() { 10.0 } else { 14.0 }, ..s.clone() };
         let (mut next, found) = alternatives.try_mix(&trial)?;
+        if let Some(lead) = muted {
+            if next.in_start_ms > lead || next.in_fade_end_ms - next.in_fade_start_ms < 500 { return None; }
+            let word = next.wall_of_in_song((lead - next.in_start_ms) as f64);
+            // The outgoing band should resolve just before the answer,
+            // without exposing a long stretch of bare backing.
+            if word < next.in_fade_end_ms as f64 || !(0.0..=2_000.0).contains(&(word - next.out_fade_end_ms as f64))
+                || (next.kind == TransitionKind::BeatMatched && warp::apart_s(&next, a, b) > 0.2) { return None; }
+        }
+        let minimum = if muted.is_some() { 3_000 } else { 5_000 };
         if !clear(&next) || !matches!(next.kind, TransitionKind::BeatMatched | TransitionKind::ReverbWash)
-            || next.in_start_ms > first.in_start_ms + STEP || next.out_fade_end_ms - next.in_delay_ms < 5_000
+            || next.in_start_ms > first.in_start_ms + STEP || next.out_fade_end_ms - next.in_delay_ms < minimum
             || next.in_start_ms > b.vocal_start_ms || moves::enters_mid_line(b, next.in_start_ms as f64)
             || !keeps_ending(a, first, &next) || sung_cut_s(&next, a, s.style) > sung_cut_s(first, a, s.style)
             || moves::lead_overlap(&next, a, b) > 0.4 { return None; }
@@ -278,13 +317,398 @@ pub(in super::super) fn separate_parts(
         next.reason += ", clearing the backing before the first verse";
         Some((next, found))
     };
-    shorter().or_else(|| pass_riff(first, &records, voice).map(|p| (p, Some(matched))))
+    if muted.is_some() { return shorter(); }
+    if voice >= 3_000 && band >= 1_000 {
+        if let Some(plan) = shorter() { return Some(plan); }
+    } else if voice < 2_000 || band < 6_000 {
+        return None;
+    }
+    pass_riff(first, &records, voice).map(|p| (p, Some(matched)))
+}
+
+/// A singer can lose a whole line to the other deck's instruments
+/// even when the two singers never overlap. Compare the time masked
+/// on each side, on the actual source clocks and after the EQ moves.
+fn masked_ms(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, glide: bool) -> Option<[i64; 2]> {
+    if m.kind != TransitionKind::BeatMatched || m.out_unsung_from_ms.is_some() || m.held_back.is_some()
+        || m.in_loop.is_some() || m.out_loop.is_some() || m.roll.is_some() { return None; }
+    band_mask(m, a, b, glide)
+}
+
+fn band_mask(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, glide: bool) -> Option<[i64; 2]> {
+    let records = Records::new(a, b, glide)?;
+    let gains = ear::faders(m, records.gain.sqrt());
+    let tail = a.tail.as_ref()?;
+    let head = b.head.as_ref()?;
+    let old = [VOICE, ear::BAND].map(|i| Levels::ending(a, tail.part(i)));
+    let new = [VOICE, ear::BAND].map(|i| Levels::starting(head.part(i)));
+    let mut time = [0, 0];
+    // Measure both sources at the leveled outgoing reference. A riff
+    // within 4 dB of a sung block can mask it even without a second voice.
+    let floor = 10f64.powf(f64::from(a.lufs - 12.0) / 10.0);
+    let masks = |voice: f64, band: f64| voice > floor && band >= voice * 0.4;
+    for t in (m.in_delay_ms..m.out_fade_end_ms).step_by(STEP as usize) {
+        let wall = (t + STEP / 2) as f64;
+        let [l, r] = gains(wall);
+        if l[1] < 0.1 || r[1] < 0.1 { continue; }
+        let x = m.out_start_ms + m.out_heard_ms(wall).round() as i64;
+        let y = m.in_start_ms + m.in_sample_ms(wall).round() as i64;
+        if masks(old[0].power(x)? * l[1].powi(2), new[1].power(y)? * r[1].powi(2)) { time[0] += STEP; }
+        if masks(new[0].power(y)? * r[1].powi(2), old[1].power(x)? * l[1].powi(2)) { time[1] += STEP; }
+    }
+    Some(time)
+}
+
+/// A held singer leaves the incoming band at full strength. Keep a
+/// successful mashup unless the lock stretches a record substantially
+/// or hands the bass over with most of a long vocal still to come.
+fn forced_backing(m: &TransitionPlan, a: &TrackAnalysis) -> bool {
+    if m.kind != TransitionKind::BeatMatched || m.out_unsung_from_ms.is_some()
+        || m.in_loop.is_some() || m.out_loop.is_some() || m.roll.is_some()
+        || !m.held_back.is_some_and(|h| h.part == crate::types::Part::Voice) { return false; }
+    let Some(swap) = m.bass_swap else { return false };
+    let hit = swap.at_ms + swap.len_ms;
+    let last = m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms).max(0) as f64);
+    (m.tempo_ratio - 1.0).abs() > 0.075
+        || (last - hit as f64 >= 8_000.0 && 4.0 * (hit - m.in_delay_ms) as f64 <= last - m.in_delay_ms as f64)
+}
+
+/// When the sweep falls just short of the last syllable, borrow a
+/// release from the quiet tail. Keep both cues and the tail's endpoint.
+fn finish_filter(m: &mut TransitionPlan, a: &TrackAnalysis) {
+    if m.kind != TransitionKind::FilterRide || m.out_glide.is_some() || m.bend.is_some()
+        || !m.out_rates.is_empty() || m.out_loop.is_some() || m.brake.is_some() { return; }
+    let last = a.vocal_end_ms - m.out_start_ms;
+    if (1..=500).contains(&(last - m.out_fade_end_ms))
+        && m.out_tail.is_some_and(|tail| tail.end_ms >= last + 4_000) {
+        m.out_fade_start_ms = last;
+        m.out_fade_end_ms = last + 2_000;
+    }
+}
+
+/// A wash can hide a very quiet intro until the outgoing deck stops.
+/// Check the next three seconds against this recording's own level.
+/// Keep the original buildup when the replacement would strand the
+/// listener in a passage more than 6 dB below the incoming song.
+fn carries_exit(m: &TransitionPlan, b: &TrackAnalysis) -> bool {
+    let Some(head) = Levels::intro(b) else { return false };
+    let solo = m.in_start_ms + m.in_sample_ms(m.out_heard_until_ms()).round() as i64;
+    head.db(solo, 3_000 / STEP).is_some_and(|db| db >= b.lufs - 6.0)
+}
+
+fn answer_line(
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings,
+) -> Option<(TransitionPlan, Option<Found>)> {
+    let (a, b) = (alternatives.a, alternatives.b);
+    // Only the outgoing voice is reliable while the other one is removed.
+    if !forced_backing(first, a) || band_mask(first, a, b, s.match_loudness)?[0] < 4_000 { return None; }
+    let natural = AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() };
+    let (mut next, found) = alternatives.try_mix(&natural)?;
+    finish_filter(&mut next, a);
+    if !matches!(next.kind, TransitionKind::FilterRide | TransitionKind::MixRampFade | TransitionKind::ReverbWash)
+        || next.held_back.is_some() || next.out_unsung_from_ms.is_some() || next.in_key.is_some()
+        || next.in_loop.is_some() || next.out_loop.is_some() || next.roll.is_some() || next.tempo_ratio != 1.0
+        || next.in_start_ms > first.in_start_ms + STEP || moves::enters_mid_line(b, next.in_start_ms as f64)
+        || next.in_fade_end_ms - next.in_fade_start_ms < 1_500 || next.out_fade_end_ms - next.in_delay_ms < 4_000
+        || !keeps_ending(a, first, &next) || sung_cut_s(&next, a, s.style) > sung_cut_s(first, a, s.style)
+        || moves::lead_overlap(&next, a, b) > 0.4 { return None; }
+    if !carries_exit(&next, b) { return None; }
+    let [old, new] = band_mask(&next, a, b, s.match_loudness)?;
+    if old.max(new) > 2_000 { return None; }
+    next.reason += ", answering the last line at original speed";
+    Some((next, found))
+}
+
+pub(in super::super) fn trade_phrases(
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings,
+) -> Option<(TransitionPlan, Option<Found>)> {
+    let (a, b) = (alternatives.a, alternatives.b);
+    if !matches!(alternatives.search, super::super::Search::Playback)
+        || first.out_fade_end_ms - first.in_delay_ms < 18_000 || alternatives.room.max_len <= 14_000 { return None; }
+    if first.held_back.is_some() { return answer_line(first, alternatives, s); }
+    // Shorten the overlap without substituting a different entrance.
+    // Moving the cue can lose a build that was answering the old phrase,
+    // unless a longer run-up brings the same drop in after the last line.
+    let before = masked_ms(first, a, b, s.match_loudness)?;
+    if before[0].max(before[1]) < 4_000 { return None; }
+    let shorter = AutoMixSettings { max_transition_s: 14.0, ..s.clone() };
+    let (mut next, found) = alternatives.try_mix(&shorter)?;
+    let moved = next.in_start_ms.abs_diff(first.in_start_ms) > STEP as u64;
+    if (moved && !delays_drop(first, &next, a, b)) || next.in_fade_end_ms - next.in_delay_ms < 500
+        || next.in_key.is_some_and(|k| k.semitones.abs() > 1.0)
+        || !keeps_ending(a, first, &next) || sung_cut_s(&next, a, s.style) > sung_cut_s(first, a, s.style)
+        || moves::lead_overlap(&next, a, b) > 0.4 || warp::apart_s(&next, a, b) > 0.2 { return None; }
+    if moved { guard::hold_run_up(&mut next, a, b, s.match_loudness); }
+    let [old, new] = masked_ms(&next, a, b, s.match_loudness)?;
+    // The run-up still plays under the singer. Allow that only when it
+    // replaces a much longer stretch under the whole band.
+    let limit = if moved { (before[0] / 3).max(2_000) } else { 2_000 };
+    if old.max(new) > limit { return None; }
+    next.reason += ", separating a vocal line from the other band's riff";
+    Some((next, found))
+}
+
+/// Whether `next` holds the drop of `first` back until the old singer
+/// is about done. It has to start earlier in the new intro, so none of
+/// it is lost, and leave the old song from the same place.
+fn delays_drop(first: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    let drop = |m: &TransitionPlan| m.bass_swap.map(|swap| {
+        let hit = (swap.at_ms + swap.len_ms) as f64;
+        (m.out_start_ms + m.out_heard_ms(hit).round() as i64, m.in_start_ms + m.in_sample_ms(hit).round() as i64)
+    });
+    let (Some((early, cue)), Some((exit, landing))) = (drop(first), drop(next)) else { return false };
+    next.kind == TransitionKind::BeatMatched && cue.abs_diff(landing) <= STEP as u64
+        && (b.silence_start_ms..first.in_start_ms).contains(&next.in_start_ms)
+        && !moves::enters_mid_line(b, next.in_start_ms as f64)
+        && next.out_start_ms.abs_diff(first.out_start_ms) <= STEP as u64
+        && exit > early && a.vocal_end_ms - exit < 4_000
+        && (next.tempo_ratio - first.tempo_ratio).abs() < 0.01
+}
+
+/// A forced lock can keep a fast drum pattern under the first line
+/// even after a deep trim. Compare with a phrase at the original speeds
+/// before accepting a large bend or a long overlap under a singer.
+fn forced_over_voice(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    if m.kind != TransitionKind::BeatMatched || m.in_key.is_some() || m.out_unsung_from_ms.is_some()
+        || m.in_loop.is_some() || m.out_loop.is_some() || m.roll.is_some() || m.held_back.is_some()
+        || !m.fader_ride.is_some_and(|r| !r.outgoing && r.db <= -6.0) { return false; }
+    let Some(swap) = m.bass_swap else { return false };
+    let hit = swap.at_ms + swap.len_ms;
+    let entry = b.vocal_start_ms - m.in_start_ms;
+    // Without a pickup the alternate fade would cover the opening word.
+    if b.vocal_start_ms > 0 && (0..500).contains(&entry) { return false; }
+    let old = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
+    let closing = a.vocal_end_ms > 0 && a.vocal_end_ms.abs_diff(old) <= 2_000;
+    let singing = entry > 0 && entry as f64 <= m.in_sample_ms(hit as f64);
+    let stretched = (m.tempo_ratio - 1.0).abs() > 0.075;
+    (stretched && closing) || (singing && (stretched || m.out_fade_end_ms - hit >= 10_000))
+}
+
+/// A clean exit at the original speeds comes first. Failing that, keep
+/// the blend and make room for the singer in the other deck's band.
+/// This EQ change keeps the matched phrase and its score available to shuffle.
+pub(in super::super) fn natural_exit(
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings, found: Found,
+) -> Option<(TransitionPlan, Option<Found>)> {
+    if !matches!(alternatives.search, super::super::Search::Playback) { return None; }
+    release(first, alternatives.a, alternatives.b, alternatives.room, s.match_loudness).map(|p| (p, None))
+        .or_else(|| unforced_exit(first, alternatives, s, found.loose))
+        .or_else(|| guard::protect(first, alternatives.a, alternatives.b, s.match_loudness)
+            .or_else(|| guard::clear_line(first, alternatives.a, alternatives.b, s.match_loudness)).map(|p| (p, Some(found))))
+}
+
+/// A held singer does not remove a competing riff. When the old voice
+/// resolves onto a sustained, drumless chord, use that chord to carry
+/// the actual intro, at both songs' original pitches and speeds.
+fn release(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, glide: bool) -> Option<TransitionPlan> {
+    let end = a.vocal_end_ms;
+    let cue = m.in_start_ms;
+    if m.kind != TransitionKind::BeatMatched || m.held_back?.part != crate::types::Part::Voice
+        || m.out_loop.is_some() || m.in_loop.is_some() || m.roll.is_some() || m.out_unsung_from_ms.is_some()
+        || end <= m.out_start_ms || end > room.out_dur || cue < 0 || cue > room.in_dur
+        || cue.saturating_sub(b.silence_start_ms) > 2_000 || b.vocal_start_ms <= cue
+        || b.vocal_end_ms <= b.vocal_start_ms || a.vocals.iter().any(|line| line.end_ms > end) {
+        return None;
+    }
+    let swap = m.bass_swap?;
+    let drop = swap.at_ms + swap.len_ms;
+    let remaining = end - m.out_start_ms - m.out_heard_ms(drop as f64).round() as i64;
+    let pickup = b.vocal_start_ms - cue;
+    if remaining < 1_000 || !(2_000..=10_000).contains(&pickup)
+        || (m.tempo_ratio - 1.).abs() < 0.05 && remaining < 3_000 {
+        return None;
+    }
+
+    // Bring up the pickup over its first 60%, leaving its attack clearly
+    // audible before the first word. Let the old chord ring out under it.
+    let length = (pickup + 500).clamp(4_000, 8_000);
+    if length > room.max_len || room.out_dur - end < length || room.in_dur - cue < length { return None; }
+    let tail = Levels::outro(a)?;
+    let start = tail.db(end, 5)? - a.lufs;
+    let finish = tail.db(end + length - 1_000, 5)? - a.lufs;
+    if start < -10.0 || finish > start - 2.0 || finish > -6.0 { return None; }
+    for part in [VOICE, ear::DRUMS] {
+        let stem = Levels::ending(a, a.tail.as_ref()?.part(part));
+        for offset in (STEP..length - 2 * STEP).step_by(STEP as usize) {
+            if stem.db(end + offset, 2)? > a.lufs - 10.0 { return None; }
+        }
+    }
+    let mut next = super::super::blank(TransitionKind::MixRampFade, end, cue, length, "letting the last line resolve into the original intro".into());
+    next.in_fade_end_ms = pickup * 3 / 5;
+    next.in_gain_db = m.in_gain_db;
+    next.out_gain_db = m.out_gain_db;
+    if !keeps_ending(a, m, &next) { return None; }
+    let record = Records::new(a, b, glide)?;
+    let [power, ..] = record.listen::<45>(&next, 0)?;
+    // A soft pickup may breathe, but it must sustain the departing chord.
+    // Reject a hole or a sharp rebound as the new rhythm arrives.
+    let level = |x: &[f64]| db(x) - f64::from(a.lufs);
+    if power.windows(5).any(|x| level(x) < -18.0 || level(x) > 6.0)
+        || power.windows(6).any(|x| level(&x[3..]) - level(&x[..3]) > 12.0) { return None; }
+    next.takeover_ms = takeover(&next, a, b);
+    Some(next)
+}
+
+fn unforced_exit(
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings, loose: bool,
+) -> Option<(TransitionPlan, Option<Found>)> {
+    let (a, b) = (alternatives.a, alternatives.b);
+    if !loose || !forced_over_voice(first, a, b) { return None; }
+    let style = crate::types::MixStyle::ShortBlend;
+    let trial = AutoMixSettings {
+        style, max_transition_s: s.max_transition_s.min(style.longest_s() as f32),
+        max_tempo_change_pct: s.max_tempo_change_pct.min(style.tempo_pct()), ..s.clone()
+    };
+    let (mut next, found) = alternatives.try_mix(&trial)?;
+    // Preserve the entrance and the last phrase. A different tempo lock
+    // would need its own drift and pitch checks, so only take a clean exit.
+    if !matches!(next.kind, TransitionKind::ReverbWash | TransitionKind::MixRampFade
+        | TransitionKind::FilterRide | TransitionKind::BeatlessBlend)
+        || next.tempo_ratio != 1.0 || next.in_key.is_some()
+        || next.in_start_ms.abs_diff(first.in_start_ms) > 500
+        || next.in_fade_end_ms - next.in_fade_start_ms < 500 || next.out_fade_end_ms - next.in_delay_ms < 2_000
+        || next.out_start_ms + next.out_fade_end_ms < first.out_start_ms + first.out_fade_end_ms
+        || !keeps_ending(a, first, &next) || sung_cut_s(&next, a, s.style) > sung_cut_s(first, a, s.style)
+        || moves::lead_overlap(&next, a, b) > 0.4 { return None; }
+    next.reason += ", leaving the vocal at its natural tempo";
+    Some((next, found))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::Edge;
+
+    #[test]
+    fn quiet_pickup_needs_to_build_before_the_outgoing_tail_ends() {
+        let mut b = TrackAnalysis {
+            lufs: -14.0, head: Some(Edge { levels: vec![56; Edge::LEVELS], ..Edge::default() }),
+            ..Default::default()
+        };
+        let mut m = crate::automix::plan::blank(TransitionKind::FilterRide, 60_000, 2_000, 14_000, String::new());
+        m.out_fade_end_ms = 8_000;
+        m.out_fade_start_ms = 7_000;
+        m.in_delay_ms = 1_000;
+        b.head.as_mut().unwrap().levels[75..90].fill(32);
+        assert!(!carries_exit(&m, &b));
+        m.out_tail = Some(crate::types::Tail { db: -12.0, end_ms: 14_000 });
+        assert!(carries_exit(&m, &b));
+        b.head = None;
+        assert!(!carries_exit(&m, &b));
+    }
+
+    #[test]
+    fn muting_the_new_singer_does_not_clear_the_incoming_riff() {
+        use crate::types::{BassSwap, HeldBack, Part};
+        let a = TrackAnalysis { vocal_end_ms: 85_000, ..Default::default() };
+        let mut m = crate::automix::plan::blank(TransitionKind::BeatMatched, 60_000, 0, 30_000, String::new());
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 12_000, at_ms: 19_000, db: -60.0 });
+        m.bass_swap = Some(BassSwap { at_ms: 2_000, len_ms: 2_000, cut_hz: 180.0 });
+        assert!(forced_backing(&m, &a));
+        m.bass_swap.as_mut().unwrap().at_ms = 9_000;
+        assert!(!forced_backing(&m, &a));
+        // A delayed deck must be judged from its actual entrance.
+        m.in_delay_ms = 8_000;
+        assert!(forced_backing(&m, &a));
+        m.in_delay_ms = 0;
+        m.tempo_ratio = 1.08;
+        assert!(forced_backing(&m, &a));
+        m.held_back.as_mut().unwrap().part = Part::Drums;
+        assert!(!forced_backing(&m, &a));
+    }
+
+    #[test]
+    fn filter_release_can_borrow_tail_time_without_moving_either_song() {
+        let a = TrackAnalysis { vocal_end_ms: 66_600, ..Default::default() };
+        let mut m = crate::automix::plan::blank(TransitionKind::FilterRide, 60_000, 400, 13_800, String::new());
+        m.out_fade_start_ms = 5_600;
+        m.out_fade_end_ms = 6_300;
+        m.out_tail = Some(crate::types::Tail { db: -12.0, end_ms: 9_000 });
+        finish_filter(&mut m, &a);
+        assert_eq!(m.out_fade_end_ms, 6_300);
+        m.out_tail.as_mut().unwrap().end_ms = m.duration_ms;
+        let length = m.out_held_ms();
+        finish_filter(&mut m, &a);
+        assert_eq!((m.out_fade_start_ms, m.out_fade_end_ms), (6_600, 8_600));
+        assert_eq!((m.out_start_ms, m.in_start_ms, m.out_held_ms()), (60_000, 400, length));
+    }
+
+    #[test]
+    fn forced_match_checks_the_vocal_on_the_playing_deck() {
+        let mut a = TrackAnalysis::default();
+        let mut b = TrackAnalysis { vocal_start_ms: 10_000, ..Default::default() };
+        let mut m = crate::automix::plan::blank(TransitionKind::BeatMatched, 60_000, 1_000, 22_000, String::new());
+        m.in_delay_ms = 2_000;
+        m.bass_swap = Some(crate::types::BassSwap { at_ms: 11_500, len_ms: 500, cut_hz: 180.0 });
+        m.fader_ride = Some(crate::types::FaderRide {
+            outgoing: false, approach: None, window: Window { start_ms: 8_000, end_ms: 11_500 }, db: -6.0,
+        });
+        assert!(forced_over_voice(&m, &a, &b));
+        m.in_delay_ms += 2_000;
+        assert!(!forced_over_voice(&m, &a, &b));
+        m.tempo_ratio = 1.09;
+        a.vocal_end_ms = 71_500;
+        assert!(forced_over_voice(&m, &a, &b));
+        b.vocal_start_ms = m.in_start_ms + 100;
+        assert!(!forced_over_voice(&m, &a, &b));
+        b.vocal_start_ms = 10_000;
+        m.fader_ride = None;
+        assert!(!forced_over_voice(&m, &a, &b));
+    }
+
+    #[test]
+    fn both_singers_need_room_even_when_their_lines_do_not_overlap() {
+        let n = Edge::LEVELS;
+        let edge = |part: usize| {
+            let mut parts = vec![160; 4 * n];
+            parts[part * n..(part + 1) * n].fill(24);
+            Edge { parts, ..Edge::default() }
+        };
+        let mut a = TrackAnalysis { duration_ms: 60_000, lufs: -12., tail: Some(edge(VOICE)), ..Default::default() };
+        let mut b = TrackAnalysis { duration_ms: 60_000, lufs: -12., head: Some(edge(ear::BAND)), ..Default::default() };
+        let mut m = crate::automix::plan::blank(TransitionKind::BeatMatched, 40_000, 0, 20_000, String::new());
+        m.out_fade_start_ms = 18_000;
+        m.in_fade_end_ms = 2_000;
+        let [old, new] = masked_ms(&m, &a, &b, false).unwrap();
+        assert!(old >= 16_000 && new == 0);
+        std::mem::swap(&mut a.tail, &mut b.head);
+        assert_eq!(masked_ms(&m, &a, &b, false), Some([0, old]));
+        m.out_eq = Some(DeckEq { mid: Some(BandMove {
+            window: Window { start_ms: 0, end_ms: 1_000 }, db: -12.0,
+        }), ..Default::default() });
+        // Two blocks compete while the incoming voice fades up and
+        // the outgoing midrange is still being lowered.
+        assert_eq!(masked_ms(&m, &a, &b, false), Some([0, 2 * STEP]));
+        m.in_delay_ms = 2_000;
+        m.in_fade_start_ms = 2_000;
+        m.in_fade_end_ms = 4_000;
+        // A 12 dB cut can still mask the first quiet syllable.
+        assert_eq!(masked_ms(&m, &a, &b, false), Some([0, STEP]));
+        m.out_eq.as_mut().unwrap().mid.as_mut().unwrap().db = -18.0;
+        assert_eq!(masked_ms(&m, &a, &b, false), Some([0, 0]));
+        a.tail = None;
+        assert_eq!(masked_ms(&m, &a, &b, false), None);
+    }
+
+    #[test]
+    fn silent_read_ahead_does_not_count_as_hearing_the_first_word() {
+        let n = Edge::LEVELS;
+        let mut edge = Edge { levels: vec![30; n], parts: vec![160; 4 * n], ..Default::default() };
+        edge.parts[VOICE * n + 25..VOICE * n + 30].fill(28);
+        let mut song = TrackAnalysis { head: Some(edge), lufs: -12., vocal_start_ms: 5_000, vocal_end_ms: 24_000, ..Default::default() };
+        let mut m = super::super::super::blank(TransitionKind::BeatMatched, 30_000, 500, 18_000, String::new());
+        m.in_delay_ms = 1_000;
+        m.in_fade_start_ms = 9_000;
+        assert_eq!(muted_opening(&m, &song), Some(5_100));
+        m.in_fade_start_ms = 6_000;
+        assert_eq!(muted_opening(&m, &song), None);
+        m.in_fade_start_ms = 9_000;
+        song.vocal_start_ms = 13_000;
+        assert_eq!(muted_opening(&m, &song), None);
+        song.vocal_start_ms = 5_000;
+        song.head.as_mut().unwrap().parts[VOICE * n + 28..VOICE * n + 30].fill(160);
+        assert_eq!(muted_opening(&m, &song), None, "one short tag");
+    }
 
     #[test]
     fn handing_over_the_riff_must_not_erase_the_last_line() {
@@ -317,6 +741,20 @@ mod tests {
         assert_eq!((next.in_start_ms, next.out_start_ms), (m.in_start_ms, m.out_start_ms));
         a.vocal_end_ms = 41_000;
         assert!(try_it(&a).is_none());
+
+        // A completed pickup boost must not become a new cut when
+        // the opening line lands just inside a long outgoing fade.
+        a.vocal_end_ms = 39_000;
+        m.out_fade_start_ms = 11_800;
+        let ride = m.fader_ride.as_mut().unwrap();
+        ride.window = Window { start_ms: 3_000, end_ms: 4_000 };
+        ride.db = 3.0;
+        let records = Records::new(&a, &b, false).unwrap();
+        let voice = competing_parts(&m, &records).unwrap().0;
+        let next = pass_riff(&m, &records, voice).unwrap();
+        assert_eq!(next.fader_ride, m.fader_ride);
+        assert_eq!(next.out_eq.unwrap().mid.unwrap().window.end_ms, 12_000);
+        assert!(competing_parts(&next, &records).unwrap().0 <= voice / 2);
     }
 
     #[test]
@@ -360,6 +798,32 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_run_up_may_only_delay_the_same_drop() {
+        let song = TrackAnalysis { duration_ms: 60_000, lufs: -12.0, vocal_end_ms: 47_000, ..Default::default() };
+        let mut first = super::super::super::blank(TransitionKind::BeatMatched, 20_000, 6_000, 26_000, String::new());
+        first.bass_swap = Some(crate::types::BassSwap { at_ms: 5_800, len_ms: 200, cut_hz: 180.0 });
+        let mut next = first.clone();
+        next.in_start_ms = 1_000;
+        next.in_delay_ms = 15_000;
+        next.bass_swap.as_mut().unwrap().at_ms = 25_800;
+        let check = |change: &dyn Fn(&mut TransitionPlan)| {
+            let mut next = next.clone();
+            change(&mut next);
+            delays_drop(&first, &next, &song, &song)
+        };
+        assert!(check(&|_| ()));
+        assert!(!check(&|m| m.in_delay_ms = 10_000), "a later drop");
+        assert!(!check(&|m| (m.in_start_ms, m.in_delay_ms) = (7_000, 21_000)), "a shorter intro");
+        assert!(!check(&|m| m.out_start_ms -= 4_000), "another phrase of the old song");
+        assert!(!check(&|m| m.tempo_ratio = 1.02), "another tempo");
+        assert!(!check(&|m| (m.in_delay_ms, m.bass_swap.as_mut().unwrap().at_ms) = (9_000, 19_800)), "most of the line is still to come");
+        // Nobody has listened to this opening, and a line runs across the earlier cue.
+        let line = |start_ms, end_ms| TrackAnalysis { vocals: vec![crate::types::VocalSpan { start_ms, end_ms }], ..song.clone() };
+        assert!(!delays_drop(&first, &next, &song, &line(0, 5_000)));
+        assert!(delays_drop(&first, &next, &song, &line(1_000, 5_000)));
+    }
+
+    #[test]
     fn a_buried_line_can_use_the_tempo_trial_already_paid_for() {
         use crate::automix::plan::{Alternatives, Search, blank};
         use crate::types::{BassSwap, Glide};
@@ -378,7 +842,7 @@ mod tests {
         let b = TrackAnalysis { head: Some(head), tail: None, ..a.clone() };
         let s = AutoMixSettings { max_transition_s: 20.0, ..Default::default() };
         let room = Room::new(Some(&a), Some(&b), 60_000, 60_000, &s);
-        let mut trials = Alternatives { a: &a, b: &b, room, search: Search::Spent };
+        let mut trials = Alternatives::new(&a, &b, room, Search::Spent);
         let mut first = blank(TransitionKind::BeatMatched, 40_000, 0, 20_000, String::new());
         first.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 2_000 }, to: 0.94 });
         first.bass_swap = Some(BassSwap { at_ms: 6_000, len_ms: 200, cut_hz: 180.0 });

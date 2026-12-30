@@ -1114,6 +1114,10 @@ if (!only || only.includes("queue")) {
     for (const enabled of [!on, on]) {
       await page.click(pill);
       await page.waitForSelector(".popover.drop .popover-item");
+      if (name === "autoMix" && enabled) {
+        const choices = await page.$$eval(".popover.drop .popover-item", (items) => items.map((item) => item.textContent.trim()));
+        expect(choices.join() === "Off,DJ", "AutoMix offers only Off and DJ");
+      }
       await (await page.$$(".popover.drop .popover-item"))[enabled ? 1 : 0].click();
       await page.waitForSelector(pill + `[aria-pressed='${enabled}']`, { timeout: 5000 });
       expect((await modePositions()).toString() === initialPositions.toString(), "changing " + name + " leaves the controls in place");
@@ -1893,7 +1897,7 @@ async function transition(name, settings, measured = false) {
 }
 
 // AutoMix first: songs a crossfade just played are still held, and so not measured as they come again.
-if (!only || only.includes("automix")) await transition("automix", [["crossfadeSec", "0"], ["autoMix", "SMOOTH"]], true);
+if (!only || only.includes("automix")) await transition("automix", [["crossfadeSec", "0"], ["autoMix", "DJ"]], true);
 if (!only || only.includes("crossfade")) await transition("crossfade", [["autoMix", "OFF"], ["crossfadeSec", "6"]]);
 await ask("setting", "autoMix", "OFF");
 

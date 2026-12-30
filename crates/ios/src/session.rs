@@ -2271,13 +2271,13 @@ mod tests {
         assert!(questions.as_array().unwrap().iter().any(|q| q["step"] == "Data"), "{questions}");
         assert!(questions[online]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
         assert_eq!(questions[online + 1]["step"], "Look");
-        assert_eq!(questions[0]["answers"][2], "AutoMixDj");
-        assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 0, "nothing open");
+        assert_eq!(questions[0]["answers"], serde_json::json!(["NoMixing", "AutoMix"]));
+        assert_eq!(crate::pages::nori_ios_setup_answer(0, 1), 0, "nothing open");
 
         let dir = nori_testdir::TempDir::new("ios-setup");
         let _close = Close;
         super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
-        assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 1);
+        assert_eq!(crate::pages::nori_ios_setup_answer(0, 1), 1);
         assert_eq!(crate::pages::nori_ios_setup_answer(online as u32, 0), 0, "the online lookups offer no answers");
         assert_eq!(crate::pages::nori_ios_setup_answer(online as u32 + 1, 0), 0, "nor does the look");
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();

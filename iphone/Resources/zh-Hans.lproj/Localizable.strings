@@ -221,8 +221,6 @@
 "Bit depth" = "位深度";
 "Bit rate" = "码率";
 "Bitrate limit on the second address" = "备用地址的码率上限";
-"Blends each song into the next, on the beat" = "踩着节拍将每首歌衔接到下一首";
-"Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops" = "按节拍衔接歌曲：平滑，或带循环、变速、Riser 和双 Drop 的 DJ 混音";
 "Blends the left and right channels slightly." = "轻微混合左右声道。";
 "Both channels summed, for one-earbud listening" = "合并双声道，适合单耳收听";
 "Both sides" = "双声道";
@@ -1174,7 +1172,6 @@
 "Smart playlist" = "智能歌单";
 "Smart playlists" = "智能歌单";
 "Smiling" = "微笑";
-"Smooth" = "平滑";
 "Song" = "歌曲";
 "Song actions" = "歌曲操作";
 "Song names kept on this device so search works without a connection" = "在此设备保存歌名，无网络也能搜索";

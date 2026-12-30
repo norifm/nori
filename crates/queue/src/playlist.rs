@@ -35,6 +35,8 @@ pub(crate) struct Queue {
     pub(crate) pages: crate::follow::Pages,
     /// How far the shuffled songs are arranged (`flow.rs`).
     pub(crate) flow: crate::flow::Flow,
+    /// The queue read from the store, until a queue is set: this one again, or another.
+    loaded: Option<Loaded>,
     /// The list last read by [`Session::view_for`].
     sent: Option<Sent>,
     /// A kept queue about to be set again ([`Session::queue_kept`]).
@@ -60,6 +62,14 @@ struct OrderBefore {
     order: Option<Vec<usize>>,
     /// That shuffle is still to be set: one set later is the user's own.
     coming: bool,
+}
+
+/// A saved shuffled queue and how far its order is settled ([`PlayQueue::arranged`](nori_model::PlayQueue)). The clients
+/// set the queue again from its songs and order; this finds it.
+struct Loaded {
+    ids: Vec<ItemKey>,
+    order: Vec<u32>,
+    arranged: u32,
 }
 
 /// A list handed out: which one, and the entries it had.
@@ -101,7 +111,31 @@ impl Queue {
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
         self.flow = Default::default();
+        self.loaded = None;
         self.order_before = None;
+    }
+
+    /// Sets the queue in `order` from list index `start`, that order settled up to `arranged`. Where the order does not
+    /// fit the songs they are shuffled anew, and `arranged` says nothing.
+    fn set_in_order(&mut self, ids: Vec<ItemKey>, start: usize, order: Vec<u32>, arranged: Option<u32>) -> Option<usize> {
+        let order: Vec<usize> = order.into_iter().map(|i| i as usize).collect();
+        let settled = arranged.map(|last| (last, order.clone()));
+        let at = self.list.set_in_order(ids, start, order, seed());
+        if let Some((last, _)) = settled.filter(|(_, order)| self.list.shuffle_order() == Some(order)) {
+            self.flow = crate::flow::Flow::settled(&self.list, last);
+        }
+        at
+    }
+
+    fn marks(&self) -> nori_model::QueueMarks {
+        let marked = |by: fn(Hand) -> bool| (0..self.list.len()).filter(|&i| by(self.list.hand(i))).map(|i| i as u32).collect();
+        nori_model::QueueMarks {
+            origin: self.origin.clone(),
+            queued: marked(Hand::by_user),
+            auto: marked(|h| h == Hand::Auto),
+            arranged: self.flow.settled_to(&self.list),
+            started: self.list.started_by_hand(),
+        }
     }
 
     /// The list just set is as it was if it is the one kept from before; true when nothing more is to be
@@ -291,10 +325,17 @@ impl Session {
         seq.map(|s| self.planner.notes_for(s, mixing)).unwrap_or_default()
     }
 
-    /// Lends the queue, the page it was started from and the songs list it is to follow to `f`.
-    pub fn playing_from<R>(&self, f: impl FnOnce(&Playlist, Option<&PageOrigin>, Option<&crate::follow::SongList>) -> R) -> R {
+    /// Lends the queue, the page it was started from, the songs list it is to follow and how far its shuffled order is
+    /// settled ([`nori_model::PlayQueue::arranged`]) to `f`.
+    pub fn playing_from<R>(&self, f: impl FnOnce(&Playlist, Option<&PageOrigin>, Option<&crate::follow::SongList>, &dyn Fn() -> Option<u32>) -> R) -> R {
         let q = self.queue.lock();
-        f(&q.list, q.origin.as_ref(), q.to_follow())
+        f(&q.list, q.origin.as_ref(), q.to_follow(), &|| q.flow.settled_to(&q.list))
+    }
+
+    /// The saved queue `q` was read, to be set again as it is: its order is then settled as far as it was.
+    pub fn queue_read(&self, q: &nori_model::PlayQueue) {
+        let loaded = q.order.as_ref().zip(q.arranged).map(|(order, arranged)| Loaded { ids: q.songs.iter().map(nori_model::Keyed::key).collect(), order: order.clone(), arranged });
+        self.queue.lock().loaded = loaded;
     }
 
     /// The page the queue was started from, if any; saved with the queue (`Core::playlist_save`).
@@ -304,9 +345,13 @@ impl Session {
 
     /// What a queue handed to another device keeps besides its songs and order.
     pub fn marks(&self) -> nori_model::QueueMarks {
+        self.marked(|_, marks| marks)
+    }
+
+    /// Lends the queue with its [`Session::marks`] to `f`: they name the list indexes of that moment.
+    pub fn marked<R>(&self, f: impl FnOnce(&Playlist, nori_model::QueueMarks) -> R) -> R {
         let q = self.queue.lock();
-        let marked = |by: fn(Hand) -> bool| (0..q.list.len()).filter(|&i| by(q.list.hand(i))).map(|i| i as u32).collect();
-        nori_model::QueueMarks { origin: q.origin.clone(), queued: marked(Hand::by_user), auto: marked(|h| h == Hand::Auto), started: q.list.started_by_hand() }
+        f(&q.list, q.marks())
     }
 
     /// Kept queue `songs` is about to be set again. `started`: by songs added by hand, which carry no mark.
@@ -571,10 +616,11 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set_shuffled"))]
     pub fn set_shuffled(&self, ids: Vec<ItemKey>, order: Vec<u32>, start: Option<u32>, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(origin, &ids);
         let fresh = start.is_none();
+        let arranged = q.loaded.take().filter(|l| !fresh && l.ids == ids && l.order == order).map(|l| l.arranged);
+        q.set_origin(origin, &ids);
         let start = start.or(order.first().copied()).map_or(0, |i| i as usize);
-        let at = q.list.set_in_order(ids, start, order.into_iter().map(|i| i as usize).collect(), seed());
+        let at = q.set_in_order(ids, start, order, arranged);
         if q.begun() {
             q.follow_list();
             return q.change(at);
@@ -597,7 +643,7 @@ impl Session {
         q.follows = None;
         q.from_list = None;
         let at = match (shuffle, order) {
-            (true, Some(order)) => q.list.set_in_order(ids, index as usize, order.into_iter().map(|i| i as usize).collect(), seed()),
+            (true, Some(order)) => q.set_in_order(ids, index as usize, order, marks.arranged),
             (true, None) => q.list.set(ids, None, true, seed()),
             (false, _) => q.list.set(ids, Some(index as usize), false, seed()),
         };
@@ -621,7 +667,12 @@ impl Session {
     /// remove the same.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_drop_auto"))]
     pub fn drop_auto(&self, ids: Vec<ItemKey>, hands: Vec<Hand>) -> Vec<u32> {
-        self.queue.lock().list.drop_auto(&ids, &hands).into_iter().map(|i| i as u32).collect()
+        let mut q = self.queue.lock();
+        let q = &mut *q;
+        let before = q.flow.up_to_last(&q.list);
+        let gone = q.list.drop_auto(&ids, &hands);
+        q.flow.dropped(&q.list, &before);
+        gone.into_iter().map(|i| i as u32).collect()
     }
 
     /// Removes `from..to`; a single song is kept for [`Session::restore`]. Removing the current song
@@ -659,11 +710,12 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_move"))]
     pub fn move_range(&self, from: u32, to: u32, new_index: u32) -> bool {
         let mut q = self.queue.lock();
-        let (before, last) = (q.list.list_rev(), q.flow.last(&q.list));
-        let moved = q.list.seqs().get(from as usize).copied();
+        let (before, rev, last) = (q.list.list_rev(), q.list.rev(), q.flow.last(&q.list));
+        // Several songs move in the list only, not in the shuffled order.
+        let moved = q.list.seqs().get(from as usize).copied().filter(|_| (to as usize).min(q.list.len()) == from as usize + 1);
         q.list.move_range(from as usize, to as usize, new_index as usize);
         let q = &mut *q;
-        if let Some(moved) = moved {
+        if let Some(moved) = moved.filter(|_| q.list.rev() != rev) {
             q.flow.moved(&q.list, last, moved);
         }
         q.list.list_rev() != before
@@ -671,11 +723,19 @@ impl Session {
 
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_shuffle"))]
     pub fn shuffle(&self, on: bool) -> QueueChange {
-        let at = self.edit(|p| {
-            p.set_shuffle(on, seed());
-            p.current()
-        });
-        self.shuffled(at.at.map(|a| a as usize), on)
+        let mut q = self.queue.lock();
+        let was = q.list.shuffling();
+        q.list.set_shuffle(on, seed());
+        let at = q.list.current();
+        if was && on {
+            // Turned on again, as a remote may: the order stands, with what is arranged and moved in it.
+            q.follow_list();
+            return q.change(at);
+        }
+        // Nothing of another order is settled in this one, also while a plugin still orders it.
+        q.flow = Default::default();
+        drop(q);
+        self.shuffled(at, on)
     }
 
     /// Marks each song of the queue with how it came in (`hands`, one per song): a saved queue's marks

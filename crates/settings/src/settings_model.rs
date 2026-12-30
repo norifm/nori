@@ -95,7 +95,9 @@ pub fn queue_modes(prefs: &StoredPrefs) -> QueueModes {
 pub fn queue_settings(modes: Option<QueueModes>) -> Vec<QueueSetting> {
     let Some(modes) = modes else { return Vec::new() };
     let specs = specs();
-    [(AUTO_MIX, modes.auto_mix), (AUTO_FILL, modes.auto_fill)]
+    // Older remotes can still advertise their retired setting.
+    let mix = if modes.auto_mix == "SMOOTH" { "DJ".into() } else { modes.auto_mix };
+    [(AUTO_MIX, mix), (AUTO_FILL, modes.auto_fill)]
         .into_iter()
         .filter_map(|(name, value)| Some(QueueSetting { spec: specs.iter().find(|s| s.name == name)?.clone(), on: value != OFF, value }))
         .collect()
@@ -103,7 +105,9 @@ pub fn queue_settings(modes: Option<QueueModes>) -> Vec<QueueSetting> {
 
 /// Whether another of the user's devices may set `name` to `value` here ([`queue_settings`]).
 pub fn is_queue_mode(name: &str, value: &str) -> bool {
-    [AUTO_MIX, AUTO_FILL].contains(&name) && specs().iter().any(|s| s.name == name && s.options.iter().any(|o| o == value))
+    // Older controllers send this name. AutoMixPick maps it to DJ.
+    (name == AUTO_MIX && value == "SMOOTH")
+        || ([AUTO_MIX, AUTO_FILL].contains(&name) && specs().iter().any(|s| s.name == name && s.options.iter().any(|o| o == value)))
 }
 
 /// One lyrics service in rank order. Changed by name with `lyricsService:<id>`, `lyricsKey:<id>` (its
@@ -390,7 +394,20 @@ mod tests {
         assert_eq!(shown(&off), [row("autoMix", "OFF", false), row("autoFill", "OFF", false)]);
         assert_eq!(shown(&dj), [row("autoMix", "DJ", true), row("autoFill", "OFF", false)]);
         assert_eq!(shown(&albums), [row("autoMix", "OFF", false), row("autoFill", "ALBUMS", true)]);
+        let mut legacy = queue_modes(&off);
+        legacy.auto_mix = "SMOOTH".into();
+        let mix = queue_settings(Some(legacy)).remove(0);
+        assert_eq!(mix.spec.options, ["OFF", "DJ"]);
+        assert!(mix.on && mix.value == "DJ");
+        for input in ["smooth", "SMOOTH", "1", "2", "dj"] {
+            let from_old = set_by_name(&off, "autoMix", input).unwrap().prefs;
+            assert_eq!(shown(&from_old), shown(&dj), "{input}");
+            let plan = from_old.transition_prefs().mix();
+            assert_eq!(plan.style, nori_player::types::MixStyle::Dj);
+            assert_eq!((plan.max_transition_s, plan.max_tempo_change_pct), (40., 10.));
+        }
         assert!(queue_settings(None).is_empty(), "a jam's guest changes nothing of its host's");
+        assert!(is_queue_mode("autoMix", "SMOOTH") && !is_queue_mode("autoFill", "SMOOTH"));
         assert!(is_queue_mode("autoMix", "DJ") && is_queue_mode("autoFill", "OFF"));
         for (name, value) in [("autoMix", "LOUD"), ("autoFill", ""), ("theme", "DARK"), ("servers", "[]")] {
             assert!(!is_queue_mode(name, value), "{name} {value}");
@@ -414,7 +431,7 @@ mod tests {
     #[test]
     fn automix_runs_the_beat_model() {
         use crate::settings::AutoMixMode::*;
-        for (auto_mix, want) in [(Off, false), (Smooth, beats::AVAILABLE), (Dj, beats::AVAILABLE)] {
+        for (auto_mix, want) in [(Off, false), (Dj, beats::AVAILABLE)] {
             let p = StoredPrefs { auto_mix, ..StoredPrefs::default() };
             assert_eq!(state(&p, Output::default()).uses_beat_model, want, "{auto_mix:?}");
         }

@@ -51,7 +51,6 @@
     <string name="settings_held_by_dac">Off in bit-perfect mode.</string>
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_automix">AutoMix</string>
-    <string name="settings_automix_smooth">Smooth</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Uses more battery while songs are measured</string>
     <string name="settings_keep_albums">Keep albums gapless</string>
@@ -440,7 +439,7 @@
     <!-- What the search also finds a row by: the jargon someone might type, and the rows' own words. -->
     <string name="settings_hint_crossfade">One song fades into the next</string>
     <string name="settings_hint_keep_albums">No mixing between songs of the same album</string>
-    <string name="settings_hint_automix">Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops</string>
+    <string name="settings_hint_automix">Loops, tempo bends and drops, like a DJ</string>
     <string name="settings_hint_skip_explicit">Songs your server marks explicit</string>
     <string name="settings_hint_auto_fill">Keep playing, autofill, songs, albums, more music</string>
     <string name="settings_hint_auto_fill_basis">Similar music, the same artist, genre or era</string>

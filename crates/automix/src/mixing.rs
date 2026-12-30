@@ -3,7 +3,7 @@
 //! what it gives here and keeps its own answer when it doesn't hold.
 
 use nori_model::ItemKey;
-use nori_player::types::{BassSwap, Sweep, TrackAnalysis, TransitionKind, TransitionPlan};
+use nori_player::types::{BassSwap, Duck, Sweep, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 /// The kinds of transition a plugin may plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +97,7 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.fader_ride = None;
     t.room_tail_ms = 0;
     t.opening = None;
+    t.loop_pickup = None;
     (t.out_loop, t.in_loop, t.vocal_duck, t.highs_in, t.held_back) = (None, None, None, None, None);
     t.in_rates.clear();
     t.out_rates.clear();
@@ -149,8 +150,65 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.low_pass = p.filter.then(|| t.low_pass.unwrap_or(Sweep { start_ms: 0, end_ms: d, from_hz: 20_000.0, to_hz: 300.0 }));
     if t.kind != TransitionKind::EchoOut {
         t.echo = None;
+    } else if nori.echo.is_some_and(|e| e.send.is_some()) && shares_exit(nori, &t) && !place_echo(nori, &mut t) {
+        t.echo = None;
+        t.kind = TransitionKind::EqualPowerFade;
+        t.reason += ", without the echo: its sound is not at the exit";
     }
     Some(t)
+}
+
+/// Whether `t` mixes out of any of the music nori's plan does. A plugin that mixes elsewhere in the song has picked its own
+/// exit, and nori's echo is only laid out over it.
+fn shares_exit(nori: &TransitionPlan, t: &TransitionPlan) -> bool {
+    t.out_start_ms < nori.out_start_ms + nori.duration_ms && nori.out_start_ms < t.out_start_ms + t.duration_ms
+}
+
+/// Puts nori's echo into `t`, whose length, cues and faders are the plugin's and whose decks play at their own speed. Its
+/// send picks a sound of the outgoing song and its duck a place in the incoming one, so each goes with its song and not with
+/// the length. The outgoing song falls from where nori had it fall, to be sent as loud, and is gone when the plugin's
+/// length says.
+///
+/// False, and `t` as it was, where that sound is not whole in the mix, or the outgoing song would be gone before it is
+/// sent or play on under more than one repeat longer than planned.
+fn place_echo(nori: &TransitionPlan, t: &mut TransitionPlan) -> bool {
+    /// The shortest fade over music that goes on, against a click.
+    const FADE_MS: i64 = 20;
+    let Some((mut echo, send)) = nori.echo.and_then(|e| Some((e, e.send?))) else { return false };
+    let delay = echo.delay_ms.max(1);
+    // A moment of nori's mix, by the outgoing song's sound there, in the plugin's.
+    let moved = |ms: i64| nori.out_start_ms - t.out_start_ms + nori.out_heard_ms(ms as f64).round() as i64;
+    let sent = Window { start_ms: moved(send.start_ms), end_ms: moved(send.end_ms) };
+    // Through the turn of a loop it is two sounds.
+    let read = nori.out_song_ms(send.end_ms as f64) - nori.out_song_ms(send.start_ms as f64);
+    let whole = (read - (sent.end_ms - sent.start_ms) as f64).abs() <= 2.0;
+    let (fall, gone) = if nori.out_fade_start_ms < 0 || nori.out_fade_end_ms < nori.out_fade_start_ms { (0, nori.duration_ms) } else { (nori.out_fade_start_ms, nori.out_fade_end_ms) };
+    let (fall, gone) = (moved(fall), moved(gone));
+    let rings = (nori.duration_ms - send.end_ms).min(delay);
+    let fits = whole
+        && sent.start_ms >= 0
+        && sent.end_ms + rings <= t.duration_ms
+        && t.out_fade_end_ms >= gone.min(sent.end_ms + FADE_MS)
+        && t.out_fade_end_ms <= gone + delay;
+    if !fits {
+        return false;
+    }
+    let latest = if t.out_fade_end_ms >= gone { fall } else { t.out_fade_end_ms - FADE_MS };
+    t.out_fade_start_ms = fall.min(latest).max(0);
+    // With no duck of nori's, one is only needed where the incoming song now enters sooner after the send.
+    let duck = echo.duck.unwrap_or(Duck { at_ms: nori.in_delay_ms - delay / 2, len_ms: delay / 2, db: 0.0 });
+    // How far into the incoming song it goes down; before its entry, how long before.
+    let into = if duck.at_ms < nori.in_delay_ms { duck.at_ms - nori.in_delay_ms } else { nori.in_song_ms(duck.at_ms as f64).round() as i64 };
+    // A cue past that place has the repeats down as the song enters.
+    let at = t.in_delay_ms + (into + nori.in_start_ms - t.in_start_ms).max(into.min(-duck.len_ms));
+    // Repeats that had less time to die away before it are held down by what that comes to.
+    let sooner = (duck.at_ms - send.end_ms) - (at - sent.end_ms);
+    let louder = 20.0 * echo.feedback.clamp(0.001, 0.9).log10() * sooner.max(0) as f32 / delay as f32;
+    let duck = Duck { at_ms: at.max(0), db: (duck.db + louder).max(-48.0), ..duck };
+    echo.duck = Some(duck).filter(|d| d.db < 0.0);
+    echo.send = Some(sent);
+    t.echo = Some(echo);
+    true
 }
 
 /// `a` as `r` refines it; None when `r` doesn't hold (a tempo, confidence, key, loudness or cue out
@@ -189,6 +247,12 @@ pub fn beat_times(a: &TrackAnalysis) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_player::automix::analysis::Analyzer;
+    use nori_player::engine::{Host, Plan};
+    use nori_player::pipeline::{self, Player, Songs};
+    use nori_player::playlist::Playlist;
+    use nori_player::sim::{Audio, AudioTrack, Track, Tracks, STEP_MS};
+    use nori_player::types::{Bend, Duck, Echo, OutLoop, Window};
 
     fn nori() -> TransitionPlan {
         let mut t = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
@@ -227,13 +291,17 @@ mod tests {
         // nori's loop, bend and beat-by-beat rates are for its own window: the plugin's plays both decks at one tempo,
         // ramping after, and a gapless one at their own.
         let rates = vec![nori_player::types::Rate { at_ms: 0.0, speed: 1.0 }, nori_player::types::Rate { at_ms: 4_000.0, speed: 1.02 }];
-        let dj = TransitionPlan { in_loop: Some(nori_player::types::InLoop { ms: 2_000, repeats: 1 }), bend: Some(nori_player::types::Bend { start_ms: 4_000, end_ms: 8_000 }), ..nori() };
+        let dj = TransitionPlan {
+            in_loop: Some(nori_player::types::InLoop { ms: 2_000, repeats: 2 }),
+            loop_pickup: Some(nori_player::types::LoopPickup { cue_ms: 0, slice_ms: 2_000, tempo_ratio: 1.0 }),
+            bend: Some(nori_player::types::Bend { start_ms: 4_000, end_ms: 8_000 }), ..nori()
+        };
         let p = adopt(&dj, proposal(Proposed::BeatMatched, 100_000, 8_000, 0, 1.04), 200_000, 200_000, 6.0).unwrap();
-        assert_eq!((p.in_loop, p.bend, p.tempo_ramp_ms), (None, None, 4_000));
+        assert_eq!((p.in_loop, p.loop_pickup, p.bend, p.tempo_ramp_ms), (None, None, None, 4_000));
         let warped = TransitionPlan { in_rates: rates.clone(), out_rates: rates, in_delay_ms: 1000, ..nori() };
         let p = adopt(&warped, proposal(Proposed::Gapless, 0, 0, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert!(p.in_rates.is_empty() && p.out_rates.is_empty() && p.in_delay_ms == 0, "{p:?}");
-        use nori_player::types::{Brake, HeldBack, Duck, Echo, FaderRide, Glide, KeyShift, MidDip, Reverb, Tail, Window};
+        use nori_player::types::{Brake, HeldBack, FaderRide, Glide, KeyShift, MidDip, Reverb, Tail};
         let w = |start_ms, end_ms| Window { start_ms, end_ms };
         let ride = TransitionPlan {
             kind: TransitionKind::FilterRide,
@@ -277,6 +345,193 @@ mod tests {
         assert_eq!(cut.duration_ms, CUT_MS);
         let gapless = adopt(&nori(), proposal(Proposed::Gapless, 0, 0, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert_eq!((gapless.kind, gapless.out_start_ms, gapless.duration_ms), (TransitionKind::Gapless, 200_000, 0));
+    }
+
+    /// Tones marking places in two songs: Hz, from and until, s. In the old one, past where nori's mix starts: the syllable
+    /// before the one the echo is for, that one, and the next bar. In the new one, past nori's cue: its first word.
+    const BEFORE: (f64, f64, f64) = (700.0, 5.10, 5.45);
+    const CHOSEN: (f64, f64, f64) = (1_100.0, 5.60, 5.90);
+    const NEXT_BAR: (f64, f64, f64) = (1_700.0, 6.02, 6.40);
+    const WORD: (f64, f64, f64) = (3_100.0, 1.0, 1.30);
+    /// Where nori's mix starts in the old song and enters the new one, ms.
+    const OUT_MS: i64 = 20_000;
+    const IN_MS: i64 = 2_000;
+    const RATE: u32 = 44_100;
+
+    /// nori's echo-out: the send closes on the downbeat at 6 s, where the old song falls and the new one enters. Its
+    /// repeats are held down by the first word, at 7 s.
+    fn echo_out() -> TransitionPlan {
+        let mut t = nori();
+        (t.kind, t.out_start_ms, t.in_start_ms, t.duration_ms) = (TransitionKind::EchoOut, OUT_MS, IN_MS, 8_500);
+        (t.out_fade_start_ms, t.out_fade_end_ms) = (6_000, 6_500);
+        (t.in_delay_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (6_000, 6_000, 6_005);
+        t.echo = Some(Echo {
+            delay_ms: 500, feedback: 0.45, wet_db: -5.0, band: None,
+            send: Some(Window { start_ms: 5_500, end_ms: 6_000 }),
+            duck: Some(Duck { at_ms: 6_750, len_ms: 250, db: -12.0 }),
+        });
+        t
+    }
+
+    fn echoed(nori: &TransitionPlan, (out_start_ms, duration_ms, in_start_ms): (i64, i64, i64)) -> TransitionPlan {
+        adopt(nori, proposal(Proposed::EchoOut, out_start_ms, duration_ms, in_start_ms, 1.0), 40_000, 20_000, 6.0).expect("it holds")
+    }
+
+    /// The player's app, with one plan out of `a`.
+    struct Planned(TransitionPlan, i64);
+
+    impl Host for Planned {
+        fn plan_for(&mut self, outgoing: &ItemKey, _: u64) -> Option<Plan> {
+            (outgoing.id == "a").then(|| nori_player::transitions::engine_plan(&self.0, &ItemKey::own("b"))).flatten()
+        }
+        fn wants_analysis(&mut self, _: &ItemKey) -> Option<u64> {
+            None
+        }
+        fn analysed(&mut self, _: &ItemKey, _: Analyzer, _: usize, _: u64, _: u32) {}
+        fn log(&mut self, _: &str) {}
+        fn now_ms(&self) -> i64 {
+            self.1
+        }
+    }
+
+    impl pipeline::App for Planned {
+        fn clock(&mut self, now_ms: i64) {
+            self.1 = now_ms;
+        }
+        fn auto_mix(&self) -> bool {
+            true
+        }
+        fn window<S: Songs>(&mut self, _: &S, _: &[ItemKey], _: &[u64], _: bool) {}
+    }
+
+    /// What the simulated card heard of the marked songs, by the old song's clock: it plays at its own speed.
+    struct Heard(Vec<i16>);
+
+    impl Heard {
+        fn of(plan: &TransitionPlan) -> Heard {
+            let song = |id: &str, secs: usize, channel: usize, from_ms: i64, marks: &[(f64, f64, f64)]| {
+                let mut x = vec![0i16; secs * RATE as usize * 2];
+                for (f, frame) in x.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let t = f as f64 / RATE as f64 - from_ms as f64 / 1000.0;
+                    if let Some(m) = marks.iter().find(|m| (m.1..m.2).contains(&t)) {
+                        frame[channel] = (8_000.0 * (std::f64::consts::TAU * m.0 * (t - m.1)).cos()) as i16;
+                    }
+                }
+                Track::new(id, Audio::pcm(RATE, 2, &x))
+            };
+            let list = vec![song("a", 40, 0, OUT_MS, &[BEFORE, CHOSEN, NEXT_BAR]), song("b", 20, 1, IN_MS, &[WORD])];
+            let mut queue = Playlist::default();
+            queue.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
+            let mut p = Player::build(Tracks { list, ..Tracks::default() }, queue, Planned(plan.clone(), 0), AudioTrack::new());
+            p.play_from(0);
+            while !p.ended() && p.now_ms < 90_000 {
+                p.sink.advance(STEP_MS * 1000);
+                p.turn(p.now_ms + STEP_MS);
+            }
+            assert!(p.ended() && p.sink.gaps.is_empty(), "{:?}", p.sink.gaps);
+            Heard(p.sink.heard_samples())
+        }
+
+        /// How loud a tone is between two moments past where nori's mix starts, s; dB against a whole marker, both channels
+        /// together, as an echo goes between them.
+        fn tone(&self, hz: f64, from: f64, to: f64) -> f64 {
+            let at = |t: f64| ((OUT_MS as f64 / 1000.0 + t) * RATE as f64).round() as usize;
+            let (mut re, mut im) = (0.0, 0.0);
+            for f in at(from)..at(to) {
+                let v = self.0.get(f * 2..f * 2 + 2).map_or(0.0, |x| x[0] as f64 + x[1] as f64);
+                let (sin, cos) = (std::f64::consts::TAU * hz * f as f64 / RATE as f64).sin_cos();
+                (re, im) = (re + v * cos, im + v * sin);
+            }
+            20.0 * (re.hypot(im) * 2.0 / (at(to) - at(from)) as f64 / 8_000.0).max(1e-5).log10()
+        }
+
+        /// The most of a tone in 50 ms anywhere between them.
+        fn most(&self, hz: f64, from: f64, to: f64) -> f64 {
+            (0..).map(|k| from + k as f64 * 0.05).take_while(|t| *t < to).map(|t| self.tone(hz, t, t + 0.05)).fold(-100.0, f64::max)
+        }
+    }
+
+    /// A plugin's length and cues move the mix over both songs. The echo still repeats the syllable nori chose and steps
+    /// back for the new song's first word, or there is none: never of anything else.
+    #[test]
+    fn a_plugins_echo_repeats_what_nori_chose_or_nothing() {
+        // The plugin's start in the old song, length and cue in the new one, ms; whether the echo fits.
+        let cases = [
+            ("100 %, nori's own", (20_000, 8_500, 2_000), true),
+            ("90 %, same start", (20_000, 7_650, 2_000), false),
+            ("90 %, same end", (20_850, 7_650, 2_000), true),
+            ("95 %, same start", (20_000, 8_075, 2_000), true),
+            ("50 %, same start", (20_000, 4_250, 2_000), false),
+            ("50 %, same end", (24_250, 4_250, 2_000), false),
+            ("150 %, same start", (20_000, 12_750, 2_000), false),
+            ("150 %, same end", (15_750, 12_750, 2_000), false),
+            ("150 %, same exit", (17_000, 12_750, 2_000), true),
+            ("100 %, 300 ms sooner", (19_700, 8_500, 2_000), true),
+            ("100 %, 300 ms later", (20_300, 8_500, 2_000), true),
+            ("100 %, 2 s sooner", (18_000, 8_500, 2_000), false),
+            ("100 %, 2 s later", (22_000, 8_500, 2_000), false),
+            ("100 %, new song cued 500 ms sooner", (20_000, 8_500, 1_500), true),
+            ("100 %, new song cued 500 ms later", (20_000, 8_500, 2_500), true),
+            ("150 %, same exit, new song cued 500 ms later", (17_000, 12_750, 2_500), true),
+        ];
+        let mut lines = Vec::new();
+        let mut held = true;
+        let whole = Heard::of(&echo_out()).tone(CHOSEN.0, 6.12, 6.38);
+        for (name, cue, fits) in cases {
+            let t = echoed(&echo_out(), cue);
+            let h = Heard::of(&t);
+            // The first word, on the clocks the plan gives the decks.
+            let word = (t.out_start_ms - OUT_MS + t.in_delay_ms + IN_MS - t.in_start_ms) as f64 / 1000.0 + WORD.1;
+            let [dry, repeated] = [0.0, 0.5].map(|k| h.tone(CHOSEN.0, CHOSEN.1 + k + 0.02, CHOSEN.2 + k - 0.02));
+            let strays = [h.most(BEFORE.0, BEFORE.2 + 0.05, 14.0), h.most(NEXT_BAR.0, NEXT_BAR.2 + 0.1, 14.0)];
+            let (sung, under) = (h.tone(WORD.0, word + 0.02, word + 0.28), h.most(CHOSEN.0, word, word + 0.3));
+            let down = t.echo.and_then(|e| e.duck).map(|d| (t.out_start_ms - OUT_MS + d.at_ms + d.len_ms) as f64 / 1000.0 - word);
+            // The mixer holds two decks that are both up down to one song's power, 3 dB at the most.
+            let shared = if word - WORD.1 < CHOSEN.2 && t.in_start_ms == IN_MS { 3.1 } else { 1.0 };
+            let ok = (repeated > whole - shared || !fits)
+                && (fits || repeated < -40.0)
+                && t.echo.is_some() == fits
+                && strays.iter().all(|&s| s < -40.0)
+                && (dry > -shared || !fits)
+                && sung > -3.5
+                && under < -28.0
+                && down.is_none_or(|d| d < 0.002);
+            held &= ok;
+            lines.push(format!("{} {name}: the syllable {dry:.1}, repeated {repeated:.1} (nori's {whole:.1}); others repeated {strays:.1?}; first word {sung:.1} at {word:.2}, under it {under:.1}, ducked by {down:.3?} s after it starts", if ok { "  " } else { "!!" }));
+        }
+        println!("{}", lines.join("\n"));
+        assert!(held, "{}", lines.join("\n"));
+    }
+
+    /// Where an echo goes when nori's decks were not at their own speed, or it had less to say than an echo-out's. Unchanged
+    /// numbers keep it as it was.
+    #[test]
+    fn a_plugins_echo_goes_by_the_clocks_nori_had() {
+        let own = (OUT_MS, 8_500, IN_MS);
+        let nori = echo_out();
+        let same = echoed(&nori, own);
+        assert_eq!((same.kind, same.echo, same.out_fade_start_ms, same.out_fade_end_ms), (nori.kind, nori.echo, 6_000, 6_500));
+        // The old song sped up to 1.04 over the first four seconds, so its syllable comes 160 ms later at its own speed.
+        let bent = TransitionPlan { tempo_ratio: 1.0 / 1.04, bend: Some(Bend { start_ms: 0, end_ms: 4_000 }), ..nori.clone() };
+        let sent = bent.out_heard_ms(5_500.0).round() as i64;
+        assert!((5_600..5_700).contains(&sent), "{sent}");
+        let t = echoed(&bent, own);
+        assert_eq!(t.echo.and_then(|e| e.send).map(|w| w.start_ms), Some(sent));
+        // Over the turn of a loop there is no one sound to send; before it there is.
+        let looped = |at_ms| TransitionPlan { out_loop: Some(OutLoop { at_ms, ms: 1_000, rounds: Some(1) }), ..nori.clone() };
+        assert_eq!(echoed(&looped(4_800), own).echo, None);
+        assert_eq!(echoed(&looped(6_000), own).echo, nori.echo);
+        // Repeats nori had no reason to hold down are, once the new song comes in sooner after them.
+        let bare = TransitionPlan { echo: nori.echo.map(|e| Echo { duck: None, ..e }), ..nori.clone() };
+        assert_eq!(echoed(&bare, own).echo, bare.echo);
+        let duck = echoed(&bare, (OUT_MS, 8_075, IN_MS)).echo.and_then(|e| e.duck).expect("the new song is 300 ms sooner");
+        assert!((duck.at_ms, duck.len_ms) == (5_450, 250) && (-4.3..-4.0).contains(&duck.db), "{duck:?}");
+        // A send with no window takes all of the mix, and is as long as it.
+        let open = TransitionPlan { echo: nori.echo.map(|e| Echo { send: None, duck: None, ..e }), ..nori };
+        assert_eq!(echoed(&open, (OUT_MS, 7_650, IN_MS)).echo, open.echo);
+        // Any other kind of mix is scaled as ever.
+        let fade = adopt(&open, proposal(Proposed::Crossfade, OUT_MS, 4_250, IN_MS, 1.0), 40_000, 20_000, 6.0).unwrap();
+        assert_eq!((fade.echo, fade.out_fade_start_ms, fade.out_fade_end_ms, fade.in_delay_ms), (None, 3_000, 3_250, 3_000));
     }
 
     #[test]

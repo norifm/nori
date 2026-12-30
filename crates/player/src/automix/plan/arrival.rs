@@ -8,7 +8,7 @@ use crate::types::{BandMove, DeckEq, Edge, NoiseSweep, Sweep, TrackAnalysis, Tra
 
 /// A sustained entrance on a measured downbeat. Use the actual bar
 /// spacing here, since the planner can count either song in half time.
-fn arrives(b: &TrackAnalysis, hit: i64) -> bool {
+pub(super) fn arrives(b: &TrackAnalysis, hit: i64) -> bool {
     let Some(bars) = b.intro_bars.windows(3).find(|bars| bars[1].start_ms.abs_diff(hit) <= 150) else { return false };
     let (before, first, next) = (&bars[0], &bars[1], &bars[2]);
     let bar = first.start_ms - before.start_ms;
@@ -297,6 +297,56 @@ pub(super) fn roll_source(song: &TrackAnalysis, incoming: bool, attack: f64, len
     true
 }
 
+/// A steady beat can stop under the roll and leave the tune alone. Going
+/// round the captured kick would then erase that entrance. Listen to every
+/// beat the roll replaces, on the deck's own clock.
+pub(super) fn lead_returns(m: &TransitionPlan, song: &TrackAnalysis, incoming: bool, start: f64, beat: f64, beats: usize) -> bool {
+    let edge = if incoming { &song.head } else { &song.tail };
+    let Some(edge) = edge.as_ref().filter(|e| !e.parts.is_empty()) else { return false };
+    // The tune and the drums over one beat, dB against the song's loudness.
+    let heard = |k: usize| {
+        let (mut lead, mut rhythm, mut singing) = (0.0, 0.0, 0.0);
+        for part in [0.25, 0.5, 0.75] {
+            let t = start + (k as f64 + part) * beat;
+            let at = if incoming {
+                m.in_start_ms as f64 + m.in_sample_ms(t)
+            } else {
+                m.out_start_ms as f64 + m.out_heard_ms(t)
+            } as i64;
+            let power = |part| {
+                let data = edge.part(part);
+                let band = if incoming { Levels::starting(data) } else { Levels::ending(song, data) };
+                band.power(at)
+            };
+            let vocal = power(VOICE)?;
+            singing += vocal;
+            lead += power(BAND)? + vocal;
+            rhythm += power(DRUMS)? + power(BASS)?;
+        }
+        let db = |power: f64| 10.0 * (power / 3.0).log10() - f64::from(song.lufs);
+        Some((db(lead), db(rhythm), db(singing)))
+    };
+    let Some((kept, _, _)) = heard(0) else { return false };
+    // Two beats running, so one stab or a gap between kicks is not an entrance.
+    let mut run = 0;
+    for k in 1..beats {
+        // A bass-driven build can continue through a drum break. A new
+        // instrument must emerge over both, but a singer still takes priority.
+        let returns = heard(k).is_some_and(|(lead, rhythm, singing)| {
+            lead >= RETURN_DB && (lead >= rhythm + RETURN_OVER_RHYTHM_DB || singing >= RETURN_DB) && lead >= kept + RETURN_RISE_DB
+        });
+        run = if returns { run + 1 } else { 0 };
+        if run == 2 { return true; }
+    }
+    false
+}
+
+/// A returning tune is this loud against its song, this far over the rhythm,
+/// and this much louder than in the beat the roll would repeat, dB.
+const RETURN_DB: f64 = -10.0;
+const RETURN_OVER_RHYTHM_DB: f64 = 3.0;
+const RETURN_RISE_DB: f64 = 4.0;
+
 /// Give the roll the space occupied by the incoming percussion.
 fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64, again: bool) -> Option<()> {
     if m.out_fade_start_ms != hit || m.high_pass.is_some() || m.noise.is_some()
@@ -426,6 +476,79 @@ mod tests {
         b.head.as_mut().unwrap().highs[51..55].fill(42);
         assert!(bright_finish(&m, &a, &b, 10_000));
         assert!(!moves::roll(&mut m, &a, &b, 500.0, false));
+    }
+
+    /// Two tracks at 120 BPM with room for one bar of roll before the drop at 10 s.
+    fn rolling() -> (TransitionPlan, TrackAnalysis, TrackAnalysis) {
+        let (m, mut a, mut b) = pair();
+        a.bpm = 120.0;
+        a.outro_bpm = 120.0;
+        a.stability = 1.0;
+        b.bpm = 120.0;
+        b.stability = 1.0;
+        a.outro_beats.push(Beat { at_ms: 48_000, downbeat: true, sure: true });
+        a.outro_bars = (0..5).map(|i| BarProfile {
+            start_ms: 42_000 + i * 2_000, pulse: 1.0, ..Default::default()
+        }).collect();
+        // A kick on the last bar's four beats, from 48 s.
+        a.tail.as_mut().unwrap().parts[240..250].fill(28);
+        (m, a, b)
+    }
+
+    #[test]
+    fn a_roll_leaves_a_tune_that_returns_without_its_drums() {
+        let (m, a, b) = rolling();
+        let band = BAND * Edge::LEVELS;
+        assert!(moves::roll(&mut m.clone(), &a, &b, 500.0, false));
+        // The kick stops after a beat and the riff takes over, up to the drop.
+        let mut back = a.clone();
+        let parts = &mut back.tail.as_mut().unwrap().parts;
+        parts[243..250].fill(80);
+        parts[band + 243..band + 250].fill(32);
+        let mut kept = m.clone();
+        assert!(!moves::roll(&mut kept, &back, &b, 500.0, false));
+        assert_eq!(kept, m, "the old song keeps its own ending and fade");
+        let mut build = back.clone();
+        let parts = &mut build.tail.as_mut().unwrap().parts;
+        let bass = BASS * Edge::LEVELS;
+        parts[bass + 240..bass + 250].fill(18);
+        assert!(moves::roll(&mut m.clone(), &build, &b, 500.0, false), "the bass still carries the build");
+        let voice = VOICE * Edge::LEVELS;
+        build.tail.as_mut().unwrap().parts[voice + 243..voice + 250].fill(28);
+        assert!(!moves::roll(&mut m.clone(), &build, &b, 500.0, false), "never roll over a returning voice");
+        // The kick alone going quiet is what a roll fills.
+        let mut bare = a.clone();
+        bare.tail.as_mut().unwrap().parts[243..250].fill(80);
+        assert!(moves::roll(&mut m.clone(), &bare, &b, 500.0, false));
+        // So is a riff under a kick that carries on, or a single stab.
+        let mut under = a.clone();
+        under.tail.as_mut().unwrap().parts[band + 243..band + 250].fill(32);
+        assert!(moves::roll(&mut m.clone(), &under, &b, 500.0, false));
+        let mut stab = bare.clone();
+        stab.tail.as_mut().unwrap().parts[band + 245..band + 247].fill(32);
+        assert!(moves::roll(&mut m.clone(), &stab, &b, 500.0, false));
+    }
+
+    #[test]
+    fn a_roll_hears_a_returning_tune_on_the_deck_clock() {
+        let (mut m, _, mut b) = rolling();
+        let part = BAND * Edge::LEVELS;
+        let parts = &mut b.head.as_mut().unwrap().parts;
+        parts[40..43].fill(28);
+        parts[part + 43..part + 50].fill(32);
+        assert!(lead_returns(&m, &b, true, 8_000.0, 500.0, 4));
+        // Entering 2 s later, the same bar of the mix plays the song before it.
+        m.in_delay_ms = 2_000;
+        assert!(!lead_returns(&m, &b, true, 8_000.0, 500.0, 4));
+        assert!(lead_returns(&m, &b, true, 10_000.0, 500.0, 4));
+        // At nine tenths of the speed it arrives later still.
+        m.in_delay_ms = 0;
+        m.in_rates = vec![crate::types::Rate { at_ms: 0.0, speed: 0.9 }];
+        let start = m.wall_of_in_song(8_000.0);
+        assert!((start - 8_888.9).abs() < 1.0);
+        assert!(lead_returns(&m, &b, true, start, 500.0 / 0.9, 4));
+        b.head.as_mut().unwrap().parts.clear();
+        assert!(!lead_returns(&m, &b, true, start, 500.0 / 0.9, 4), "no stems, no guess");
     }
 
     #[test]

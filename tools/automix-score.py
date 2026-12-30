@@ -9,6 +9,18 @@ to the center) and rating (BAD, OK, GOOD, FIRE). Provide at least six seconds
 on either side, preferably ten. Use clips up to 90 seconds long.
 For long overlaps give exit_s, the last outgoing sound including tails.
 Keep at least two seconds after it to hear the incoming deck alone.
+For whole-transition listening, also supply entry_s, the incoming deck's
+start on the clip clock. The scorer then requires both boundaries and two
+seconds of context at each end. Keep negative times for cropped entrances
+so a partial render cannot pass as a complete one. span_rise_db and
+span_fall_db scan the full overlap and a second beyond each end. Their
+_s positions use the clip clock. These diagnostics do not affect rank.
+
+When comparing variants, set sync_s to the clip time of the same point
+on the outgoing recording in both versions, with the same playback rate.
+Span diagnostics then use the earlier entry and later exit across the pair.
+Use an unchanged beat or a shared render origin. The handoff can move.
+Include two seconds of context around that entire interval on both clips.
 
 For timing checks, beats_s gives space-separated expected beat times in
 seconds on the render clock. To compare the decks, supply out_solo and
@@ -20,6 +32,9 @@ Give listeners anonymous clips in random order before revealing the scores.
 Keep both songs out of the calibration set when measuring generalization.
 FIRE means a standout transition. The rank prioritizes listening, while
 risk flags possible audible problems even among the highest scores.
+Use --fire-model texture-risk to test the alternative probability estimate.
+It changes fire_estimate, audition and --screen samples. It leaves the
+listening rank and externally supplied candidate scores alone.
 
 To check how well scores sort alternatives for the same outgoing track,
 rate all candidates. Use queue_id for separate draws from the same song.
@@ -32,12 +47,23 @@ List every draw in the replay with group, queue, outgoing, shared (prior winner)
 and candidate (new winner). Repeat those columns only for changed winners in
 grades.tsv, adding before and after (full ratings or B/O/G/F). Optional
 preferred_new is 1, 0, tie or - for no paired vote. The new winner's share
-includes ties in the denominator. No audio is read.
+includes ties in the denominator. Add outgoing_genre to the replay for
+per-genre coverage and changes in FIRE and BAD. No audio is read. For --unseen-from,
+add a window column to the replay containing a JSON array of all waiting
+song IDs for that decision. The check covers both winners, skipped songs
+and unchanged queues. Use consistent recording IDs across manifests.
+
+Use --runs N to compare complete listening runs in a single TSV. For each
+group and queue, give step (1 to N), shared_out, shared, candidate_out,
+candidate, before and after. Use stable queue entry identifiers and one
+grade per branch per step. Both routes start at the same entry. Keep
+unchanged steps so the report can count runs with any bad transition.
 """
 import argparse
 from collections import Counter, defaultdict
 import csv
 from itertools import groupby
+import json
 import math
 from pathlib import Path
 import random
@@ -240,6 +266,27 @@ def solo_timing(base, row, beats, length):
     return deck_errors(outgoing, incoming, beats)
 
 
+def exposed_attack(x):
+    """Excess 50 ms rise near the handoff above the accents on either side."""
+    # The long-term level meter misses a whole DJ cut. Compare five
+    # 10 ms frames at a time, with a floor relative to this recording.
+    power = blocks(x.astype(float)**2, RATE // 100)
+    frames = np.lib.stride_tricks.sliding_window_view(power, 5).mean(axis=1)
+    level = db(np.maximum(frames, max(1e-12, np.percentile(frames, 95) * .001)))
+    rise = np.maximum(0., level[5:] - level[:-5])
+    ms = (np.arange(len(rise)) + 5) * 10 - len(x) * 500 / RATE
+    # A rare but regular drum pickup can rise more sharply than a
+    # typical frame. Compare against the strongest attack in each
+    # half-second, leaving a guard around the transition.
+    def reference(flank):
+        peaks = flank[:len(flank) // 50 * 50].reshape(-1, 50).max(axis=1)
+        return np.percentile(peaks, 95)
+
+    baseline = max(reference(rise[ms < -2000]), reference(rise[ms > 2000]))
+    i = int(np.argmax(np.where(abs(ms) <= 1000, rise, -1.)))
+    return max(0., rise[i] - baseline), round(ms[i]) if rise[i] > baseline else 0
+
+
 def seam_spike(x):
     """Strongest isolated edge within three seconds of the handoff.
 
@@ -277,21 +324,75 @@ def silence_run(audio, at):
 
 def sustained_rise(x):
     """Largest sustained level step within three seconds of the handoff."""
+    center = len(x) // 2
+    rise, ms = level_step(x[center-4*RATE:center+4*RATE])
+    return (rise, ms - 4000) if rise else (0., 0)
+
+
+def level_step(x):
+    """Sustained rise and milliseconds from the start of this excerpt."""
     # The first beat can arrive after a nominal fade has finished.
     # Require both following half-seconds to stay up. A median over
     # five 100 ms blocks keeps a lone crash from lifting either side.
-    center = len(x) // 2
-    energy = blocks(x[center-4*RATE:center+4*RATE] ** 2, RATE // 10)
+    energy = blocks(x ** 2, RATE // 10)
     windows = np.lib.stride_tricks.sliding_window_view(energy, 5)
     level = db(np.median(windows, axis=1))
     # A digital gap has no finite reference. Bound it relative to
     # the surrounding passage, independent of the file's gain.
     level = np.maximum(level, level.max() - 30)
-    before = level[5:66]
-    after = np.minimum(level[10:71], level[15:76])
+    before = level[5:-10]
+    after = np.minimum(level[10:-5], level[15:])
     rises = after - before
     best = int(np.argmax(rises))
-    return (float(rises[best]), (best - 30) * 100) if rises[best] > 0 else (0., 0)
+    return (float(rises[best]), (best + 10) * 100) if rises[best] > 0 else (0., 0)
+
+
+def check_span(row, frames):
+    """Validate the rendered span before a clipped example reaches a listener."""
+    if not row.get("entry_s") or not row.get("exit_s"):
+        raise ValueError("whole transitions require entry_s and exit_s")
+    start, end = float(row["entry_s"]), float(row["exit_s"])
+    if not 2 <= start <= end <= frames / RATE - 2:
+        raise ValueError("include the full transition and two seconds on both sides")
+
+
+def shared_spans(reader):
+    # Read only metadata before decoding. The 100 ms analysis grid must
+    # start on the same musical instant even when a pickup gets longer.
+    spans = {}
+    for row in reader:
+        if not all(row.get(k) for k in ("outgoing", "incoming", "entry_s", "exit_s", "sync_s")):
+            raise ValueError("aligned variants need outgoing, incoming, entry_s, exit_s and sync_s")
+        if "queue_id" in row:
+            row["queue_id"] = (row["queue_id"] or "").strip()
+        key = pair_key(row)
+        start, end, sync = (float(row[k]) for k in ("entry_s", "exit_s", "sync_s"))
+        if not all(map(math.isfinite, (start, end, sync))) or start > end:
+            raise ValueError("invalid aligned transition times")
+        left, right = start - sync, end - sync
+        old_left, old_right = spans.get(key, (left, right))
+        spans[key] = min(left, old_left), max(right, old_right)
+    return spans
+
+
+def aligned_span(row, spans):
+    left, right = spans[pair_key(row)]
+    sync = float(row["sync_s"])
+    # Quantize to samples before the context check at exactly two seconds.
+    return dict(entry_s=round((left + sync) * RATE) / RATE, exit_s=round((right + sync) * RATE) / RATE)
+
+
+def span_steps(audio, row):
+    """Catch a late deck cut or early jump far from the bass exchange."""
+    check_span(row, len(audio))
+    left = round(float(row["entry_s"]) * RATE) - 2 * RATE
+    right = round(float(row["exit_s"]) * RATE) + 2 * RATE
+    x = audio[left:right].astype(float)
+    x /= max(np.max(np.abs(x)), 1e-12)
+    rise, forward = level_step(x)
+    fall, backward = level_step(x[::-1])
+    return dict(span_rise_db=rise, span_rise_s=left / RATE + forward / 1000 if rise else "",
+                span_fall_db=fall, span_fall_s=right / RATE - backward / 1000 if fall else "")
 
 
 def exit_drop(audio, exit_s):
@@ -395,6 +496,37 @@ def texture_score(spectrum, score):
     return sum(weight * np.clip((x - mean) / scale, -2.5, 2.5) for x, mean, scale, weight in terms)
 
 
+def band_holes(bands):
+    """Sustained spectral loss around the handoff relative to both sides.
+
+    Use twelve half-second slices centered on the exchange. Compare the
+    middle three seconds against the quieter flank in each band. A move
+    from a bright song to a darker one alone should not count as a hole.
+    """
+    step = RATE // 120 // 2
+    center = len(bands) // 2
+    profile = bands[center - 6 * step:center + 6 * step].reshape(12, step, -1).mean(axis=1)
+    total = profile.sum(axis=1)
+    level = db(total)
+    # Near silence, a spectral ratio describes noise. Leave those slices
+    # to the silence and drop checks.
+    audible = level >= level.max() - 24
+    result = {}
+    for name, power in (("bass", profile[:, :2].sum(axis=1)), ("treble", profile[:, 6:].sum(axis=1))):
+        relative = db(power) - level
+        depth = offset = 0
+        if audible[:3].all() and audible[-3:].all():
+            reference = min(np.median(relative[:3]), np.median(relative[-3:]))
+            if reference > -35:
+                for i in range(3, 8):
+                    loss = reference - max(relative[i:i + 2])
+                    if audible[i:i + 2].all() and loss > depth:
+                        depth, offset = float(loss), (i - 6) * 500
+        result[name + "_hole_db"] = depth
+        result[name + "_hole_ms"] = offset
+    return result
+
+
 def measure(audio, handoff=None, *, texture=False):
     if len(audio) > 90 * RATE:
         raise ValueError("use a clip of at most 90 seconds")
@@ -451,6 +583,7 @@ def measure(audio, handoff=None, *, texture=False):
     risk = -arrival_recurrence(x)
     # Let listeners inspect the splice independently. A real snare
     # can also be sharp, so don't penalize the rank on this evidence.
+    attack_db, attack_ms = exposed_attack(x)
     spike_db, spike_ms = seam_spike(x)
     rise_db, rise_ms = sustained_rise(x)
     # Reverse the same test to require an established level before a drop.
@@ -458,8 +591,10 @@ def measure(audio, handoff=None, *, texture=False):
     quiet_ms, quiet_start_ms = silence_run(audio, at)
     result = dict(score=score, groove=pattern, steady=steady, payoff=payoff, lift=lift, treble_loss=treble_loss,
                 risk=risk, imbalance=imbalance, spike_db=spike_db, spike_ms=spike_ms,
+                excess_attack_db=attack_db, excess_attack_ms=attack_ms,
                 rise_db=rise_db, rise_ms=rise_ms, fall_db=fall_db, fall_ms=-reversed_ms,
                 quiet_ms=quiet_ms, quiet_start_ms=quiet_start_ms)
+    result.update(band_holes(bands))
     if texture:
         result["candidate_score"] = texture_score(spectrum, score)
     return result
@@ -474,6 +609,15 @@ FIRE_FLOOR = 0.21
 def fire_estimate(score):
     logit = 0.20131102 * (float(score) / 4) - 1.31716262
     return 1 / (1 + math.exp(-max(-700.0, logit)))
+
+
+def texture_fire_estimate(texture, risk):
+    """Experimental probability of FIRE, fitted on 542 blind clip grades."""
+    # Match the standardized two-feature fit in automix-fire.py --calibrate.
+    # These coefficients are frozen so new grades cannot leak into predictions.
+    tone = np.clip((texture - .17837128) / .22168971, -2.5, 2.5)
+    danger = np.clip((risk + .08751901) / .08297032, -2.5, 2.5)
+    return 1 / (1 + math.exp(1.44180554 - .32704904 * tone + .27224287 * danger))
 
 
 def screening(rows):
@@ -758,15 +902,114 @@ def paired_rate(values, totals, seed, *, delta=False):
     return f"{point}{unit} (95% CI {low:.2f} to {high:.2f}{unit})"
 
 
-def winner_report(manifest, grades, seed):
+def run_report(path, length, seed):
+    """Compare complete runs. Preserve both branches and their common starting track."""
+    if length < 2:
+        raise ValueError("a run needs at least two transitions")
+    runs = defaultdict(dict)
+    required = {"group", "queue", "step", "shared_out", "shared", "candidate_out", "candidate", "before", "after"}
+    labels = {grade[0]: grade for grade in RATINGS}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, delimiter="\t", strict=True)
+        header = reader.fieldnames or []
+        if not required.issubset(header) or len(set(header)) != len(header):
+            raise ValueError(f"{path} needs unique columns including {', '.join(sorted(required))}")
+        for row in reader:
+            where = f"{path}:{reader.line_num}"
+            if None in row or None in row.values() or any(not row[k].strip() for k in required):
+                raise ValueError(f"{where} incomplete run data")
+            row = {k: v.strip() for k, v in row.items()}
+            key = row["group"], row["queue"]
+            step = int(row["step"])
+            if not 1 <= step <= length or step in runs[key]:
+                raise ValueError(f"{where} invalid or duplicate step {step}")
+            for side in ("before", "after"):
+                row[side] = labels.get(row[side], row[side])
+                if row[side] not in RATINGS:
+                    raise ValueError(f"{where} unknown {side} rating")
+            runs[key][step] = row
+    if not runs:
+        raise ValueError("empty run replay")
+    groups = defaultdict(list)
+    for (group, queue), steps in sorted(runs.items()):
+        if len(steps) != length:
+            raise ValueError(f"{group} queue {queue} needs all {length} steps")
+        rows = [steps[i] for i in range(1, length + 1)]
+        if rows[0]["shared_out"] != rows[0]["candidate_out"]:
+            raise ValueError(f"{group} queue {queue} starts on different songs")
+        for side in ("shared", "candidate"):
+            if any(a[side] != b[side + "_out"] for a, b in zip(rows, rows[1:])):
+                raise ValueError(f"{group} queue {queue} has a broken {side} sequence")
+        groups[group].append(rows)
+    lines = []
+    for group, panel in groups.items():
+        starts = Counter(run[0]["shared_out"] for run in panel)
+        lines.append(f"{group} — {len(panel)} runs of {length}, {len(starts)} starting songs")
+        for label, check in (("All GOOD or FIRE", lambda g: all(x in ("GOOD", "FIRE") for x in g)),
+                             ("Any BAD", lambda g: "BAD" in g),
+                             ("Any FIRE", lambda g: "FIRE" in g)):
+            net = Counter()
+            before = after = 0
+            for run in panel:
+                a, b = (check([r[side] for r in run]) for side in ("before", "after"))
+                net[run[0]["shared_out"]] += b - a
+                before += a
+                after += b
+            lines.append(f"  {label} {before} to {after}, {paired_rate(net, starts, seed, delta=True)}")
+        for i in range(length):
+            counts = [Counter(run[i][side] for run in panel) for side in ("before", "after")]
+            grades = ["/".join(str(c[g]) for g in reversed(RATINGS)) for c in counts]
+            lines.append(f"  Step {i + 1} FIRE/GOOD/OK/BAD {grades[0]} to {grades[1]}")
+    return "\n".join(lines)
+
+
+def check_window(key, row, excluded):
+    # A previous training song can change the shortlist even when it loses.
+    try:
+        window = json.loads(row.get("window", ""))
+    except ValueError as error:
+        raise ValueError(f"{key} needs a JSON window of waiting song IDs") from error
+    if not isinstance(window, list) or not all(isinstance(s, str) and s.strip() for s in window):
+        raise ValueError(f"{key} expected an array of nonempty song IDs")
+    songs = {s.strip() for s in window}
+    if not {row["shared"], row["candidate"]} <= songs:
+        raise ValueError(f"{key} window must contain both winners")
+    songs.add(row["outgoing"])
+    if songs & excluded:
+        raise ValueError(f"{key} reuses a training song")
+
+
+def genre_results(totals, pairs, genres):
+    """Show where a net gain hides regressions, including genres with no changes."""
+    draws = Counter()
+    changes = defaultdict(list)
+    for song, count in totals.items():
+        draws[genres[song]] += count
+    for pair in pairs:
+        changes[genres[pair["outgoing"]]].append(pair)
+    for genre, count in sorted(draws.items()):
+        panel = changes[genre]
+        old, new = (Counter(r[side] for r in panel) for side in ("before", "after"))
+        yield (f"  {genre} — {len(panel)}/{count} changed, "
+               f"FIRE {old['FIRE']} to {new['FIRE']}, BAD {old['BAD']} to {new['BAD']}")
+
+
+def winner_report(manifest, grades, seed, excluded=None):
     replay = winner_rows(manifest)
     rated = winner_rows(grades, graded=True)
     if not replay:
         raise ValueError("empty winner replay")
     queues = defaultdict(Counter)
     changed = defaultdict(list)
+    genres = {}
     for key, row in replay.items():
+        if excluded is not None:
+            check_window(key, row, excluded)
         group, _ = key
+        if "outgoing_genre" in row:
+            genre = row["outgoing_genre"] or "(unlabeled)"
+            if genres.setdefault(row["outgoing"], genre) != genre:
+                raise ValueError(f"{key} inconsistent outgoing_genre for the same song")
         queues[group][row["outgoing"]] += 1
         if row["shared"] == row["candidate"]:
             continue
@@ -784,6 +1027,8 @@ def winner_report(manifest, grades, seed):
         songs = {r["outgoing"] for r in pairs}
         lines.append(f"{group} — queues {count} ({len(totals)} outgoing), {count - len(pairs)} unchanged, "
                      f"{len(pairs)} changed ({len(songs)} outgoing)")
+        if genres:
+            lines.extend(genre_results(totals, pairs, genres))
         if not pairs:
             continue
         transitions = Counter((r["before"], r["after"]) for r in pairs)
@@ -791,6 +1036,11 @@ def winner_report(manifest, grades, seed):
                   for side in ("before", "after")]
         lines.append(f"  Changed FIRE/GOOD/OK/BAD {counts[0]} to {counts[1]}, "
                      f"FIRE to BAD {transitions['FIRE', 'BAD']}, BAD to FIRE {transitions['BAD', 'FIRE']}")
+        # Picking the standout over a good alternative is harder than
+        # separating it from a plainly broken transition.
+        promoted = transitions["GOOD", "FIRE"]
+        demoted = transitions["FIRE", "GOOD"]
+        lines.append(f"  FIRE vs GOOD head-to-head, new {promoted}, prior {demoted}")
         for label, gradeset, up, down in (("FIRE", {"FIRE"}, "gained", "lost"),
                                           ("GOOD or FIRE", {"GOOD", "FIRE"}, "gained", "lost"),
                                           ("BAD", {"BAD"}, "introduced", "avoided")):
@@ -1024,7 +1274,7 @@ def blind_panel(ranked, folder, base, seed, matched=False, variants=False, ident
     folder.mkdir()
     with (folder / "key.tsv").open("x", newline="") as key:
         writer = csv.writer(key, delimiter="\t", lineterminator="\n")
-        extra = [key for key in ("panel", "queue_id", "outgoing_genre", "exit_s", "transition_kind") if key in ranked[0]]
+        extra = [key for key in ("panel", "queue_id", "outgoing_genre", "entry_s", "exit_s", "sync_s", "transition_kind") if key in ranked[0]]
         if (independent or compare) and "candidate_score" in ranked[0]:
             extra.append("candidate_score")
         writer.writerow(["clip", "group", "outgoing", "incoming", "handoff_s", "rating", "preference", "defect",
@@ -1080,6 +1330,8 @@ def main():
                         help="hide N extra controls in paired or independent listening")
     mode.add_argument("--compare", action="store_true",
                       help="evaluate candidate_score and blind only queues whose winners change")
+    mode.add_argument("--runs", type=int, metavar="N",
+                      help="compare two graded sequences of N transitions from each starting entry")
     mode.add_argument("--winner-grades", type=Path, metavar="TSV",
                       help="compare a full selector replay with grades for its changed winners")
     mode.add_argument("--challenge", action="store_true",
@@ -1089,7 +1341,12 @@ def main():
     parser.add_argument("--seed", type=int, default=0, help="reproduce a blind panel or bootstrap (default 0)")
     parser.add_argument("--texture", action="store_true",
                         help="derive candidate_score from the rendered tone and attacks for a blind comparison")
+    parser.add_argument("--fire-model", choices=("score", "texture-risk"), default="score",
+                        help="estimate FIRE yield from score (default) or texture and risk")
     args = parser.parse_args()
+    calibrated = args.fire_model == "texture-risk"
+    if calibrated and (args.runs is not None or args.winner_grades):
+        parser.error("--fire-model texture-risk needs rendered clips")
     if args.texture and not (args.independent or args.compare or args.variants):
         parser.error("--texture requires --compare, --independent or --variants")
     if (args.matched or args.challenge) and not args.blind:
@@ -1100,11 +1357,20 @@ def main():
         parser.error("--screen requires --blind")
     if args.diverse and not args.blind:
         parser.error("--diverse requires --blind")
-    if args.winner_grades:
+    if args.runs is not None:
         if args.blind or args.unseen_from:
-            parser.error("--winner-grades cannot be used with --blind or --unseen-from")
+            parser.error("--runs cannot be used with --blind or --unseen-from")
         try:
-            print(winner_report(args.manifest, args.winner_grades, args.seed))
+            print(run_report(args.manifest, args.runs, args.seed))
+        except (OSError, ValueError, csv.Error) as error:
+            parser.error(str(error))
+        return
+    if args.winner_grades:
+        if args.blind:
+            parser.error("--winner-grades cannot be used with --blind")
+        try:
+            excluded = previous_songs(args.unseen_from) if args.unseen_from else None
+            print(winner_report(args.manifest, args.winner_grades, args.seed, excluded))
         except (OSError, ValueError, csv.Error) as error:
             parser.error(str(error))
         return
@@ -1119,6 +1385,14 @@ def main():
         parser.error(str(error))
     with args.manifest.open(newline="") as stream:
         reader = csv.DictReader(stream, delimiter="\t")
+        spans = None
+        if args.variants and "sync_s" in (reader.fieldnames or ()):
+            try:
+                spans = shared_spans(reader)
+            except ValueError as error:
+                parser.error(f"{args.manifest}:{reader.line_num} {error}")
+            stream.seek(0)
+            reader = csv.DictReader(stream, delimiter="\t")
         for row in reader:
             try:
                 if None in row:
@@ -1173,11 +1447,19 @@ def main():
                         raise ValueError("candidate_score must be finite")
                 at = float(row["handoff_s"]) if row.get("handoff_s") else None
                 audio = decode(args.manifest.parent / row["clip"])
+                if "entry_s" in row:
+                    span = aligned_span(row, spans) if spans is not None else row
+                    row.update(span_steps(audio, span))
                 if "exit_s" in row:
                     if not row["exit_s"]:
                         raise ValueError("missing exit_s")
                     row["exit_drop_db"] = exit_drop(audio, float(row["exit_s"]))
-                row.update(measure(audio, at, texture=True) if args.texture else measure(audio, at))
+                metrics = measure(audio, at, texture=True) if args.texture or calibrated else measure(audio, at)
+                if calibrated:
+                    row["fire_estimate"] = texture_fire_estimate(metrics["candidate_score"], metrics["risk"])
+                    if not args.texture:
+                        del metrics["candidate_score"]
+                row.update(metrics)
                 beats = [float(t) for t in (row.get("beats_s") or "").split()]
                 if "beats_s" in row:
                     row.update(beat_errors(audio, beats) if beats else
@@ -1190,7 +1472,8 @@ def main():
     if not rows:
         parser.error("empty manifest")
     for row in rows:
-        row["fire_estimate"] = fire_estimate(row["score"])
+        if not calibrated:
+            row["fire_estimate"] = fire_estimate(row["score"])
         row["audition"] = int(row["fire_estimate"] >= FIRE_FLOOR)
     if args.variants:
         try:

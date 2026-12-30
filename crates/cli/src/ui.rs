@@ -3429,9 +3429,7 @@ fn pill(f: &mut Frame, r: Rect, words: &str, enabled: bool, keys: bool, t: &Them
     put(f, Paragraph::new(Span::styled(words, style)).alignment(Alignment::Center).style(style), r);
 }
 
-/// What the listening answer chosen does to four albums, by name: apart with a clean cut with no mixing
-/// (and before an answer), each fading in over the one before with AutoMix, drawn close with the DJ,
-/// their names' ends fading into each other over the beat.
+/// AutoMix fades four album names into each other over a beat. Without it the names stand apart.
 fn listening_preview(f: &mut Frame, r: Rect, chosen: Option<nori_core::setup::SetupAnswer>, t: &Theme) {
     use nori_core::setup::SetupAnswer as A;
     let names = crate::text::SETUP_ALBUMS;
@@ -3440,11 +3438,11 @@ fn listening_preview(f: &mut Frame, r: Rect, chosen: Option<nori_core::setup::Se
     let longest = names.iter().map(|n| n.width()).max().unwrap_or(0);
     let wide = (1..=longest).rev().find(|w| names.iter().map(|n| n.width().min(*w)).sum::<usize>() <= room).unwrap_or(1);
     let ink = |share: f32| Style::default().fg(t.lit(share));
-    let shades = |shades: &[(&'static str, f32)]| -> Vec<Span<'static>> { shades.iter().map(|(c, share)| Span::styled(*c, ink(*share))).collect() };
-    let (between, edge) = match chosen {
-        Some(A::AutoMix) => (shades(&[("░", 0.4), ("▒", 0.6), ("▓", 0.8)]), 0),
-        Some(A::AutoMixDj) => (shades(&[("▒", 0.5), ("▓", 0.7)]), 3),
-        _ => (vec![Span::styled(" │ ", Style::default().fg(t.line))], 0),
+    let mixing = chosen == Some(A::AutoMix);
+    let (between, edge) = if mixing {
+        (vec![Span::styled("▒", ink(0.5)), Span::styled("▓", ink(0.7))], 3)
+    } else {
+        (vec![Span::styled(" │ ", Style::default().fg(t.line))], 0)
     };
     let mut spans = Vec::new();
     for (i, name) in names.iter().enumerate() {
@@ -3464,7 +3462,7 @@ fn listening_preview(f: &mut Frame, r: Rect, chosen: Option<nori_core::setup::Se
     let w = (line.width() as u16).min(r.width);
     let group = Rect { x: r.x + (r.width - w) / 2, width: w, height: 1, ..r };
     put(f, Paragraph::new(line), group);
-    if chosen == Some(A::AutoMixDj) {
+    if mixing {
         put(f, Paragraph::new(Span::styled("╵ ".repeat(w as usize / 2), ink(0.32))), Rect { y: group.y + 1, ..group });
     }
 }

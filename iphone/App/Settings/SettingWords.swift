@@ -72,7 +72,7 @@ enum SettingWords {
     @MainActor static func hint(_ name: String) -> String {
         switch name {
         case "crossfadeSec": return L("One song fades into the next")
-        case "autoMix": return L("Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops")
+        case "autoMix": return L("Loops, tempo bends and drops, like a DJ")
         case "crossfadeKeepAlbums": return L("No mixing between songs of the same album")
         case "skipExplicit": return L("Songs your server marks explicit")
         case "autoFill": return L("Keep playing, autofill, songs, albums, more music")
@@ -144,7 +144,7 @@ enum SettingWords {
     private static func names(_ name: String) -> [String]? {
         switch name {
         case "autoFill": return [L("Stop"), L("Add songs"), L("Add albums")]
-        case "autoMix": return [L("Off"), L("Smooth"), L("DJ")]
+        case "autoMix": return [L("Off"), L("DJ")]
         case "autoFillBasis": return [L("Similar music"), L("The same artist"), L("The same genre"), L("The same era")]
         case "headphoneSound": return [L("Off"), L("Natural"), L("Wide")]
         case "compressor": return [L("Off"), L("Light"), L("Car"), L("Night")]

@@ -13,6 +13,7 @@
 
 pub mod analysis;
 pub mod beats;
+mod contour;
 mod curve;
 mod drums;
 pub mod flow;
@@ -131,7 +132,8 @@ impl TrackAnalysis {
 /// Version 38 adds how loud the middle, the highs and each part of the band are through both ends.
 /// Version 39 measures the whole song by what that model heard at its ends.
 /// Version 40 hears the instruments and singers past the last steady bars.
-pub const ANALYSIS_VERSION: i32 = 40;
+/// Version 41 retains local chords and returning phrases at the two ends.
+pub const ANALYSIS_VERSION: i32 = 41;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
@@ -366,7 +368,7 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: boo
                 0.0
             };
             let voice_frames = sung.map_or(0.0, |level| voice_share(f, s, e, level));
-            let bar = BarProfile {
+            let mut bar = BarProfile {
                 start_ms: (s * 1000.0).round() as i64,
                 level_db: db(window_mean(&f.power, f.fps, f.t0, s, e), song),
                 low_db: db(window_mean(&f.low_power, f.fps, f.t0, s, e), song_low),
@@ -375,8 +377,12 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: boo
                 change: 0.0,
                 ..BarProfile::default()
             };
-            let sounds = (0..meter.max(1)).map(|k| beat_sound(f, s + k as f64 * beat, s + (k + 1) as f64 * beat)).collect();
-            (bar, chroma_of(f, s, e), sounds)
+            let sounds: Vec<_> = (0..meter.max(1)).map(|k| beat_sound(f, s + k as f64 * beat, s + (k + 1) as f64 * beat)).collect();
+            let notes = chroma_of(f, s, e);
+            if gridded && bar.level_db >= -16.0 {
+                bar.chord = contour::chord(&notes, &sounds);
+            }
+            (bar, notes, sounds)
         })
         .collect();
     if !intro {
@@ -624,14 +630,37 @@ pub struct Analysis {
 /// can take a syncopated song at 3/4 of its beat or its bars a beat late.
 pub fn finish_read(song_id: &str, mut f: Features, intro: &beats::EndRead, outro: &beats::EndRead) -> TrackAnalysis {
     f.lead = lead::Lead::of(intro, outro);
-    let mut track = finish(song_id, &f).track;
+    let (Analysis { mut track, .. }, steady) = measure(song_id, &f);
+    let [sound_in, sound_out] = [&track.intro_bars, &track.outro_bars].map(|bars| bars.iter().map(|bar| bar.change).collect());
     beats::merge(&mut track, beats::MixEnd::Intro, intro);
     beats::merge(&mut track, beats::MixEnd::Outro, outro);
+    // Only now is it settled where bars and parts start.
+    if let Some(Steady { song, bar_s }) = steady {
+        contour::returns(&f, song, bar_s, [
+            (&mut track.intro_bars, Some(contour::Heard::new(sound_in, intro, &track.intro_beats))),
+            (&mut track.outro_bars, Some(contour::Heard::new(sound_out, outro, &track.outro_beats))),
+        ]);
+    }
     track
 }
 
 /// Runs the whole-track steps on the features of one track.
 pub fn finish(song_id: &str, f: &Features) -> Analysis {
+    let (mut done, steady) = measure(song_id, f);
+    if let Some(Steady { song, bar_s }) = steady {
+        contour::returns(f, song, bar_s, [(&mut done.track.intro_bars, None), (&mut done.track.outro_bars, None)]);
+    }
+    done
+}
+
+/// A song one grid holds through: its music and the length of a bar, seconds.
+struct Steady {
+    song: (f64, f64),
+    bar_s: f64,
+}
+
+/// All but the returning phrases, which need the final bars and are looked for only in a steady song.
+fn measure(song_id: &str, f: &Features) -> (Analysis, Option<Steady>) {
     let duration_ms = (f.duration_s * 1000.0).round() as i64;
     let (s0, s1) = loudness::silence_trim(&f.blocks_raw);
     let (s0, s1) = (s0.min(duration_ms), s1.min(duration_ms));
@@ -797,7 +826,7 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         outro_grid_from_ms: outro_grid.span_ms.map_or(0, |s| s.0),
         outro_grid_to_ms: outro_grid.span_ms.map_or(0, |s| s.1),
     };
-    Analysis { track, tempo: t }
+    (Analysis { track, tempo: t }, grid_ok.then_some(Steady { song, bar_s }))
 }
 
 /// Analyses one whole track of mono samples at `sample_rate`.

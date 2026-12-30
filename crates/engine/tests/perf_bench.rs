@@ -342,18 +342,14 @@ fn perf_report() {
     let three = [("a", &a[..]), ("b", &b[..]), ("c", &c[..])];
     perf_case("crossfade", &three, perf_app(crossfade(6)), Settings { crossfade_s: 6, ..Settings::default() }, 4);
     // Beat-matched mixes 4 % apart (stretched), and the last song analysed as it plays (the app's
-    // measurer, not the engine, would analyse it ahead). Smooth, then DJ: longer mixes, every effect.
-    let mixing = |style: nori_player::types::MixStyle| {
-        let mut app = perf_app(TransitionPrefs { auto_mix: true, auto_mix_max_s: style.longest_s(), max_tempo_change_pct: style.tempo_pct(), style, ..prefs_off() });
-        app.measure_playing = true;
-        app.measure_ahead = false;
-        app.analyses.insert("a".into(), measured("a", 120.0, 90_000));
-        app.analyses.insert("b".into(), measured("b", 125.0, 90_000));
-        app
-    };
-    perf_case("automix", &three, mixing(nori_player::types::MixStyle::Smooth), Settings { auto_mix: true, ..Settings::default() }, 4);
-    perf_case("automix-dj", &three, mixing(nori_player::types::MixStyle::Dj), Settings { auto_mix: true, ..Settings::default() }, 4);
-    let dj = nori_player::types::MixStyle::Dj;
+    // measurer, not the engine, would analyse it ahead).
+    let style = nori_player::types::MixStyle::Dj;
+    let mut app = perf_app(TransitionPrefs { auto_mix: true, auto_mix_max_s: style.longest_s(), max_tempo_change_pct: style.tempo_pct(), style, ..prefs_off() });
+    app.measure_playing = true;
+    app.measure_ahead = false;
+    app.analyses.insert("a".into(), measured("a", 120.0, 90_000));
+    app.analyses.insert("b".into(), measured("b", 125.0, 90_000));
+    perf_case("automix", &three, app, Settings { auto_mix: true, ..Settings::default() }, 4);
     // As a phone plays: into a 48 kHz mixer that takes 16-bit samples. Mixes as above, with no song analysed.
     let mp3: &[&str] = &["-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3"];
     let flac: &[&str] = &["-c:a", "flac", "-compression_level", "5", "-f", "flac"];
@@ -372,7 +368,7 @@ fn perf_report() {
         // `NORI_PERF_DIRECT`: the engine writes the device itself, as on Android.
         // `NORI_PERF_HOLD_MS`: the device holds that much besides, for the memory; it wakes the engine more.
         let hold_ms = std::env::var("NORI_PERF_HOLD_MS").ok().and_then(|ms| ms.parse().ok());
-        let mut app = perf_app(if mix { TransitionPrefs { auto_mix: true, auto_mix_max_s: dj.longest_s(), max_tempo_change_pct: dj.tempo_pct(), style: dj, ..prefs_off() } } else { prefs_off() });
+        let mut app = perf_app(if mix { TransitionPrefs { auto_mix: true, auto_mix_max_s: style.longest_s(), max_tempo_change_pct: style.tempo_pct(), style, ..prefs_off() } } else { prefs_off() });
         for (k, (id, _, _)) in files.iter().enumerate() {
             if mix {
                 app.analyses.insert(id.clone(), measured(id, [120.0, 125.0, 122.0][k], 90_000));

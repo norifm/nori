@@ -56,7 +56,7 @@ cargo test --release -p nori-engine --test engine perf_report -- --ignored --noc
 ```
 
 The cases are `plain`, `equalizer`, `eq10`, `compressor`, `mp3`, `flac`, `opus`, `vorbis`, `aac`,
-`alac`, `speed`, `silence`, `gain`, `gaineq`, `change`, `crossfade`, `automix` and `automix-dj`. The
+`alac`, `speed`, `silence`, `gain`, `gaineq`, `change`, `crossfade` and `automix`. The
 codec cases need FFmpeg. These variables change a run:
 
 | Variable | Effect |
