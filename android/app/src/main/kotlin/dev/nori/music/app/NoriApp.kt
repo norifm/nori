@@ -3,10 +3,8 @@ package dev.nori.music.app
 import android.app.Application
 import dev.nori.music.Nori
 import dev.nori.music.logged
-import dev.nori.music.plugins.AppUsb
-import dev.nori.music.plugins.PluginUsbProvider
 
-class NoriApp : Application(), PluginUsbProvider by AppUsb {
+class NoriApp : Application() {
     override fun onCreate() {
         super.onCreate()
         dev.nori.music.data.CoverLoader.trackActivities(this)
@@ -15,6 +13,7 @@ class NoriApp : Application(), PluginUsbProvider by AppUsb {
         // The car's tree names the mixes as the app does.
         dev.nori.music.playback.CarWords.mix = { dev.nori.music.app.ui.Say.current.mixName(it) }
         dev.nori.music.playback.PlaybackService.onTaskRemoved = KeptUi::drop
+        dev.nori.music.plugins.PluginHost.usb = ::pluginUsb
         // Loading the native core and opening SQLite overlaps with the activity being created instead of preceding it.
         val nori = Nori.get(this)
         val localized = dev.nori.music.AppLanguage.localized(this, resources.configuration, nori.settings.value.language)

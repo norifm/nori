@@ -221,7 +221,7 @@ fn offers(repo: &Repo, index: Index) -> Vec<Offer> {
     index
         .plugins
         .into_iter()
-        .filter(|l| l.id != crate::RETIRED_DAC)
+        .filter(|l| !l.points.iter().any(|p| p == "onboard-eq"))
         .filter_map(|l| {
             let mut versions: Vec<Version> = l
                 .versions
@@ -516,12 +516,12 @@ mod tests {
                 {"version": "0.11.0", "api": 10, "url": "a-0.11.0.noriplugin", "sha256": "DB"},
                 {"version": "2.0.0", "api": 6, "url": "a-2.0.0.noriplugin", "sha256": "ef"}
             ]},
-            {"id": "fm.nori.usb-dac", "name": "EQ", "points": ["onboard-eq"], "versions": [{"version": "1.0.0", "api": 10, "url": "old.noriplugin", "sha256": "00"}]},
-            {"id": "other.usb", "name": "USB", "points": ["onboard-eq"], "imports": ["usb-hid"], "versions": [{"version": "1.0.0", "api": 10, "url": "usb.noriplugin", "sha256": "00"}]},
+            {"id": "retired.eq", "name": "EQ", "points": ["onboard-eq"], "versions": [{"version": "1.0.0", "api": 10, "url": "old.noriplugin", "sha256": "00"}]},
+            {"id": "some.usb", "name": "USB", "imports": ["usb-hid"], "versions": [{"version": "1.0.0", "api": 10, "url": "usb.noriplugin", "sha256": "00"}]},
             {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 99, "url": "c.noriplugin", "sha256": "00"}]}
         ]}"#;
         let o = offers(&repo, nori_plugin_index::parse(text).unwrap());
-        assert_eq!(o.iter().map(|offer| offer.id.as_str()).collect::<Vec<_>>(), ["a.b", "other.usb"]);
+        assert_eq!(o.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["a.b", "some.usb"], "a plugin with no version this host runs isn't offered");
         let v: Vec<(&str, &str, &str)> = o[0].versions.iter().map(|v| (v.version.as_str(), v.url.as_str(), v.sha256.as_str())).collect();
         assert_eq!(v, vec![("0.11.0", "https://example.com/nori/a-0.11.0.noriplugin", "db"), ("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd")], "the versions built for this API, newest first");
         assert_eq!(o[0].source.as_deref(), Some("https://git.example/a"));

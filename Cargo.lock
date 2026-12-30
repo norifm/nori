@@ -5934,7 +5934,6 @@ dependencies = [
  "libc",
  "memmap2",
  "nori-automix",
- "nori-devices",
  "nori-lyrics",
  "nori-model",
  "nori-net",

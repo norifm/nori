@@ -26,7 +26,6 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 | The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
-| A device's own equalizer | `crates/devices/src/onboard_eq` | Where the equalizer runs, the fit, the steps of a save and what every client shows |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
 | Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
@@ -417,38 +416,40 @@ Limit consecutive channel recoveries to three.
 
 ## USB HID
 
-A plugin sends HID reports only to the USB models its manifest's `usb` filters name. Each client hands
-the host its platform's USB as a `UsbHid` ([`usb.rs`](../../crates/plugins/src/usb.rs)), with
-`Plugins::use_usb`:
+A plugin sends HID reports only to the USB models in its manifest's `usb` filters. Each client hands the
+host its platform's USB as a `UsbHid` ([`usb.rs`](../../crates/plugins/src/usb.rs)) with `Plugins::use_usb`:
 
-- Direct Android builds use `UsbManager` in [PluginUsb.kt](../../android/app/src/usb/kotlin/dev/nori/music/plugins/PluginUsb.kt).
-  Only **Allow USB access** on the plugin or Equalizer screen requests permission for a device.
-  F-Droid builds omit this backend.
-- Desktop and terminal use hidapi (`crates/host/src/usb.rs`), which needs no prompt.
+| Build | Backend |
+| --- | --- |
+| Android from GitHub | `UsbManager`, in [PluginUsb.kt](../../android/app/src/usb/kotlin/dev/nori/music/app/PluginUsb.kt). Only a tap on **Allow USB access** asks for a device. |
+| Desktop and terminal from GitHub | hidapi, in [usb.rs](../../crates/host/src/usb.rs), with no prompt |
+| F-Droid, Flathub, Nix and other packagers | None |
 
-nori doesn't watch for USB devices. It lists them when a plugin calls `connected` or `open`, and when a
-plugin's page opens on Android. With no plugin declaring a filter, the platform's USB is never asked.
+Desktop and terminal need the `usb-hid` feature of `nori-host`, which is off by default.
+[build.py](../../tools/host-release/build.py) turns it on for GitHub's packages. To try it from source:
 
-A wrong report can reset or hang a device, and a plugin is someone else's code. This is what the host
-enforces, whatever the plugin does:
+```sh
+cargo run -p nori-cli --features nori-host/usb-hid
+```
+
+Without a backend, a plugin still installs and finds no devices. nori never watches for USB devices. It lists
+them when a plugin calls `connected` or `open`, and when a plugin's page opens on Android.
+
+A wrong report can reset or hang a device, so the host enforces these rules whatever the plugin does:
 
 | Rule | Where |
 | --- | --- |
 | Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
 | Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
-| Outside a save or settings action, only reports matching `reads` or `queries` | `Bus::send` |
-| A report that changes the device, its filter's `writes` and `stores`, only in its step of [a save the listener confirmed](#a-devices-own-equalizer) | `Bus::send`, `Session::step` |
-| At most four `controls` reports to one device per tap of the `usb_apply` action. External commands never receive this grant. | `Plugins::act`, `Bus::send` |
-| Control replies with the ID of the last report sent and the requested size | `Bus::get_report` |
-| One device open at a time over every plugin, closed when the call that opened it ends | `Bus::let_go`, from `worker::attempt` |
+| Only reports that start as the filter's `reads` do | `Bus::send` |
+| Reports in `writes` only while a tap on one of the plugin's action rows is handled, at most 64 a tap. Commands from other apps don't count. | `Plugins::act`, `Bus::send` |
+| Control replies only with the ID of the last report sent and the requested size | `Bus::get_report` |
+| One device open at a time over every plugin, closed when the call that opened it ends | `Host::call_ended` |
 | At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
 | Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
 
-Installation fails when reads (including `queries`) overlap any write, store or control, or when
-writes overlap stores. A control may share a command with an EQ save, such as a preset selection.
-The host trusts the manifest that a report listed under `reads` or `queries`
-changes nothing, so review those against the device's protocol. A device can also misbehave on a harmless
-report.
+Installation fails when a report could start as both a read and a write. The host trusts the manifest that a
+report under `reads` changes nothing, so review those against the device's protocol.
 
 ### Let a Linux user open a DAC
 
@@ -460,64 +461,8 @@ echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", TAG+="uac
 sudo udevadm control --reload
 ```
 
-The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. Flatpak builds omit
-the `usb-hid` feature and request no access to HID devices.
-
-### Try a plugin without the device
-
-Build the desktop or terminal app with `--features fake-usb`. It then speaks to a program that simulates the
-device instead of the computer's USB, and takes the output you name for the one playing:
-
-```sh
-NORI_FAKE_USB=127.0.0.1:7070 NORI_FAKE_OUTPUT="USB: Example DAC" cargo run -p nori-cli --features fake-usb
-```
-
-`nori_plugins::testing::SocketUsb` documents the lines the program answers. The feature is off in releases.
-
-## A device's own equalizer
-
-A DAC or headphones can store an equalizer that plays whatever the source. A plugin extending `onboard-eq`
-speaks for such a device. It says which outputs it is, what it can hold and how its curve is read and stored.
-[`onboard_eq`](../../crates/devices/src/onboard_eq.rs) does the rest for every client:
-
-- `Plugins::onboard_eq` makes the one controller. The client tells it the playing output (`route`), draws the
-  `OnboardView` it hands back and passes on taps.
-- A plugin is known to speak for an output by the `equalizers` in its manifest. Its code starts once such an
-  output plays. With no such plugin, nothing shows and no device is asked.
-- While the equalizer runs on the device, `Layer::onboard_eq` leaves nori's own out of the engine's settings.
-  Other effects stay. A cast has nori's equalizer, as the device isn't playing.
-- The choice is kept per output with the plugin it was made with. It comes back with that plugin alone.
-- The device is read when it starts playing and when the equalizer opens. Nothing polls it.
-
-A save runs these steps in one session, which holds the device open:
-
-| Step | What nori does |
-| --- | --- |
-| Preview | Fits nori's curve within the device's limits, has the plugin round it (`rounded`) and shows the error. Nothing is sent. |
-| Confirm | Only the listener's confirmation starts a save. |
-| `read` | Stops if the device, its curve or its slot is another than the one previewed. |
-| `write` | Lets through the filter's `writes`, at most 64 reports. |
-| `read` | Stops unless every value and the slot read back as previewed. |
-| `store` | Lets through one report of the filter's `stores`. |
-| `read` | Says **Saved** only when the plugin reported success and the curve reads back the same. |
-
-Leaving the output, turning the plugin off or removing it ends the session before its next report. nori's own
-equalizer is back at once. A device whose `saving` says `restarts` may leave the bus as it stores. nori waits up
-to 15 s for it, plays on with its own equalizer meanwhile, and sends it nothing but reads afterwards.
-
-### What a plugin can still get wrong
-
-- **The read back is the plugin's.** nori compares what the plugin says before and after. A plugin that decodes
-  a reply wrongly in the same way both times passes the check.
-- **A listed write is a write.** A filter's `writes` can name a report that resets the device. nori limits when
-  and how many are sent, not what they do. Name the narrowest start the protocol allows.
-- **An update can add writes.** nori lists them on the plugin's page, and still asks before each save.
-- **Stored or only played.** A read can't tell the device's memory from its flash. nori takes the plugin's word
-  that the device acknowledged the store.
-- **Bluetooth isn't gated.** Over RFCOMM and GATT nori orders and checks the same steps, but it can't hold back
-  what the plugin sends.
-- **Other programs.** Another app or a button on the device can change it between two steps. The reads before and
-  after a store narrow that window without closing it.
+The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. The Flatpak on GitHub asks for no
+access to HID devices, so plugins find none there.
 
 <a id="safe-mode-and-the-switch-over-every-plugin"></a>
 
@@ -607,7 +552,8 @@ requires a local file and Playlists hides Spotify import. The worker uses
   `tests/api.rs`. The API version stays.
 - **A new extension point.** Add its interface to `wit/plugin.wit` and to the end of the `current`
   world's exports, not to `plugin`. Add it at the end of `POINTS`, whose order is the manifest's bits,
-  and of `POINTS` in nori-plugins' `tools/pack.py`. Look it up in `runtime::Exports`. The API and the
+  and of `POINTS` in nori-plugins' `tools/pack.py`. Keep bit 13 reserved for the retired `onboard-eq`
+  export. The SDK skips it so later exports keep their bits. Look up the new point in `runtime::Exports`. The API and the
   package version stay. The WASI stubs match imports by exact name, so a new package version would
   stop every plugin built before.
 - **A changed record, function or export.** This is a new API. Raise `API` in

@@ -1,4 +1,4 @@
-package dev.nori.music.plugins
+package dev.nori.music.app
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -24,16 +24,15 @@ private typealias SystemDevice = android.hardware.usb.UsbDevice
 private const val ANSWER_S = 60L
 private const val SEND_MS = 500
 
-object AppUsb : PluginUsbProvider {
-    override fun pluginUsb(context: Context) = PluginUsb(context)
-}
+/** Plugins' USB devices, in every build but F-Droid's (src/fdroid). */
+fun pluginUsb(context: Context): UsbHid? = PluginUsb(context)
 
 /**
  * Android's USB host for plugins (the core's `UsbHid`). Devices are listed only when the core asks, and
  * opened only with the permission Android keeps per device; [ask] alone shows its prompt. Calls come on a
  * plugin's own thread and may block. The core opens one device at a time.
  */
-class PluginUsb(private val context: Context) : UsbHid {
+private class PluginUsb(private val context: Context) : UsbHid {
     private val usb = context.getSystemService(UsbManager::class.java)
 
     private class Open(val connection: UsbDeviceConnection, val hid: UsbInterface, val input: UsbEndpoint?, val out: UsbEndpoint?, var reportBytes: Int = 0)
@@ -42,13 +41,15 @@ class PluginUsb(private val context: Context) : UsbHid {
 
     private fun interfaces(d: SystemDevice) = (0 until d.interfaceCount).map(d::getInterface)
 
-    private fun hid(d: SystemDevice, model: UsbModel): UsbInterface? =
-        interfaces(d).firstOrNull { it.id == model.`interface`.toInt() && it.interfaceClass == UsbConstants.USB_CLASS_HID && it.interfaceSubclass != UsbConstants.USB_INTERFACE_SUBCLASS_BOOT }
+    /** The HID interface of [model] a plugin may speak to: only a device with an audio interface has one, and it is never a keyboard's or a mouse's (boot). */
+    private fun hid(d: SystemDevice, model: UsbModel): UsbInterface? {
+        if (d.vendorId != model.vendor.toInt() || d.productId != model.product.toInt()) return null
+        if (interfaces(d).none { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }) return null
+        return interfaces(d).firstOrNull { it.id == model.`interface`.toInt() && it.interfaceClass == UsbConstants.USB_CLASS_HID && it.interfaceSubclass != UsbConstants.USB_INTERFACE_SUBCLASS_BOOT }
+    }
 
     override fun attached(models: List<UsbModel>): List<UsbDevice> = usb?.deviceList.orEmpty().values.mapNotNull { d ->
-        if (interfaces(d).none { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }) return@mapNotNull null
-        val model = models.firstOrNull { it.vendor.toInt() == d.vendorId && it.product.toInt() == d.productId && hid(d, it) != null } ?: return@mapNotNull null
-        UsbDevice(d.deviceId.toString(), model, d.productName.orEmpty())
+        models.firstOrNull { hid(d, it) != null }?.let { UsbDevice(d.deviceId.toString(), it, d.productName.orEmpty()) }
     }
 
     private fun device(id: String): SystemDevice? = usb?.deviceList.orEmpty().values.firstOrNull { it.deviceId.toString() == id }
@@ -81,9 +82,7 @@ class PluginUsb(private val context: Context) : UsbHid {
         letGo()
         val d = device(device) ?: throw UsbFailure.NotFound()
         val hid = hid(d, model) ?: throw UsbFailure.NotFound()
-        // A DAC has an audio interface; a boot interface is a keyboard's or a mouse's.
-        val audio = interfaces(d).any { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }
-        if (!audio || !usb.hasPermission(d)) throw UsbFailure.Refused()
+        if (!usb.hasPermission(d)) throw UsbFailure.Refused()
         val ends = (0 until hid.endpointCount).map(hid::getEndpoint).filter { it.type == UsbConstants.USB_ENDPOINT_XFER_INT }
         val input = ends.firstOrNull { it.direction == UsbConstants.USB_DIR_IN }
         val connection = usb.openDevice(d) ?: throw UsbFailure.Failed("not opened")

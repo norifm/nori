@@ -37,7 +37,6 @@ Implement only the methods you need. The SDK supplies defaults for the rest.
 | `deciders` | Custom shuffle order, autofill, track gain or palette selection | None |
 | `slots` | Menu actions, lines in a song's info, the player's artwork, a line under the player's output | `moving-covers`, `showcase` |
 | `device-control` | Battery, noise control and settings for Bluetooth headphones | `sony`, `soundcore` |
-| `onboard-eq` | The equalizer a DAC or headphones store themselves, in nori's Equalizer | None |
 | `lyrics` | An additional lyrics source | None |
 | `scrobbler` | An additional service that receives listening history | None |
 | `notification` | The buttons on Android's media notification and lock screen | None |
@@ -91,10 +90,10 @@ Check platform support before choosing an extension point.
 
 | Client | Restrictions |
 |---|---|
-| Android | No local application pipes. F-Droid builds omit USB HID. |
-| Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. Linux needs a [udev rule](plugin-host.md#let-a-linux-user-open-a-dac) for USB. Flatpak builds omit USB HID. |
+| Android | No local application pipes. No USB in F-Droid's build. |
+| Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. USB is only in [GitHub's packages](plugin-host.md#usb-hid), and Linux needs a [udev rule](plugin-host.md#let-a-linux-user-open-a-dac) for it. |
 | Web | Only `lifecycle`, `hooks`, `sound-stage` and `slots` |
-| iPhone | The same as desktop, interpreted. Nothing over USB or classic Bluetooth ([why](iphone.md#what-an-iphone-cant-do-here)) |
+| iPhone | The same as desktop, interpreted. No USB or classic Bluetooth ([why](iphone.md#what-an-iphone-cant-do-here)) |
 
 Web plugins can use settings rows, overrides, storage, cache, HTTP, timers, notices and logs.
 For cross-origin HTTP, check the [web proxy](plugin-host.md#when-a-web-plugin-cant-reach-a-service).

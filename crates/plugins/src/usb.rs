@@ -1,12 +1,9 @@
 //! USB HID for plugins, only to the devices their manifest's filters match, over the platform's own
-//! ([`UsbHid`]: Android's USB host, hidapi on a computer). What a plugin can't get around is here: one
-//! device open at a time over every plugin, closed when the call that opened it ends or its plugin stops;
-//! no report that doesn't start as one its manifest lists, and none that changes the device outside the step
-//! of a confirmed save or the explicit settings action it belongs to ([`Session`]); and a pause between reports. The platform
-//! refuses keyboards, mice and security keys, and what it can tell is no audio device. With no plugin declaring a filter nothing here runs, and the
-//! platform is never asked.
+//! ([`UsbHid`]: Android's USB host, hidapi on a computer; builds for stores have none). The host enforces the
+//! rules in docs/developers/plugin-host.md#usb-hid here, and the platform those on which devices may be
+//! opened at all. With no plugin declaring a filter, the platform is never asked.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::Resource;
@@ -21,8 +18,10 @@ use crate::Plugins;
 const MOST_BYTES: usize = 1024;
 /// The least time between two reports sent: a plugin caught in a loop asks at most 200 times a second.
 const APART: Duration = Duration::from_millis(5);
-/// The longest one read waits. A plugin turned off waits for the read on its way at most this long.
+/// The longest one read waits. Turning a plugin off waits for the read on its way at most this long.
 const MOST_WAIT_MS: u32 = 1_000;
+/// The most reports that change a device sent for one tap.
+pub(crate) const MOST_WRITES: usize = 64;
 
 /// A HID interface of a model of USB device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,51 +94,37 @@ pub trait UsbHid: Send + Sync {
     fn let_go(&self);
 }
 
-/// The most reports that change a device one save sends.
-const MOST_WRITES: usize = 64;
-
-/// Which reports a session lets through beside those that only ask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
-    Read,
-    /// Within `onboard-eq.write`: the filter's `writes`.
-    Write,
-    /// Within `onboard-eq.store`: one store, or an ordered sequence.
-    Store,
-    /// Only during a user tap of the USB settings action.
-    Adjust,
-}
-
-/// nori's hold on the bus for one read or one save of an equalizer. The plugin's device stays open over its
-/// calls until the session ends, and no other plugin opens one meanwhile.
-struct Held {
-    id: u64,
-    plugin: String,
-    step: Step,
-    /// The unit a save may write to: none, the first opened.
-    saves: bool,
-    unit: Option<String>,
-    wanted: nori_devices::onboard_eq::Wanted,
-    written: usize,
-    // Distinct store commands can persist different parts of a curve. Never repeat one.
-    stores: usize,
-}
-
 /// The device open now.
 struct Open {
     key: u64,
     plugin: String,
-    device: String,
     filter: UsbFilter,
+    /// When the last report went out.
     sent: Option<Instant>,
+    /// The ID of the last report that went out: a control reply is asked for that one alone.
     last_id: Option<u8>,
+}
+
+impl Open {
+    /// Waits until the next report may go out.
+    fn pace(&mut self) {
+        if let Some(left) = self.sent.and_then(|at| APART.checked_sub(at.elapsed())) {
+            std::thread::sleep(left);
+        }
+        self.sent = Some(Instant::now());
+    }
 }
 
 #[derive(Default)]
 struct State {
-    next: u64,
+    last_key: u64,
     open: Option<Open>,
-    held: Option<Held>,
+}
+
+impl State {
+    fn open(&mut self, key: u64) -> Result<&mut Open, types::Error> {
+        self.open.as_mut().filter(|o| o.key == key).ok_or_else(|| error(types::ErrorKind::Refused, "the USB device is closed"))
+    }
 }
 
 /// The platform's USB and the one device open. Its state is held over each report, so a stop returns once
@@ -151,8 +136,8 @@ pub(crate) struct Bus {
 }
 
 impl Bus {
-    pub(crate) fn platform(&self) -> Option<Arc<dyn UsbHid>> {
-        self.platform.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn platform(&self) -> Result<Arc<dyn UsbHid>, types::Error> {
+        crate::held(&self.platform).clone().ok_or_else(|| failed(UsbFailure::Unsupported))
     }
 
     /// Kept over a call to the client, whose throw may be a panic here.
@@ -165,111 +150,75 @@ impl Bus {
         if m.usb.is_empty() {
             return Vec::new();
         }
-        let Some(platform) = self.platform() else { return Vec::new() };
+        let Ok(platform) = self.platform() else { return Vec::new() };
         let mut found = platform.attached(m.usb.iter().map(|f| f.model).collect()).unwrap_or_default();
         found.retain(|d| m.usb_filter(d.model).is_some());
         found
     }
 
-    /// Opens `device` for `plugin`, whose instance hasn't stopped (`live`, asked with the state held, as a
-    /// stop closes).
-    fn open(&self, plugin: &str, m: &Manifest, device: &str, live: impl FnOnce() -> bool) -> Result<u64, types::Error> {
-        let platform = self.platform().ok_or_else(|| failed(UsbFailure::Unsupported))?;
+    /// Opens `device` for the plugin of `m`, unless its instance has stopped: asked with the state held, as a
+    /// stop closes.
+    fn open(&self, m: &Manifest, device: &str, stopped: impl FnOnce() -> bool) -> Result<u64, types::Error> {
+        let platform = self.platform()?;
         let found = self.attached(m).into_iter().find(|d| d.id == device);
         let filter = found.and_then(|d| m.usb_filter(d.model)).ok_or_else(|| error(types::ErrorKind::NotFound, format!("{device} is not an attached device it reaches")))?;
         let mut s = self.state();
-        if !live() {
-            return Err(stopped());
-        }
-        if let Some(h) = &s.held {
-            if h.plugin != plugin || !(h.wanted)() {
-                return Err(error(types::ErrorKind::Refused, "nori is with another device"));
-            }
-            if h.unit.as_ref().is_some_and(|u| u != device) {
-                return Err(error(types::ErrorKind::NotFound, "another device than the one read before"));
-            }
-        }
-        s.next += 1;
-        let key = s.next;
-        // Kept open between two calls of a session.
-        if s.held.is_some() {
-            if let Some(open) = s.open.as_mut().filter(|o| o.key == 0 && o.device == device) {
-                open.key = key;
-                return Ok(key);
-            }
+        if stopped() {
+            return Err(error(types::ErrorKind::Refused, "the plugin stopped"));
         }
         if s.open.is_some() {
             return Err(error(types::ErrorKind::Refused, "a USB device is open already"));
         }
-        platform.allowed(device.to_string()).map_err(|f| match f {
+        platform.allowed(device.into()).map_err(|f| match f {
             UsbFailure::Refused => error(types::ErrorKind::Refused, "the user hasn't allowed this USB device"),
             f => failed(f),
         })?;
-        platform.open(device.to_string(), filter.model).map_err(failed)?;
-        if let Some(h) = &mut s.held {
-            h.unit = Some(device.into());
-        }
-        s.open = Some(Open { key, plugin: plugin.into(), device: device.into(), filter: filter.clone(), sent: None, last_id: None });
+        platform.open(device.into(), filter.model).map_err(failed)?;
+        s.last_key += 1;
+        let key = s.last_key;
+        s.open = Some(Open { key, plugin: m.id.clone(), filter: filter.clone(), sent: None, last_id: None });
         Ok(key)
     }
 
-    fn send(&self, key: u64, report: Vec<u8>) -> Result<(), types::Error> {
-        let platform = self.platform().ok_or_else(|| failed(UsbFailure::Unsupported))?;
+    /// Sends `report`. One that changes the device takes one of `writes_left`.
+    fn send(&self, key: u64, report: Vec<u8>, writes_left: &mut usize) -> Result<(), types::Error> {
+        let platform = self.platform()?;
         let mut s = self.state();
-        let State { open, held, .. } = &mut *s;
-        let open = open.as_mut().filter(|o| o.key == key).ok_or_else(closed)?;
-        if held.as_ref().is_some_and(|h| !(h.wanted)()) {
-            return Err(error(types::ErrorKind::Refused, "nori has left the device"));
-        }
+        let open = s.open(key)?;
         if report.len() > MOST_BYTES {
             return Err(error(types::ErrorKind::Refused, format!("a report has at most {MOST_BYTES} bytes")));
         }
-        let among = |starts: &[crate::manifest::ReportStart]| starts.iter().any(|p| p.starts(&report));
-        let changes = held.as_mut().filter(|h| {
-            h.saves
-                && match h.step {
-                    Step::Read => false,
-                    Step::Write => h.written < MOST_WRITES && among(&open.filter.writes),
-                    Step::Store if open.filter.sequence => open.filter.stores.get(h.stores).is_some_and(|p| p.starts(&report)),
-                    Step::Store => h.stores == 0 && among(&open.filter.stores),
-                    Step::Adjust => h.written < 4 && among(&open.filter.controls),
-                }
-        });
-        if let Some(h) = changes {
-            h.written += 1;
-            if h.step == Step::Store {
-                h.stores += 1;
+        if !open.filter.reads.iter().any(|p| p.starts(&report)) {
+            if *writes_left == 0 || !open.filter.writes.iter().any(|p| p.starts(&report)) {
+                let start: Vec<String> = report.iter().take(8).map(|b| format!("{b:02x}")).collect();
+                nori_model::alog::info(&format!("plugin {}: a USB report starting {} is none it may send now", open.plugin, start.join(" ")));
+                return Err(error(types::ErrorKind::Refused, "the report starts as none its manifest lists for this call"));
             }
-        } else if !among(&open.filter.reads) {
-            let start: Vec<String> = report.iter().take(8).map(|b| format!("{b:02x}")).collect();
-            nori_model::alog::info(&format!("plugin {}: a USB report starting {} is none it may send now", open.plugin, start.join(" ")));
-            return Err(error(types::ErrorKind::Refused, "the report starts as none its manifest lists for this step"));
+            *writes_left -= 1;
         }
-        if let Some(left) = open.sent.and_then(|at| APART.checked_sub(at.elapsed())) {
-            std::thread::sleep(left);
-        }
-        open.sent = Some(Instant::now());
-        let id = report.first().copied();
+        open.pace();
         open.last_id = None;
+        let id = report.first().copied();
         platform.send(report).map_err(failed)?;
         open.last_id = id;
         Ok(())
     }
 
-    fn get_report(&self, key: u64, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
-        let platform = self.platform().ok_or_else(|| failed(UsbFailure::Unsupported))?;
+    fn receive(&self, key: u64, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
+        let platform = self.platform()?;
         let mut s = self.state();
-        if s.held.as_ref().is_some_and(|h| !(h.wanted)()) {
-            return Err(closed());
-        }
-        let open = s.open.as_mut().filter(|o| o.key == key).ok_or_else(closed)?;
+        s.open(key)?;
+        platform.receive(timeout_ms.clamp(1, MOST_WAIT_MS)).map_err(failed)
+    }
+
+    fn get_report(&self, key: u64, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
+        let platform = self.platform()?;
+        let mut s = self.state();
+        let open = s.open(key)?;
         if open.last_id != Some(id) || !(2..=MOST_BYTES).contains(&usize::from(size)) {
             return Err(error(types::ErrorKind::Refused, "invalid HID reply ID or size"));
         }
-        if let Some(left) = open.sent.and_then(|at| APART.checked_sub(at.elapsed())) {
-            std::thread::sleep(left);
-        }
-        open.sent = Some(Instant::now());
+        open.pace();
         let reply = platform.get_report(feature, id, size).map_err(failed)?;
         if reply.len() != usize::from(size) || reply.first() != Some(&id) {
             return Err(error(types::ErrorKind::Parse, "unexpected HID reply"));
@@ -277,106 +226,24 @@ impl Bus {
         Ok(reply)
     }
 
-    fn receive(&self, key: u64, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
-        let platform = self.platform().ok_or_else(|| failed(UsbFailure::Unsupported))?;
-        let s = self.state();
-        s.open.as_ref().filter(|o| o.key == key).ok_or_else(closed)?;
-        platform.receive(timeout_ms.clamp(1, MOST_WAIT_MS)).map_err(failed)
-    }
-
-    fn close_in(&self, s: &mut State, which: impl FnOnce(&Open) -> bool) {
+    fn close(&self, which: impl FnOnce(&Open) -> bool) {
+        let mut s = self.state();
         if s.open.as_ref().is_some_and(which) {
             s.open = None;
-            if let Some(platform) = self.platform() {
+            if let Ok(platform) = self.platform() {
                 platform.let_go();
             }
         }
     }
 
-    /// The connection of `key` is let go, or every one of `plugin`'s as its call ends. Within a session the
-    /// device itself stays open for the session's next call.
-    fn unlink(&self, which: impl Fn(&Open) -> bool) {
-        let mut s = self.state();
-        if s.held.is_none() {
-            self.close_in(&mut s, which);
-        } else if let Some(open) = s.open.as_mut().filter(|o| which(o)) {
-            open.key = 0;
-        }
+    /// Closes the device opened as `key`, if it still is.
+    pub(crate) fn close_key(&self, key: u64) {
+        self.close(|o| o.key == key);
     }
 
-    /// A call of `plugin`'s ended.
-    pub(crate) fn call_ended(&self, plugin: &str) {
-        self.unlink(|o| o.plugin == plugin);
-    }
-
-    /// `plugin` stopped: the device it had open closes, and a session with it sends nothing more. Returns
-    /// once it has.
+    /// `plugin` stopped: closes the device it has open. Returns once it is closed.
     pub(crate) fn let_go(&self, plugin: &str) {
-        let mut s = self.state();
-        if let Some(h) = s.held.as_mut().filter(|h| h.plugin == plugin) {
-            h.wanted = Arc::new(|| false);
-        }
-        self.close_in(&mut s, |o| o.plugin == plugin);
-    }
-
-    /// Holds the bus for a session with `plugin`: a save, to `unit` alone, or a read. None while another
-    /// session or call has a device open. `wanted` is asked before each report.
-    pub(crate) fn hold(self: &Arc<Self>, plugin: &str, saves: bool, unit: Option<String>, wanted: nori_devices::onboard_eq::Wanted) -> Option<Session> {
-        let mut s = self.state();
-        if s.held.is_some() || s.open.is_some() {
-            return None;
-        }
-        s.next += 1;
-        let id = s.next;
-        s.held = Some(Held { id, plugin: plugin.into(), step: Step::Read, saves, unit, wanted, written: 0, stores: 0 });
-        Some(Session { bus: self.clone(), id })
-    }
-}
-
-/// nori's hold on the bus ([`Bus::hold`]); the device closes as it ends.
-pub(crate) struct Session {
-    bus: Arc<Bus>,
-    id: u64,
-}
-
-impl Session {
-    fn with<R>(&self, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
-        self.bus.state().held.as_mut().filter(|h| h.id == self.id).map(f)
-    }
-
-    /// What the plugin's next call may send.
-    pub(crate) fn step(&self, step: Step) {
-        self.with(|h| h.step = step);
-    }
-
-    /// Whether a report that changes the device went out.
-    pub(crate) fn wrote(&self) -> bool {
-        self.with(|h| h.written > 0).unwrap_or(true)
-    }
-
-    /// The device opened in it.
-    pub(crate) fn unit(&self) -> Option<String> {
-        self.with(|h| h.unit.clone()).flatten()
-    }
-
-    /// The device left the bus as it stored: it is looked for again, by whatever id it has then. Nothing but
-    /// reads goes to it from now on.
-    pub(crate) fn relink(&self) {
-        let mut s = self.bus.state();
-        if let Some(h) = s.held.as_mut().filter(|h| h.id == self.id) {
-            (h.unit, h.saves) = (None, false);
-            self.bus.close_in(&mut s, |_| true);
-        }
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let mut s = self.bus.state();
-        if s.held.as_ref().is_some_and(|h| h.id == self.id) {
-            s.held = None;
-            self.bus.close_in(&mut s, |_| true);
-        }
+        self.close(|o| o.plugin == plugin);
     }
 }
 
@@ -388,16 +255,8 @@ pub struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.bus.unlink(|o| o.key == self.key);
+        self.bus.close_key(self.key);
     }
-}
-
-fn stopped() -> types::Error {
-    error(types::ErrorKind::Refused, "the plugin stopped")
-}
-
-fn closed() -> types::Error {
-    error(types::ErrorKind::Refused, "the USB device is closed")
 }
 
 fn failed(f: UsbFailure) -> types::Error {
@@ -423,16 +282,11 @@ impl crate::runtime::nori::plugin::usb_reports::Host for Host {
         self.mark.waiting(|| self.usb.get_report(key, feature, id, size))
     }
 
-    fn verifying(&mut self, c: Resource<Connection>) -> bool {
-        let Ok(connection) = self.table.get(&c) else { return false };
-        let s = self.usb.state();
-        s.open.as_ref().is_some_and(|o| o.key == connection.key) && s.held.as_ref().is_some_and(|h| h.written > 0 && h.step == Step::Read)
-    }
-
     fn wait(&mut self, c: Resource<Connection>, ms: u32) -> Result<(), types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
-        if ms > MOST_WAIT_MS || self.usb.state().open.as_ref().is_none_or(|o| o.key != key) {
-            return Err(error(types::ErrorKind::Refused, "invalid HID wait"));
+        self.usb.state().open(key)?;
+        if ms > MOST_WAIT_MS {
+            return Err(error(types::ErrorKind::Refused, format!("a wait takes at most {MOST_WAIT_MS} ms")));
         }
         self.mark.waiting(|| std::thread::sleep(Duration::from_millis(ms.into())));
         Ok(())
@@ -441,13 +295,14 @@ impl crate::runtime::nori::plugin::usb_reports::Host for Host {
 
 impl w::HostConnection for Host {
     fn open(&mut self, device: String) -> Result<Resource<Connection>, types::Error> {
-        let key = self.mark.waiting(|| self.usb.open(&self.id, &self.manifest, &device, || !self.pipes.stopped()))?;
+        let key = self.mark.waiting(|| self.usb.open(&self.manifest, &device, || self.pipes.stopped()))?;
+        self.usb_open = Some(key);
         self.table.push(Connection { key, bus: self.usb.clone() }).map_err(table)
     }
 
     fn send(&mut self, c: Resource<Connection>, report: Vec<u8>) -> Result<(), types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
-        self.mark.waiting(|| self.usb.send(key, report))
+        self.mark.waiting(|| self.usb.send(key, report, &mut self.usb_writes))
     }
 
     fn receive(&mut self, c: Resource<Connection>, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
@@ -465,29 +320,31 @@ impl w::HostConnection for Host {
 impl Plugins {
     /// The platform's USB, which plugins' devices are reached through.
     pub fn use_usb(&self, platform: Arc<dyn UsbHid>) {
-        *self.usb.platform.lock().unwrap_or_else(PoisonError::into_inner) = Some(platform);
+        *crate::held(&self.usb.platform) = Some(platform);
     }
 
-    /// The names of the attached devices running plugin `id` reaches that the user hasn't let nori open:
-    /// its page offers to ask ([`Plugins::ask_usb`]). Lists USB devices, so not on the UI thread.
-    pub fn usb_waiting(&self, id: String) -> Vec<String> {
-        self.unallowed(&id).into_iter().map(|d| d.name).collect()
+    /// Whether running plugin `id` reaches an attached device that the user hasn't let nori open: its page
+    /// offers to ask ([`Plugins::ask_usb`]). Lists USB devices, so not on the UI thread.
+    pub fn usb_waiting(&self, id: String) -> bool {
+        !self.unallowed(&id).is_empty()
     }
 
     /// The user asked to allow plugin `id`'s devices: the system asks about each still waiting, and this
-    /// returns once they answered. Whether nori may open every one now.
-    pub fn ask_usb(&self, id: String) -> bool {
-        let Some(platform) = self.usb.platform() else { return false };
-        // Each asked, though one before it was refused.
-        let answers: Vec<bool> = self.unallowed(&id).into_iter().map(|d| platform.ask(d.id).is_ok()).collect();
-        answers.into_iter().all(|allowed| allowed)
+    /// returns once they answered.
+    pub fn ask_usb(&self, id: String) {
+        let Ok(platform) = self.usb.platform() else { return };
+        for d in self.unallowed(&id) {
+            if let Err(e) = platform.ask(d.id) {
+                nori_model::alog::info(&format!("plugin {id}: USB device {} not allowed: {e}", d.name));
+            }
+        }
     }
 }
 
 impl Plugins {
-    pub(crate) fn unallowed(&self, id: &str) -> Vec<UsbDevice> {
+    fn unallowed(&self, id: &str) -> Vec<UsbDevice> {
         let Some(i) = self.running().into_iter().find(|i| i.manifest.id == id) else { return Vec::new() };
-        let Some(platform) = self.usb.platform() else { return Vec::new() };
+        let Ok(platform) = self.usb.platform() else { return Vec::new() };
         self.usb.attached(&i.manifest).into_iter().filter(|d| platform.allowed(d.id.clone()).is_err()).collect()
     }
 }

@@ -17,9 +17,8 @@ path = "tests/main.rs"
 default = ["desktop"]
 # `Session::open_on`: a session whose engine runs on a test's virtual clock, for the clients' tests.
 testing = ["nori-engine/testing"]
-# A simulated USB device for trying a plugin: NORI_FAKE_USB is where it listens, NORI_FAKE_OUTPUT the output it
-# plays as (nori_plugins::testing::SocketUsb). Never in a release.
-fake-usb = ["usb-hid", "nori-plugins/testing"]
+# Plugins' USB devices (usb.rs). Off by default, so Flathub, Nix and other packagers build without it; the
+# GitHub releases turn it on (tools/host-release/build.py).
 usb-hid = ["desktop", "dep:hidapi"]
 # The plugin host a session tells what plays: the desktop, the terminal and the iPhone.
 plugins = ["dep:nori-plugins", "nori-core/plugins", "nori-engine/plugins", "dep:bytes", "dep:tokio", "dep:tokio-tungstenite", "dep:url", "futures-util/sink"]

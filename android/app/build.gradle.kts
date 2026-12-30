@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-/** The builds with Stripe's payment sheet: all but F-Droid's. */
+/** The builds with Stripe's payment sheet and plugins' USB devices: all but F-Droid's. */
 val DIRECT_BUILDS = listOf("debug", "release", "perf", "nightly")
 
 // nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
@@ -138,7 +138,7 @@ android {
         getByName("perf").kotlin.directories += "src/noTest/kotlin"
         getByName("nightly").kotlin.directories += "src/noTest/kotlin"
         getByName("fdroid").kotlin.directories += "src/noTest/kotlin"
-        // F-Droid supplies stand-ins for payments and plugin USB access.
+        // Stripe's payment sheet and plugins' USB, in every build but F-Droid's (src/fdroid has their stand-ins).
         for (type in DIRECT_BUILDS) {
             getByName(type).kotlin.directories += "src/stripe/kotlin"
             getByName(type).kotlin.directories += "src/usb/kotlin"

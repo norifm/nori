@@ -2973,7 +2973,6 @@ pub fn settings(stored: &StoredPrefs, layer: Layer) -> Settings {
         limiter: s.limiter,
         threshold_db: s.limiter_threshold_db as f64,
     } };
-    let sound = if layer.onboard_eq { sound.without_eq() } else { sound };
     Settings {
         sound,
         fade_ms: PLAY_PAUSE_FADE_MS,
@@ -3043,14 +3042,11 @@ mod tests {
     }
 
     #[test]
-    fn a_device_with_the_equalizer_keeps_every_other_effect() {
+    fn graphic_eq_keeps_other_effects() {
         let prefs = StoredPrefs { eq_enabled: true, eq_graphic: vec![3.0; 10], eq_preamp_db: Some(-3.0), balance: 0.2, mono: true, limiter_threshold_db: -2.0, ..Default::default() };
-        let sound = |onboard_eq| settings(&prefs, Layer { onboard_eq, ..Default::default() }).sound;
+        let sound = settings(&prefs, Layer::default()).sound;
         let effects = Sound { balance: f64::from(prefs.balance), mono: true, threshold_db: -2.0, ..Sound::default() };
-        assert_eq!(sound(false), Sound { graphic: vec![3.0; 10], preamp_db: -3.0, ..effects.clone() });
-        assert_eq!(sound(true), effects);
-        let flat = StoredPrefs { balance: 0.0, mono: false, ..prefs.clone() };
-        assert!(!settings(&flat, Layer { onboard_eq: true, ..Default::default() }).sound.on(), "nothing touches the samples: offload and bit-perfect stay");
+        assert_eq!(sound, Sound { graphic: vec![3.0; 10], preamp_db: -3.0, ..effects });
     }
 
     #[test]

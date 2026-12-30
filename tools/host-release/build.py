@@ -57,6 +57,10 @@ def macos_container(workspace, output, target_platform, jobs, package_only):
         *(["--package-only"] if package_only else []))
 
 
+# What only GitHub's packages have: plugins' USB devices. Flathub, Nix and other packagers build without.
+FEATURES = ("--features", "nori-host/usb-hid")
+
+
 def macos_cross_environment(target):
     """For Cargo on Linux, with macos-cc.sh on the PATH as macos-cc and macos-cxx and a macOS SDK in SDKROOT."""
     key = target.replace("-", "_")
@@ -77,7 +81,7 @@ def cross_macos(workspace, output, target_platform, jobs, package_only, target_d
     built = resolved_target / target / "dist"
     if not package_only:
         run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", "--target", target,
-            "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+            "-p", "nori-cli", "-p", "nori-desktop", *FEATURES, cwd=workspace, env=environment)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
             shutil.copy2(built / client, Path(compile_into) / client)
@@ -179,7 +183,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
             extra_config = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
             run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, "--profile", "dist", f"-j{jobs}", *cargo_target,
-                *(part for client in clients(system) for part in ("-p", client)), cwd=workspace, env=environment)
+                *(part for client in clients(system) for part in ("-p", client)), *FEATURES, cwd=workspace, env=environment)
         except BaseException:
             if flatpak_prep is not None:
                 flatpak_prep.terminate()

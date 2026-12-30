@@ -44,9 +44,9 @@ impl Lifecycle for Usb {
                 });
                 said("control", &r.unwrap());
             }
-            "usb_apply" | "other" => {
+            "tap" | "typed" => {
                 let c = open().unwrap();
-                let count = (0..5).filter(|n| c.send(&[7, 9, *n]).is_ok()).count();
+                let count = (0..70).filter(|n| c.send(&[7, 9, *n]).is_ok()).count();
                 said(&id, &[count.to_string(), told(c.send(&[7, 2, 1]))]);
             }
             // A device its manifest doesn't name, by the id the platform has for it.
@@ -79,8 +79,8 @@ impl Lifecycle for Usb {
 }
 
 pub const MANIFEST: Manifest = Manifest {
-    usb: &[UsbFilter { controls: &["07 09"], ..UsbFilter::new(0x1209, 1, 3, &["07 01"]) }],
-    commands: &["usb_apply"],
-    rows: &[Row::new("usb_apply", RowKind::Action), Row::new("other", RowKind::Action)],
+    usb: &[UsbFilter::new(0x1209, 1, 3, &["07 01"]).writing(&["07 09"])],
+    commands: &["tap"],
+    rows: &[Row::new("tap", RowKind::Action), Row::new("typed", RowKind::Text)],
     ..Manifest::new("fm.nori.test.usb")
 };

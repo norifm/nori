@@ -122,7 +122,7 @@ pub enum WebBlock {
     /// Handing nori's audio to a device.
     Casting,
     Bluetooth,
-    /// HID reports to a USB device. WebHID could, once the web's host has it.
+    /// HID reports to a USB device.
     Usb,
     /// Headphone control, which is Bluetooth's.
     DeviceControl,
@@ -452,7 +452,6 @@ mod tests {
             song_link: None,
             travel: None,
             usb: vec![],
-            equalizers: vec![],
             shelves: vec![],
             search: false,
         };

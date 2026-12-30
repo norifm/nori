@@ -10,10 +10,7 @@ name = "nori-cli"
 path = "src/main.rs"
 
 [features]
-default = ["sign-in-window", "usb-hid"]
-usb-hid = ["nori-host/usb-hid"]
-# A simulated USB device for trying a plugin (nori-host). Never in a release.
-fake-usb = ["nori-host/fake-usb"]
+default = ["sign-in-window"]
 # The provider's sign-in page in a window (the system's web view), from this program; on Linux from nori-gtk
 # (crates/gtk), installed beside it.
 # Off for a machine without a desktop: signing in then takes pasted cookies.
@@ -62,6 +59,8 @@ nori-windows-res = { path = "../windows-res" }
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
+# Off by default: here so the workspace's checks cover it.
+nori-host = { path = "../host", features = ["usb-hid"] }
 # The test plugin (a music source), for the login's kinds.
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # Check the bundled model and its credits.

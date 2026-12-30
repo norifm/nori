@@ -137,10 +137,10 @@ fn nothing_opens_before_the_user_allows_it() {
     r.usb.waits.store(true, Ordering::SeqCst);
     assert!(r.act("ask")[0].contains("hasn't allowed"));
     assert!(!r.usb.take().iter().any(|a| a.starts_with("open") || a.starts_with("ask")), "a plugin can't raise the prompt");
-    assert_eq!(r.plugins.usb_waiting(ID.into()), ["Test DAC"]);
-    assert!(r.plugins.ask_usb(ID.into()));
+    assert!(r.plugins.usb_waiting(ID.into()));
+    r.plugins.ask_usb(ID.into());
     assert_eq!(r.usb.take().iter().filter(|a| *a == "ask dac").count(), 1);
-    assert!(r.plugins.usb_waiting(ID.into()).is_empty());
+    assert!(!r.plugins.usb_waiting(ID.into()));
     assert_eq!(r.act("ask"), ["[7, 1, 2, 42]"]);
 }
 
@@ -167,7 +167,7 @@ fn a_plugin_turned_off_lets_its_device_go_at_once() {
     ended.recv_timeout(STUCK).expect("the send loop ended after the plugin stopped");
     assert_eq!(r.usb.sent.lock().unwrap().len(), sent);
     assert_eq!(*r.side.notices.lock().unwrap(), [("wait".to_string(), vec![sent.to_string()])]);
-    assert!(r.plugins.usb_waiting(ID.into()).is_empty() && !r.usb.take().iter().any(|a| a == "attached"), "off, no one looks for its devices");
+    assert!(!r.plugins.usb_waiting(ID.into()) && !r.usb.take().iter().any(|a| a == "attached"), "off, no one looks for its devices");
     r.plugins.uninstall(ID.into());
     assert!(r.usb.take().is_empty());
 }
@@ -183,13 +183,14 @@ fn a_control_read_is_bounded_and_tied_to_the_query() {
 }
 
 #[test]
-fn only_the_apply_action_can_send_the_declared_setting_commands() {
+fn only_a_tap_on_an_action_row_changes_the_device() {
     let r = Rig::new();
-    r.plugins.command(nori_plugins::Command { plugin: ID.into(), command: "usb_apply".into() });
-    for (action, sent) in [("other", "0"), ("usb_apply", "4"), ("other", "0")] {
+    // Another app's command runs the same action, without a tap.
+    r.plugins.command(nori_plugins::Command { plugin: ID.into(), command: "tap".into() });
+    for (action, sent) in [("typed", "0"), ("tap", "64"), ("typed", "0")] {
         let answers = r.act(action);
-        assert_eq!(answers[0], sent);
-        assert!(answers[1].contains("Refused"));
+        assert_eq!(answers[0], sent, "{action}");
+        assert!(answers[1].contains("Refused"), "a report in neither list is never sent");
     }
-    assert_eq!(r.usb.sent.lock().unwrap().len(), 4);
+    assert_eq!(r.usb.sent.lock().unwrap().len(), 64);
 }
