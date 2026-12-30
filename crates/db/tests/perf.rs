@@ -46,7 +46,7 @@ fn library(changed_every: Option<usize>) -> (Vec<Artist>, Vec<Album>, Vec<Song>)
 fn step(name: &str, f: impl FnOnce()) {
     let t = Instant::now();
     f();
-    println!("perf: {name:<18} {:8.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    println!("perf: {name:<34} {:8.1} ms", t.elapsed().as_secs_f64() * 1000.0);
 }
 
 /// Server sync commits each page separately and may see the same page again.
@@ -123,4 +123,94 @@ fn open_check_perf() {
     step("whole check beside it", || assert!(nori_db::repair::sound(&path, &files)));
     std::fs::File::create(format!("{path}-check")).unwrap();
     step("open, whole check", || drop(nori_db::repair::ready(&path, &files).unwrap()));
+}
+
+/// The songs of a large library, their ids as random as a server's.
+fn many(n: usize) -> Vec<Song> {
+    let (_, _, some) = library(None);
+    (0..n).map(|s| Song { id: format!("{:016x}", (s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)), title: format!("{} {s}", some[s % SONGS].title), ..some[s % SONGS].clone() }).collect()
+}
+
+fn page_caches() -> Vec<i64> {
+    std::env::var("NORI_CACHE_KB").unwrap_or("2000 4000 8000 16000".into()).split(' ').map(|k| k.parse().unwrap()).collect()
+}
+
+fn open_with(path: &str, kb: i64) -> rusqlite::Connection {
+    let c = nori_db::open(path, "s").unwrap();
+    c.execute_batch(&format!("PRAGMA cache_size=-{kb}")).unwrap();
+    c
+}
+
+/// What the page cache's size costs an import in pages. `NORI_CACHE_KB` picks the sizes.
+#[test]
+#[ignore]
+fn page_cache_import_perf() {
+    let dir = nori_testdir::TempDir::new("db-cache-perf");
+    let songs = many(40_000);
+    for kb in page_caches() {
+        let mut c = open_with(&dir.join(format!("{kb}.db")).to_string_lossy(), kb);
+        let mut rows = HashSet::new();
+        step(&format!("{kb} KB: import"), || songs.chunks(500).for_each(|page| drop(nori_db::index(&mut c, &[], &[], page).unwrap())));
+        step(&format!("{kb} KB: unchanged"), || songs.chunks(500).for_each(|page| rows.extend(nori_db::index(&mut c, &[], &[], page).unwrap())));
+        let half: HashSet<i64> = rows.iter().copied().filter(|r| r % 2 == 0).collect();
+        let wrote = |c: &rusqlite::Connection| {
+            let (mut now, mut high) = (0, 0);
+            // SAFETY: reads a counter of an open connection.
+            unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut now, &mut high, 0) };
+            now
+        };
+        let imported = wrote(&c);
+        step(&format!("{kb} KB: prune half"), || nori_db::prune(&mut c, &half).unwrap());
+        println!("perf: {kb} KB: {imported} pages written by the imports, {} by the prune", wrote(&c) - imported);
+    }
+}
+
+/// What it costs a library of 100,000 songs to read: pages scrolled and jumped to, songs found by their ids, albums,
+/// searches, a walk over every song; as the app opens, and again.
+#[test]
+#[ignore]
+fn page_cache_read_perf() {
+    let dir = nori_testdir::TempDir::new("db-cache-perf");
+    let path = dir.join("perf.db").to_string_lossy().into_owned();
+    let songs = many(100_000);
+    {
+        let mut c = open_with(&path, 32_000);
+        songs.chunks(5_000).for_each(|page| drop(nori_db::index(&mut c, &[], &[], page).unwrap()));
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    let read = |c: &rusqlite::Connection, sql: &str, args: &[&dyn rusqlite::ToSql]| {
+        let mut st = c.prepare_cached(sql).unwrap();
+        let mut rows = st.query(args).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            std::hint::black_box(nori_db::items::song(r, 0).unwrap());
+        }
+    };
+    let select = |rest: &str| format!("SELECT {} FROM items i WHERE i.server=sid() AND i.kind=2 {rest}", nori_db::items::SONG);
+    for kb in page_caches() {
+        let c = open_with(&path, kb);
+        for round in ["first", "again"] {
+            let step = |name: &str, f: &dyn Fn()| step(&format!("{kb} KB, {round}: {name}"), f);
+            let page = select("ORDER BY title_key LIMIT 100 OFFSET ?1");
+            step("scroll x50", &|| (0..50).for_each(|p| read(&c, &page, &[&(p * 100)])));
+            step("jump x20", &|| (0..20).for_each(|p| read(&c, &page, &[&(p * 4_900)])));
+            step("ids x1000", &|| songs.iter().step_by(100).for_each(|s| read(&c, &select("AND i.id=?1"), &[&s.id])));
+            step("album x100", &|| (0..100).for_each(|a| read(&c, &select("AND i.album_id=?1"), &[&format!("al{}", a * 7)])));
+            for q in ["blu", "summer light", "echo fire 3", "river 2"] {
+                step(&format!("search {q}"), &|| drop(nori_db::search(&c, q, 20).unwrap()));
+            }
+            step("every song", &|| {
+                let from = nori_db::items::read_through(&c, "i.server=sid() AND i.kind=2").unwrap();
+                read(&c, &format!("SELECT {} FROM {from} WHERE i.server=sid() AND i.kind=2", nori_db::items::SONG), &[]);
+            });
+        }
+        let used = |c: &rusqlite::Connection| {
+            let (mut now, mut high) = (0, 0);
+            // SAFETY: reads a counter of an open connection.
+            unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED, &mut now, &mut high, 0) };
+            now / 1024
+        };
+        let full = used(&c);
+        c.execute_batch("PRAGMA shrink_memory").unwrap();
+        println!("perf: {kb} KB: the cache holds {full} KB, {} KB once shrunk", used(&c));
+    }
 }

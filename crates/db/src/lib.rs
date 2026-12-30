@@ -32,8 +32,9 @@ impl rusqlite::ToSql for ItemKind {
 /// One database for the app. Per-server rows carry the profile id in `server`; a connection filters by
 /// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read
 /// into a cache, never mapped: a page the disk can't give is an error then, not a signal that ends the app, and
-/// with this cache a library of 100,000 songs is read and searched as fast. 8 KiB leaf pages reduce index page splits
-/// during imports. Existing databases retain their original page size.
+/// with this cache a library of 100,000 songs is read and searched as fast (`page_cache_read_perf`: four times as
+/// much saves a tenth of the widest searches). The connections share the sum of theirs, so each one open adds to it.
+/// 8 KiB leaf pages reduce index page splits during imports. Existing databases retain their original page size.
 const PRAGMAS: &str = "
 PRAGMA page_size=8192;
 PRAGMA journal_mode=WAL;
@@ -41,7 +42,7 @@ PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
 PRAGMA busy_timeout=5000;
 PRAGMA mmap_size=0;
-PRAGMA cache_size=-16000;
+PRAGMA cache_size=-4000;
 ";
 
 pub(crate) const SCHEMA: &str = "
@@ -559,6 +560,8 @@ fn update_analysis_columns(c: &Connection) -> rusqlite::Result<()> {
 /// Opens the database for app-wide tables only (settings, app_kv, sound profiles).
 pub fn open_app(path: &str) -> rusqlite::Result<Connection> {
     let c = connect(path)?;
+    // The caches are one pool the size of all their limits: the library's is what the library's connection asks for.
+    c.execute_batch("PRAGMA cache_size=-500")?;
     app_tables(&c)?;
     Ok(c)
 }
@@ -719,13 +722,14 @@ pub fn now_ms() -> i64 {
 
 /// Raises SQLite's page cache for a large bulk write (`index`, `prune`) so dirty index and search pages
 /// stay in memory instead of spilling to the WAL mid-transaction; the limit to restore, none when it was
-/// already as high.
+/// already as high. Importing 40,000 songs writes as much as with 32 MB, pruning half of them 8 %
+/// more; with 4 MB it is a tenth more and ten times as much (`page_cache_import_perf`).
 fn raise_cache(c: &Connection) -> rusqlite::Result<Option<i64>> {
     let cur: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-    if cur <= -32_000 {
+    if cur <= -8_000 {
         return Ok(None);
     }
-    c.execute_batch("PRAGMA cache_size = -32000")?;
+    c.execute_batch("PRAGMA cache_size = -8000")?;
     Ok(Some(cur))
 }
 
