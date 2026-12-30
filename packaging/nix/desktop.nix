@@ -144,7 +144,11 @@ rustPlatform.buildRustPackage {
   postInstall = ''
     install -Dm644 LICENSE "$out/share/licenses/nori-desktop/LICENSE"
   ''
+  # In a folder of the package's own: a profile holds the desktop and the terminal together. It is started by
+  # the wrapped client, so it needs no wrapper.
   + lib.optionalString stdenv.hostPlatform.isLinux ''
+    mkdir -p "$out/lib/nori-desktop"
+    mv "$out/bin/nori-gtk" "$out/lib/nori-desktop/nori-gtk"
     install -Dm644 packaging/linux/fm.nori.nori.desktop \
       "$out/share/applications/fm.nori.nori.desktop"
     install -Dm644 packaging/linux/fm.nori.nori.metainfo.xml \
@@ -170,6 +174,8 @@ rustPlatform.buildRustPackage {
     grep -q "usage: nori-desktop" <<< "$output"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
+    helper="$("$out/lib/nori-desktop/nori-gtk" --help 2>&1 || true)"
+    grep -q "nori's own windows" <<< "$helper"
     desktop-file-validate "$out/share/applications/fm.nori.nori.desktop"
   ''
   + ''

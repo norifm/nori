@@ -6043,6 +6043,7 @@ name = "nori-sign-in-window"
 version = "1.4.0-beta.4"
 dependencies = [
  "nori-core",
+ "nori-testdir",
 ]
 
 [[package]]

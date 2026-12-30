@@ -7,7 +7,7 @@
 //! with a login is refused ([`NoWindow::ProxyUnsupported`]), as no web view here takes one.
 
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -30,13 +30,19 @@ pub fn program() -> Option<PathBuf> {
     if cfg!(not(target_os = "linux")) {
         return Some(me);
     }
-    let beside = me.with_file_name(GTK_HELPER);
-    let packaged = || Some(me.parent()?.with_file_name("lib").join(me.file_name()?).join(GTK_HELPER));
-    let found = Some(beside).filter(|p| p.is_file()).or_else(|| packaged().filter(|p| p.is_file()));
+    let found = helper_of(&me);
     if found.is_none() {
         nori_core::alog::info(&format!("{GTK_HELPER} is not installed with {}", me.display()));
     }
     found
+}
+
+fn helper_of(me: &Path) -> Option<PathBuf> {
+    // A nix wrapper runs the client as `.nori-desktop-wrapped`.
+    let client = me.file_name()?.to_str()?;
+    let client = client.strip_prefix('.').and_then(|c| c.strip_suffix("-wrapped")).unwrap_or(client);
+    let packaged = me.parent()?.with_file_name("lib").join(client).join(GTK_HELPER);
+    [me.with_file_name(GTK_HELPER), packaged].into_iter().find(|p| p.is_file())
 }
 
 /// WebKitGTK's switch for its GPU-buffer renderer; set by the user, theirs stands.
@@ -154,6 +160,23 @@ impl Drop for SignInWindow {
 mod tests {
     use super::*;
     use nori_core::proxy::ProxyLogin;
+
+    #[test]
+    fn the_gtk_program_is_found_where_each_package_puts_it() {
+        let dir = nori_testdir::TempDir::new("gtk-helper");
+        let put = |path: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let packaged = put("lib/nori-desktop/nori-gtk");
+        assert_eq!(helper_of(&dir.join("bin/nori-desktop")), Some(packaged.clone()));
+        assert_eq!(helper_of(&dir.join("bin/.nori-desktop-wrapped")), Some(packaged));
+        assert_eq!(helper_of(&dir.join("bin/nori-cli")), None, "another client's own");
+        let beside = put("bin/nori-gtk");
+        assert_eq!(helper_of(&dir.join("bin/nori-cli")), Some(beside));
+    }
 
     #[test]
     fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {
