@@ -1164,16 +1164,16 @@ impl Writer {
         self.at
     }
 
-    /// Reads back what it holds (to resume an entry the fetching ahead began).
-    pub fn read_back(&mut self) -> io::Result<Vec<u8>> {
+    /// Its file, to read back what it holds (to resume an entry the fetching ahead began).
+    pub fn read_back(&mut self) -> io::Result<File> {
         if let Some(f) = self.file.as_mut() {
             f.flush()?;
         }
-        let bytes = fs::read(self.part.as_ref().ok_or_else(|| io::Error::other("the entry was handed on"))?)?;
-        if bytes.len() as u64 != self.at {
+        let file = File::open(self.part.as_ref().ok_or_else(|| io::Error::other("the entry was handed on"))?)?;
+        if file.metadata()?.len() != self.at {
             return Err(io::Error::other("the entry is not what it was"));
         }
-        Ok(bytes)
+        Ok(file)
     }
 
     /// Keeps the part for the next writer to resume.

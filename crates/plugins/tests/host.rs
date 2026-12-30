@@ -279,24 +279,17 @@ fn a_stage_runs_and_its_state_is_kept() {
     };
     assert_eq!(block(&mut stage), 0.25);
     assert_eq!(block(&mut stage), 0.5);
-    let mut kept = Vec::new();
-    stage.save(&mut kept);
     assert_eq!(block(&mut stage), 0.75);
-    stage.restore(&kept);
-    assert_eq!(block(&mut stage), 0.75, "back where it was kept");
     stage.inputs(&inputs(vec![1.0]));
     assert_eq!(block(&mut stage), 4.0, "new inputs, the same state");
     stage.reset();
     assert_eq!(block(&mut stage), 1.0, "a reset keeps the inputs");
 
     // On the audio path, once its buffers have grown, nothing is allocated.
-    let (mut b, mut kept) = (vec![0.1f32; 16_384], Vec::new());
+    let mut b = vec![0.1f32; 16_384];
     stage.process(&mut b);
-    stage.save(&mut kept);
-    stage.restore(&kept);
     assert_eq!(allocations(|| for _ in 0..20 {
         stage.process(&mut b);
-        stage.save(&mut kept);
     }), 0);
 }
 

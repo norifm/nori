@@ -213,7 +213,7 @@ fn a_bend_is_prepared_as_the_output_changes_rate() {
             }
             h.plan = Some(Plan { incoming_id: crate::key::ItemKey::own("c"), mixer: mixer.clone(), awaits_analysis: false, parted: None });
             e.configure(&mut d, &mut h, stream("b", f48));
-            e.replan(&mut h, 0);
+            e.replan(&mut h, 0, None);
             let before_mix = allocating(&mut e, &mut d, &mut h, &tone_at(48_000, 10.2, 440.0), f48, 0, 1).iter().map(|&(_, a)| a).sum::<u64>();
             assert!(e.holding(), "jumped {jumped}: {}", e.words());
             let switch = allocations(|| {
@@ -264,6 +264,74 @@ fn a_mix_holds_its_memory_only_around_it() {
     let after = play(&mut e, 107_000, 127_000);
     println!("a mix's memory: {} KB before it is near, {} KB near it, {} KB after it", alone / 1024, near / 1024, after / 1024);
     assert!(near > 2_000_000 && alone < 200_000 && after < 400_000, "{alone} bytes alone, {near} near the mix, {after} after it");
+}
+
+/// A song of `left` more bytes of a tone, on a deck.
+struct Playing {
+    block: Vec<u8>,
+    at: usize,
+    left: usize,
+    from_us: i64,
+}
+
+impl crate::engine::Outgoing for Playing {
+    fn read(&mut self) -> Option<(&[u8], i64)> {
+        let n = self.left.min(self.block.len());
+        let us = self.from_us + FMT.us(self.at);
+        (self.at, self.left) = (self.at + n, self.left - n);
+        (n > 0).then_some((&self.block[..n], us))
+    }
+}
+
+/// Both songs of a mix read side by side: nothing more is allocated than for an ending held whole, and only a little of
+/// it is held.
+#[test]
+fn a_mix_on_decks_allocates_nothing_and_holds_little() {
+    let bent = TransitionPlan { tempo_ratio: 1.03, bend: Some(crate::types::Bend { start_ms: 500, end_ms: 4_000 }), ..short_plan() };
+    let looped = TransitionPlan { out_loop: Some(crate::types::OutLoop { at_ms: 1_000, ms: 1_000, rounds: Some(2) }), ..short_plan() };
+    // A mix of half a minute has the most to hold.
+    let long = TransitionPlan { out_start_ms: 4_000, duration_ms: 30_000, out_fade_end_ms: 30_000, in_fade_end_ms: 30_000, ..short_plan() };
+    for (name, t, gain) in [("plain", short_plan(), 1.0), ("at a gain", short_plan(), 0.5), ("bent", bent, 1.0), ("looped", looped, 1.0), ("long", long, 1.0)] {
+        let secs = t.duration_ms as usize / 1000;
+        let [on_deck, whole] = [true, false].map(|decks| {
+            let (song, incoming) = (tone(4.0, 440.0), tone(secs as f64 + 4.0, 330.0));
+            let before = live_bytes();
+            let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false, parted: None };
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            e.set_gain(gain);
+            e.set_decks(decks);
+            feed(&mut e, &mut d, &mut h, &song, 0, 0);
+            e.handle_buffer(&mut d, &mut h, &song[..CHUNK], 4_000_000);
+            assert_eq!(e.wants_deck(), decks, "{name}: {}", e.words());
+            let (at_us, end_us) = (4_000_000 + FMT.us(CHUNK), (4 + secs as i64) * 1_000_000);
+            let mut rest = Playing { block: song[..CHUNK].to_vec(), at: 0, left: FMT.bytes(end_us - at_us), from_us: at_us };
+            if decks {
+                assert!(e.fits_deck(at_us, end_us, FMT), "{name}");
+                e.set_deck(Box::new(rest), at_us, end_us);
+            } else {
+                while let Some((b, us)) = crate::engine::Outgoing::read(&mut rest) {
+                    e.handle_buffer(&mut d, &mut h, b, us);
+                }
+            }
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            e.set_gain(gain);
+            let (mut found, mut held) = (Vec::new(), 0);
+            for (i, c) in incoming.chunks(CHUNK).enumerate() {
+                let n = allocations(|| { e.handle_buffer(&mut d, &mut h, c, 4_000_000 + FMT.us(i * CHUNK)); });
+                if n > 0 {
+                    found.push((i, n));
+                }
+                held = held.max(live_bytes() - before);
+            }
+            println!("{name}, decks {decks}: {} KB more in the mix, allocating buffers {found:?}", held / 1024);
+            (found, held)
+        });
+        assert_eq!(on_deck.0, whole.0, "{name}: allocating buffers");
+        // A stretcher alone has near 2 MB of tables.
+        assert!((name == "bent" || on_deck.1 < 1 << 20) && on_deck.1 < whole.1, "{name}: {} bytes more in a mix, {} with its ending held", on_deck.1, whole.1);
+    }
 }
 
 #[test]
@@ -439,26 +507,52 @@ fn graphic_equalizer_and_effects() {
     assert_eq!(steady(&xf, CHUNK / 2, |c| eq.process_f32(c, &mut yf[..c.len()])), 0, "float");
 }
 
+/// The whole chain to the output's rate, in every depth: through each of its stages, a pause included.
+#[test]
+fn a_running_chain() {
+    use crate::pcm::{Depth, Output};
+    use crate::sink::{ChainSettings, Sound};
+    let x = tone(12.0, 440.0);
+    // Half a second of silence every two.
+    let x: Vec<u8> = x.iter().enumerate().map(|(i, &b)| if i / (RATE as usize * 2) % 4 == 3 { 0 } else { b }).collect();
+    let bands = vec![Band { kind: crate::types::EqKind::Peaking, freq: 1000.0, gain_db: 4.0, q: 1.0, channel: 0 }];
+    let effects = crate::dsp::Effects { compressor: Some(crate::compressor::CompressorPreset::Car.settings()), virtualizer: 0.7, boost_db: 4.0 };
+    let all = ChainSettings { sound: Sound { bands, effects, limiter: true, ..Sound::default() }, speed: 1.25, pitch: 1.1, skip_silence: true, ..ChainSettings::default() };
+    for (name, s) in [("plain", ChainSettings::default()), ("sound", ChainSettings { speed: 1.0, pitch: 1.0, skip_silence: false, ..all.clone() }), ("all", all)] {
+        for (rate, depth) in [(48_000, Depth::Bits16), (48_000, Depth::Bits24), (48_000, Depth::Float), (RATE, Depth::Bits24)] {
+            let song = crate::stage::no_facts();
+            let mut chain = crate::render::Chain::new(FMT, Output { rate, channels: 2, depth }, &s, &song, &mut Default::default()).unwrap();
+            let mut out = Vec::with_capacity(1 << 20);
+            // The buffers have grown once a few pauses have been and gone.
+            let n: u64 = x.chunks(CHUNK).enumerate().map(|(i, c)| {
+                out.clear();
+                allocations(|| chain.run(c, 0.8, &song, &mut out)) * (i * CHUNK / 4 > 6 * RATE as usize) as u64
+            }).sum();
+            assert_eq!(n, 0, "{name} to {rate} Hz, {depth:?}");
+        }
+    }
+}
+
 #[test]
 fn speed_and_silence_skipping() {
     let x = tone(20.0, 440.0);
     let mut out = Vec::with_capacity(1 << 17);
-    let mut sp = SpeedPitch::new(RATE, 2, Encoding::Pcm16);
+    let mut sp = SpeedPitch::new(RATE, 2);
     sp.set(1.25, 1.1);
     sp.flush();
+    let float = |x: &[u8]| -> Vec<u8> { x.as_chunks::<2>().0.iter().flat_map(|c| (i16::from_le_bytes(*c) as f32 / 32768.0).to_le_bytes()).collect() };
     let mut run = |f: &mut dyn FnMut(&[u8], &mut Vec<u8>), data: &[u8], chunk: usize| {
         steady(data, chunk, |c| {
             f(c, &mut out);
             out.clear();
         })
     };
-    assert_eq!(run(&mut |c, o| sp.process(c, o), &x, CHUNK), 0, "speed and pitch");
+    assert_eq!(run(&mut |c, o| sp.process(c, o), &float(&x), CHUNK * 2), 0, "speed and pitch");
     let quiet: Vec<u8> = x.iter().enumerate().map(|(i, &b)| if (i / 40_000) % 3 == 0 { 0 } else { b }).collect();
     let mut si = SilenceSkipper::new(RATE, 2, false);
     assert_eq!(run(&mut |c, o| si.process(c, o), &quiet, CHUNK), 0, "silence skipping");
-    let quiet_f: Vec<u8> = quiet.as_chunks::<2>().0.iter().flat_map(|c| (i16::from_le_bytes(*c) as f32 / 32768.0).to_le_bytes()).collect();
     let mut si = SilenceSkipper::new(RATE, 2, true);
-    assert_eq!(run(&mut |c, o| si.process(c, o), &quiet_f, CHUNK * 2), 0, "float silence skipping");
+    assert_eq!(run(&mut |c, o| si.process(c, o), &float(&quiet), CHUNK * 2), 0, "float silence skipping");
 }
 
 #[test]

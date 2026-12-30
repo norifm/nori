@@ -107,15 +107,6 @@ impl nori_player::stage::SoundStage for Tremolo {
     fn reset(&mut self) {
         self.phase = 0.0;
     }
-    fn save(&mut self, into: &mut Vec<u8>) {
-        into.clear();
-        into.extend_from_slice(&self.phase.to_le_bytes());
-        into.extend_from_slice(&self.depth.to_le_bytes());
-    }
-    fn restore(&mut self, from: &[u8]) {
-        self.phase = f64::from_le_bytes(from[..8].try_into().unwrap());
-        self.depth = f64::from_le_bytes(from[8..16].try_into().unwrap());
-    }
 }
 
 pub(crate) struct MakesTremolo;
@@ -158,7 +149,14 @@ fn a_stage_made_again_mid_song_sounds_the_same() {
     assert!(quiet < 0.07 && loud > 0.27, "expected 80% tremolo, heard {quiet:.3} to {loud:.3}");
     let remade = through_tremolo(&song, Some(7_300));
     assert_eq!(remade.len(), song.len());
-    assert!(remade == straight, "the stage keeps its phase when the output is made again");
+    // The stage began again a second before the music it is heard in: the same swing, from another phase.
+    let from = |s: &[i16], at: f64| {
+        let levels: Vec<f64> = (0..40).map(|k| rms(&left(s)[frames(at + k as f64 / 40.0)..frames(at + (k + 1) as f64 / 40.0)])).collect();
+        (levels.iter().copied().fold(f64::MAX, f64::min), levels.iter().copied().fold(0.0, f64::max))
+    };
+    let ((lo, hi), (was_lo, was_hi)) = (from(&remade, 9.0), from(&straight, 9.0));
+    assert!((lo - was_lo).abs() < 0.03 && (hi - was_hi).abs() < 0.03, "{lo:.3} to {hi:.3}, not {was_lo:.3} to {was_hi:.3}");
+    assert!(remade[..frames(7.2) * 2] == straight[..frames(7.2) * 2], "what was heard already stays");
 }
 
 #[test]
@@ -212,13 +210,6 @@ impl SoundStage for Marker {
     }
     fn reset(&mut self) {
         self.frames = 0;
-    }
-    fn save(&mut self, into: &mut Vec<u8>) {
-        into.clear();
-        into.extend_from_slice(&self.frames.to_le_bytes());
-    }
-    fn restore(&mut self, from: &[u8]) {
-        self.frames = u64::from_le_bytes(from[..8].try_into().unwrap());
     }
 }
 

@@ -689,7 +689,8 @@ fn a_skipped_silence_is_said_once() {
     let a = song(40.0, 1, Some((10_000, 13_000)));
     let rig = Rig::new(&[("a", &a)], None, Settings { skip_silence: true, ..Settings::default() });
     rig.engine.play_at(0, 5_000);
-    rig.run(3_000);
+    // No reading falls on the moment the silence ends, which the frame map knows to a decoded block.
+    rig.run(3_010);
     let before = rig.placed();
     let gaps = rig.follow_for(4_000);
     let past = rig.followed(rig.now_ns()).unwrap().1;

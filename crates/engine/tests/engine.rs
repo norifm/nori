@@ -22,7 +22,7 @@ use nori_player::sim::{self, prefs_off, Audio};
 use nori_player::compressor::CompressorPreset;
 use nori_player::dsp::Effects;
 use nori_player::pipeline::ChainSettings;
-use common::reference;
+use common::reference::{self, Change};
 use nori_player::transitions::{TransitionPrefs, WindowSong};
 use nori_player::types::TrackAnalysis;
 use parking_lot::Mutex;
@@ -330,12 +330,16 @@ struct Extra {
     pace: Option<f64>,
     /// Memory class, MB (default 256).
     memory_mb: Option<u32>,
+    /// The ring is filled this far ahead, µs (default: what the card asks for).
+    ahead_us: Option<i64>,
     watch: Option<Arc<dyn nori_engine::watch::Watch>>,
     /// The device holds this much music taken from the ring before it plays it, ms, as a phone's
     /// AudioTrack does; [`SHALLOW_MS`] at most while shallow.
     hold_ms: Option<usize>,
     /// The device takes 16-bit samples from a 48 kHz mixer, as a phone's AudioTrack does.
     phone: bool,
+    /// The engine writes the device itself, 12 s of it, as it does an AudioTrack ([`LongTrack`]).
+    direct: bool,
     /// The songs' file type (default WAV).
     hint: Option<&'static str>,
     /// The device pulls this many frames a period and plays each pull this many µs later, as a cpal
@@ -414,6 +418,8 @@ struct Card {
     device: Option<String>,
     disconnected: Option<String>,
     feed: Option<Feed>,
+    /// The rate of an output written directly, which has no feed here.
+    rate: Option<u32>,
     /// Pulling began (once a block was there).
     started: bool,
     playing: bool,
@@ -561,11 +567,12 @@ struct Recorder {
     flushes: Arc<AtomicU64>,
     /// The device is kept shallow (tuning).
     shallow: Arc<AtomicBool>,
+    ahead_us: Option<i64>,
 }
 
 impl Recorder {
     fn new(card: Arc<Mutex<Card>>) -> Self {
-        Self { wanted: None, card, opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default() }
+        Self { wanted: None, card, opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default(), ahead_us: None }
     }
 }
 
@@ -620,6 +627,11 @@ impl AudioOutput for Recorder {
         self.card.lock().deep as u64 * 1_000_000 / RATE as u64
     }
 
+    fn ahead_us(&self) -> i64 {
+        let deep = self.card.lock().deep > 0;
+        self.ahead_us.unwrap_or(if deep { nori_player::burst::BUFFER_US } else { nori_player::burst::SHORT_BUFFER_US })
+    }
+
     fn depth_us(&self) -> i64 {
         let c = self.card.lock();
         if c.phone { c.deep as i64 * 1_000_000 / RATE as i64 } else { 0 }
@@ -637,8 +649,8 @@ impl AudioOutput for Recorder {
         self.card.lock().float
     }
 
-    fn takes_short(&self) -> bool {
-        self.card.lock().phone
+    fn mixer_rate(&self) -> u32 {
+        if self.card.lock().phone { 48_000 } else { 0 }
     }
 
     fn take_warning(&mut self) -> Option<String> {
@@ -702,7 +714,7 @@ impl Rig {
 
     /// Songs as (id, file, length ms).
     fn build(files: Vec<(String, Vec<u8>, i64)>, app: impl App + Send + 'static, settings: Settings, extra: Extra) -> Rig {
-        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, watch: watching, hold_ms, phone, hint, periods, #[cfg(feature = "core")] resolver } = extra;
+        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, ahead_us, watch: watching, hold_ms, phone, direct, hint, periods, #[cfg(feature = "core")] resolver } = extra;
         for (id, f, _) in &files {
             server.files.lock().push((id.clone(), Arc::new(f.clone())));
         }
@@ -725,6 +737,7 @@ impl Rig {
             device: None,
             disconnected: None,
             feed: None,
+            rate: None,
             started: false,
             playing: false,
             float,
@@ -748,7 +761,7 @@ impl Rig {
             paused_us: 0,
             pulls: Vec::new(),
         }));
-        let out = Recorder::new(card.clone());
+        let out = Recorder { ahead_us, ..Recorder::new(card.clone()) };
         let (opened, shut, watch, flushes, shallow) = (out.opened.clone(), out.shut.clone(), out.watch.clone(), out.flushes.clone(), out.shallow.clone());
         let clock = Virtual::default();
         *server.clock.lock() = Some(clock.clone());
@@ -760,7 +773,8 @@ impl Rig {
         let library = Songs { server: server.clone(), #[cfg(feature = "core")] resolver, lengths, store, pieces, hint: hint.unwrap_or("wav") };
         let mut config = Config { memory_mb: memory_mb.unwrap_or(256), settings, watch: watching.map(nori_engine::watch::Watcher), ..Config::default() };
         config.idle_release_ms = idle_release_ms.unwrap_or(config.idle_release_ms);
-        let engine = Engine::start_on(library, app, queue, Box::new(out), None, config, clock.clone(), move |e| {
+        let out: Box<dyn AudioOutput> = if direct { Box::new(LongTrack::new(card.clone(), clock.clone())) } else { Box::new(out) };
+        let engine = Engine::start_on(library, app, queue, out, None, config, clock.clone(), move |e| {
             if let (Event::State(s), Some(engine)) = (&e, reader.get().and_then(std::sync::Weak::upgrade)) {
                 said.lock().push((*s, engine.status().position_ms));
             }
@@ -1614,7 +1628,7 @@ fn plain_playback_wakes_once_per_burst() {
     rig.server.let_go.reach(1);
     let sleeps = rig.time.clock.sleeps();
     rig.run(60_000);
-    let bursts = 60_000_000 / (nori_player::burst::BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
+    let bursts = 60_000_000 / (nori_player::burst::SHORT_BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
     assert!(rig.time.clock.sleeps() - sleeps <= bursts, "{} wakes in a minute", rig.time.clock.sleeps() - sleeps);
 }
 
@@ -1635,7 +1649,7 @@ fn a_wake_hook_rides_on_the_bursts() {
     let (sleeps, calls) = (rig.time.clock.sleeps(), called.load(std::sync::atomic::Ordering::Relaxed));
     rig.run(60_000);
     let (woke, hooked) = (rig.time.clock.sleeps() - sleeps, called.load(std::sync::atomic::Ordering::Relaxed) - calls);
-    let bursts = 60_000_000 / (nori_player::burst::BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
+    let bursts = 60_000_000 / (nori_player::burst::SHORT_BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
     assert!(woke <= bursts, "{woke} wakes in a minute: the hook woke the engine");
     assert!(hooked > 0 && hooked.abs_diff(woke) <= 1, "{hooked} calls for {woke} wakes: once each");
     rig.engine.on_wake(None);
@@ -3487,24 +3501,30 @@ fn stepped(songs: &[(&str, &[i16])], prefs: TransitionPrefs, first: Settings, st
     (rig, live, asked)
 }
 
+/// `s` from where the engine said it starts.
+fn change_at(at: &nori_player::pipeline::Splice, s: &Settings) -> Change {
+    Change { input: at.input as usize, output: at.output as usize, settings: chain_of(s), gain: 1.0 }
+}
+
 /// What the card heard is `raw` through the chain as first set, then as each step set it from where the
 /// engine said the step started, spliced in there; each started within `late_ms` of the ear (the chain
 /// is run again in steps, and a stage holding input makes output in bursts).
 fn heard_as_rendered(rig: &Rig, live: &Live, raw: &[i16], first: &Settings, steps: &[(i64, Settings)], asked: &[usize], late_ms: usize) {
     let splices = live.0.lock().splices.clone();
     assert_eq!(splices.len(), steps.len(), "one splice per change: {splices:?}");
-    let mut changes = vec![(0, chain_of(first))];
+    let mut changes = vec![Change::start(chain_of(first))];
     let mut want = reference::render(raw, RATE, &changes);
     for ((splice, (_, s)), asked) in splices.iter().zip(steps).zip(asked) {
         assert!(splice.output as usize >= *asked && splice.output as usize <= asked + late_ms * RATE as usize / 1000, "the change starts at the ear ({asked}): {splice:?}");
-        changes.push((splice.input, chain_of(s)));
+        changes.push(change_at(splice, s));
         want = reference::spliced(&want, &reference::render(raw, RATE, &changes), splice.output as usize, RATE);
     }
+    let want = reference::rounded(&want);
     let heard = rig.heard.lock().clone();
     // The compressor interpolates its gain over runs that end with each buffer, and the engine's buffers
     // are not the rendering's: the gain may differ a little where they split differently.
     let compressed = std::iter::once(first).chain(steps.iter().map(|(_, s)| s)).any(|s| s.sound.effects.compressor.is_some());
-    if let Some(at) = reference::first_difference(&heard, &want, if compressed { 32 } else { 0 }) {
+    if let Some(at) = reference::first_difference(&heard, &want, if compressed { 32 } else { 1 }) {
         panic!("heard is not what was rendered, {}", reference::describe(&heard, &want, at, RATE));
     }
     assert_eq!(rig.waits(), 0, "the card never found too little to play");
@@ -3529,7 +3549,7 @@ fn sound_changes_seamlessly() {
         ("speed", music(20.0, 44), Settings::default(), vec![(3_000, Settings { speed: 1.5, ..Settings::default() }), (6_000, Settings { speed: 0.8, pitch: 1.1, ..Settings::default() }), (9_000, Settings::default())], 20),
         // On before the first silence, off in the middle of the second.
         ("silence skipping", gaps, loud_eq(), vec![(3_000, Settings { skip_silence: true, ..loud_eq() }), (17_500, loud_eq())], 120),
-        ("all at once", music(20.0, 50), Settings::default(), vec![(2_000, loud_eq()), (4_000, Settings { speed: 1.3, ..loud_eq() }), (6_000, Settings { skip_silence: true, ..Settings::default() }), (8_000, quieter(-6.0))], 120),
+        ("all at once", music(20.0, 50), Settings::default(), vec![(2_000, loud_eq()), (4_000, Settings { speed: 1.3, ..loud_eq() }), (6_000, Settings { skip_silence: true, ..loud_eq() }), (8_000, quieter(-6.0))], 120),
     ];
     for (what, a, first, steps, late_ms) in cases {
         let (rig, live, asked) = stepped(&[("a", &a)], prefs_off(), first.clone(), &steps);
@@ -3607,8 +3627,11 @@ fn eq_change_after_seek_or_pause() {
     assert_eq!(splices.len(), 1, "{splices:?}");
     let s = splices[0];
     assert!((s.output as usize) * 2 + heard >= asked && (s.output as usize) * 2 + heard <= asked + 4 * BLOCK, "{s:?}");
-    let want = reference::spliced(&reference::render(raw, RATE, &[(0, chain_of(&Settings::default()))]), &reference::render(raw, RATE, &[(0, chain_of(&Settings::default())), (s.input, chain_of(&loud_eq()))]), s.output as usize, RATE);
-    if let Some(at) = reference::first_difference(&played, &want, 0) {
+    let start = Change::start(chain_of(&Settings::default()));
+    let want = reference::spliced(&reference::render(raw, RATE, std::slice::from_ref(&start)), &reference::render(raw, RATE, &[start, change_at(&s, &loud_eq())]), s.output as usize, RATE);
+    let want = reference::rounded(&want);
+    // The noise of other frames: these were counted from the seek.
+    if let Some(at) = reference::first_difference(&played, &want, 2) {
         panic!("{}", reference::describe(&played, &want, at, RATE));
     }
 
@@ -3645,12 +3668,10 @@ fn replay_gain_change_heard_at_once() {
     let s = splices[0];
     assert!(s.output as usize >= asked && s.output as usize <= asked + 2 * BLOCK, "{s:?}");
     // From there, every sample at its new level; before it as it was.
-    let mut want = a.clone();
-    for v in &mut want[s.input as usize * 2..] {
-        *v = (*v as f32 * 0.5).round() as i16;
-    }
-    let want = reference::spliced(&a, &want, s.output as usize, RATE);
-    // Read after the change, a song is turned down with dither.
+    let start = Change::start(chain_of(&Settings::default()));
+    let quieter = Change { gain: 0.5, ..change_at(&s, &Settings::default()) };
+    let want = reference::spliced(&reference::render(&a, RATE, std::slice::from_ref(&start)), &reference::render(&a, RATE, &[start, quieter]), s.output as usize, RATE);
+    let want = reference::rounded(&want);
     let heard = rig.heard.lock().clone();
     if let Some(at) = reference::first_difference(&heard, &want, 1) {
         panic!("{}", reference::describe(&heard, &want, at, RATE));
@@ -3659,7 +3680,7 @@ fn replay_gain_change_heard_at_once() {
 
 #[test]
 fn replay_gain_change_heard_at_once_through_the_equalizer() {
-    // The equalizer applies the song's gain: from the change on it runs at the new one, its state going on.
+    // The equalizer applies the song's gain: from the change on it is as if it had always been the new one.
     let a = music(15.0, 32);
     let live = Live::new(prefs_off());
     live.0.lock().gains.insert("a".into(), 0.7);
@@ -3674,20 +3695,12 @@ fn replay_gain_change_heard_at_once_through_the_equalizer() {
     assert_eq!(splices.len(), 1, "{splices:?}");
     let s = splices[0];
     assert!(s.output as usize >= asked && s.output as usize <= asked + 2 * BLOCK, "{s:?}");
-    let input: Vec<u8> = a.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let render = |gains: &[(usize, f32)]| -> Vec<i16> {
-        let mut eq = nori_player::dsp::Equalizer::new(RATE, 2);
-        loud_eq().sound.apply(&mut eq);
-        let mut out = vec![0u8; input.len()];
-        for (k, &(from, gain)) in gains.iter().enumerate() {
-            let to = gains.get(k + 1).map_or(input.len(), |n| n.0);
-            eq.process_bytes(&input[from..to], &mut out[from..to], false, gain);
-        }
-        out.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
-    };
-    let want = reference::spliced(&render(&[(0, 0.7)]), &render(&[(0, 0.7), (s.input as usize * 4, 0.5)]), s.output as usize, RATE);
+    let start = Change { gain: 0.7, ..Change::start(chain_of(&loud_eq())) };
+    let quieter = Change { gain: 0.5, ..change_at(&s, &loud_eq()) };
+    let want = reference::spliced(&reference::render(&a, RATE, std::slice::from_ref(&start)), &reference::render(&a, RATE, &[start, quieter]), s.output as usize, RATE);
+    let want = reference::rounded(&want);
     let heard = rig.heard.lock().clone();
-    if let Some(at) = reference::first_difference(&heard, &want, 0) {
+    if let Some(at) = reference::first_difference(&heard, &want, 1) {
         panic!("{}", reference::describe(&heard, &want, at, RATE));
     }
 }
@@ -3759,7 +3772,7 @@ fn changes_on_a_holding_device() {
         assert!(rig.wait_for(120, Rig::ended), "{what}: {:?}", rig.events.lock());
         let splices = live.0.lock().splices.clone();
         assert_eq!(splices.len(), sounds.len(), "{what}: one splice per change: {splices:?}");
-        let mut changes = vec![(0, chain_of(&Settings::default()))];
+        let mut changes = vec![Change::start(chain_of(&Settings::default()))];
         let mut want = reference::render(raw, RATE, &changes);
         // What was there before the last splice, and where it was: one made at the same place blends
         // from that.
@@ -3770,14 +3783,15 @@ fn changes_on_a_holding_device() {
         for ((splice, s), &(ear, held)) in splices.iter().zip(&sounds).zip(&asked) {
             let at = splice.output as usize;
             assert!(at + early >= ear && at <= ear + held.min(soon) + 2 * BLOCK, "{what}: heard at once from the ear ({ear}), the device holding {held}: {splice:?}");
-            changes.push((splice.input, chain_of(s)));
+            changes.push(change_at(splice, s));
             if before.0 != at {
                 before = (at, want);
             }
             want = reference::spliced(&before.1, &reference::render(raw, RATE, &changes), at, RATE);
         }
+        let want = reference::rounded(&want);
         let heard = rig.heard.lock().clone();
-        if let Some(at) = reference::first_difference(&heard, &want, 0) {
+        if let Some(at) = reference::first_difference(&heard, &want, 1) {
             panic!("{what}: heard is not what was rendered, {}", reference::describe(&heard, &want, at, RATE));
         }
         let dropped = asked.iter().filter(|&&(_, held)| held > soon).count() as u64;
@@ -4063,7 +4077,7 @@ fn next_before_end_changes_once() {
 /// Plays `songs` until `secs` of the first were heard (the ring holding ten seconds more).
 fn playing_until(songs: &[(&str, &[i16])], app: impl App + Send + 'static, settings: Settings, secs: f64) -> Rig {
     let files = songs.iter().map(|(id, s)| (id.to_string(), wav(s), (s.len() / 2) as i64 * 1000 / RATE as i64)).collect();
-    let rig = Rig::build(files, app, settings, Extra { pace: Some(5.0), ..Extra::default() });
+    let rig = Rig::build(files, app, settings, Extra { pace: Some(5.0), ahead_us: Some(nori_player::burst::BUFFER_US), ..Extra::default() });
     rig.engine.play_at(0, 0);
     assert!(rig.wait_for(20, |r| r.heard.lock().len() >= (secs * RATE as f64) as usize * 2), "{:?}", rig.engine.status());
     rig
@@ -4220,7 +4234,7 @@ fn queued_while_playing_with(prefs: TransitionPrefs, at: f64, with_c: bool, how:
     let (a, b, c) = (music(60.0, 80), music(30.0, 81), music(30.0, 82));
     let app = Measuring::new(prefs);
     let files = [("a", &a), ("b", &b), ("c", &c)].iter().map(|(id, s)| (id.to_string(), wav(s), (s.len() / 2) as i64 * 1000 / RATE as i64)).collect();
-    let rig = Rig::build(files, app.clone(), Settings { auto_mix: prefs.auto_mix, ..Settings::default() }, Extra { pace: Some(5.0), ..Extra::default() });
+    let rig = Rig::build(files, app.clone(), Settings { auto_mix: prefs.auto_mix, ..Settings::default() }, Extra { pace: Some(5.0), ahead_us: Some(nori_player::burst::BUFFER_US), ..Extra::default() });
     let first: Vec<ItemKey> = if with_c { vec![ItemKey::own("a"), ItemKey::own("c")] } else { vec![ItemKey::own("a")] };
     rig.queue.lock().set(first, Some(0), false, 0);
     rig.engine.queue_changed();

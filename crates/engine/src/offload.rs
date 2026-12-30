@@ -431,6 +431,9 @@ struct Run {
     play_clock: Option<(i64, u64)>,
     /// The raw count last read.
     raw: Option<u64>,
+    /// The raw count last read before the track was flushed, until the count moves again: the platform may
+    /// still read there, and on to the end of what was flushed.
+    flushed: Option<u64>,
     /// Bad readings in a row.
     strikes: u32,
     /// Ends of stream refused in a row.
@@ -616,6 +619,9 @@ impl Offload {
     /// Starts queue index `i` at `from_ms`: empties the track and opens the song as packets, its server
     /// waited for as `patience` says. Whether it plays here is known once open ([`Offload::turn`]).
     pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, patience: Patience, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
+        if self.trailing() {
+            self.release();
+        }
         self.empty();
         // Made the first time a song plays here, not for an engine that never offloads.
         self.stage.reserve(STAGE_BYTES + 64 * 1024);
@@ -630,6 +636,7 @@ impl Offload {
 
     /// Drops everything written and being written; the track stays open.
     fn empty(&mut self) {
+        let mut flushed = None;
         if self.t.eos_at.is_some() && !self.out.presented() && self.open.take().is_some() {
             // After an end of stream Android's track is stopping until it presents it; flushed then, it
             // refuses non-blocking writes. Like media3, open a new track instead.
@@ -638,8 +645,9 @@ impl Offload {
             self.out.pause();
             t.started = false;
             self.out.flush();
+            flushed = self.t.raw.or(self.t.flushed);
         }
-        self.t = Run::default();
+        self.t = Run { flushed, ..Run::default() };
         self.stage.clear();
     }
 
@@ -652,6 +660,33 @@ impl Offload {
         }
         self.note_left();
         self.release()
+    }
+
+    /// [`Offload::leave`], but for what the track holds, which plays on till [`Offload::release`] while the CPU
+    /// comes in beside it. The place is in µs.
+    pub(crate) fn trail(&mut self, now_ms: i64) -> Option<(usize, i64)> {
+        self.now_ms = now_ms;
+        self.read_head();
+        self.note_left();
+        self.heard()?;
+        let p = self.t.placed.front()?;
+        let us = (self.t.heard_at.saturating_sub(p.start) as i128 * 1_000_000 / self.rate() as i128) as i64;
+        let at = (p.index, p.from_ms * 1000 + us);
+        self.t = Run::default();
+        self.stage.clear();
+        self.playing = false;
+        self.stop_after = None;
+        Some(at)
+    }
+
+    /// The track plays on what it holds, the song being the CPU's ([`Offload::trail`]).
+    pub(crate) fn trailing(&self) -> bool {
+        self.open.is_some() && !self.active()
+    }
+
+    /// The track can be heard.
+    pub(crate) fn audible(&self) -> bool {
+        self.playing() && self.presenting() && self.gain > 0.0
     }
 
     /// Notes where the CPU takes over, the platform's count and what was written, in ms.
@@ -715,6 +750,9 @@ impl Offload {
         if let Some(t) = self.open.as_mut() {
             self.out.pause();
             t.started = false;
+        } else if self.waiting_for_bytes() {
+            // A cast's device may still play what it held before.
+            self.out.pause();
         }
     }
 
@@ -740,7 +778,7 @@ impl Offload {
         }
     }
 
-    fn follow_fade(&mut self, now_ms: i64) {
+    pub(crate) fn follow_fade(&mut self, now_ms: i64) {
         let Some(f) = self.fade else { return };
         let (v, done) = nori_player::transport::fade_step(f.from, f.to, f.start_ms, now_ms, f.ms);
         self.gain = v;
@@ -864,6 +902,7 @@ impl Offload {
                     }
                     self.t.moved_ms = Some(self.now_ms);
                     self.t.moved = true;
+                    self.t.flushed = None;
                     self.t.asks = 0;
                     self.t.asked_ms = None;
                     if seen == Seen::Fine {
@@ -874,10 +913,13 @@ impl Offload {
             Err(at) => {
                 let ms = |f: u64| f as i64 * 1000 / rate;
                 let why = format!("the {what} read {raw} frames, {} ms in, ahead of the clock's {} ms", ms(at), ms(most));
-                if again && !self.t.moved {
-                    // The same reading again, nothing moved since playing began: the platform's count
-                    // from before a flush or a start (a Pixel's play head after a seek), not the chip
-                    // running away. No strike: a count that never moves is the watchdog's.
+                // Nothing moved since playing began, and the platform still gives its count from before a
+                // flush or a start, not the chip running away: the same reading again (a Pixel's play head
+                // after a seek), or one no less than before the flush (a Galaxy S21's moves on to the end of
+                // the song before). No strike: a count that never moves is the watchdog's.
+                if !self.t.moved && self.t.flushed.is_some_and(|f| raw + jitter >= f) {
+                    self.note_now_and_then(|| format!("{why}, from before the flush: looked at again"));
+                } else if again && !self.t.moved {
                     self.note_now_and_then(|| format!("{why}, the same since playing began: looked at again"));
                 } else {
                     self.strike(why);

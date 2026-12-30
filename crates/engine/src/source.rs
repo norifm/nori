@@ -5,6 +5,10 @@
 //! (`Loader::limit`). With a stream cache entry, each burst is written to it; once the entry is whole
 //! the loader drops its memory copy and reads the file.
 //!
+//! Until then only the bytes around the reader and the last to come stay in memory ([`Span`]), where the song is written to a
+//! file that can be read meanwhile ([`ByteSource::written`]). The reader never touches that file: a thread of the loader's
+//! reads back what it comes to ([`Loaded::read_back`]), and the song is not ready until it has.
+//!
 //! A live stream keeps one connection open and a window that moves with the reader ([`Loader::live`]);
 //! ICY `StreamTitle`s are taken out of the bytes and said once the reader passes them
 //! ([`Loader::announced`]).
@@ -26,8 +30,9 @@ use nori_player::queue::PlaybackError;
 use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
 
-use crate::arriving::Listening;
+use crate::arriving::{Listening, Written, WAKE};
 use crate::fragment::Entry;
+use crate::span::{self, Missing, Span};
 use crate::store::Writer;
 use crate::Clock;
 
@@ -589,7 +594,7 @@ impl Fetching {
         for l in all {
             let s = l.state.lock();
             h.songs += 1;
-            h.bytes += s.data.capacity() as u64;
+            h.bytes += s.data.allocated() as u64 + s.pieces.iter().map(|p| p.allocated() as u64).sum::<u64>();
             h.on_disk += s.disk.is_some() as u32;
         }
         h
@@ -766,7 +771,7 @@ pub trait ByteSource: Send + Sync {
     }
 
     /// The file the client's own cache writes `url` (cache `key`) into as it is read through here, if it can be read
-    /// meanwhile. Asked now and then while a song is measured as it arrives.
+    /// meanwhile. Asked now and then while a song arrives, to measure it from there and to keep little of it in memory.
     fn written(&self, _url: &str, _key: Option<&str>) -> Option<crate::arriving::Written> {
         None
     }
@@ -827,7 +832,7 @@ pub struct Window {
 /// Bytes per ms assumed when unknown (320 kbps, erring towards fetching more).
 const BYTES_PER_MS_GUESS: u64 = 40;
 /// Read size: as much as makes a song ready ([`READY`]), so a burst is a few large reads.
-const CHUNK: usize = 256 * 1024;
+pub(crate) const CHUNK: usize = 256 * 1024;
 /// A reader this far past what is loaded has seeked: fetch from there. Once the running burst's rate and
 /// a request's answer are known, a reader further than the burst brings in that time ([`State::reach`]),
 /// but no nearer than [`NEAR`].
@@ -945,10 +950,8 @@ enum Ranges {
 #[derive(Default)]
 struct State {
     ranges: Ranges,
-    /// Bytes `base..base + data.len()` of the resource; what the reader left behind goes from the front
-    /// without moving the rest.
-    base: u64,
-    data: VecDeque<u8>,
+    /// The bytes at hand without a gap, up to where more come: the window.
+    data: Span,
     /// The whole song on disk, in pieces read in order, read instead of `data` (then empty).
     disk: Option<Arc<[(File, u64)]>>,
     len: Option<u64>,
@@ -1005,7 +1008,11 @@ struct State {
     pusher: Option<Waker>,
     /// A pushed loader's earlier windows, kept while a song opens on it and until the reader reads the
     /// window again: an opening tried again finds what the last try read, wherever it was.
-    pieces: Vec<(u64, VecDeque<u8>)>,
+    pieces: Vec<Span>,
+    /// The readers, each with the byte it reads next once it read.
+    readers: Vec<(u64, Option<u64>)>,
+    next_reader: u64,
+    back: Back,
     /// Openings under way on a pushed loader ([`Loader::opening`]).
     opening: u32,
     /// Where the reader reads an earlier window; `reader_at` is where it last read the window.
@@ -1028,7 +1035,44 @@ struct State {
     failed_tries: Option<(u32, String)>,
 }
 
+/// The thread that reads bytes back from the file they are written to ([`Loaded::read_back`]).
+#[derive(Default)]
+struct Back {
+    runs: bool,
+    /// It waits until a reader comes near what is in the file alone.
+    idle: bool,
+    /// The earlier windows are to go: it closes their files, which the reader must not wait for.
+    clears: bool,
+    /// A file did not hold what it was said to: everything stays in memory from then on.
+    distrusted: bool,
+}
+
 impl State {
+    /// Where the readers are: the one that read last (or is to read first), then each that is there.
+    fn places(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::once(self.in_piece.unwrap_or(self.reader_at)).chain(self.readers.iter().filter_map(|r| r.1))
+    }
+
+    /// The bytes at hand that `at` is among.
+    fn span(&self, at: u64) -> Option<&Span> {
+        if self.data.holds(at) { Some(&self.data) } else { self.piece_at(at) }
+    }
+
+    /// What to read back for a reader with less than `want` ahead of it in memory, and where that reader is.
+    fn missing(&self, want: u64) -> Option<(u64, Missing)> {
+        if self.disk.is_some() || self.restart.is_some() {
+            return None;
+        }
+        self.places().find_map(|at| Some((at, self.span(at)?.missing(at, want)?)))
+    }
+
+    /// Whether `need` bytes from `at` on are in memory, or all that are at hand; if not, they are being read back.
+    fn in_memory(&self, at: u64, need: u64) -> bool {
+        let Some(span) = self.span(at).filter(|s| self.disk.is_none() && s.spilled()) else { return true };
+        let run = span.run(at);
+        run >= need || at + run >= span.end() || !(self.restart.is_some() || span.is_filed(at + run))
+    }
+
     fn failed_try(&mut self, why: &str) {
         let n = self.failed_tries.take().map_or(0, |(n, _)| n);
         self.failed_tries = Some((n + 1, why.to_string()));
@@ -1119,7 +1163,7 @@ impl State {
     fn end(&self) -> u64 {
         match (&self.disk, self.len) {
             (Some(_), Some(len)) => len,
-            _ => self.base + self.data.len() as u64,
+            _ => self.data.end(),
         }
     }
 
@@ -1139,11 +1183,11 @@ impl State {
     fn held_run(&self, at: u64) -> (u64, bool) {
         let mut end = at;
         loop {
-            if self.in_window(end) || self.base == end {
+            if self.in_window(end) || self.data.base == end {
                 return (self.end().max(end), true);
             }
             match self.piece_at(end) {
-                Some((b, d)) => end = b + d.len() as u64,
+                Some(piece) => end = piece.end(),
                 None => return (end, false),
             }
         }
@@ -1173,12 +1217,12 @@ impl State {
     }
 
     fn in_window(&self, at: u64) -> bool {
-        at >= self.base && at < self.end()
+        at >= self.data.base && at < self.end()
     }
 
     /// The earlier window holding byte `at`.
-    fn piece_at(&self, at: u64) -> Option<(u64, &VecDeque<u8>)> {
-        self.pieces.iter().find(|(b, d)| at >= *b && at < b + d.len() as u64).map(|(b, d)| (*b, d))
+    fn piece_at(&self, at: u64) -> Option<&Span> {
+        self.pieces.iter().find(|p| p.holds(at))
     }
 
     /// The end of the earlier windows the reader reads, once within `low` of it with nothing after it at
@@ -1189,15 +1233,21 @@ impl State {
         (!window && end - at < low.max(READY)).then_some(end)
     }
 
-    /// Room for the burst and `n` more bytes: what is kept behind the reader (at least [`FAR`], what a
-    /// song over its cap keeps) and `high` ahead of it, up to the song's end. Reserved exactly: doubling
-    /// copied the bytes and held up to twice them.
-    fn reserve_burst(&mut self, high: u64, n: usize) {
-        if let Some(len) = self.len {
-            let burst = self.reader_at.min(self.end()).saturating_sub(self.base).max(FAR) + high + CHUNK as u64;
-            let want = (len.saturating_sub(self.base).min(burst) as usize).max(self.data.len() + n);
-            self.data.reserve_exact(want - self.data.len());
+    /// Room for `n` more bytes: a little while they may go to a file, then for the burst, which is what is kept behind the
+    /// reader (at least [`FAR`], what a song over its cap keeps) and `high` ahead of it, up to the song's end.
+    fn reserve(&mut self, high: u64, n: usize) {
+        if n > 0 && self.data.has_room(n) {
+            return;
         }
+        let (from, held) = self.data.tail();
+        let left = self.len.map(|len| len.saturating_sub(from));
+        let little = [span::LAST, span::WINDOW].into_iter().find(|most| !self.pushed && held + n <= *most);
+        let most = match little {
+            Some(most) => most as u64,
+            None if left.is_none() => return,
+            None => self.reader_at.min(self.end()).saturating_sub(from).max(FAR) + high + CHUNK as u64,
+        };
+        self.data.reserve((left.map_or(most, |l| l.min(most)) as usize).max(held + n));
     }
 
     fn at_end(&self) -> bool {
@@ -1236,7 +1286,7 @@ impl State {
         if self.failed() || self.closed {
             return Some(false);
         }
-        if self.base == 0 && self.at_end() {
+        if self.data.base == 0 && self.at_end() {
             return Some(true);
         }
         if self.window.is_some_and(|w| self.len.is_some_and(|len| len > w.high)) {
@@ -1247,6 +1297,13 @@ impl State {
 
     /// Whether a read would find its bytes at `now`.
     fn ready(&self, now: Instant, read: ReadAhead) -> bool {
+        let need = match read {
+            ReadAhead::Container => READY,
+            ReadAhead::Frame { bytes, .. } => bytes.max(START_BYTES),
+        };
+        if !self.in_memory(self.in_piece.unwrap_or(self.reader_at), need) {
+            return false;
+        }
         if let Some(at) = self.in_piece {
             return self.ready_from(at, now);
         }
@@ -1293,10 +1350,12 @@ impl State {
     fn far(&self, at: u64, now: Instant) -> bool {
         // A server serving only whole files would send this same prefix a
         // second time. Read forward on the open body while the window can hold it.
-        if self.ranges == Ranges::Whole && at >= self.base && self.window.is_some_and(|w| at - self.base < self.within_budget(w).cap) {
+        // What went to a file takes none of that.
+        let from = if self.data.spilled() { self.end() } else { self.data.base };
+        if self.ranges == Ranges::Whole && at >= from && self.window.is_some_and(|w| at - from < self.within_budget(w).cap) {
             return false;
         }
-        at < self.base || at > self.end() + self.reach(now)
+        at < self.data.base || at > self.end() + self.reach(now)
     }
 
     /// The song's bytes arrive fast enough to play from what is at hand ([`arrives_in_time`]).
@@ -1356,6 +1415,9 @@ struct Run {
     taker: Option<Listening>,
     /// The source and the song's address there: its cache may write what the taker hears ([`ByteSource::written`]).
     source: (Arc<dyn ByteSource>, String),
+    /// The file the bytes went to when last asked, and how many came since.
+    file: Option<(Written, Arc<File>)>,
+    unasked: usize,
 }
 
 impl Run {
@@ -1517,17 +1579,28 @@ impl Filling {
             self.loaded.state.lock().begins = false;
         }
         let Some(k) = self.run.keep.as_mut().filter(|k| k.written() > 0) else { return };
-        match k.read_back() {
-            Ok(bytes) => {
-                if let Some(t) = self.run.taker.as_mut() {
-                    t.take_written(&bytes, || k.file());
-                }
+        self.run.go_on = true;
+        let all = k.written();
+        let Ok(file) = k.read_back() else {
+            self.run.keep = None;
+            return;
+        };
+        let (mut chunk, mut at) = (vec![0u8; CHUNK], 0);
+        while at < all {
+            // What came before a read that fails is the song's all the same: the rest is asked for from there.
+            let Ok(n @ 1..) = read_at(&file, &mut chunk, at) else {
+                self.run.keep = None;
+                return;
+            };
+            let bytes = &chunk[..n.min((all - at) as usize)];
+            {
                 let mut s = self.loaded.state.lock();
-                s.data = bytes.into();
-                self.run.go_on = true;
+                s.reserve(all - at, bytes.len());
+                s.data.push(bytes);
                 self.loaded.wake(&mut s);
             }
-            Err(_) => self.run.keep = None,
+            at += bytes.len() as u64;
+            self.loaded.kept(&mut self.run, bytes);
         }
     }
 
@@ -1617,10 +1690,8 @@ impl Tuning {
         }
         let keep_from = s.reader_at.saturating_sub(LIVE_BEHIND);
         // A pushed loader's opening tries again from the start.
-        if keep_from > s.base && !(s.pushed && s.opening > 0) {
-            let drop = ((keep_from - s.base) as usize).min(s.data.len());
-            s.data.drain(..drop);
-            s.base += drop as u64;
+        if keep_from > s.data.base && !(s.pushed && s.opening > 0) {
+            s.data.drop_before(keep_from);
         }
         if self.icy.is_some() { Next::Read(s.end()) } else { Next::Open(s.end()) }
     }
@@ -1651,8 +1722,8 @@ impl Tuning {
                 let mut s = self.loaded.state.lock();
                 let s = &mut *s;
                 icy.split(bytes, |part| match part {
-                    Aired::Music(m) => s.data.extend(m),
-                    Aired::Title(t) => s.titles.push_back((s.base + s.data.len() as u64, t)),
+                    Aired::Music(m) => s.data.push(m),
+                    Aired::Title(t) => s.titles.push_back((s.data.end(), t)),
                 });
                 self.loaded.wake(s);
                 return None;
@@ -1736,6 +1807,8 @@ struct Loaded {
     readers: Condvar,
     /// The loader's thread waits on this; a reader asking for its bytes wakes only it.
     fetch: Condvar,
+    /// The thread that reads back ([`Back`]) waits on this.
+    back: Condvar,
     /// Its running request, cancelled when the song is let go.
     cancel: Cancel,
     retry_ms: u64,
@@ -1776,7 +1849,7 @@ impl Loader {
         };
         let loaded = Arc::new(Loaded::new(fetching, State { ranges, budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
-        let run = Run { load, duration_ms, open: false, failures: 0, locked: 0, brought: false, go_on: false, keep: None, taker: None, source: (source.clone(), url.clone()) };
+        let run = Run { load, duration_ms, open: false, failures: 0, locked: 0, brought: false, go_on: false, keep: None, taker: None, source: (source.clone(), url.clone()), file: None, unasked: WAKE };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
@@ -1851,9 +1924,12 @@ impl Loader {
     pub fn words(&self) -> String {
         let s = self.0.state.lock();
         let len = s.len.map_or("?".to_string(), |l| l.to_string());
-        let mut w = format!("{}..{} of {len} bytes, reader at {}", s.base, s.end(), s.reader_at);
+        let mut w = format!("{}..{} of {len} bytes, reader at {}", s.data.base, s.end(), s.reader_at);
         if s.disk.is_some() {
             w.push_str(", read from the disk");
+        }
+        if s.disk.is_none() && s.data.spilled() {
+            w.push_str(&format!(", {} of them in memory", s.data.in_memory()));
         }
         if s.done() {
             w.push_str(", loaded to its end");
@@ -1893,17 +1969,20 @@ impl Loader {
 
     /// Bytes held in memory.
     pub fn held(&self) -> usize {
-        self.0.state.lock().data.len()
+        self.0.state.lock().data.in_memory()
     }
 
-    /// Bytes it will hold once its burst is in (capped); 0 once read from disk.
+    /// Bytes it will hold in memory once its burst is in (capped); 0 once read from disk.
     pub fn holding(&self) -> u64 {
         let s = self.0.state.lock();
         if s.disk.is_some() {
             return 0;
         }
+        if s.data.spilled() {
+            return (span::WINDOW + span::LAST) as u64;
+        }
         let cap = s.window.map_or(u64::MAX, |w| w.cap).min(s.budget.unwrap_or(u64::MAX));
-        s.len.map_or(s.data.len() as u64, |l| l.saturating_sub(s.base)).min(cap)
+        s.len.map_or(s.data.in_memory() as u64, |l| l.saturating_sub(s.data.base)).min(cap)
     }
 
     /// Holds at most `bytes` (None: its window's cap). A song fetched ahead gets what the playing one
@@ -1920,10 +1999,10 @@ impl Loader {
     pub(crate) fn enter(&self, ms: i64) -> Option<Entry> {
         let (held, len) = {
             let s = self.0.state.lock();
-            if s.disk.is_some() || (s.base == 0 && s.at_end()) {
+            if s.disk.is_some() || (s.data.base == 0 && s.at_end()) {
                 return None;
             }
-            (s.base..s.end(), s.len)
+            (s.data.base..s.end(), s.len)
         };
         // A length known ends the song: nothing is read past it.
         self.1.enter(&self.2, ms, held).filter(|e| len.is_none() || e.at < APART)
@@ -1975,7 +2054,14 @@ impl Loader {
     pub fn complete(&self) -> bool {
         self.0.fetching.look();
         let s = self.0.state.lock();
-        (s.base == 0 || s.disk.is_some()) && s.at_end() && !s.failed()
+        (s.data.base == 0 || s.disk.is_some()) && s.at_end() && !s.failed()
+    }
+
+    /// Some of the bytes at hand are read back by the loader's thread as a reader comes to them: whoever must not wait for
+    /// that opens the song on another thread.
+    pub(crate) fn reads_back(&self) -> bool {
+        let s = self.0.state.lock();
+        s.disk.is_none() && s.data.spilled()
     }
 
     /// An opening's thread starts: the clock counts it as taking bytes in while it is not blocked on them,
@@ -2148,19 +2234,27 @@ impl Loader {
     }
 
     pub fn reader(self: &Arc<Self>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: None, trying: None }
+        self.new_reader(None, None)
     }
 
     /// A reader for a try at opening a song on a pushed loader: its reads fail from the first that finds
     /// no bytes, noted in `tried`, until it is [`Tried::Open`].
     pub(crate) fn trying_reader(self: &Arc<Self>, tried: Arc<Mutex<Tried>>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: None, trying: Some(tried) }
+        self.new_reader(None, Some(tried))
     }
 
     /// An opening's reader ([`Loader::opener`]), which fails once `stop` is set, for an opening nobody
     /// wants any more (it would otherwise keep moving the fetch against the wanted reader).
     pub(crate) fn reader_until(self: &Arc<Self>, stop: Arc<AtomicBool>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: Some(stop), trying: None }
+        self.new_reader(Some(stop), None)
+    }
+
+    fn new_reader(self: &Arc<Self>, stop: Option<Arc<AtomicBool>>, trying: Option<Arc<Mutex<Tried>>>) -> LoadedReader {
+        let mut s = self.0.state.lock();
+        s.next_reader += 1;
+        let id = s.next_reader;
+        s.readers.push((id, None));
+        LoadedReader { loader: self.clone(), id, pos: 0, stop, trying }
     }
 
     /// Wakes blocked readers to check `stop`.
@@ -2187,23 +2281,13 @@ impl Loader {
     }
 }
 
-/// Copies `data` from `from` on into `buf`: how many bytes.
-fn copied(data: &VecDeque<u8>, from: usize, buf: &mut [u8]) -> usize {
-    let n = buf.len().min(data.len() - from);
-    let (front, back) = data.as_slices();
-    let a = front.len().saturating_sub(from).min(n);
-    buf[..a].copy_from_slice(&front[from.min(front.len())..][..a]);
-    let b = (from + a).saturating_sub(front.len());
-    buf[a..n].copy_from_slice(&back[b..b + n - a]);
-    n
-}
-
 impl Drop for Loader {
     /// Stops the loader and cancels its request at once.
     fn drop(&mut self) {
         let mut s = self.0.state.lock();
         s.closed = true;
         self.0.stir(&mut s);
+        self.0.call_back(&mut s);
         drop(s);
         self.0.cancel.close();
     }
@@ -2215,7 +2299,7 @@ impl Loaded {
         if state.fail_fast {
             cancel.local_fallback();
         }
-        Loaded { state: Mutex::new(state), readers: Condvar::new(), fetch: Condvar::new(), cancel, retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
+        Loaded { state: Mutex::new(state), readers: Condvar::new(), fetch: Condvar::new(), back: Condvar::new(), cancel, retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
     }
 
     fn now(&self) -> Instant {
@@ -2305,14 +2389,154 @@ impl Loaded {
         self.fetch.wait(s);
     }
 
+    /// The next bytes of the song came and are written: the taker hears them, and what a file has of them leaves memory.
+    fn kept(self: &Arc<Self>, run: &mut Run, bytes: &[u8]) {
+        let (source, url) = &run.source;
+        let keep = run.keep.as_ref();
+        // Asking may cost a call into the platform: once for both.
+        let asked = std::cell::OnceCell::new();
+        let written = || asked.get_or_init(|| keep.map_or_else(|| source.written(url, None), Writer::file)).clone();
+        if let Some(t) = run.taker.as_mut() {
+            t.take_written(bytes, written);
+        }
+        run.unasked += bytes.len();
+        if run.unasked < WAKE {
+            return;
+        }
+        run.unasked = 0;
+        {
+            let s = self.state.lock();
+            if s.pushed || s.back.distrusted || s.data.base >= APART {
+                return;
+            }
+        }
+        let Some(w) = written() else { return };
+        let had = run.file.as_ref().filter(|(had, _)| (&had.path, had.from) == (&w.path, w.from)).map(|(_, f)| f.clone());
+        // Opened now: it may be moved or dropped from the cache before a reader gets there.
+        let new = if had.is_none() { File::open(&w.path).ok().map(Arc::new) } else { None };
+        let Some(file) = had.or_else(|| new.clone()) else { return };
+        // As long as it is, whatever is said: the client's cache may have failed to write, which stops nothing else.
+        let len = |f: &File| f.metadata().map_or(0, |m| m.len());
+        let before = run.file.as_ref().filter(|_| new.is_some()).map_or(0, |(_, f)| len(f));
+        let now = len(&file);
+        let mut s = self.state.lock();
+        s.data.filed(w.from, now, w.late, new, before);
+        run.file = Some((w, file));
+        self.spill(&mut s);
+    }
+
+    /// Leaves to the files what they have and no reader is near, once there is a thread to read it back.
+    fn spill(self: &Arc<Self>, s: &mut State) {
+        let places: Vec<u64> = s.places().collect();
+        s.data.trim(&places);
+        if s.data.overflows(&places) && (s.back.runs || self.start_reading_back(s)) {
+            s.data.spill(&places);
+        }
+        self.look_back(s);
+    }
+
+    fn start_reading_back(self: &Arc<Self>, s: &mut State) -> bool {
+        let l = self.clone();
+        self.fetching.loading(true);
+        let run = move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.read_back())).is_err() {
+                l.state.lock().back.runs = false;
+                l.gave_up("reading the song back failed");
+                l.fetching.loading(false);
+            }
+        };
+        s.back.runs = std::thread::Builder::new().name("nori-back".into()).spawn(run).is_ok();
+        if !s.back.runs {
+            self.fetching.loading(false);
+        }
+        s.back.runs
+    }
+
+    /// Wakes the thread that reads back when a reader comes near what is in the file alone.
+    fn look_back(&self, s: &mut State) {
+        if s.back.runs && s.back.idle && s.missing(span::LOW).is_some() {
+            self.call_back(s);
+        }
+    }
+
+    fn call_back(&self, s: &mut State) {
+        if std::mem::take(&mut s.back.idle) {
+            self.fetching.loading(true);
+            self.back.notify_one();
+        }
+    }
+
+    /// A thread's whole work: keeps what each reader comes to in memory, read back from the files, until the song is let go
+    /// or read from the disk. Neither the thread that fetches (it waits on the network) nor a reader (it plays) can do that.
+    fn read_back(&self) {
+        let mut chunk = vec![0u8; span::BACK];
+        let mut want = span::LOW;
+        let mut s = self.state.lock();
+        loop {
+            if std::mem::take(&mut s.back.clears) && s.opening == 0 && s.in_piece.is_none() {
+                let gone = std::mem::take(&mut s.pieces);
+                parking_lot::MutexGuard::unlocked(&mut s, || drop(gone));
+            }
+            if s.closed || s.disk.is_some() {
+                s.back.runs = false;
+                self.fetching.loading(false);
+                return;
+            }
+            let places: Vec<u64> = s.places().collect();
+            s.data.trim(&places);
+            s.pieces.iter_mut().for_each(|p| p.trim(&places));
+            let Some((reader, m)) = s.missing(want) else {
+                // Filled up: again once a reader has used half of it.
+                if std::mem::replace(&mut want, span::LOW) != span::LOW {
+                    continue;
+                }
+                s.back.idle = true;
+                self.fetching.loading(false);
+                while s.back.idle {
+                    self.back.wait(&mut s);
+                }
+                continue;
+            };
+            want = span::AHEAD;
+            let got = parking_lot::MutexGuard::unlocked(&mut s, || read_at(&m.file, &mut chunk[..m.len], m.at - m.from));
+            let State { data, pieces, .. } = &mut *s;
+            let spans = std::iter::once(data).chain(pieces);
+            match got {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Ok(n @ 1..) => spans.for_each(|p| p.put(&m, &chunk[..n])),
+                // Not in the file after all: asked of the server again, as a seek outside what is kept is.
+                Ok(_) | Err(_) => {
+                    spans.for_each(|p| p.lost(&m.file, m.at));
+                    s.back.distrusted = true;
+                    if !s.failed() {
+                        self.want_again(&mut s, reader);
+                    }
+                }
+            }
+            self.wake(&mut s);
+        }
+    }
+
+    /// A reader at `at` needs bytes that are not at hand: the fetching goes on from there.
+    fn want_again(&self, s: &mut State, at: u64) {
+        s.restart = Some(at);
+        // A pushed request can be interrupted even while it waits for headers or its first byte.
+        if s.burst_from.is_some() || (s.pushed && s.asked.is_some()) {
+            self.cancel.call_off(false);
+        }
+        self.stir(s);
+    }
+
     /// Reads the song from the source's files instead of memory when they hold exactly as many bytes as
     /// came; else the memory copy stays (the files were evicted, or a write failed).
     fn onto_disk(&self, source: &dyn ByteSource, url: &str) {
         let Some(parts) = source.files(url).and_then(|f| crate::pieces::open_all(&f).ok()) else { return };
         let mut s = self.state.lock();
         if s.all_came() && Some(parts.iter().map(|(_, len)| len).sum::<u64>()) == s.len {
-            s.data = VecDeque::new();
+            s.data.let_go();
             s.disk = Some(parts.into());
+            self.call_back(&mut s);
+            self.wake(&mut s);
         }
     }
 
@@ -2342,20 +2566,19 @@ impl Loaded {
             run.let_go(s);
             if s.opening > 0 && !s.data.is_empty() {
                 let data = std::mem::take(&mut s.data);
-                let base = s.base;
-                s.pieces.push((base, data));
+                s.pieces.push(data);
             }
             // Wanted from there, whatever an opening's try read since.
             if s.pushed {
                 self.cancel.resume_pushed();
                 s.reader_at = at;
             }
-            s.base = at;
-            s.data.clear();
+            s.data.restart(at);
             s.outcome = Outcome::Fetching;
             // A gap: neither the cache entry nor the taker can continue.
             run.keep = None;
             run.taker = None;
+            (run.file, run.unasked) = (None, WAKE);
         }
         let w = s.window(run.load, run.duration_ms);
         s.full = false;
@@ -2366,8 +2589,9 @@ impl Loaded {
                 // Whole in the entry (it took every byte from the first, or a gap would have dropped it): read
                 // from there and drop the memory copy, all of the song or a window of one over its cap.
                 if let Some(file) = k.finish_open(len) {
-                    s.data = VecDeque::new();
+                    s.data.let_go();
                     s.disk = Some(Arc::new([(file, len)]));
+                    self.call_back(s);
                 }
             }
             if let Some(t) = run.taker.take() {
@@ -2380,10 +2604,8 @@ impl Loaded {
             // A whole-file request can still be catching up to a seek when
             // the budget shrinks. Only drop bytes that actually arrived.
             let keep_from = s.reader_at.min(s.end()).saturating_sub(FAR);
-            if s.data.len() as u64 > w.cap && keep_from > s.base {
-                let drop = (keep_from - s.base) as usize;
-                s.data.drain(..drop);
-                s.base = keep_from;
+            if s.data.in_memory() as u64 > w.cap && keep_from > s.data.base {
+                s.data.drop_before(keep_from);
             }
             if run.open {
                 return Next::Read(s.end());
@@ -2442,7 +2664,9 @@ impl Loaded {
                 s.burst_from = None;
                 s.bursts += 1;
                 let high = s.window(run.load, run.duration_ms).high;
-                s.reserve_burst(high, 0);
+                if s.pushed {
+                    s.reserve(high, 0);
+                }
                 run.open = true;
                 None
             }
@@ -2500,7 +2724,7 @@ impl Loaded {
 
     /// The open body, read from `from`, brought `got` (empty at its end). The rest to take before the
     /// next step, if any.
-    fn took(&self, run: &mut Run, from: u64, got: Result<&[u8], String>) -> Option<Duration> {
+    fn took(self: &Arc<Self>, run: &mut Run, from: u64, got: Result<&[u8], String>) -> Option<Duration> {
         let mut s = self.state.lock();
         let mut kept: &[u8] = &[];
         match got {
@@ -2518,11 +2742,9 @@ impl Loaded {
                 s.fail_fast = false;
                 s.came = true;
                 if s.end() == from && s.restart.is_none() {
-                    if s.data.capacity() - s.data.len() < bytes.len() {
-                        let high = s.window(run.load, run.duration_ms).high;
-                        s.reserve_burst(high, bytes.len());
-                    }
-                    s.data.extend(bytes);
+                    let high = s.window(run.load, run.duration_ms).high;
+                    s.reserve(high, bytes.len());
+                    s.data.push(bytes);
                     kept = bytes;
                     if s.burst_from.is_none() {
                         let now = self.now();
@@ -2560,10 +2782,7 @@ impl Loaded {
             if run.keep.as_mut().is_some_and(|k| !k.write(from, kept)) {
                 run.keep = None;
             }
-            if let Some(t) = run.taker.as_mut() {
-                let (source, url) = &run.source;
-                t.take_written(kept, || run.keep.as_ref().map_or_else(|| source.written(url, None), Writer::file));
-            }
+            self.kept(run, kept);
         }
         None
     }
@@ -2689,6 +2908,8 @@ impl Loaded {
 /// A song's bytes as a seekable stream for the demuxer; reads block until the bytes are there.
 pub struct LoadedReader {
     loader: Arc<Loader>,
+    /// Which of the loader's readers it is.
+    id: u64,
     pos: u64,
     /// Set once nobody wants this read: an opening's reader ([`Loader::reader_until`]).
     stop: Option<Arc<AtomicBool>>,
@@ -2703,6 +2924,24 @@ pub(crate) enum Tried {
     Dry(u64),
     /// Opened: read as any reader.
     Open,
+}
+
+impl Drop for LoadedReader {
+    fn drop(&mut self) {
+        let mut s = self.loader.0.state.lock();
+        s.readers.retain(|r| r.0 != self.id);
+        // What was read back for it goes.
+        self.loader.0.call_back(&mut s);
+    }
+}
+
+impl State {
+    /// Reader `id` reads from `at` on.
+    fn reads(&mut self, id: u64, at: u64) {
+        if let Some(r) = self.readers.iter_mut().find(|r| r.0 == id) {
+            r.1 = Some(at);
+        }
+    }
 }
 
 impl Read for LoadedReader {
@@ -2728,34 +2967,57 @@ impl Read for LoadedReader {
                 self.pos += n as u64;
                 return Ok(n);
             }
-            if self.pos >= s.base && self.pos < end {
-                let from = (self.pos - s.base) as usize;
-                let n = copied(&s.data, from, buf);
+            s.reads(self.id, self.pos);
+            if let Some(n) = s.data.holds(self.pos).then(|| s.data.copy(self.pos, buf)).flatten() {
                 self.pos += n as u64;
+                s.reads(self.id, self.pos);
                 s.reader_at = self.pos;
                 s.in_piece = None;
                 // Read on in the window: the earlier ones are behind.
-                if s.opening == 0 {
-                    s.pieces.clear();
+                if s.opening == 0 && !s.pieces.is_empty() {
+                    if s.back.runs {
+                        s.back.clears = true;
+                        l.call_back(&mut s);
+                    } else {
+                        s.pieces.clear();
+                    }
                 }
+                l.look_back(&mut s);
                 // Wake the loader at the same threshold it uses to start the next burst.
                 if !s.at_end() && (s.window.is_some_and(|w| s.needs_refill(w.low)) || (s.live && s.ahead() < LIVE_AHEAD)) {
                     l.stir(&mut s);
                 }
                 return Ok(n);
             }
-            if let Some((b, d)) = s.piece_at(self.pos) {
-                let from = (self.pos - b) as usize;
-                let n = buf.len().min(d.len() - from);
-                for (out, byte) in buf[..n].iter_mut().zip(d.range(from..from + n)) {
-                    *out = *byte;
-                }
+            if let Some(n) = s.piece_at(self.pos).filter(|_| !s.data.holds(self.pos)).and_then(|p| p.copy(self.pos, buf)) {
                 self.pos += n as u64;
+                s.reads(self.id, self.pos);
                 s.in_piece = Some(self.pos);
+                l.look_back(&mut s);
                 if s.piece_running_out(s.window.map_or(READY, |w| w.low)).is_some() {
                     l.stir(&mut s);
                 }
                 return Ok(n);
+            }
+            // At hand, but not in memory: read back by the loader's thread.
+            if let Some(filed) = s.span(self.pos).map(|p| p.is_filed(self.pos)) {
+                if s.data.holds(self.pos) {
+                    (s.reader_at, s.in_piece) = (self.pos, None);
+                } else {
+                    s.in_piece = Some(self.pos);
+                }
+                if filed {
+                    l.call_back(&mut s);
+                } else if s.restart.is_none() {
+                    if let Some(e) = s.error() {
+                        return Err(io::Error::other(e.to_owned()));
+                    }
+                    l.want_again(&mut s, self.pos);
+                }
+                if l.wait_reader(&mut s, l.read_timeout, self.stop.is_some().then_some(Awaits::Bytes)) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "the song's bytes were not read back"));
+                }
+                continue;
             }
             if s.at_end() && self.pos >= end && s.restart.is_none() {
                 if let Some(e) = s.error() {
@@ -2767,15 +3029,11 @@ impl Read for LoadedReader {
             if !s.live && s.len.is_some_and(|l| self.pos >= l) {
                 return Ok(0);
             }
-            if s.live && self.pos < s.base {
+            if s.live && self.pos < s.data.base {
                 return Err(io::Error::other("a live stream cannot be read again from further back"));
             }
             if !s.live && s.far(self.pos, l.now()) {
-                s.restart = Some(self.pos);
-                // A pushed request can be interrupted even while it waits for headers or its first byte.
-                if s.burst_from.is_some() || (s.pushed && s.asked.is_some()) {
-                    l.cancel.call_off(false);
-                }
+                l.want_again(&mut s, self.pos);
             }
             s.reader_at = self.pos;
             s.in_piece = None;
@@ -2796,7 +3054,8 @@ impl Read for LoadedReader {
     }
 }
 
-/// A song's bytes as far as its loader holds them ([`Loader::held_reader`], [`Loader::beside`]).
+/// A song's bytes as far as its loader holds them ([`Loader::held_reader`], [`Loader::beside`]). Reads those that left memory
+/// from their file itself: it is never the player's reader.
 pub(crate) struct HeldReader {
     loaded: Arc<Loaded>,
     /// Without it, the bytes go once the player lets them go.
@@ -2812,8 +3071,17 @@ impl Read for HeldReader {
         let n = if let Some(parts) = s.disk.clone() {
             drop(s);
             read_parts_at(&parts, buf, self.pos)?
-        } else if !s.closed && self.pos >= s.base && self.pos < s.end() {
-            copied(&s.data, (self.pos - s.base) as usize, buf)
+        } else if let Some(n) = (!s.closed && s.data.holds(self.pos)).then(|| s.data.copy(self.pos, buf)).flatten() {
+            n
+        } else if let Some(m) = (!s.closed && s.data.holds(self.pos)).then(|| s.data.in_file(self.pos, buf.len())).flatten() {
+            drop(s);
+            match read_at(&m.file, &mut buf[..m.len], m.at - m.from)? {
+                0 if m.len > 0 => {
+                    self.missed.store(true, Ordering::Release);
+                    return Err(io::Error::other("the song's file is short"));
+                }
+                n => n,
+            }
         } else if s.closed {
             return Err(io::Error::other("the song was let go"));
         } else if s.len.is_some_and(|len| self.pos >= len) || (s.at_end() && !s.failed() && self.pos >= s.end()) {
@@ -3326,7 +3594,7 @@ mod tests {
         let s = server(300_000);
         let l = start(s.clone(), "song", LOAD, Some(3_000));
         settled(&s, 1);
-        assert_eq!(l.0.state.lock().data.capacity(), 300_000, "made once, not grown by doubling");
+        assert_eq!(l.0.state.lock().data.allocated(), 300_000, "made once, not grown by doubling");
 
         // Later burst reserves its bytes.
         // 100 bytes/ms: bursts of 4 MB, the next once 1 MB is left.
@@ -3337,7 +3605,7 @@ mod tests {
         read(&mut l.reader(), first as usize - 900_000);
         settled(&s, 2);
         let st = l.0.state.lock();
-        assert!(st.data.capacity() - st.data.len() < CHUNK, "{} held in {}: not doubled", st.data.len(), st.data.capacity());
+        assert!(st.data.allocated() - st.data.in_memory() < CHUNK, "{} held in {}: not doubled", st.data.in_memory(), st.data.allocated());
     }
 
     #[test]

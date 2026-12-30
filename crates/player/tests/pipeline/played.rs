@@ -244,6 +244,8 @@ fn a_song_of_another_format_says_so() {
     let all = told(tracks, crossfade(FADE_S as i32), |p| {
         let here = Arc::new(AtomicBool::new(false));
         p.tracks.arriving.push(("b".into(), here.clone()));
+        // Read beside the next song, the ending would be in the mix at once.
+        p.tracks.held = true;
         p.play_from(0);
         assert!(p.run_until(20_000, |p| p.engine.holding()));
         p.engine.lock_rate = false;

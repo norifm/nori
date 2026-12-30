@@ -1269,21 +1269,21 @@ fn a_bass_handoff_the_file_does_not_reach_is_over_with_it() {
 #[test]
 fn repeated_pickup_never_waits_for_a_slow_reader() {
     use nori_player::{pcm::Format, pipeline::{Patience, Reading}, queue::PlaybackError, transitions::WindowSong};
-    use std::{cell::Cell, rc::Rc};
+    use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
 
-    struct Limited(nori_player::sim::Reading, Option<Rc<Cell<bool>>>);
+    struct Limited(nori_player::sim::Reading, Option<Arc<AtomicBool>>);
     impl Reading for Limited {
         fn format(&self) -> Format { self.0.format() }
         fn duration_us(&self) -> i64 { self.0.duration_us() }
         fn buffer(&self) -> &[u8] { self.0.buffer() }
         fn at_us(&self) -> i64 { self.0.at_us() }
         fn ready(&mut self) -> bool {
-            self.at_us() < 8_180_000 || self.1.as_ref().is_none_or(|gate| gate.get())
+            self.at_us() < 8_180_000 || self.1.as_ref().is_none_or(|gate| gate.load(Relaxed))
         }
         fn fill(&mut self) -> bool { self.0.fill() }
     }
 
-    struct Stream(Tracks, Rc<Cell<bool>>, usize);
+    struct Stream(Tracks, Arc<AtomicBool>, usize);
     impl Songs for Stream {
         type Reading = Limited;
         fn about(&self, id: &ItemKey) -> WindowSong { self.0.about(id) }
@@ -1304,7 +1304,7 @@ fn repeated_pickup_never_waits_for_a_slow_reader() {
             let mut tracks = Tracks::default();
             tracks.push(Track::new("a", Audio::pcm(RATE, 2, &vec![0; frames(27.0) * 2])));
             tracks.push(Track::new("b", Audio::pcm(rate, channels, &b)));
-            let source = Stream(tracks, Rc::new(Cell::new(!slow)), 0);
+            let source = Stream(tracks, Arc::new(AtomicBool::new(!slow)), 0);
             let mut queue = Playlist::default();
             queue.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
             let mut p = Player::build(source, queue, Planned { plan: Some(m), now_ms: 0, log: Vec::new(), trace }, AudioTrack::new());
@@ -1315,7 +1315,7 @@ fn repeated_pickup_never_waits_for_a_slow_reader() {
                 p.turn(p.now_ms + STEP_MS);
                 if slow && tick * STEP_MS == 9_130 {
                     assert!(p.starved());
-                    p.tracks.1.set(true);
+                    p.tracks.1.store(true, Relaxed);
                 }
                 clocks.push((p.current(), p.position_ms()));
                 if p.ended() { break; }

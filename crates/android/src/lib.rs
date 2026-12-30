@@ -14,8 +14,11 @@ use jni::JNIEnv;
 include!(concat!(env!("OUT_DIR"), "/uniffi_bindgen_kotlin_jni.uniffi.rs"));
 
 /// Counts heap use for the perf report (`nori_core::heap`).
+#[cfg(not(test))]
 #[global_allocator]
 static HEAP: nori_core::heap::Counting = nori_core::heap::Counting;
+#[cfg(test)]
+nori_testdir::count_allocations!();
 
 mod covers;
 mod dsp;

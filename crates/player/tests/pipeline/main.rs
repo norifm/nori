@@ -7,6 +7,7 @@ mod chain;
 mod common;
 mod controls;
 mod crossfade;
+mod decks;
 mod dj_timing;
 mod gain;
 mod gapless;

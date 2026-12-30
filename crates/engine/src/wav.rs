@@ -286,7 +286,7 @@ mod tests {
         t.play();
         for channels in [2, 1] {
             t.open(Format { rate: 44_100, channels, encoding: Encoding::Pcm16 });
-            t.write(&vec![0u8; 44_100 * channels * 2], 1_000.0);
+            t.write(&vec![0u8; 44_100 * channels * 2], Encoding::Pcm16, 1_000.0);
             // The pull that leaves half a second wakes this thread, the track's engine.
             t.wake_at(500_000);
             let until = Instant::now() + nori_testdir::STUCK;

@@ -14,6 +14,7 @@
 //! sends the file's own packets instead ([`CastOffload`], the same connection and counts).
 
 use nori_player::key::ItemKey;
+use nori_player::pcm::{Depth, Finish};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread::{JoinHandle, Thread};
@@ -130,8 +131,8 @@ struct State {
     ramps: VecDeque<(Option<f32>, f32, i64)>,
     /// A flush asked for that has not gone to the device yet.
     flush: Option<Flush>,
-    /// The next ring goes on after what the device holds ([`AudioOutput::goes_on`]); otherwise its
-    /// first step drops that.
+    /// The next ring, or song's packets, go on after what the device holds ([`AudioOutput::goes_on`]);
+    /// otherwise that is dropped first.
     goes_on: bool,
     drop_held: bool,
     link: Link,
@@ -507,9 +508,10 @@ impl Pump {
         let ch = f.channels as usize;
         self.samples.resize(n * ch, 0.0);
         let got = self.feed.pull(&mut self.samples);
+        let from = self.feed.position().saturating_sub(got as u64);
         if self.feed.flushed() {
             // A flush between the look and the pull: what the pull took is taken again after it.
-            self.feed.rewind_to(self.feed.position().saturating_sub(got as u64));
+            self.feed.rewind_to(from);
             self.flushed(&mut st, &mut out);
             drop(st);
             sh.send(&out);
@@ -518,22 +520,10 @@ impl Pump {
         }
         sh.sent(&mut st, got as u64);
         drop(st);
-        let samples = &self.samples[..got * ch];
         let at = out.len();
         out.extend_from_slice(&[0; 5]);
-        match f.bits {
-            24 => {
-                for &v in samples {
-                    let s = (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
-                    out.extend_from_slice(&s.to_le_bytes()[..3]);
-                }
-            }
-            _ => {
-                for &v in samples {
-                    out.extend_from_slice(&((v * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
-                }
-            }
-        }
+        let depth = if f.bits == 24 { Depth::Bits24 } else { Depth::Bits16 };
+        Finish::new(depth, ch, from).write(&self.samples[..got * ch], &mut out);
         // An Audio frame in place: its length and kind before the samples.
         let len = (out.len() - at - 4) as u32;
         out[at..at + 4].copy_from_slice(&len.to_le_bytes());
@@ -701,6 +691,11 @@ impl AudioOutput for DeepOutput {
         self.shared.latency_us(&st)
     }
 
+    fn held_us(&self) -> u64 {
+        let st = self.shared.st.lock();
+        st.rates.us(self.shared.played(&st), st.sent)
+    }
+
     fn takes_float(&mut self) -> bool {
         true
     }
@@ -744,6 +739,11 @@ impl AudioOutput for DeepOutput {
 
     fn goes_on(&mut self) {
         self.shared.st.lock().goes_on = true;
+    }
+
+    /// The pump sleeps between bursts.
+    fn ahead_us(&self) -> i64 {
+        nori_player::burst::BUFFER_US
     }
 
     fn depth_us(&self) -> i64 {
@@ -841,7 +841,7 @@ impl OffloadOutput for CastOffload {
         }
     }
 
-    /// Drops what the device holds and says the codec before the first packet.
+    /// Says the codec before the first packet, which follows what the device holds if it goes on; else drops that.
     fn open(&mut self, coded: Coded, bytes: usize) -> Result<usize, String> {
         let sh = self.shared.clone();
         let mut st = sh.st.lock();
@@ -849,14 +849,20 @@ impl OffloadOutput for CastOffload {
             return Err("the cast's device is gone".into());
         }
         let mut out = Vec::new();
-        sh.flush(&mut st, None, &mut out);
+        let goes_on = std::mem::take(&mut st.goes_on) && st.flushing.is_none();
+        if !goes_on {
+            sh.flush(&mut st, None, &mut out);
+        }
         let codec = if coded.coding == Coding::Flac { Codec::Flac } else { Codec::Mp3 };
         st.format = Some(Format { rate: coded.rate, channels: coded.channels.clamp(1, 8) as u8, bits: 0, codec });
         st.format_due = true;
         let base = st.sent;
         st.offloaded = Some(Offloaded { engine: std::thread::current(), base, song: None, header: None });
-        // The depth at the codec, so the device asks.
-        sh.controls(&mut st, &mut out);
+        // The depth at the codec, so the device asks. Going on, that is said with the format, and the device
+        // plays: it is not told of the pause between the two outputs.
+        if !goes_on {
+            sh.controls(&mut st, &mut out);
+        }
         sh.ramps(&mut st, None, &mut out);
         drop(st);
         sh.send(&out);

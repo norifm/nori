@@ -13,7 +13,7 @@ use nori_player::automix::flow;
 use nori_player::automix::plan::{matches_duration, sung_opening, tempo_limit};
 #[cfg(test)]
 use nori_player::automix::ANALYSIS_VERSION;
-use nori_player::engine::Plan;
+use nori_player::engine::{Plan, Planning};
 use nori_player::played::{differing, Answer, Change, Changed, Offers, Record, Step, Trace};
 use nori_player::transitions::{engine_plan, pick, plans, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
@@ -22,6 +22,22 @@ use parking_lot::Mutex;
 
 use super::mixing::{adopt, refined, Mixing};
 use super::store::{get, get_with_lyrics, missing};
+
+/// Told by the planner's thread when it begins (true) and ends (false) working out a plan asked for ([`Planner::ask`]).
+pub type AtWork = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// What a plan is asked for by, and what it holds for: it is another question once anything a plan depends on changed.
+#[derive(Clone, PartialEq)]
+struct Question {
+    song: ItemKey,
+    entry: u64,
+    generation: u64,
+    parting: Parting,
+}
+
+/// How many answers are kept: the song heard, the one read ahead of it, and each once more with another parting.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const ANSWERS_KEPT: usize = 4;
 
 /// How many recent plans are kept for screens.
 const NOTES_KEPT: usize = 4;
@@ -77,6 +93,14 @@ struct State {
     /// What the player last said of the endings of two queue entries ([`Planner::parting`]), the newer first: the next song's
     /// is settled while the mix out of the one heard is still to come.
     partings: [(u64, Parting); 2],
+    /// Questions the planner's thread has yet to answer ([`Planner::ask`]), and its last answers.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    asked: Vec<Question>,
+    /// That thread is at them.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    answering: bool,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    answers: Vec<(Question, Option<Plan>)>,
     /// The last "no transition" answer: queue entry, generation, and why (`None`: the planner chose gapless).
     none: Option<(u64, u64, Option<Skip>)>,
     /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
@@ -89,7 +113,7 @@ struct State {
 
 impl State {
     const fn new() -> Self {
-        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, partings: [(0, Parting::Open); 2], none: None, made: Vec::new(), handed: None, trace: None }
+        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, partings: [(0, Parting::Open); 2], asked: Vec::new(), answering: false, answers: Vec::new(), none: None, made: Vec::new(), handed: None, trace: None }
     }
 
     fn take_prefs(&mut self, prefs: TransitionPrefs) {
@@ -97,6 +121,12 @@ impl State {
             self.prefs = Some(prefs);
             self.generation += 1;
         }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn question(&self, song: &ItemKey, entry: u64) -> Question {
+        let parting = self.partings.iter().find(|(s, _)| *s == entry).map_or(Parting::Open, |x| x.1);
+        Question { song: song.clone(), entry, generation: self.generation, parting }
     }
 
     fn duration_of(&self, song_id: &ItemKey) -> i64 {
@@ -164,6 +194,10 @@ pub struct Planner {
     /// The thread measurements are finished and stored on, never the audio thread. Started on first use.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: OnceLock<Mutex<Sender<Finished>>>,
+    /// The thread plans are worked out on: analyses are read from the database and plugins asked, which can take longer
+    /// than the output has music. Started on first use, and ended with the planner.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    planning: OnceLock<Mutex<Sender<AtWork>>>,
     /// Told after each plan made.
     planned: Mutex<Option<Planned>>,
     /// The profile's songs are measured (`ProfileRules::measures`), whether AutoMix is on or not.
@@ -195,7 +229,7 @@ impl Planner {
     }
 
     pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None), worked: Mutex::new(Vec::new()) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planning: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None), worked: Mutex::new(Vec::new()) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -292,6 +326,94 @@ impl Planner {
         p.generation += 1;
         drop(p);
         self.changed.notify();
+    }
+
+    /// [`Planner::plan_for`] for a caller that can't wait: worked out on the planner's own thread, `at_work` told before and
+    /// after, and there when asked for again. The same answer is given until something it was made from changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ask(self: &Arc<Self>, outgoing_id: &ItemKey, seq: u64, at_work: &AtWork) -> Planning {
+        {
+            let mut p = self.state.lock();
+            let q = p.question(outgoing_id, seq);
+            if let Some((_, plan)) = p.answers.iter().find(|(a, _)| *a == q) {
+                return Planning::Made(plan.clone());
+            }
+            if !p.asked.contains(&q) {
+                p.asked.retain(|a| a.entry != seq);
+                p.asked.push(q);
+            }
+            if std::mem::replace(&mut p.answering, true) {
+                return Planning::Working;
+            }
+        }
+        at_work(true);
+        let thread = self.planning.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<AtWork>();
+            let me = Arc::downgrade(self);
+            std::thread::Builder::new()
+                .name("nori-planner".into())
+                .spawn(move || {
+                    for at_work in rx {
+                        while me.upgrade().is_some_and(|p| p.answer_next()) {
+                            // The next one is begun before the last is told of, so the thread is at work throughout.
+                            at_work(true);
+                            at_work(false);
+                        }
+                        at_work(false);
+                    }
+                })
+                .expect("the planner's thread starts");
+            Mutex::new(tx)
+        });
+        let _ = thread.lock().send(at_work.clone());
+        Planning::Working
+    }
+
+    /// The web has no threads: there the plan is worked out at once.
+    #[cfg(target_arch = "wasm32")]
+    pub fn ask(&self, outgoing_id: &ItemKey, seq: u64, _at_work: &AtWork) -> Planning {
+        Planning::Made(self.plan_for(outgoing_id, seq))
+    }
+
+    /// Answers the question asked first; whether another waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_next(&self) -> bool {
+        let q = self.state.lock().asked.first().cloned();
+        if let Some(q) = q {
+            self.answer(q);
+        }
+        let mut p = self.state.lock();
+        p.answering = !p.asked.is_empty();
+        p.answering
+    }
+
+    /// Works out the plan `q` asks for.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer(&self, q: Question) {
+        let kept = (self.read_settings)();
+        let mut p = self.state.lock();
+        if let Some(kept) = kept {
+            p.take_prefs(kept);
+        }
+        // What the plan is made from is read from here on: what changes later makes it another question.
+        let now = p.question(&q.song, q.entry);
+        drop(p);
+        let plan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.plan_for(&now.song, now.entry))).unwrap_or_else(|_| {
+            alog::info(&format!("the plan out of {} could not be worked out: gapless", now.song));
+            None
+        });
+        let mut p = self.state.lock();
+        p.asked.retain(|a| *a != q);
+        p.answers.retain(|(a, _)| *a != now);
+        if p.answers.len() >= ANSWERS_KEPT {
+            p.answers.remove(0);
+        }
+        p.answers.push((now, plan));
+    }
+
+    /// Plans are worked out anew from now on: something they are made from changed that the planner is not told of.
+    pub fn ask_anew(&self) {
+        self.state.lock().generation += 1;
     }
 
     /// The engine's question: how to mix out of song `outgoing_id` as queue entry `seq`, if at all.
@@ -561,6 +683,7 @@ impl Planner {
         let mut p = self.state.lock();
         p.keep(None, TransitionNote::of(outgoing_id, incoming_id, t, plan.is_some()), plan.clone());
         p.handed = plan.map(|plan| Handed { song: outgoing_id.clone(), entry: None, plan });
+        p.generation += 1;
     }
 
     /// The plan out of this queue entry. None while unplanned, Some(None) for gapless.
@@ -804,6 +927,36 @@ mod tests {
         assert_eq!(planner.wants_analysis(&k("s")), Some(0), "a library song, its length unknown");
         assert_eq!(planner.wants_analysis(&k("ext-2")), Some(0), "a provider's song, from the bytes it plays");
         assert_eq!(planner.wants_analysis(&k("radio:1")), None, "a station's stream never ends");
+    }
+
+    /// Asked without waiting, a plan is there on the next ask after the planner's thread is done; the same one until
+    /// something it was made from changes, or the player says otherwise of the ending.
+    #[test]
+    fn asked_for_plans_are_worked_out_apart() {
+        let planner = Planner::new(Arc::new(nori_db::Profile::default()), Box::new(|| Some(TransitionPrefs { crossfade_s: 6, ..nori_player::sim::prefs_off() })));
+        let song = |id: &str| WindowSong { id: k(id), title: id.into(), duration_ms: 200_000, ..Default::default() };
+        planner.transition_window(vec![song("a"), song("b")], vec![1, 2], false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let at_work: AtWork = Arc::new(move |on| tx.lock().send(on).unwrap());
+        let ask = || planner.ask(&k("a"), 1, &at_work);
+        let done = || assert_eq!((rx.recv(), rx.recv()), (Ok(true), Ok(false)));
+        assert_eq!(ask(), Planning::Working);
+        done();
+        let Planning::Made(Some(plan)) = ask() else { panic!("a crossfade") };
+        assert_eq!(plan.incoming_id, k("b"));
+        assert_eq!(ask(), Planning::Made(Some(plan.clone())));
+        assert!(rx.try_recv().is_err(), "answered from memory");
+        planner.parting(1, Parting::Refused);
+        assert_eq!(ask(), Planning::Working);
+        done();
+        planner.transition_window(vec![song("a"), song("c")], vec![1, 3], false);
+        assert_eq!(ask(), Planning::Working);
+        done();
+        assert!(matches!(ask(), Planning::Made(Some(p)) if p.incoming_id == k("c")));
+        planner.ask_anew();
+        assert_eq!(ask(), Planning::Working);
+        done();
     }
 
     /// One id in two sources is two songs: each is read and stored in its own source's rows.
