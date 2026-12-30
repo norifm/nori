@@ -147,8 +147,8 @@ struct List {
     origin: Option<PageOrigin>,
     /// The playlist it is, when the profile may change it (the core's `playlist_editable_in`).
     editable: Option<Playlist>,
-    /// The playlist it is, by its id, when downloaded whole it is kept so as it changes: one of a source
-    /// of the profile, as the core keeps playlists (`download_playlist`).
+    /// The id it is kept downloaded under as it changes once downloaded whole (`Fetch::kept_id`): a
+    /// playlist of a source of the profile, or the favorites.
     kept: Option<String>,
     /// A playlist's page: the order `songs` are kept in, as shown.
     order: Option<ListOrder>,
@@ -1512,11 +1512,10 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_MIX => {
             let shown = || match core.mix_page(arg.clone()) {
                 MixLookup::Ready { sheet } => {
-                    let list = keep_list(
-                        token,
-                        sheet.songs.clone(),
-                        Some(PageOrigin::new(OriginKind::Mix, sheet.id.as_str())),
-                    );
+                    let list = keep(List {
+                        id: 0, token, songs: sheet.songs.clone(), origin: Some(PageOrigin::new(OriginKind::Mix, sheet.id.as_str())),
+                        editable: None, kept: Fetch::Mix(sheet.id.clone()).kept_id(), order: None, parts: Vec::new(),
+                    });
                     send(
                         token,
                         &json!({
@@ -2804,8 +2803,16 @@ pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const 
             Ok((songs, _)) => songs,
             Err(error) => return action(Err::<i32, _>(error)),
         };
-        // A playlist of a source of the profile is kept downloaded as it changes.
-        let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && matches!(it.at(), nori_core::sources::PlaylistAt::Source { .. })).map(|it| it.id);
+        // A playlist of a source of the profile, and the favorites, are kept downloaded as they change.
+        let kept = match kind {
+            PAGE_PLAYLIST => {
+                let it = ItemRef::taken(&id);
+                let at = it.at();
+                Fetch::Playlist(it.id, at).kept_id()
+            }
+            PAGE_MIX => Fetch::Mix(id).kept_id(),
+            _ => None,
+        };
         with_session(|s| action(Ok(act_on(s, songs, act, kept)))).unwrap_or(std::ptr::null_mut())
     })
 }

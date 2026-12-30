@@ -610,7 +610,11 @@ impl Core {
     /// as [`Client::kept_playlists_sync`] finds them, and those leaving it go when keeping it brought them.
     /// Removing all its downloads stops keeping it. Another source's playlist (its songs' one source, a
     /// group's member) is kept in that source's rows, as when its profile is open alone.
+    /// The favorites ([`favorites_kept_id`]) are kept in the rows of each source they come from.
     pub fn download_playlist(&self, id: String, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
+        if id == kept::FAVORITES && self.is_group() {
+            return self.keep_group_favorites(songs);
+        }
         let member = crate::sources::one_source(&songs).flatten().map(|m| {
             let c = self.source(&m);
             (m, c)
@@ -830,6 +834,20 @@ impl Core {
         Ok(KeptChange { queued, gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect() })
     }
 
+    /// A group's favorites kept downloaded, each source's in its own rows. A source with none yet is kept
+    /// too, so its first favorite is downloaded as well.
+    fn keep_group_favorites(&self, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
+        let mut change = KeptChange::default();
+        for (m, c) in self.others() {
+            let rules = c.core.rules();
+            if rules.downloads && rules.stars {
+                let own = songs.iter().filter(|s| s.source.as_ref() == Some(&m)).cloned().collect();
+                change.add(self.keep_playlist(Some((&m, &c.core)), kept::FAVORITES.into(), own)?);
+            }
+        }
+        Ok(change)
+    }
+
     /// Only fresh downloads belong to the kept playlists. A song already saved on its own stays independent.
     fn queue_playlist(&self, keeper: &Core, source: &Option<String>, id: String, songs: Vec<crate::Song>) -> crate::Result<(DownloadQueued, Update)> {
         let held = songs.iter().filter(|s| s.source == *source).map(|s| s.id.clone()).collect();
@@ -882,10 +900,11 @@ impl Core {
                 " WHERE ks2.server=kp.server AND ks2.playlist=kp.id AND d.done=1 AND d.cover_art IS NOT NULL ORDER BY ks2.at, d.ts DESC LIMIT 1) ",
                 "FROM kept_playlists kp JOIN kept_songs ks ON ks.server=kp.server AND ks.playlist=kp.id ",
                 "JOIN downloads i ON i.server=ks.server AND i.id=ks.song ",
-                "WHERE kp.server ", crate::db::in_profile!(), " AND i.done=1 ",
+                "WHERE kp.server ", crate::db::in_profile!(), " AND kp.id<>?1 AND i.done=1 ",
                 "GROUP BY kp.server, kp.id"
             ))?;
-            let rows = st.query_map([], |r| {
+            // The favorites have a page of their own.
+            let rows = st.query_map([kept::FAVORITES], |r| {
                 Ok((
                     r.get::<_, Option<String>>(0)?,
                     r.get::<_, String>(1)?,
@@ -1188,6 +1207,31 @@ impl Client {
     pub async fn kept_playlist_written(&self, w: Write) -> NetResult<KeptChange> {
         self.kept_written_in(None, w).await
     }
+
+    /// After a song of `source` (None: the profile's own) was starred or unstarred: that source's favorites,
+    /// when kept downloaded, are brought up to date now, not at the next look. Presses made while one look
+    /// is on its way share the next.
+    pub async fn kept_favorites_written(&self, source: Option<String>) -> NetResult<KeptChange> {
+        let member = source.as_deref().and_then(|m| Some((m, self.core.source(m)?)));
+        let c = member.as_ref().map_or(self, |(_, c)| c);
+        if !self.core.rules().downloads || !nori_transfers::kept::keeps(&c.core.db.lock(), kept::FAVORITES)? {
+            return Ok(KeptChange::default());
+        }
+        c.core.favorites_moved.store(true, Ordering::Relaxed);
+        let _sync = c.core.kept_sync.lock().await;
+        if !c.core.favorites_moved.swap(false, Ordering::Relaxed) || !nori_transfers::kept::kept(&mut c.core.db.lock())?.iter().any(|id| id == kept::FAVORITES) {
+            return Ok(KeptChange::default());
+        }
+        let songs = nori_tasks::background(c.favorite_songs_answered()).await?;
+        let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+        Ok(self.core.keep_playlist(member.as_ref().map(|(m, c)| (*m, &*c.core)), kept::FAVORITES.into(), songs)?)
+    }
+}
+
+/// The id [`Core::download_playlist`] keeps the account's favorite songs downloaded under.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn favorites_kept_id() -> String {
+    kept::FAVORITES.into()
 }
 
 impl Client {
@@ -1197,7 +1241,20 @@ impl Client {
         let c = member.map_or(self, |(_, c)| c);
         let _sync = c.core.kept_sync.lock().await;
         let source = member.map(|(m, _)| m.to_string());
-        let kept = nori_transfers::kept::kept(&mut c.core.db.lock())?;
+        let mut kept = nori_transfers::kept::kept(&mut c.core.db.lock())?;
+        let mut complete = true;
+        if let Some(at) = kept.iter().position(|id| id == kept::FAVORITES) {
+            let id = kept.remove(at);
+            match c.favorite_songs_answered().await {
+                Ok(songs) => {
+                    let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+                    let (queued, update) = self.core.queue_playlist(&c.core, &source, id, songs)?;
+                    kept::record(&mut c.core.db.lock(), update)?;
+                    change.add(KeptChange { queued, gone: Vec::new() });
+                }
+                Err(_) => complete = false,
+            }
+        }
         let listed = if kept.is_empty() {
             Vec::new()
         } else {
@@ -1205,7 +1262,6 @@ impl Client {
             let Page::Playlists { v } = c.read_now_parts(Read::PlaylistList, None).await? else { return Ok(()) };
             v
         };
-        let mut complete = true;
         for id in kept {
             if let Some(p) = listed.iter().find(|p| p.id == id) {
                 // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
@@ -1238,6 +1294,21 @@ impl Client {
             change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
         }
         Ok(())
+    }
+
+    /// This source's favorite songs, asked of it now, with this device's own marks. Where its list may be cut
+    /// short ([`crate::providers::Provider::lists_all_favorites`]) a downloaded one it leaves out stays,
+    /// unless it was unstarred here.
+    async fn favorite_songs_answered(&self) -> NetResult<Vec<crate::Song>> {
+        let Page::StarredPage { v } = self.read_now(Read::StarredItems).await? else { return Err(crate::providers::nowhere("favorites")) };
+        let mut songs = v.songs;
+        if !self.core.provider().lists_all_favorites() {
+            let listed: std::collections::HashSet<String> = songs.iter().map(|s| s.id.clone()).collect();
+            let held = nori_transfers::kept::songs(&self.core.db.lock(), kept::FAVORITES)?;
+            let left_out = held.into_iter().filter(|id| !listed.contains(id) && self.core.starred(crate::client::Starrable::Song, id, true));
+            songs.extend(left_out.filter_map(|id| self.core.download_song(&ItemKey::own(id))));
+        }
+        Ok(songs)
     }
 
     /// [`Client::kept_playlist_written`] of a playlist of `member` (its id and client; None: this

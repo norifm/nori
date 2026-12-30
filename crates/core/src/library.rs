@@ -1601,6 +1601,48 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    fn loved(wire: &crate::client::tests::Fake, songs: &[&str]) {
+        let song: Vec<_> = songs.iter().map(|id| serde_json::json!({"id": id, "title": id})).collect();
+        wire.unroute("getStarred2");
+        wire.route("getStarred2", &serde_json::json!({"subsonic-response": {"status": "ok", "starred2": {"song": song}}}).to_string());
+    }
+
+    /// Favorites kept downloaded follow the hearts, pressed here or elsewhere: a new one is downloaded, and
+    /// one unstarred goes unless it was downloaded by itself.
+    #[test]
+    fn favorites_kept_downloaded_follow_the_hearts() {
+        use crate::transfers::{favorites_kept_id, KeptCheck::Opened};
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let song = |id: &str| Song { id: id.into(), title: id.into(), ..Default::default() };
+        let own = |ids: &[&str]| ids.iter().map(|id| ItemKey::own(*id)).collect::<Vec<_>>();
+        loved(&wire, &["a", "b"]);
+        assert_eq!(block(c.kept_favorites_written(None)).unwrap(), Default::default(), "not kept: nothing is downloaded or asked");
+        assert!(wire.asked().is_empty());
+
+        c.core.download_queue(vec![song("mine")]).unwrap();
+        let first = c.core.download_playlist(favorites_kept_id(), vec![song("a"), song("mine")]).unwrap();
+        assert_eq!(first.queued.fresh, own(&["a"]));
+        loved(&wire, &["b", "a", "mine"]);
+        assert_eq!(block(c.kept_favorites_written(None)).unwrap().queued.fresh, own(&["b"]), "starred here");
+        loved(&wire, &["c", "b", "a", "mine"]);
+        assert_eq!(block(c.kept_playlists_sync(Opened)).unwrap().queued.fresh, own(&["c"]), "starred on another device");
+        loved(&wire, &["c", "b"]);
+        assert_eq!(block(c.kept_favorites_written(None)).unwrap().gone, own(&["a"]), "a song downloaded by itself stays");
+
+        wire.unroute("getStarred2");
+        wire.fail(crate::transport::FailureKind::Connect);
+        assert!(block(c.kept_favorites_written(None)).is_err());
+        loved(&wire, &[]);
+        assert_eq!(block(c.kept_playlists_sync(Opened)).unwrap().gone, own(&["b", "c"]), "an unreachable server removed nothing");
+
+        loved(&wire, &["d"]);
+        assert_eq!(block(c.kept_playlists_sync(Opened)).unwrap().queued.fresh, own(&["d"]), "emptied, they stay kept");
+        c.core.download_remove(ItemKey::own("d")).unwrap();
+        loved(&wire, &["d", "e"]);
+        assert_eq!(block(c.kept_favorites_written(None)).unwrap(), Default::default(), "their downloads removed, they are let go");
+        assert_eq!(block(c.kept_playlists_sync(Opened)).unwrap(), Default::default());
+    }
+
     const KEPT_PAIR: &str = r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"},{"id":"q","name":"q"}]}}}"#;
 
     fn playlist_holds(wire: &crate::client::tests::Fake, id: &str, songs: &[&str]) {

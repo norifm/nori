@@ -1987,12 +1987,12 @@ impl Handle {
         });
     }
 
-    /// [`Handle::download`] of what `what` names, once fetched; a playlist is kept downloaded as it
-    /// changes (`Core::download_playlist`).
+    /// [`Handle::download`] of what `what` names, once fetched; a playlist and the favorites are kept
+    /// downloaded as they change (`Core::download_playlist`).
     pub fn download_later(&self, what: Fetch) {
-        match what {
-            Fetch::Playlist(id, at @ crate::PlaylistAt::Source { .. }) => self.fetched(Fetch::Playlist(id.clone(), at), move |me, songs| me.download_playlist(id, songs)),
-            what => self.fetched(what, |me, songs| me.download(songs)),
+        match what.kept_id() {
+            Some(id) => self.fetched(what, move |me, songs| me.download_playlist(id, songs)),
+            None => self.fetched(what, |me, songs| me.download(songs)),
         }
     }
 
@@ -2670,13 +2670,24 @@ impl Handle {
 
     fn write_star(&self, key: ItemKey, kind: Starrable, on: bool, failed: impl FnOnce(NetError) + Send + 'static) {
         // The executor may poll the next press first.
+        let source = key.source.clone();
         let press = self.client.clone().prepare_star(key.source, kind, key.id, on, self.hearts());
+        let me = self.clone();
         self.run(async move {
             let result = match press {
                 Ok(press) => press.send().await,
                 Err(e) => Err(e),
             };
-            if let Err(e) = result { failed(e); }
+            match result {
+                Err(e) => failed(e),
+                // The heart stands; favorites not brought up to date now are at the next look.
+                Ok(()) if kind == Starrable::Song => {
+                    if let Ok(change) = me.client.kept_favorites_written(source).await {
+                        me.kept_changed(change, MobileData::Unapproved);
+                    }
+                }
+                Ok(()) => {}
+            }
         });
     }
 

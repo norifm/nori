@@ -250,6 +250,8 @@ pub struct Core {
     downloads: Arc<transfers::Downloads>,
     /// One automatic sync at a time for the playlists kept in these rows.
     kept_sync: Arc<futures_util::lock::Mutex<()>>,
+    /// A song was starred or unstarred since the favorites kept downloaded were last asked for.
+    favorites_moved: std::sync::atomic::AtomicBool,
     /// What the platform's stream cache holds whole (cached.rs).
     cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
@@ -347,7 +349,7 @@ pub struct Core {
 }
 
 crosses_threads!(Core {
-    id, db, server, downloads, kept_sync, cached, aired, output, pending_outputs, board, drawing, stars, listed,
+    id, db, server, downloads, kept_sync, favorites_moved, cached, aired, output, pending_outputs, board, drawing, stars, listed,
     artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
@@ -465,6 +467,7 @@ impl Core {
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
             kept_sync,
+            favorites_moved: Default::default(),
             cached: Default::default(),
             id: server,
             db,

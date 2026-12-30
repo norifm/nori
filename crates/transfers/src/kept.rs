@@ -26,6 +26,9 @@ impl KeptChange {
     }
 }
 
+/// The id the account's favorite songs are kept downloaded under, among the kept playlists.
+pub const FAVORITES: &str = "nori:favorites";
+
 /// Why the kept playlists are looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -137,6 +140,16 @@ pub fn kept(c: &mut Connection) -> rusqlite::Result<Vec<String>> {
     let ids = nori_db::decoded(tx.prepare_cached("SELECT id FROM kept_playlists WHERE server=sid() ORDER BY id")?.query_map([], |r| r.get(0))?, "kept playlists")?;
     tx.commit()?;
     Ok(ids)
+}
+
+/// Whether playlist `id` is kept downloaded.
+pub fn keeps(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM kept_playlists WHERE server=sid() AND id=?1")?.exists([id])
+}
+
+/// The songs kept playlist `id` held when last seen, in its order.
+pub fn songs(c: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    nori_db::decoded(c.prepare_cached("SELECT song FROM kept_songs WHERE server=sid() AND playlist=?1 ORDER BY at")?.query_map([id], |r| r.get(0))?, "kept playlists")
 }
 
 /// Playlist `id` holds `songs` now; `brought` came into the downloads with it. Returns the songs that left it.

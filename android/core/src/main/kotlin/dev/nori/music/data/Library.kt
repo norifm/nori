@@ -409,16 +409,23 @@ class Library(
      * [local] returns null when another device handles the press or the source is ambiguous. */
     internal suspend fun star(kind: StarKind, on: Boolean, local: (Client) -> ItemKey?) {
         val opened = clientNow()
+        var starred: Pair<Client, ItemKey>? = null
         withContext(favoriteCalls()) {
             val owner = opened ?: client
             if (owner !== clientNow()) return@withContext
             val key = local(owner) ?: return@withContext
+            starred = owner to key
             lifted { owner.prepareStar(key.source, kind.target, key.id, on, sealsMoved) }.use { press ->
                 withContext(Dispatchers.IO) { lifted { press.send() } }
             }
             // Now the server has it, so the lists that come from it can be asked again.
             _starsVersion.update { it + 1 }
             if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
+        }
+        val (owner, key) = starred ?: return
+        // The heart stands; favorites not brought up to date now are at the next look ([syncKept]).
+        if (kind == StarKind.SONG) withContext(Dispatchers.IO) {
+            runCatching { owner.keptFavoritesWritten(key.source) }.onSuccess { keptChanged(owner, it) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
     }
 

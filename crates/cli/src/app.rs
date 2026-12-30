@@ -8199,8 +8199,8 @@ impl App {
                     self.cmds.push(Cmd::DownloadStop(pending));
                 }
             }
-            // A playlist is downloaded whole, so it is kept downloaded as it changes.
-            PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { .. }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
+            // A playlist and the favorites are downloaded whole, so they are kept downloaded as they change.
+            PageAction::Download { act: DownloadAct::Missing } if fetch.as_ref().is_some_and(|f| f.kept_id().is_some()) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
             PageAction::Download { act: DownloadAct::Missing } => {
                 let missing: Vec<Song> = songs.into_iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(s)) != Some(&SongDownload::Done)).collect();
                 self.cmds.push(Cmd::Download(missing));

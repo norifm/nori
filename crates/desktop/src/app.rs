@@ -5309,7 +5309,7 @@ impl App {
         let Some(fetch) = self.page_fetch.clone() else { return };
         match act {
             0 | 3 => self.on_session(|s| s.download_later(fetch)),
-            1 if matches!(fetch, Fetch::Playlist(..)) => self.on_session(|s| s.download_later(fetch)),
+            1 if fetch.kept_id().is_some() => self.on_session(|s| s.download_later(fetch)),
             1 => {
                 let Some(s) = &self.session else { return };
                 let ids: Vec<nori_core::ItemKey> = self.page_songs.iter().map(nori_core::Keyed::key).collect();
