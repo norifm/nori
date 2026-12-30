@@ -35,8 +35,6 @@ struct Live {
     configure: Func,
     process: Func,
     reset: Func,
-    save: Func,
-    restore: Func,
 }
 
 struct Stage {
@@ -96,8 +94,6 @@ impl Stage {
             configure,
             process: func(&mut store, &instance, "process")?,
             reset: func(&mut store, &instance, "reset")?,
-            save: func(&mut store, &instance, "save")?,
-            restore: func(&mut store, &instance, "restore")?,
             store,
         })
     }
@@ -164,18 +160,6 @@ impl SoundStage for Stage {
         self.guarded(|l| call::<_, ()>(&mut l.store, l.reset, ()));
     }
 
-    fn save(&mut self, into: &mut Vec<u8>) {
-        into.clear();
-        self.guarded(|l| {
-            let (state,): (WasmList<u8>,) = call(&mut l.store, l.save, ())?;
-            into.extend_from_slice(state.as_le_slice(&l.store));
-            Ok(())
-        });
-    }
-
-    fn restore(&mut self, from: &[u8]) {
-        self.guarded(|l| call::<_, ()>(&mut l.store, l.restore, (from,)));
-    }
 }
 
 /// Where the music plays, as the WIT says it. Nori tells no car or cast route apart from the others.

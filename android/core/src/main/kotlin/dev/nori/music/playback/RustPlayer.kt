@@ -154,7 +154,7 @@ internal object RustPlayerJni {
 @UnstableApi
 internal class RustBridge(private val player: EnginePlayer) {
     /** [encoding] is `AudioFormat.ENCODING_*`: 16-bit, 24-bit packed (a song played as it is) or float. */
-    fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int): AudioTrack? = player.openTrack(rate, channels, encoding, frames)
+    fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int, wide: Boolean): AudioTrack? = player.openTrack(rate, channels, encoding, frames, wide)
     /** [end]: the byte the request stops before, -1 for the rest. [ticket]: the request's number, by which [cancel] calls it off (see [Tickets]). */
     fun open(url: String, key: String, from: Long, end: Long, ticket: Long): RustBody? = player.open(url, key, from, end, ticket)
     /** The Rust side lets a request go that has not answered or sends nothing: its call is cancelled. From any of its threads. */
@@ -1262,14 +1262,15 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /**
      * The engine's AudioTrack: music attributes, a deep buffer in the power-saving mode (the framework's deep-buffer output, which wakes least), pinned to a DAC
-     * when bit-perfect is on, and the route told to the engine whenever it changes. Called on the engine's
-     * thread.
+     * when bit-perfect is on, and the route told to the engine whenever it changes. [wide]: 24 bits where the
+     * song has 16. Called on the engine's thread.
      */
-    internal fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int): AudioTrack? = runCatching {
+    internal fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int, wide: Boolean): AudioTrack? = runCatching {
         val width = when (encoding) { AudioFormat.ENCODING_PCM_FLOAT -> 4; AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3; else -> 2 }
         // The DAC's mixer attributes are read by the framework when the track is built: set for this format first.
         val channelMask = mask(channels)
-        nori.dac.onFormat(rate, encoding, channelMask)
+        // A DAC's mode is picked for the song, which a wide track is not in.
+        nori.dac.onFormat(rate, if (wide) AudioFormat.ENCODING_PCM_16BIT else encoding, channelMask)
         val bitPerfect = nori.dac.state.value.bitPerfect
         // Always opened deep, in power saving mode: a sound page's shallow buffer is the same
         // track made smaller in place (setBufferSizeInFrames, crates/android/src/track.rs), not another one.
@@ -1287,7 +1288,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         nori.dac.preferredDevice()?.let { runCatching { track.setPreferredDevice(it) } }
         nori.dac.onTrack(rate, encoding, false)
         nori.outputs.trackOpened()
-        PlaybackService.track = OpenedTrack(track, frames * channels * width, mode)
+        // Often a second one beside the track heard, which it takes over from or is let go for.
+        PlaybackService.track = OpenedTrack(track, frames * channels * width, mode, PlaybackService.track)
         track.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { r ->
             r.routedDevice?.let { d -> nori.outputs.routedTo(d); RustPlayerJni.device(h, d.type, d.productName?.toString()) }
         }, main)

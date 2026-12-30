@@ -46,6 +46,8 @@ pub mod policy;
 #[cfg(feature = "std")]
 pub mod queue;
 #[cfg(feature = "std")]
+pub mod render;
+#[cfg(feature = "std")]
 pub mod silence;
 #[cfg(feature = "std")]
 pub mod sink;

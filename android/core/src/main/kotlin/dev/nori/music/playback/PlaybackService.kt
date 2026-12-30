@@ -143,8 +143,9 @@ class PlaybackService : MediaLibraryService() {
         /** The player while the service runs; read by the test bridge and the perf build. */
         @Volatile var rustPlayer: EnginePlayer? = null
             private set
-        /** The AudioTrack the player last opened, and what was asked of it; null with no service. For the perf recorder. */
+        /** The AudioTrack the player last opened and still has, and what was asked of it; null with no service. For the perf recorder. */
         @Volatile var track: OpenedTrack? = null
+            get() = field?.live
             internal set(value) {
                 field = value
                 observer?.track(value)
@@ -1981,8 +1982,16 @@ class PlaybackService : MediaLibraryService() {
 /**
  * An AudioTrack a player opened, with what was asked of it: [askedBytes] of buffer and the performance
  * mode [askedMode]. The perf build reads what the platform made of it against that; nothing else does.
+ * [before]: the one it was opened beside.
  */
-class OpenedTrack(val track: AudioTrack, val askedBytes: Int, val askedMode: Int)
+class OpenedTrack(val track: AudioTrack, val askedBytes: Int, val askedMode: Int, before: OpenedTrack? = null) {
+    // Only the last: a longer chain would keep every track there was.
+    @Volatile private var before: OpenedTrack? = before?.also { it.before = null }
+
+    /** This one, or the one before it where only that is still open. */
+    internal val live: OpenedTrack
+        get() = before?.takeIf { track.state != AudioTrack.STATE_INITIALIZED && it.track.state == AudioTrack.STATE_INITIALIZED } ?: this
+}
 
 /**
  * What the perf build's recorder is told as it happens, for the timeline under each stretch

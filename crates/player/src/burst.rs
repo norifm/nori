@@ -5,8 +5,11 @@
 use crate::engine::Downstream;
 use crate::pcm::Format;
 
-/// Output buffer depth for bursts.
+/// Output buffer depth for bursts, where the device sleeps between them.
 pub const BUFFER_US: i64 = 10_000_000;
+/// The same for a device whose own callback wakes many times a second anyway: a deeper buffer spares it
+/// nothing, and every second of it is held again as input ([`crate::chain::Kept`]).
+pub const SHORT_BUFFER_US: i64 = 4_000_000;
 /// Offer audio again once the output holds less than this.
 pub const LOW_US: i64 = 2_000_000;
 /// Allowed overshoot of the clock beyond what was queued between two readings.

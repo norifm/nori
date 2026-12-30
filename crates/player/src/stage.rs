@@ -1,8 +1,8 @@
 //! Sound stages from outside the player (plugins'): in the master slot after the equalizer, before a
 //! ceiling that keeps whatever they make from clipping, ahead of silence skipping and speed; in the
 //! song slot on each song as it is read, before transitions. Each runs in place on a block of float
-//! samples held channel after channel, and keeps all that changes what it makes next where
-//! [`SoundStage::save`] reaches it, so the chain can go back to any frame it still holds. Besides its
+//! samples held channel after channel, and forgets what it heard long ago: a change is made by running it
+//! anew over the music before it ([`SoundStage::warm_up_ms`]). Besides its
 //! rows a stage reads the volume, the route and the song's facts ([`Inputs`]); a change of the volume,
 //! the route or its rows is spliced in like a sound change, and a song's facts start at its first frame.
 
@@ -149,10 +149,11 @@ pub trait SoundStage: Send {
     fn process(&mut self, planar: &mut [f32]);
     /// As before its first sample.
     fn reset(&mut self);
-    /// Everything of its own that changes what it makes next into `into` (its memory kept); the
-    /// chain keeps its inputs beside it.
-    fn save(&mut self, into: &mut Vec<u8>);
-    fn restore(&mut self, from: &[u8]);
+    /// How much of the music before a frame it must have heard to make that frame as if it had heard all of
+    /// it, ms: what a new one is run over before it is heard ([`crate::render::Chain`]).
+    fn warm_up_ms(&self) -> u32 {
+        1_000
+    }
 }
 
 /// Makes a plugin's stage for a format.
@@ -207,12 +208,6 @@ impl Live {
             self.stage.inputs(&self.inputs);
         }
     }
-}
-
-/// What [`Stages::save`] kept of each stage: whether it was on, its inputs and its state.
-#[derive(Default)]
-pub(crate) struct Saved {
-    stages: Vec<(bool, Option<Inputs>, Vec<u8>)>,
 }
 
 /// Above this the ceiling bends samples down, so a stage's boost never clips.
@@ -274,6 +269,11 @@ impl Stages {
         }
     }
 
+    /// The longest [`SoundStage::warm_up_ms`] of the stages that are on.
+    pub(crate) fn warm_up_ms(&self) -> u32 {
+        self.live.iter().filter(|l| l.on).map(|l| l.stage.warm_up_ms()).max().unwrap_or(0)
+    }
+
     /// Whether the stages in the chain are those `specs` ask for, none turned off.
     pub(crate) fn are(&self, specs: &[StageSpec]) -> bool {
         self.live.len() == specs.len() && self.live.iter().zip(specs).all(|(l, s)| l.on && s.same_maker(&l.maker))
@@ -282,40 +282,6 @@ impl Stages {
     pub(crate) fn reset(&mut self) {
         for l in &mut self.live {
             l.stage.reset();
-        }
-    }
-
-    pub(crate) fn save(&mut self, into: &mut Saved) {
-        into.stages.truncate(self.live.len());
-        while into.stages.len() < self.live.len() {
-            into.stages.push((false, None, Vec::new()));
-        }
-        for (l, (on, inputs, state)) in self.live.iter_mut().zip(&mut into.stages) {
-            *on = l.on;
-            match inputs {
-                Some(i) => i.clone_from(&l.inputs),
-                None => *inputs = Some(l.inputs.clone()),
-            }
-            l.stage.save(state);
-        }
-    }
-
-    /// Back to what `saved` kept, its inputs first; a stage made since is off and as new.
-    pub(crate) fn restore(&mut self, saved: &Saved) {
-        for (k, l) in self.live.iter_mut().enumerate() {
-            match saved.stages.get(k) {
-                Some((on, inputs, state)) => {
-                    l.on = *on;
-                    if let Some(i) = inputs {
-                        l.take(i);
-                    }
-                    l.stage.restore(state);
-                }
-                None => {
-                    l.on = false;
-                    l.stage.reset();
-                }
-            }
         }
     }
 
@@ -428,8 +394,6 @@ mod tests {
             right.iter_mut().for_each(|v| *v = -*v);
         }
         fn reset(&mut self) {}
-        fn save(&mut self, _: &mut Vec<u8>) {}
-        fn restore(&mut self, _: &[u8]) {}
     }
 
     impl StageMaker for Lanes {

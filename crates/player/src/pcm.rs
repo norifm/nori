@@ -1,7 +1,7 @@
 //! Interleaved PCM bytes (16-bit or float) and byte-level adapters for the sample-based mixer and
 //! stretcher.
 
-use crate::dither::Dither;
+use crate::dither::{dither_run, Dither};
 use crate::automix::stretch::{Stretcher, BLOCK};
 
 /// Sample encoding.
@@ -42,6 +42,139 @@ impl Format {
     pub fn bytes(&self, us: i64) -> usize {
         (us.max(0) * self.rate as i64 / 1_000_000) as usize * self.frame_bytes()
     }
+}
+
+/// How finished sound is written, always little-endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    Bits16,
+    /// Three bytes a sample (Android's `ENCODING_PCM_24BIT_PACKED`).
+    Bits24,
+    Float,
+}
+
+impl Depth {
+    pub fn width(self) -> usize {
+        match self {
+            Depth::Bits16 => 2,
+            Depth::Bits24 => 3,
+            Depth::Float => 4,
+        }
+    }
+}
+
+/// What the output takes: a chain ends in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    pub rate: u32,
+    pub channels: usize,
+    pub depth: Depth,
+}
+
+impl Output {
+    pub fn frame_bytes(&self) -> usize {
+        self.channels * self.depth.width()
+    }
+}
+
+/// The last step to the output, and the only one that rounds: float samples to [`Depth`], dithered where they
+/// fall between its steps. The noise belongs to the output frame, so frame 1000 made twice is the same twice.
+#[derive(Debug, Clone)]
+pub struct Finish {
+    depth: Depth,
+    channels: usize,
+    frame: u64,
+}
+
+impl Finish {
+    /// From output frame `frame` on.
+    pub fn new(depth: Depth, channels: usize, frame: u64) -> Finish {
+        Finish { depth, channels: channels.max(1), frame }
+    }
+
+    /// The output frame written next.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// `frames` more were written without this.
+    pub(crate) fn skip(&mut self, frames: u64) {
+        self.frame += frames;
+    }
+
+    /// Appends whole interleaved frames of `samples` to `out`.
+    pub fn write(&mut self, samples: &[f32], out: &mut Vec<u8>) {
+        self.round(samples, |v| v, out);
+    }
+
+    /// [`Finish::write`] from the bytes of a song (or of the chain, in float). What the output can hold
+    /// exactly it gets exactly.
+    pub fn write_bytes(&mut self, bytes: &[u8], enc: Encoding, out: &mut Vec<u8>) {
+        let whole = bytes.len() / (self.channels * enc.width()) * self.channels * enc.width();
+        let bytes = &bytes[..whole];
+        match (enc, self.depth) {
+            (Encoding::Pcm16, Depth::Bits16) | (Encoding::Float, Depth::Float) => out.extend_from_slice(bytes),
+            (Encoding::Pcm16, Depth::Bits24) => {
+                let samples = bytes.as_chunks::<2>().0;
+                for (d, &[lo, hi]) in room(out, samples.len()).iter_mut().zip(samples) {
+                    *d = [0, lo, hi];
+                }
+            }
+            (Encoding::Pcm16, Depth::Float) => {
+                let samples = bytes.as_chunks::<2>().0;
+                for (d, &s) in room(out, samples.len()).iter_mut().zip(samples) {
+                    *d = (i16::from_le_bytes(s) as f32 / 32768.0).to_le_bytes();
+                }
+            }
+            (Encoding::Float, _) => return self.round(bytes.as_chunks::<4>().0, f32::from_le_bytes, out),
+        }
+        self.frame += (whole / (self.channels * enc.width())) as u64;
+    }
+
+    /// `samples`, whole frames of `channels` from output frame `frame` on, in 16 bits into `out`: for a reader
+    /// that has its place. A frame whose channels are the same stays it (a mono song).
+    pub fn samples_16(samples: &[f32], channels: usize, frame: u64, out: &mut [i16]) {
+        dither_run::<15, _, _>(samples, |v| v, channels, frame, out, |v| v as i16);
+    }
+
+    /// [`Finish::samples_16`] in 24 bits, packed.
+    pub fn samples_24(samples: &[f32], channels: usize, frame: u64, out: &mut [[u8; 3]]) {
+        dither_run::<7, _, _>(samples, |v| v, channels, frame, out, packed);
+    }
+
+    /// 16-bit samples in 24 bits, packed: the same, exactly.
+    pub fn widened(samples: &[i16], out: &mut [[u8; 3]]) {
+        for (d, s) in out.iter_mut().zip(samples) {
+            let [lo, hi] = s.to_le_bytes();
+            *d = [0, lo, hi];
+        }
+    }
+
+    fn round<I: Copy>(&mut self, samples: &[I], load: impl Fn(I) -> f32, out: &mut Vec<u8>) {
+        let frames = samples.len() / self.channels;
+        let samples = &samples[..frames * self.channels];
+        let (n, ch, frame) = (samples.len(), self.channels, self.frame);
+        match self.depth {
+            Depth::Bits16 => dither_run::<15, _, _>(samples, load, ch, frame, room::<2>(out, n), |v| (v as i16).to_le_bytes()),
+            Depth::Bits24 => dither_run::<7, _, _>(samples, load, ch, frame, room::<3>(out, n), packed),
+            Depth::Float => room::<4>(out, n).iter_mut().zip(samples).for_each(|(d, &s)| *d = load(s).to_le_bytes()),
+        }
+        self.frame += frames as u64;
+    }
+}
+
+/// The lower 24 bits.
+#[inline(always)]
+fn packed(v: i32) -> [u8; 3] {
+    let [a, b, c, _] = v.to_le_bytes();
+    [a, b, c]
+}
+
+/// Room for `n` more samples of `W` bytes at the end of `out`.
+fn room<const W: usize>(out: &mut Vec<u8>, n: usize) -> &mut [[u8; W]] {
+    let at = out.len();
+    out.resize(at + n * W, 0);
+    out[at..].as_chunks_mut::<W>().0
 }
 
 /// How loud each channel of a frame of `channels` is on the left and the right when folded to stereo: each side
@@ -232,6 +365,11 @@ impl ByteStretcher {
         self.s.latency_frames()
     }
 
+    /// [`Stretcher::unheard_frames`].
+    pub(crate) fn unheard_frames(&self) -> usize {
+        self.s.unheard_frames()
+    }
+
     /// Input frames consumed since the last call ([`Stretcher::take_content`]).
     pub fn take_content(&mut self) -> f64 {
         self.s.take_content()
@@ -294,6 +432,58 @@ impl ByteStretcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sample of three bytes as Android reads it.
+    fn of_24(b: [u8; 3]) -> i32 {
+        i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8
+    }
+
+    #[test]
+    fn what_the_output_can_hold_it_gets_exactly() {
+        let every: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+        let short: Vec<u8> = every.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let float: Vec<u8> = every.iter().flat_map(|&v| (v as f32 / 32768.0).to_le_bytes()).collect();
+        for (bytes, enc) in [(&short, Encoding::Pcm16), (&float, Encoding::Float)] {
+            let made = |depth| {
+                let (mut f, mut out) = (Finish::new(depth, 2, 7), Vec::new());
+                // In pieces, the last one ending in half a frame, which is left out.
+                for piece in bytes.chunks(1000 * enc.width()) {
+                    f.write_bytes(piece, enc, &mut out);
+                }
+                assert_eq!(f.frame(), 7 + 32_768);
+                out
+            };
+            assert_eq!(made(Depth::Bits16), short);
+            assert_eq!(made(Depth::Float), float);
+            let wide: Vec<i32> = made(Depth::Bits24).as_chunks::<3>().0.iter().map(|&b| of_24(b)).collect();
+            assert!(wide.iter().zip(&every).all(|(&w, &v)| w == v as i32 * 256), "shifted, not dithered");
+        }
+        // A 24-bit song, decoded to float.
+        let song: Vec<i32> = (0..100_000).map(|i| (i * 7919 % 16_777_216) - 8_388_608).chain([-8_388_608, 8_388_607]).collect();
+        let mut out = Vec::new();
+        Finish::new(Depth::Bits24, 1, 0).write(&song.iter().map(|&v| v as f32 / 8_388_608.0).collect::<Vec<_>>(), &mut out);
+        assert!(out.as_chunks::<3>().0.iter().zip(&song).all(|(&b, &v)| of_24(b) == v));
+    }
+
+    /// A frame made again (in other pieces) is the same, and so are the channels of a mono one.
+    #[test]
+    fn a_frame_has_its_own_noise() {
+        // The last tenth is mono; one side is the other a little louder before it.
+        let x: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.37).sin() * 0.3).enumerate().flat_map(|(i, v)| [v, if i < 18_000 { v + 1e-7 } else { v }]).collect();
+        for depth in [Depth::Bits16, Depth::Bits24] {
+            let made = |from: usize, piece: usize| {
+                let (mut f, mut out) = (Finish::new(depth, 2, from as u64), Vec::new());
+                x[from * 2..].chunks(piece * 2).for_each(|c| f.write(c, &mut out));
+                out
+            };
+            let whole = made(0, 20_000);
+            let w = depth.width();
+            assert!(made(5_003, 777) == whole[5_003 * 2 * w..]);
+            let (stereo, mono) = whole.split_at(18_000 * 2 * w);
+            assert!(stereo.chunks_exact(2 * w).any(|f| f[..w] != f[w..]), "each side has its own noise");
+            assert!(mono.chunks_exact(2 * w).all(|f| f[..w] == f[w..]), "but for mono");
+        }
+    }
 
     /// Every layout keeps left and right apart and alike, and its loudest frame just reaches full scale.
     #[test]

@@ -289,6 +289,59 @@ fn the_status_shows_the_mixes() {
     }
 }
 
+/// A plugin that sits on every plan while `hangs`, on the test's clock.
+struct Slow {
+    clock: Virtual,
+    hangs: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl nori_core::automix::mixing::Mixing for Slow {
+    fn mixes(&self, _: &ItemKey, _: &ItemKey, _: bool) -> Option<bool> {
+        self.asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let hangs = self.hangs.clone();
+        self.clock.hang_while(move || hangs.load(std::sync::atomic::Ordering::Relaxed), Duration::from_secs(60));
+        None
+    }
+
+    fn plan(&self, _: &ItemKey, _: &ItemKey, _: Option<&nori_player::types::TrackAnalysis>, _: Option<&nori_player::types::TrackAnalysis>, _: &nori_player::types::TransitionPlan) -> Option<nori_core::automix::mixing::Proposal> {
+        None
+    }
+
+    fn refine(&self, _: &ItemKey, _: &nori_player::types::TrackAnalysis) -> Option<nori_core::automix::mixing::Refined> {
+        None
+    }
+}
+
+/// A planner that never answers holds up no music: the next song follows gaplessly and the card never runs dry. One
+/// that answers late still gets its mix.
+#[test]
+fn a_slow_planner_never_holds_up_the_music() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for answers in [false, true] {
+        let ids = ["s1", "s2"];
+        let rig = Rig::new("replan-slow", &ids, false);
+        let (hangs, asked) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        rig.core.session.planner.set_mixing(Some(Arc::new(Slow { clock: rig.time.clock.clone(), hangs: hangs.clone(), asked: asked.clone() })));
+        rig.set("autoMix", "OFF");
+        rig.set("crossfadeSec", "6");
+        rig.engine.play_at(0, 0);
+        assert!(rig.until(20, |r| r.engine.status().position_ms > 10_000), "{:?}", rig.engine.status());
+        assert!(asked.load(Relaxed) && rig.engine.status().mix_out.is_none(), "still at it");
+        let release = |on: bool| if on { hangs.store(false, Relaxed) };
+        release(answers);
+        let mut mixed = false;
+        assert!(rig.until(2 * SECS as u64, |r| {
+            let s = r.engine.status();
+            mixed |= s.mixing;
+            s.index == Some(1) && s.position_ms > 20_000
+        }), "{:?}", rig.engine.status());
+        assert_eq!(mixed, answers, "a mix only where there was a plan");
+        assert_eq!(rig.time.device.lock().dry, 0, "the card ran dry");
+        release(true);
+    }
+}
+
 #[test]
 fn see_mix_waits_on_analysis_between_two_live_pairs() {
     use nori_core::mix_view::MixPage;

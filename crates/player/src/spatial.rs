@@ -39,7 +39,7 @@ pub struct Virtualizer {
     side_lp: f64,
 }
 
-/// `clone_from` keeps the ring's memory (the sink copies the chain's state without allocating).
+/// `clone_from` keeps the ring's memory (a change of the sound copies the state without allocating).
 impl Clone for Virtualizer {
     fn clone(&self) -> Self {
         Virtualizer { ring: self.ring.clone(), ..*self }

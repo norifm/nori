@@ -229,6 +229,47 @@ fn flac_decodes_to_what_was_encoded() {
     });
 }
 
+/// A mix is fitted to an old song still being read only where the song's length is known to the frame.
+#[test]
+fn a_length_that_is_counted_is_exact() {
+    use nori_engine::demux::Demuxed;
+    use nori_player::decode::Platform;
+    use nori_player::pcm::Encoding;
+    use nori_player::pipeline::Reading;
+    if !ffmpeg() {
+        return;
+    }
+    let mut files: Vec<(&str, &str, bool, Vec<u8>)> = Vec::new();
+    let mut add = |name, extension, whole, rate, channels, bits, options: &[&[&str]]| {
+        let frames = rate as usize * 3 + 77;
+        let pcm = &signal(rate, channels, bits)[..frames * channels];
+        files.push((name, extension, whole, encoded(pcm, rate, channels, bits, &options.concat()).expect(name)));
+    };
+    add("flac", "flac", true, 44_100, 2, 16, &[FLAC_OUT]);
+    add("flac 96 kHz", "flac", true, 96_000, 2, 24, &[&["-sample_fmt", "s32"], FLAC_OUT]);
+    add("alac", "m4a", true, 44_100, 2, 16, &[ALAC_OUT]);
+    add("aac", "m4a", true, 44_100, 2, 16, &[AAC_OUT]);
+    add("mp3", "mp3", true, 44_100, 2, 16, &[MP3_OUT]);
+    add("mp3 vbr", "mp3", true, 48_000, 2, 16, &[&["-q:a", "4"], MP3_OUT]);
+    add("mp3 22 kHz", "mp3", true, 22_050, 2, 16, &[MP3_OUT]);
+    add("mp3 without a header", "mp3", false, 44_100, 2, 16, &[&["-write_xing", "0"], MP3_OUT]);
+    add("vorbis", "ogg", true, 44_100, 2, 16, &[VORBIS_OUT]);
+    add("opus", "opus", false, 48_000, 2, 16, &[&["-c:a", "libopus", "-f", "opus"]]);
+    add("webm", "webm", false, 48_000, 2, 16, &[&["-c:a", "libopus", "-f", "webm"]]);
+    add("wav", "wav", true, 44_100, 2, 16, &[&["-c:a", "pcm_s16le", "-f", "wav"]]);
+    for (name, extension, whole, file) in files {
+        // From the start, and entered part way.
+        for from_ms in [0, 1_234] {
+            let mut d = Demuxed::open(Box::new(std::io::Cursor::new(file.clone())), Some(extension), from_ms, None, Encoding::Pcm16, Platform::default()).expect(name);
+            let (counted, said) = (d.whole(), d.duration_us());
+            while d.fill() {}
+            println!("{name} from {from_ms}: {counted} {said} {}", d.duration_us());
+            assert_eq!(counted, whole, "{name} from {from_ms} ms");
+            assert!(!counted || said == d.duration_us(), "{name} from {from_ms} ms: {said} us, {} read", d.duration_us());
+        }
+    }
+}
+
 #[test]
 fn alac_decodes_to_what_was_encoded() {
     if !ffmpeg() {

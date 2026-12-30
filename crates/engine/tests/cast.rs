@@ -73,6 +73,8 @@ pub struct Fake {
     skip_to: u64,
     format: Option<Format>,
     playing: bool,
+    /// Frames of the packet begun that are still to be heard.
+    begun: u64,
     /// Credit asked for and not received yet.
     owed: i64,
     due_ns: i64,
@@ -170,6 +172,7 @@ impl Fake {
                         }
                     }
                     self.held = kept;
+                    self.begun = 0;
                     self.skip_to = self.played;
                     self.received = to;
                     replies.push(Some(Said::Flushed { seq, played: self.played }));
@@ -238,6 +241,7 @@ impl Fake {
                 Item::Packet(b, frames) => {
                     self.packets.extend_from_slice(&b);
                     self.played += frames;
+                    self.begun = frames.saturating_sub(n);
                     n = n.saturating_sub(frames);
                 }
             }
@@ -314,6 +318,9 @@ impl common::Device for Fake {
         }
         if self.playing {
             let n = ((now_ns - self.last_ns).max(0) as u128 * self.rate() as u128 / 1_000_000_000) as u64;
+            let heard = n.min(self.begun);
+            self.begun -= heard;
+            let n = n - heard;
             if self.held_frames() < n && self.received > 0 {
                 self.dry += 1;
             }
@@ -460,6 +467,7 @@ impl Rig {
             skip_to: 0,
             format: None,
             playing: false,
+            begun: 0,
             owed: 0,
             due_ns: 0,
             last_ns: 0,
@@ -625,9 +633,11 @@ fn a_song_its_device_could_decode_after_pcm_comes_without_running_dry() {
     let (a, b) = (music(44_100, 100.0, 23), music(44_100, 100.0, 24));
     let rig = Rig::new(vec![wav("a", 44_100, &a), flac("b", 44_100, &b)], prefs_off(), Settings::default(), caps(), None);
     rig.engine.play_at(0, 0);
-    assert!(rig.wait_for(130, |d| d.heard.len() > 44_100 * 115), "into the next song");
+    assert!(rig.wait_for(170, |d| d.played > 44_100 * 150), "into the next song");
     let d = rig.dev.lock();
     assert_eq!(d.dry, 0, "never ran dry");
+    assert_eq!(codecs(&d), [Codec::Pcm, Codec::Flac], "decoded there from its start");
+    assert_eq!(d.heard[..], left(&a)[..], "after the whole of the first");
     assert!(!d.did.iter().any(|(_, x)| matches!(x, Did::Flush(_))), "nothing flushed: {:?}", d.did);
 }
 
@@ -764,17 +774,28 @@ fn a_codec_the_device_does_not_decode_goes_as_pcm() {
 
 #[test]
 fn the_equalizer_takes_the_song_to_pcm_and_back() {
-    let a = music(44_100, 90.0, 22);
-    let rig = Rig::new(vec![flac("f", 44_100, &a)], prefs_off(), Settings::default(), caps(), None);
+    let a = music(44_100, 40.0, 22);
+    let rig = Rig::new(vec![flac("f", 44_100, &a), flac("g", 44_100, &a)], prefs_off(), Settings::default(), caps(), None);
     rig.engine.play_at(0, 0);
     assert!(rig.wait_for(20, |d| d.played > 44_100 * 5));
     rig.engine.set_settings(Settings { sound: nori_engine::Sound { preamp_db: -6.0, ..Default::default() }, ..Settings::default() });
     assert!(rig.wait_for(10, |d| codecs(d).last() == Some(&Codec::Pcm)), "PCM once the samples are touched: {:?}", codecs(&rig.dev.lock()));
     let switched = rig.dev.lock().played;
     rig.engine.set_settings(Settings::default());
-    assert!(rig.wait_for(20, |d| codecs(d).last() == Some(&Codec::Flac)), "and offloaded again: {:?}", codecs(&rig.dev.lock()));
+    let to = switched + 44_100 * 10;
+    assert!(rig.wait_for(20, |d| d.played > to));
+    assert_eq!(codecs(&rig.dev.lock()), [Codec::Flac, Codec::Pcm], "no gap for it midway");
+    let started = rig.time.clock.now_ns() / 1_000_000 - rig.dev.lock().played as i64 * 1000 / 44_100;
+    assert!(rig.wait_for(60, |d| codecs(d).last() == Some(&Codec::Flac)), "and offloaded again with the next song: {:?}", codecs(&rig.dev.lock()));
+    // The second's packets follow the first in the device's stream.
+    let end = 44_100 * 40;
+    assert!(rig.wait_for(10, |d| d.played >= end + 44_100));
+    let quiet = rig.time.clock.now_ns() / 1_000_000 - started - rig.dev.lock().played as i64 * 1000 / 44_100;
+    assert!(quiet.abs() < 100, "{quiet} ms between them");
     let d = rig.dev.lock();
     assert_eq!(codecs(&d), [Codec::Flac, Codec::Pcm, Codec::Flac]);
+    assert_eq!(d.dry, 0, "never ran dry");
+    assert!(d.did.iter().any(|(at, x)| at.abs_diff(end) < 4_410 && matches!(x, Did::Format(f) if f.codec == Codec::Flac)), "at the first's end: {:?}", d.did);
     assert!(switched < 44_100 * 8, "the equalizer heard within a few seconds: {} ms", switched * 1000 / 44_100);
 }
 

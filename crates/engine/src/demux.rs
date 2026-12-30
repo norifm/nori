@@ -547,6 +547,8 @@ struct Stream {
     missed: Arc<AtomicBool>,
     /// See [`Reading::in_step`].
     in_step: bool,
+    /// Its container counts its frames, to the last one that is heard: [`Stream::duration_us`] is exact.
+    counted: bool,
 }
 
 /// Converts float audio from one rate and channel count to another.
@@ -675,6 +677,14 @@ impl Stream {
             // Entered part way it may lack the index that says its length.
             _ => track.num_frames.filter(|&n| behind == 0 || n > 0).map(|n| n as i64),
         };
+        // An MP3 without a LAME header, a transcode still being made and a WebM only estimate them.
+        let counted = sized && behind == 0 && offset_ms == 0 && frames.is_some_and(|n| n > 0) && match reader.format_info().format {
+            FORMAT_ID_MP3 => delay_known,
+            // Opus counts the frames before its first heard one too.
+            FORMAT_ID_OGG => codec != Some(Codec::Opus),
+            FORMAT_ID_FLAC | FORMAT_ID_WAVE => true,
+            _ => codec == Some(Codec::Alac) || mp4.is_some_and(|(_, end)| end < i64::MAX),
+        };
         let duration_us = frames.map(|n| n * 1_000_000 / rate as i64).or(duration_ms.map(|d| d * 1000)).unwrap_or(0);
         let coded = packets.then(|| coding(codec, setup.as_deref(), rate)).flatten().map(|coding| {
             let bitrate = match byte_len {
@@ -767,6 +777,7 @@ impl Stream {
             stamps: (1, 1),
             cued,
             missed: Arc::default(),
+            counted,
             in_step: offset_ms == 0 && (from_ms <= 0 || seek_mode == SeekMode::Accurate),
         };
         match landed {
@@ -1741,7 +1752,8 @@ impl Demuxed {
             let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, encoding, mode, platform, target_kbps, fallback, need: None, seen, reopens: 0, refetched: false };
             return Demuxed { alternate: None, state: State::Pushed(Box::new(p)), loader: Some((loader, engine)) };
         }
-        if loader.complete() {
+        // Read back from its file by the loader's thread, it is opened on another than the engine's, which would wait for it.
+        if loader.complete() && !loader.reads_back() {
             let started = loader.sized_or_wake(&engine) == Some(false);
             let opened = Stream::open(Box::new(loader.reader()), Spec { platform, target_kbps, ..Spec::new(hint, from_ms, duration_ms, encoding, mode) }.at(offset_ms, started));
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
@@ -1947,6 +1959,12 @@ impl Reading for Demuxed {
 
     fn in_step(&self) -> bool {
         self.stream().is_some_and(|s| s.in_step)
+    }
+
+    fn whole(&mut self) -> bool {
+        // A decoder answering later (`Inner::Later`) can keep a buffer waiting.
+        let State::Open(s) = &self.state else { return false };
+        s.counted && s.in_step && !matches!(s.inner, Inner::Later(_)) && self.loader.as_ref().is_none_or(|(l, _)| l.complete())
     }
 
     fn bits(&self) -> u32 {

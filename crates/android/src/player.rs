@@ -33,7 +33,8 @@ use nori_player::focus::{Focus, Hold};
 use nori_player::transitions::WindowSong;
 use parking_lot::Mutex;
 
-use crate::track::{mono_ns, packed24, sample_bytes, HeadCount, Opened, Opener, Route, Shared, Sink, TrackOutput, CHUNK_BYTES};
+use nori_player::pcm::Depth as Samples;
+use crate::track::{mono_ns, HeadCount, Opened, Opener, Route, Shared, Sink, TrackOutput, CHUNK_BYTES};
 use crate::{cleared, java_string, native, Class, Handles};
 
 pub(crate) static CLASS: Class = Class {
@@ -147,6 +148,7 @@ struct TrackMethods {
     head: JMethodID,
     release: JMethodID,
     buffer_frames: JMethodID,
+    performance_mode: JMethodID,
     set_buffer_frames: JMethodID,
     /// `setStartThresholdInFrames`, Android 12+.
     set_start_threshold: Option<JMethodID>,
@@ -154,6 +156,7 @@ struct TrackMethods {
     capacity_frames: JMethodID,
     routed_device: JMethodID,
     min_buffer_size: JStaticMethodID,
+    native_rate: JStaticMethodID,
     /// Hidden `getLatency()` (on the greylist, as ExoPlayer uses it); None where refused.
     latency: Option<JMethodID>,
     /// `AudioDeviceInfo.getType()`.
@@ -189,7 +192,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
     let offload = delay_padding.zip(end_of_stream).map(|(delay_padding, end_of_stream)| OffloadMethods { delay_padding, end_of_stream });
     Ok(Java {
         vm: env.get_java_vm()?,
-        open_track: env.get_method_id(&bridge, "openTrack", "(IIII)Landroid/media/AudioTrack;")?,
+        open_track: env.get_method_id(&bridge, "openTrack", "(IIIIZ)Landroid/media/AudioTrack;")?,
         open: env.get_method_id(&bridge, "open", "(Ljava/lang/String;Ljava/lang/String;JJJ)Ldev/nori/music/playback/RustBody;")?,
         cancel: env.get_method_id(&bridge, "cancel", "(J)V")?,
         open_live: env.get_method_id(&bridge, "openLive", "(Ljava/lang/String;J)Ldev/nori/music/playback/RustBody;")?,
@@ -227,12 +230,14 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
             head: env.get_method_id(&track, "getPlaybackHeadPosition", "()I")?,
             release: env.get_method_id(&track, "release", "()V")?,
             buffer_frames: env.get_method_id(&track, "getBufferSizeInFrames", "()I")?,
+            performance_mode: env.get_method_id(&track, "getPerformanceMode", "()I")?,
             set_buffer_frames: env.get_method_id(&track, "setBufferSizeInFrames", "(I)I")?,
             set_start_threshold: start_threshold,
             underruns: env.get_method_id(&track, "getUnderrunCount", "()I")?,
             capacity_frames: env.get_method_id(&track, "getBufferCapacityInFrames", "()I")?,
             routed_device: env.get_method_id(&track, "getRoutedDevice", "()Landroid/media/AudioDeviceInfo;")?,
             min_buffer_size: env.get_static_method_id(&track, "getMinBufferSize", "(III)I")?,
+            native_rate: env.get_static_method_id(&track, "getNativeOutputSampleRate", "(I)I")?,
             latency,
             device_type: env.get_method_id(&device_info, "getType", "()I")?,
             class: env.new_global_ref(&track)?,
@@ -459,15 +464,15 @@ impl Sink for JavaTrack {
     }
 
     /// Playing: the device's timestamp when it has a fresh one; otherwise the play head, now.
-    fn heard(&mut self, playing: bool) -> Option<(u64, i64)> {
+    fn heard(&mut self, playing: bool) -> Option<(u64, i64, bool)> {
         if playing {
-            if let Some(stamp) = self.stamp() {
-                return Some(stamp);
+            if let Some((frames, ns)) = self.stamp() {
+                return Some((frames, ns, true));
             }
         }
         let (java, mut env) = env()?;
         let head = call_int(&mut env, &self.track, java.track.head, &[])?;
-        Some((self.head.read(head as u32), mono_ns()))
+        Some((self.head.read(head as u32), mono_ns(), false))
     }
 
     /// `setBufferSizeInFrames`, then the start threshold (Android 12+) set to a quarter second or the
@@ -489,6 +494,12 @@ impl Sink for JavaTrack {
         given as u64
     }
 
+    fn starts_at(&mut self, frames: u64) -> bool {
+        let Some((java, mut env)) = env() else { return false };
+        let Some(m) = java.track.set_start_threshold else { return false };
+        call_int(&mut env, &self.track, m, &[JValue::Int(frames.min(i32::MAX as u64) as i32).as_jni()]).is_some_and(|n| n > 0)
+    }
+
     fn route_latency_us(&self) -> Option<u64> {
         let (java, mut env) = env()?;
         // getLatency reports the entire buffer too, even when it contains no music yet.
@@ -504,7 +515,11 @@ impl Sink for JavaTrack {
         let args = [JValue::Int(self.rate as i32).as_jni(), JValue::Int(mask).as_jni(), JValue::Int(self.encoding).as_jni()];
         let class = <&JClass>::from(java.track.class.as_obj());
         let min_bytes = call_static(&mut env, class, java.track.min_buffer_size, ReturnType::Primitive(Primitive::Int), &args).and_then(|v| v.i().ok());
-        let frame = self.channels * sample_bytes(self.encoding == ENCODING_PCM_FLOAT, self.encoding == ENCODING_PCM_24BIT_PACKED);
+        let frame = self.channels * match self.encoding {
+            ENCODING_PCM_FLOAT => 4,
+            ENCODING_PCM_24BIT_PACKED => 3,
+            _ => 2,
+        };
         let min_frames = min_bytes.filter(|&b| b > 0).map(|b| b as u64 / frame.max(1) as u64);
         let latency_frames = self.route_latency_us().map(|us| us * self.rate as u64 / 1_000_000);
         let device = call(&mut env, &self.track, java.track.routed_device, ReturnType::Object, &[]).and_then(|v| v.l().ok());
@@ -913,17 +928,33 @@ struct JavaOpener {
     quiet: Arc<Quiet>,
     /// API level: before 31 a track has no start threshold and starts only once full.
     sdk: i32,
+    shared: Arc<Shared>,
+    /// A 24-bit track was refused.
+    narrow: bool,
+}
+
+/// `adb shell setprop debug.nori.track_bits 16` keeps music in 16 bits from the next track on, to compare the
+/// battery with.
+#[cfg(target_os = "android")]
+fn asked_narrow() -> bool {
+    let mut value = [0 as libc::c_char; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: a name ending in NUL, and room for the longest value.
+    let n = unsafe { libc::__system_property_get(c"debug.nori.track_bits".as_ptr(), value.as_mut_ptr()) };
+    n == 2 && [value[0], value[1]] == [b'1' as libc::c_char, b'6' as libc::c_char]
+}
+
+#[cfg(not(target_os = "android"))]
+fn asked_narrow() -> bool {
+    false
 }
 
 impl Opener for JavaOpener {
-    fn open(&mut self, format: OutputFormat, float: bool, frames: u64) -> Result<Opened, String> {
+    fn open(&mut self, format: OutputFormat, samples: Samples, frames: u64) -> Result<Opened, String> {
         let (java, mut env) = env().ok_or("no JVM")?;
-        let encoding = if float {
-            ENCODING_PCM_FLOAT
-        } else if packed24(format, float) {
-            ENCODING_PCM_24BIT_PACKED
-        } else {
-            ENCODING_PCM_16BIT
+        let encoding = match samples {
+            Samples::Float => ENCODING_PCM_FLOAT,
+            Samples::Bits24 => ENCODING_PCM_24BIT_PACKED,
+            Samples::Bits16 => ENCODING_PCM_16BIT,
         };
         let opened = env.with_local_frame(8, |env| -> jni::errors::Result<Result<Opened, String>> {
             let args = [
@@ -931,11 +962,14 @@ impl Opener for JavaOpener {
                 JValue::Int(format.channels as i32).as_jni(),
                 JValue::Int(encoding).as_jni(),
                 JValue::Int(frames.min(i32::MAX as u64) as i32).as_jni(),
+                JValue::Bool((samples == Samples::Bits24 && format.bits == 0) as jboolean).as_jni(),
             ];
             let track = call(env, self.bridge.obj(), java.open_track, ReturnType::Object, &args).and_then(|v| v.l().ok());
             let Some(track) = track.filter(|t| !t.is_null()) else { return Ok(Err("the AudioTrack would not open".into())) };
             self.quiet.opened(env, java, &track);
             let frames = call_int(env, &track, java.track.buffer_frames, &[]).unwrap_or(0).max(0) as u64;
+            const POWER_SAVING: i32 = 2;
+            let deep = call_int(env, &track, java.track.performance_mode, &[]) == Some(POWER_SAVING);
             let mut staging = vec![0f32; CHUNK_BYTES / 4];
             // SAFETY: `staging` moves into the sink with the buffer, never resized, for as long as the buffer lives.
             let buffer = unsafe { env.new_direct_byte_buffer(staging.as_mut_ptr() as *mut u8, CHUNK_BYTES) }?;
@@ -955,10 +989,30 @@ impl Opener for JavaOpener {
                 channels: format.channels,
                 encoding,
             };
-            Ok(Ok(Opened { sink: Box::new(sink), frames, starts_full: self.sdk < 31 }))
+            Ok(Ok(Opened { sink: Box::new(sink), frames, starts_full: self.sdk < 31, samples, deep }))
         });
         cleared(&mut env);
         opened.map_err(|e| e.to_string())?
+    }
+
+    /// From Android 12, but for USB.
+    fn wide(&mut self) -> bool {
+        self.sdk >= 31 && !self.narrow && !self.shared.usb.load(Ordering::Relaxed) && !asked_narrow()
+    }
+
+    fn not_wide(&mut self) {
+        self.narrow = true;
+    }
+
+    /// `getNativeOutputSampleRate`: of the output `STREAM_MUSIC` goes to now.
+    fn mixer_rate(&mut self) -> u32 {
+        const STREAM_MUSIC: i32 = 3;
+        let Some((java, mut env)) = env() else { return 0 };
+        let class = <&JClass>::from(java.track.class.as_obj());
+        let rate = call_static(&mut env, class, java.track.native_rate, ReturnType::Primitive(Primitive::Int), &[JValue::Int(STREAM_MUSIC).as_jni()]);
+        let rate = rate.and_then(|v| v.i().ok()).unwrap_or(0).max(0) as u32;
+        log(&format!("the output mixes at {rate} Hz"));
+        rate
     }
 }
 
@@ -1545,7 +1599,7 @@ impl Events {
             Event::Buffering(on) => log(if *on { "waits for the song's bytes" } else { "the song's bytes came" }),
             Event::Looped { index, .. } => log(&format!("song {index} again (repeat one)")),
             Event::Bridge { plays } => log(&format!("the network would not bring the song: the offline bridge takes over, after play {plays}")),
-            Event::Placed { index, ms } => log(&format!("song {index} goes on at {ms} ms on another path")),
+            Event::Placed { index, ms } => log(&format!("song {index} is at {ms} ms: the place shown is put right")),
             Event::Following(f) => log(&format!("following: {f:?}")),
             Event::Waiting(on) => log(if *on { "the network would not bring the song: waits for it" } else { "no longer waits for the network" }),
             Event::LongPause => log("paused a long while: output released"),
@@ -1699,7 +1753,7 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
         let Ok(bridge) = env.new_global_ref(&bridge).map(Bridge::new) else { return 0 };
         let shared = Arc::new(Shared::default());
         let quiet = Arc::new(Quiet::new());
-        let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk }), float != 0, shared.clone());
+        let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk, shared: shared.clone(), narrow: false }), float != 0, shared.clone());
         let ahead = Ahead::new();
         let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), ahead: ahead.clone() };
         let sound = queue.settings.current().map(|p| settings(&p, queue.settings.layer())).unwrap_or_default();
@@ -2087,7 +2141,7 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
                     let (out, offload) = nori_engine::cast::card(sink, Some(shows));
                     p.engine.set_card(out, offload, true)
                 }
-                nori_plugins::Card::Here => p.engine.set_card(Box::new(TrackOutput::new(Box::new(JavaOpener { bridge: p.bridge.clone(), quiet: p.quiet.clone(), sdk: p.sdk }), p.float, p.shared.clone())), None, false),
+                nori_plugins::Card::Here => p.engine.set_card(Box::new(TrackOutput::new(Box::new(JavaOpener { bridge: p.bridge.clone(), quiet: p.quiet.clone(), sdk: p.sdk, shared: p.shared.clone(), narrow: false }), p.float, p.shared.clone())), None, false),
                 nori_plugins::Card::Elsewhere { playing, position_ms } => p.engine.play_elsewhere(playing, position_ms.map(|ms| ms as i64)),
                 nori_plugins::Card::Back => p.engine.come_back(),
             }
@@ -2203,6 +2257,7 @@ extern "system" fn event_jumps(h: jlong) -> jlong {
 extern "system" fn set_output(h: jlong, usb: jboolean, bit_perfect: jboolean) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
+            p.shared.usb.store(usb != 0 || bit_perfect != 0, Ordering::Relaxed);
             p.engine.set_output(OutputFacts { usb: usb != 0, bit_perfect: bit_perfect != 0 });
         }
     })
@@ -2257,6 +2312,7 @@ extern "system" fn device(env: JNIEnv, _: JClass, h: jlong, kind: jint, name: JS
     nori_core::door::door(|| {
         let Some(p) = player(h) else { return };
         let name = crate::string(&env, &name).unwrap_or_default();
+        p.shared.rerouted();
         let watch = p.shared.watch.lock();
         if let Some(watch) = &*watch {
             watch(Device { kind: nori_core::outputs::kind(kind), name });

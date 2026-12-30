@@ -232,8 +232,10 @@ can't block on an external call.
 - A trap or exhausted `BLOCK_FUEL` bypasses the stage until the next seek or track change.
   Reset creates a fresh instance.
 - Copy `nori_player::stage::Inputs` only when a value changes. Treat row, volume and route
-  updates as sound changes. Save stage state at every checkpoint and restore it during a splice
-  so regenerated audio matches bit for bit.
+  updates as sound changes.
+- After a splice the stage is reset and run over at least a second of the music before it is heard
+  again. nori doesn't call `save` and `restore`. A stage that swings on its own, such as a tremolo,
+  goes on from another phase.
 
 ### Song preparation and AutoMix analysis
 

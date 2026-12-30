@@ -12,7 +12,7 @@ use crate::automix::plan;
 use crate::decode::{Codec, Decoder, MP3_DECODER_DELAY};
 use crate::engine::{Host, Plan};
 use crate::key::ItemKey;
-use crate::pcm::{Encoding, Format};
+use crate::pcm::{Depth, Encoding, Finish, Format};
 use crate::pipeline::{self, Reading as _, Remake, Sink, Songs};
 use crate::playlist::Playlist;
 use crate::transitions::{engine_plan, pick, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
@@ -269,6 +269,7 @@ pub struct Reading {
     opening: bool,
     never: bool,
     coarse: bool,
+    held: bool,
     /// Set once its bytes have all come ([`Tracks::arriving`]).
     arrived: Option<Arc<AtomicBool>>,
 }
@@ -276,7 +277,7 @@ pub struct Reading {
 impl Reading {
     /// Reads from `from_frame`; compressed audio starts at the packet a seek would land on.
     fn new(audio: &Audio, from_frame: i64) -> Reading {
-        let mut r = Reading { audio: audio.clone(), frame: from_frame, skip_to: from_frame, next_packet: 0, decoder: None, buf: Vec::new(), at_us: 0, opening: false, never: false, coarse: false, arrived: None };
+        let mut r = Reading { audio: audio.clone(), frame: from_frame, skip_to: from_frame, next_packet: 0, decoder: None, buf: Vec::new(), at_us: 0, opening: false, never: false, coarse: false, held: false, arrived: None };
         if let Audio::Coded { codec, rate, channels, setup, starts, .. } = audio {
             let mut d = Decoder::new(*codec, *rate, *channels, setup.as_deref().map(|s| s.as_slice()), false).expect("the codec opens");
             // Frames the decoder drops after a reset (MP3 delay, Opus 80 ms pre-roll).
@@ -313,6 +314,10 @@ impl pipeline::Reading for Reading {
 
     fn fetched(&mut self) -> bool {
         self.arrived.as_ref().is_none_or(|a| a.load(Ordering::Acquire))
+    }
+
+    fn whole(&mut self) -> bool {
+        !self.held && pipeline::Reading::fetched(self)
     }
 
     fn fill(&mut self) -> bool {
@@ -375,6 +380,8 @@ pub struct Tracks {
     pub broken: Vec<String>,
     /// Readings entered within a song are not in step with it ([`pipeline::Reading::in_step`]).
     pub coarse: bool,
+    /// Endings are held whole for the mix out of them, never read beside the next song ([`pipeline::Reading::whole`]).
+    pub held: bool,
     /// Ids whose readings are ready a turn after they are opened.
     pub slow: Vec<String>,
     /// Ids whose readings never get ready.
@@ -422,6 +429,7 @@ impl Songs for Tracks {
         let audio = &self.get(id).audio;
         let mut r = Reading::new(audio, from_ms * audio.format().rate as i64 / 1000);
         r.coarse = self.coarse && from_ms > 0;
+        r.held = self.held;
         r.never = self.never.iter().any(|s| s == id);
         r.opening = self.slow.iter().any(|s| s == id);
         r.arrived = self.arriving.iter().find(|(a, _)| a == id).map(|(_, f)| f.clone());
@@ -594,9 +602,20 @@ impl pipeline::Track for AudioTrack {
         self.queued_bytes
     }
 
-    fn write(&mut self, data: &[u8], media: f64) {
+    fn write(&mut self, data: &[u8], encoding: Encoding, media: f64) -> usize {
+        let taken = data.len();
+        let mut data = match self.format {
+            // Rounded for the card, as a ring's reader does it.
+            Some(f) if f.encoding != encoding => {
+                let depth = if f.encoding == Encoding::Float { Depth::Float } else { Depth::Bits16 };
+                let frame = self.played + (self.queued_bytes / f.frame_bytes()) as u64;
+                let mut out = Vec::new();
+                Finish::new(depth, f.channels, frame).write_bytes(data, encoding, &mut out);
+                out
+            }
+            _ => data.to_vec(),
+        };
         self.queued_bytes += data.len();
-        let mut data = data.to_vec();
         if let (Some((old, done)), Some(f)) = (self.blend.as_mut(), self.format) {
             let w = f.encoding.width();
             let total = old.len() / w;
@@ -620,6 +639,7 @@ impl pipeline::Track for AudioTrack {
             }
         }
         self.pieces.push_back(Piece { data, pos: 0, media });
+        taken
     }
 
     fn played_media(&mut self) -> f64 {

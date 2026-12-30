@@ -1,20 +1,20 @@
-//! media3's AudioSink with nori's processors ([`Processors`]) over a [`Track`]. The input the chain was
-//! given is kept while the track may still play what came of it ([`Kept`]), so a sound change is made
-//! from the first frame the track can still replace: the chain goes back to its kept state before
-//! there, runs up to it again (the same output), then goes on with the new settings. Nothing is decoded
-//! again and no position is guessed.
+//! media3's AudioSink with nori's sound chain ([`Chain`]) over a [`Track`]. The input the chain was given is
+//! kept while the track may still play what came of it ([`Kept`]), so a sound change is made from the first
+//! frame the track can still replace: a new chain with the new settings goes on from the last place the old
+//! one was at before there. Nothing is decoded again and no position is guessed.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::chain::{Kept, Processors};
+use crate::automix::resample::Tables;
+use crate::chain::{Kept, Mark};
 use crate::dsp::{Band, Effects, Equalizer};
 use crate::engine::Downstream;
-use crate::pcm::{Encoding, Format};
-use crate::silence::SilenceSkipper;
+use crate::pcm::{Depth, Encoding, Format, Output};
 use crate::policy::sound_on;
-use crate::speed::{speed_active, SpeedPitch};
-use crate::stage::{no_facts, Around, Saved, SongFacts, StageSpec, Stages};
+use crate::render::{Chain, Place};
+use crate::speed::speed_active;
+use crate::stage::{no_facts, Around, SongFacts, StageSpec};
 use std::sync::Arc;
 
 /// A buffer this far from its expected timestamp resyncs the clock (media3).
@@ -23,8 +23,11 @@ const LIMITER_RELEASE_MS: f64 = 120.0;
 const LIMITER_LOOKAHEAD_MS: f64 = 5.0;
 /// Pace changes tracked in flight (a post-mix ramp changes pace every buffer).
 const PACES: usize = 512;
-/// Input run at a time to reach a splice: how far past the first replaceable frame a splice may land.
-const REPLAY_FRAMES: u64 = 256;
+/// Input kept before the oldest place still needed: what a chain made again warms up on.
+const WARM_UP_US: i64 = 1_000_000;
+/// With no more than this ahead of the ear a change goes into the chain as it is, instead of making what is
+/// ahead again: a slider being dragged over a short buffer.
+const SHORT_AHEAD_US: i64 = 150_000;
 /// Kept input reaches this far behind what has played, so a track that replaces from a little before
 /// its play head (one that drops what its device holds) finds a kept state there.
 const KEPT_BEHIND_US: i64 = 500_000;
@@ -140,17 +143,19 @@ pub enum Remake {
     Ending,
 }
 
-/// The device buffer the sink writes into (an AudioTrack, a desktop ring, a simulated track). Data is
-/// in the sink's format; the track converts if its device needs another. Frames count sink frames
+/// The device buffer the sink writes into (an AudioTrack, a desktop ring, a simulated track). Data has
+/// the sink's rate and channels, as float where the chain changed it; the track converts if its device needs
+/// another, and is what rounds it. Frames count sink frames
 /// written since the last flush.
 pub trait Track {
     /// The sink's format from now on.
     fn open(&mut self, format: Format);
-    /// Bytes written and not played yet.
+    /// Bytes of the sink's format written and not played yet.
     fn queued_bytes(&self) -> usize;
-    /// Takes `data` whole (the sink never exceeds the room), covering `media` song frames (speed and
-    /// silence skipping make them differ).
-    fn write(&mut self, data: &[u8], media: f64);
+    /// Takes `data`, its samples in `encoding` (the sink never exceeds the room), covering `media` song frames (speed and silence
+    /// skipping make them differ). Returns the bytes taken: all of it, unless the device held less than it
+    /// said; whole frames, their share of `media` with them.
+    fn write(&mut self, data: &[u8], encoding: Encoding, media: f64) -> usize;
     /// Song frames played since the last flush.
     fn played_media(&mut self) -> f64;
     /// Frames played since the last flush.
@@ -158,6 +163,12 @@ pub trait Track {
     /// The first frame that can still be replaced for `why`; the device takes nothing past it until the
     /// next [`Track::cut`].
     fn freeze(&mut self, why: Remake) -> u64;
+    /// The first frame the device was not given yet, for a track that cannot take back part of what it was
+    /// given: music cut anywhere before it is made again from the frozen frame. None where any frame past
+    /// the frozen one can be cut.
+    fn given(&self) -> Option<u64> {
+        None
+    }
     /// Drops what was written from frame `at` (at least the frozen frame) on; returns the song frames
     /// written before it. What is written next replaces it: blended in over [`BLEND_US`] where the
     /// device plays on from what was dropped.
@@ -188,104 +199,16 @@ pub trait Track {
     fn depth_us(&self) -> i64 {
         0
     }
+    /// How far ahead the open track is filled, µs, where the device decides that.
+    fn ahead_us(&self) -> Option<i64> {
+        None
+    }
     /// Whether the track is told where each song starts ([`Track::song_starts`]).
     fn marks_songs(&self) -> bool {
         false
     }
     /// Song `id`'s first frame is the next written, `at_ms` into it.
     fn song_starts(&mut self, _id: &crate::key::ItemKey, _at_ms: i64) {}
-}
-
-/// The processors and the buffers they run in. Allocation-free once the buffers have grown.
-#[derive(Default)]
-struct Runner {
-    chain: Processors,
-    stages: Stages,
-    /// The stages' state while a cut is tried, put back if it does not happen.
-    held: Saved,
-    /// The last run's output.
-    out: Vec<u8>,
-    scratch: Vec<u8>,
-    /// Limiter reduction on the last buffer, dB.
-    meter_db: f32,
-}
-
-impl Runner {
-    /// Whether input at `gain` changes on its way.
-    fn processing(&self, gain: f32) -> bool {
-        self.chain.eq.as_ref().is_some_and(|e| gain != 1.0 || !e.is_identity()) || self.stages.any_on() || self.chain.silence.is_some() || self.chain.speed.is_some()
-    }
-
-    /// Runs `input` (frames of `channels`) through equalizer, plugins' stages, silence skipping and
-    /// speed into `self.out`, each stage reading the last one's output (or `input`) and writing its own.
-    /// The equalizer scales the input by `gain` (there is one whenever it is not 1).
-    fn run(&mut self, input: &[u8], float: bool, gain: f32, channels: usize) {
-        let (mut out, mut spare) = (std::mem::take(&mut self.out), std::mem::take(&mut self.scratch));
-        let mut made = false;
-        self.meter_db = 0.0;
-        if let Some(eq) = self.chain.eq.as_mut().filter(|e| gain != 1.0 || !e.is_identity()) {
-            // Every byte is written over: only a longer input grows it.
-            out.resize(input.len(), 0);
-            eq.process_bytes(input, &mut out, float, gain);
-            self.meter_db = eq.gain_reduction_db();
-            made = true;
-        }
-        if self.stages.any_on() {
-            if !made {
-                out.clear();
-                out.extend_from_slice(input);
-                made = true;
-            }
-            self.stages.run(&mut out, float, channels);
-        }
-        let mut stage = |process: &mut dyn FnMut(&[u8], &mut Vec<u8>)| {
-            spare.clear();
-            process(if made { &out } else { input }, &mut spare);
-            std::mem::swap(&mut out, &mut spare);
-            made = true;
-        };
-        if let Some(s) = self.chain.silence.as_mut() {
-            stage(&mut |i, o| s.process(i, o));
-        }
-        if let Some(s) = self.chain.speed.as_mut() {
-            stage(&mut |i, o| s.process(i, o));
-        }
-        if !made {
-            out.clear();
-            out.extend_from_slice(input);
-        }
-        (self.out, self.scratch) = (out, spare);
-    }
-
-    /// Frames silence skipping has dropped since it was made.
-    fn skipped(&self) -> u64 {
-        self.chain.silence.as_ref().map_or(0, SilenceSkipper::skipped_frames)
-    }
-
-    /// Runs `data` through speed, if it is in the chain.
-    fn speed_up(&mut self, data: &mut Vec<u8>) {
-        if let Some(s) = self.chain.speed.as_mut() {
-            let mut next = std::mem::take(&mut self.scratch);
-            next.clear();
-            s.process(data, &mut next);
-            std::mem::swap(data, &mut next);
-            self.scratch = next;
-        }
-    }
-
-    /// What silence skipping holds, through speed, into `self.out`; with `end`, what speed holds too.
-    fn drain_stages(&mut self, end: bool) {
-        let mut out = std::mem::take(&mut self.out);
-        out.clear();
-        if let Some(s) = self.chain.silence.as_mut() {
-            s.end_of_stream(&mut out);
-        }
-        self.speed_up(&mut out);
-        if let Some(sp) = self.chain.speed.as_mut().filter(|_| end) {
-            sp.end_of_stream(&mut out);
-        }
-        self.out = out;
-    }
 }
 
 /// The end of the queue through the chain.
@@ -324,14 +247,21 @@ pub struct Sink<T: Track> {
     /// Buffer depth.
     pub capacity_us: i64,
     settings: ChainSettings,
-    runner: Runner,
+    chain: Option<Chain>,
+    tables: Tables,
+    /// What the chain made last.
+    out: Vec<u8>,
+    /// The chain applies the songs' gain ([`Downstream::applies_gain`]). Once in it stays until the next flush.
+    eq_in: bool,
     kept: Kept,
-    /// Input frames run through the chain since the flush: behind the kept input's end after a splice,
-    /// until [`Sink::fill`] has run the rest again.
+    /// The input frame the chain is given next: behind the kept input's end after a splice, until
+    /// [`Sink::fill`] has run the rest again.
     run: u64,
-    /// Song frames of that input.
+    /// Input before this only warms the chain up; its song time is in `run_media` already.
+    counts_from: u64,
+    /// Song frames of the input up to there and to `run`.
     run_media: f64,
-    /// Output frames the chain made since the flush (written or pending).
+    /// Output frames made since the flush (written or pending).
     made: u64,
     end: End,
     start: Start,
@@ -354,7 +284,7 @@ pub struct Sink<T: Track> {
     owed: Option<usize>,
     /// Format to reopen the track with once it has drained.
     reopen: Option<Format>,
-    /// Processed audio waiting for room (from `pending_pos`), its song time, and song time not yet
+    /// Audio the chain made waiting for room (from `pending_pos`), its song time, and song time not yet
     /// attached to output.
     pending: Vec<u8>,
     pending_pos: usize,
@@ -373,9 +303,13 @@ impl<T: Track> Sink<T> {
             rebuilds: 0,
             capacity_us,
             settings,
-            runner: Runner::default(),
+            chain: None,
+            tables: Tables::default(),
+            out: Vec::new(),
+            eq_in: false,
             kept: Kept::default(),
             run: 0,
+            counts_from: 0,
             run_media: 0.0,
             made: 0,
             end: End::Open,
@@ -403,7 +337,7 @@ impl<T: Track> Sink<T> {
         self.format = None;
         self.opens = 0;
         self.rebuilds = 0;
-        self.runner.chain = Processors::default();
+        self.chain = None;
         self.flush();
         // Seconds of input, megabytes at a high rate; the next format makes its own room.
         self.kept = Kept::default();
@@ -446,39 +380,44 @@ impl<T: Track> Sink<T> {
         self.format.map_or(0, |f| f.us(self.track.queued_bytes()))
     }
 
-    /// Builds the chain for the format and settings.
-    fn build_chain(&mut self) {
-        let Some(f) = self.format else { return };
-        let s = &self.settings;
-        self.runner.chain = Processors {
-            eq: s.eq_in().then(|| {
-                let mut eq = Equalizer::new(f.rate, f.channels);
-                s.sound.apply(&mut eq);
-                eq
-            }),
-            silence: s.skip_silence.then(|| SilenceSkipper::new(f.rate, f.channels, f.encoding == Encoding::Float)),
-            speed: speed_active(s.speed, s.pitch).then(|| {
-                let mut sp = SpeedPitch::new(f.rate, f.channels, f.encoding);
-                sp.set(s.speed, s.pitch);
-                sp
-            }),
-        };
-        self.runner.stages.build(&s.stages, s.around, &self.song, f.rate, f.channels);
+    fn open_track(&mut self, f: Format) {
+        self.track.open(f);
+        self.capacity_us = self.track.ahead_us().unwrap_or(self.capacity_us);
     }
 
-    /// Whether the equalizer is in the chain.
+    /// A chain for the format and settings, from the next input on.
+    fn build_chain(&mut self) {
+        self.eq_in = self.settings.eq_in();
+        self.start_chain(&Place::at(self.run, self.made), self.made, self.run);
+    }
+
+    /// A chain with the settings now that goes on from `place` and is heard from output frame `at` on, the
+    /// input kept from frame `kept_from`.
+    fn start_chain(&mut self, place: &Place, at: u64, kept_from: u64) {
+        let Some(f) = self.format else {
+            self.chain = None;
+            return;
+        };
+        let stages = self.chain.take().map(Chain::into_stages).unwrap_or_default();
+        let to = Output { rate: f.rate, channels: f.channels, depth: Depth::Float };
+        self.chain = Chain::with_stages(f, to, &self.settings, &self.song, place, at, kept_from, &mut self.tables, stages);
+        self.run = self.chain.as_ref().map_or(place.input(), Chain::next_input);
+        self.counts_from = place.input();
+    }
+
+    /// Whether the chain applies the songs' gain.
     pub fn chain_in(&self) -> bool {
-        self.runner.chain.eq.is_some()
+        self.eq_in && self.chain.is_some()
     }
 
     /// Limiter reduction on the last buffer, dB.
     pub fn meter_db(&self) -> f32 {
-        self.runner.meter_db
+        self.chain.as_ref().map_or(0.0, Chain::meter_db)
     }
 
     /// The compressor's largest gain reduction in the last buffer, dB; 0 without one.
     pub fn compression_db(&self) -> f32 {
-        self.runner.chain.eq.as_ref().map_or(0.0, |e| e.compression_db())
+        self.chain.as_ref().map_or(0.0, Chain::compression_db)
     }
 
     /// New settings, heard from the first frame the track can still replace. Returns where they start:
@@ -487,17 +426,30 @@ impl<T: Track> Sink<T> {
         if to == self.settings {
             return None;
         }
-        let at = self.splice(Remake::Sound);
-        self.apply(to);
+        self.eq_in |= to.eq_in();
+        self.settings = to;
+        let f = self.format?;
         // Faster, more input is kept: room for it now, not on the buffer path.
-        if let Some(f) = self.format {
-            self.kept.make_room(self.kept_frames(f));
+        self.kept.make_room(self.kept_frames(f));
+        if !self.kept.has_marks() {
+            self.start_chain(&Place::at(self.run, self.made), self.made, self.run);
+            return None;
         }
-        // A later change made again from here runs the new settings, not those before.
-        if at.is_some() {
-            self.kept.mark_changed(self.run, self.made, self.run_media, &self.runner.chain, &mut self.runner.stages);
+        if self.short_ahead(f) {
+            if let Some(chain) = &mut self.chain {
+                chain.change(&self.settings, &self.song);
+                let place = chain.place();
+                self.mark_at(place);
+                return Some((self.run, self.made));
+            }
         }
-        at
+        self.splice(Remake::Sound)
+    }
+
+    /// Whether so little is ahead of the ear that a change may come after it, and nothing is left to run.
+    fn short_ahead(&mut self, f: Format) -> bool {
+        let ahead = self.made.saturating_sub(self.track.played()) as i64 * 1_000_000 / f.rate.max(1) as i64;
+        ahead <= SHORT_AHEAD_US && self.end == End::Open && !self.pending() && self.chain.as_ref().is_some_and(Chain::heard)
     }
 
     /// Makes the output again, the same, from the first frame the track can still replace: what the
@@ -506,15 +458,19 @@ impl<T: Track> Sink<T> {
         self.splice(Remake::Same)
     }
 
-    /// Scales the input kept in each timeline range by its ratio (ReplayGain changed), heard from the
-    /// first frame the track can still replace.
+    /// Makes the output again from the ear, as soon as the track can: it lost what it was given, or holds it
+    /// otherwise than it should.
+    pub fn again(&mut self) -> Option<(u64, u64)> {
+        self.splice(Remake::Sound)
+    }
+
+    /// Scales the gain of the input kept in each timeline range by its ratio (ReplayGain changed), heard from
+    /// the first frame the track can still replace.
     pub fn rescale(&mut self, ranges: &[(Range<i64>, f32)]) -> Option<(u64, u64)> {
-        let f = self.format?;
-        let at = self.splice(Remake::Sound);
         for (pts, ratio) in ranges {
-            self.kept.rescale(self.run, pts.clone(), *ratio, f.encoding, f.rate);
+            self.kept.rescale(pts.clone(), *ratio);
         }
-        at
+        self.splice(Remake::Sound)
     }
 
     /// The song `was` tells of is told of by `now` from the first frame the track can still replace
@@ -527,66 +483,12 @@ impl<T: Track> Sink<T> {
         if Arc::ptr_eq(&self.told, was) {
             self.told = now.clone();
         }
-        let f = self.format?;
-        let at = self.splice(Remake::Sound);
-        self.kept.retell(self.run, was, now, f.rate);
-        at
+        self.kept.retell(was, now);
+        self.splice(Remake::Sound)
     }
 
-    /// The chain goes on with `to` from where it is.
-    fn apply(&mut self, to: ChainSettings) {
-        let Some(f) = self.format else {
-            self.settings = to;
-            return;
-        };
-        let live = self.made > 0;
-        let chain = &mut self.runner.chain;
-        match chain.eq.as_mut() {
-            // A flat equalizer stays until the next flush. The same sound again changes nothing.
-            Some(eq) => {
-                // Flat, it may not have run yet: a change fades in all the same.
-                if live {
-                    eq.continuing();
-                }
-                to.sound.apply(eq)
-            }
-            None if to.eq_in() => {
-                let mut eq = Equalizer::new(f.rate, f.channels);
-                if live {
-                    eq.continuing();
-                }
-                to.sound.apply(&mut eq);
-                chain.eq = Some(eq);
-            }
-            None => {}
-        }
-        match chain.speed.as_mut() {
-            // At 1x it stays too: leaving would pad what it holds with silence.
-            Some(sp) => sp.set(to.speed, to.pitch),
-            None if speed_active(to.speed, to.pitch) => {
-                let mut sp = SpeedPitch::new(f.rate, f.channels, f.encoding);
-                sp.set(to.speed, to.pitch);
-                chain.speed = Some(sp);
-            }
-            None => {}
-        }
-        match (to.skip_silence, chain.silence.is_some()) {
-            (true, false) => chain.silence = Some(SilenceSkipper::new(f.rate, f.channels, f.encoding == Encoding::Float)),
-            (false, true) => {
-                // What it holds goes on through speed.
-                self.runner.drain_stages(false);
-                self.runner.chain.silence = None;
-                self.made_output(0.0, None);
-            }
-            _ => {}
-        }
-        self.runner.stages.apply(&to.stages, to.around, &self.song, f.rate, f.channels);
-        self.settings = to;
-    }
-
-    /// Puts the chain back where the track can still change: at the first frame it can replace, run
-    /// again from the kept state before it (the same output). The track drops what it holds from
-    /// there; [`Sink::fill`] runs the kept input after it again.
+    /// Makes the output again from the first frame the track can replace, with the settings now;
+    /// [`Sink::fill`] runs the kept input for it.
     fn splice(&mut self, why: Remake) -> Option<(u64, u64)> {
         let written = self.written()?;
         // Nothing kept of this stream yet (its first buffer is still to come): nothing to make again,
@@ -595,11 +497,32 @@ impl<T: Track> Sink<T> {
             return None;
         }
         let from = self.track.freeze(why).min(written);
-        // Kept input starts later than that only if the track reaches back further than it said.
-        let k = self.kept.mark_where(|m| m.out <= from).unwrap_or(0);
-        let back = self.run_again(k, u64::MAX, from);
-        self.back_at(back, written);
-        Some((self.run, self.made))
+        self.restart(from, written)
+    }
+
+    /// The track drops what it holds from output frame `at` on, and a new chain with the settings now makes
+    /// it again, going on from the last place kept before there. Returns the input frame heard at `at`, and `at`.
+    fn restart(&mut self, at: u64, written: u64) -> Option<(u64, u64)> {
+        let m = self.kept.mark_where(|m| m.place.made() <= at)?;
+        // The kept input starts later than that only if the track reaches back further than it said.
+        let at = at.max(m.place.made());
+        self.kept.forget_after(at);
+        let written_media = self.track.cut(at.min(written));
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.pending_media = 0.0;
+        self.carry = m.media - written_media;
+        // The track forgets the starts it was told from there on: told again as the input is run again.
+        if let Some((piece, _)) = self.kept.piece(m.place.input().saturating_sub(1)).or_else(|| self.kept.piece(m.place.input())) {
+            self.told = piece.song;
+        }
+        self.start_chain(&m.place, at, self.kept.first().min(m.place.input()));
+        self.run_media = m.media;
+        self.made = at;
+        if self.end == End::Drained {
+            self.end = End::Due;
+        }
+        Some((m.place.input() + ((at - m.place.made()) as f64 * m.place.speed()).round() as u64, at))
     }
 
     /// Drops the output from the input at timeline position `pts` on, if it is kept, unstretched, and
@@ -608,32 +531,36 @@ impl<T: Track> Sink<T> {
     pub fn cut_at(&mut self, pts: i64) -> bool {
         let (Some(f), Some(written)) = (self.format, self.written()) else { return false };
         let Some(at) = self.kept.frame_at(pts, f.rate) else { return false };
+        let Some(m) = self.kept.mark_where(|m| m.place.input() <= at) else { return false };
+        // The output frame it is heard at.
+        let heard = m.place.made() + (at.saturating_sub(m.place.input()) as f64 / m.place.speed()).round() as u64;
         // In input still to be run (after a splice) nothing was made of it yet.
-        if at < self.run {
-            let Some(k) = self.kept.mark_where(|m| m.frame <= at) else { return false };
-            let from = self.track.freeze(Remake::Ending).min(written);
-            let keep = self.runner.chain.clone();
-            self.runner.stages.save(&mut self.runner.held);
+        let mut again = None;
+        if at < self.run || heard < self.made {
+            if m.place.input() > at {
+                return false;
+            }
             // No further than what was written: input before the cut not written yet is run by `fill`.
-            let back = self.run_again(k, at, written);
-            if back.1 < from {
+            let to = heard.min(written);
+            let given = self.track.given();
+            // Not with the device yet: nothing there is replaced.
+            let from = if given.is_some_and(|g| to >= g) { to } else { self.track.freeze(Remake::Ending).min(written) };
+            if to < from {
                 // Already played, or about to be.
-                self.runner.chain = keep;
-                self.runner.stages.restore(&self.runner.held);
                 self.track.cut(written);
                 return false;
             }
-            self.back_at(back, written);
-            // The kept state may be from before the settings last changed: they are applied from here, and a later
-            // change made again from here runs them.
-            self.apply(self.settings.clone());
-            self.kept.mark_changed(self.run, self.made, self.run_media, &self.runner.chain, &mut self.runner.stages);
+            // A device given it whole makes it again from the first frame it can replace, the same up to the cut.
+            again = Some(if given.is_some() { from } else { to });
         }
         self.submitted_frames -= self.kept.media_from(at);
         while self.paces.back().is_some_and(|p| p.0 > self.submitted_frames) {
             self.paces.pop_back();
         }
         self.kept.forget_from(at);
+        if let Some(from) = again {
+            self.restart(from, written);
+        }
         // The offer partly taken is dropped with the input after the cut, and the clock is as `pts` is
         // stamped there (a mix dropped here had moved it to the next song's time).
         self.owed = None;
@@ -644,67 +571,14 @@ impl<T: Track> Sink<T> {
 
     /// Output frames given to the track since the flush.
     fn written(&self) -> Option<u64> {
-        let fb = self.format?.frame_bytes();
+        let fb = self.format?.channels * Encoding::Float.width();
         Some(self.made - ((self.pending.len() - self.pending_pos) / fb) as u64)
-    }
-
-    /// Runs the chain again from kept state `k` up to input frame `until` or output frame `reach`,
-    /// whichever comes first; returns where it stopped: input frame, output frame, song frames.
-    fn run_again(&mut self, k: usize, until: u64, reach: u64) -> (u64, u64, f64) {
-        let Some(f) = self.format else { return (self.run, self.made, self.run_media) };
-        let (fb, float) = (f.frame_bytes(), f.encoding == Encoding::Float);
-        let m = self.kept.mark_at(k);
-        let (mut frame, mut out, mut media) = (m.frame, m.out, m.media);
-        self.runner.chain.clone_from(&self.kept.mark_at(k).chain);
-        self.runner.stages.restore(&self.kept.mark_at(k).stages);
-        self.runner.out.clear();
-        while frame < until && out < reach {
-            let Some((piece, end)) = self.kept.piece(frame) else { break };
-            let to = end.min(until).min(frame + REPLAY_FRAMES);
-            self.runner.stages.song(&piece.song);
-            self.runner.run(self.kept.frames(frame, to), float, piece.gain, f.channels);
-            out += (self.runner.out.len() / fb) as u64;
-            media += (to - frame) as f64 * piece.pace;
-            frame = to;
-        }
-        (frame, out, media)
-    }
-
-    /// The chain is at input frame `frame`, having made `out` output frames from `media` song frames:
-    /// the track drops what was written from there, and output made again past `written` (it was
-    /// pending) stays.
-    fn back_at(&mut self, (frame, out, media): (u64, u64, f64), written: u64) {
-        let fb = self.format.map_or(1, |f| f.frame_bytes());
-        // The track forgets the starts it was told past the cut: told again as the input is run again.
-        if let Some((piece, _)) = self.kept.piece(frame) {
-            self.told = piece.song;
-        }
-        self.kept.forget_after(frame);
-        let over = out.saturating_sub(written) as usize;
-        let written_media = self.track.cut(out - over as u64);
-        self.pending.clear();
-        self.pending_pos = 0;
-        self.pending_media = 0.0;
-        self.carry = media - written_media;
-        if over > 0 {
-            let mut last = std::mem::take(&mut self.runner.out);
-            last.drain(..last.len() - over * fb);
-            self.push_pending(&last);
-            self.runner.out = last;
-        }
-        self.run = frame;
-        self.run_media = media;
-        self.made = out;
-        if self.end == End::Drained {
-            self.end = End::Due;
-        }
     }
 
     /// Runs kept input through the chain that has not been run since the last splice, writing as
     /// the track takes it. True once everything is written.
     pub fn fill(&mut self) -> bool {
         let Some(f) = self.format else { return true };
-        let float = f.encoding == Encoding::Float;
         loop {
             if !self.write_pending() {
                 return false;
@@ -718,19 +592,30 @@ impl<T: Track> Sink<T> {
                 return true;
             };
             self.mark();
-            let media = (end - self.run) as f64 * piece.pace;
+            let Some(chain) = &mut self.chain else { return true };
+            let media = end.saturating_sub(self.run.max(self.counts_from)) as f64 * piece.pace;
+            let (skipped, heard) = (chain.skipped_frames(), chain.heard());
+            self.out.clear();
+            chain.run(self.kept.frames(self.run, end), piece.gain, &piece.song, &mut self.out);
             self.carry += media;
-            let skipped = self.runner.skipped();
-            self.runner.stages.song(&piece.song);
-            self.tell_song(&piece.song);
-            self.runner.run(self.kept.frames(self.run, end), float, piece.gain, f.channels);
             self.run_media += media;
             self.run = end;
             // What a stage holds back (speed's input, silence it is still judging) is song time not
             // heard yet: the output carries its own frames at the speed, and the silence dropped.
-            let speed = if self.runner.chain.speed.is_some() { self.settings.speed as f64 } else { 1.0 };
-            let made = (self.runner.out.len() / f.frame_bytes()) as f64 * speed + self.runner.skipped().saturating_sub(skipped) as f64;
-            self.made_output(0.0, Some(made * piece.pace));
+            let speed = if speed_active(self.settings.speed, self.settings.pitch) { self.settings.speed as f64 } else { 1.0 };
+            let made = (self.out.len() / (f.channels * Encoding::Float.width())) as f64 * speed + (chain.skipped_frames() - skipped) as f64;
+            // Places of the settings before are not gone on from past where these began.
+            let began = chain.turned().or((!heard && chain.heard()).then(|| chain.place()));
+            if let Some(place) = began {
+                self.mark_at(place);
+            }
+            if heard {
+                self.tell_song(&piece.song);
+            } else {
+                // It began before the first frame made again: the track knows.
+                self.told = piece.song;
+            }
+            self.made_output(Some(made * piece.pace));
         }
     }
 
@@ -745,39 +630,45 @@ impl<T: Track> Sink<T> {
         }
     }
 
-    /// Keeps the chain's state before the next input, now and then, and lets go of what has played.
+    /// Keeps the chain's place before the next input, now and then, and lets go of what has played.
     fn mark(&mut self) {
-        let Some(f) = self.format else { return };
-        if self.kept.mark(self.run, self.made, self.run_media, &self.runner.chain, &mut self.runner.stages) {
-            let behind = (f.rate as i64 * KEPT_BEHIND_US / 1_000_000) as u64;
-            self.kept.trim(self.track.played().saturating_sub(behind));
+        let (Some(f), Some(place)) = (self.format, self.chain.as_ref().map(Chain::place)) else { return };
+        if self.kept.wants_mark(place.input()) {
+            self.mark_at(place);
+            let frames = |us: i64| (f.rate as i64 * us / 1_000_000) as u64;
+            self.kept.trim(self.track.played().saturating_sub(frames(KEPT_BEHIND_US)), frames(WARM_UP_US));
         }
     }
 
-    /// Counts the chain's last output and writes it with `media` more song frames (at most `up_to` of
-    /// what is carried, the rest left for later output): straight from the chain as far as the track has
-    /// room, the rest queued.
-    fn made_output(&mut self, media: f64, up_to: Option<f64>) {
-        let fb = self.format.map_or(1, |f| f.frame_bytes());
-        self.carry += media;
+    /// Keeps `place`, at or before the input run.
+    fn mark_at(&mut self, place: Place) {
+        let media = self.run_media - self.kept.media_between(place.input(), self.run);
+        self.kept.mark(Mark { place, media });
+    }
+
+    /// Counts the chain's last output and writes it with the song time carried (at most `up_to` of it, the
+    /// rest left for later output): straight from the chain as far as the track has room, the rest queued.
+    fn made_output(&mut self, up_to: Option<f64>) {
+        let fb = self.format.map_or(1, |f| f.channels * Encoding::Float.width());
         let later = up_to.map_or(0.0, |u| (self.carry - u).max(0.0));
         self.carry -= later;
-        let out = std::mem::take(&mut self.runner.out);
+        let out = std::mem::take(&mut self.out);
         self.made += (out.len() / fb) as u64;
         let mut from = 0;
         if !self.pending_left() && !out.is_empty() {
-            from = self.room_bytes().min(out.len());
+            from = (self.room_frames() * fb).min(out.len());
             if from > 0 {
                 let media = self.carry * from as f64 / out.len() as f64;
-                self.carry -= media;
-                self.track.write(&out[..from], media);
+                let taken = self.track.write(&out[..from], Encoding::Float, media);
+                self.carry -= media * taken as f64 / from as f64;
+                from = taken;
             }
         }
         if from < out.len() {
             self.push_pending(&out[from..]);
         }
-        self.runner.out = out;
-        self.gain_reduction_db = self.gain_reduction_db.max(self.runner.meter_db);
+        self.out = out;
+        self.gain_reduction_db = self.gain_reduction_db.max(self.meter_db());
         self.carry += later;
     }
 
@@ -800,9 +691,10 @@ impl<T: Track> Sink<T> {
         }
     }
 
-    fn room_bytes(&self) -> usize {
+    /// Frames the track has room for.
+    fn room_frames(&self) -> usize {
         let Some(f) = self.format else { return 0 };
-        f.bytes(self.capacity_us).saturating_sub(self.track.queued_bytes()) / f.frame_bytes() * f.frame_bytes()
+        f.bytes(self.capacity_us).saturating_sub(self.track.queued_bytes()) / f.frame_bytes()
     }
 
     /// Writes pending audio as far as there is room; true when none is left.
@@ -810,14 +702,14 @@ impl<T: Track> Sink<T> {
         if !self.pending_left() {
             return true;
         }
-        let room = self.room_bytes();
+        let room = self.room_frames() * self.format.map_or(0, |f| f.channels * Encoding::Float.width());
         let left = self.pending.len() - self.pending_pos;
         let n = room.min(left);
         if n > 0 {
             let media = self.pending_media * n as f64 / left as f64;
-            self.pending_media -= media;
-            self.track.write(&self.pending[self.pending_pos..self.pending_pos + n], media);
-            self.pending_pos += n;
+            let taken = self.track.write(&self.pending[self.pending_pos..self.pending_pos + n], Encoding::Float, media);
+            self.pending_media -= media * taken as f64 / n as f64;
+            self.pending_pos += taken;
         }
         let done = !self.pending_left();
         if done {
@@ -849,29 +741,13 @@ impl<T: Track> Sink<T> {
         self.submitted_frames = 0.0;
         self.paces.clear();
         self.restart_counts();
-        // Processors that stayed in after being turned off go now.
-        let s = &self.settings;
-        let chain = &mut self.runner.chain;
-        if (chain.eq.is_some(), chain.silence.is_some(), chain.speed.is_some()) != (s.eq_in(), s.skip_silence, speed_active(s.speed, s.pitch)) || !self.runner.stages.are(&s.stages) {
-            self.build_chain();
-            return;
-        }
-        self.runner.stages.reset();
-        if let Some(eq) = chain.eq.as_mut() {
-            eq.reset();
-        }
-        if let Some(s) = chain.silence.as_mut() {
-            s.flush();
-        }
-        if let Some(s) = chain.speed.as_mut() {
-            s.flush();
-        }
+        self.build_chain();
     }
 
     /// Input frames kept at `f`: what the track and its device hold and what they may reach back to, from
-    /// the mark before it to the end of a buffer being run.
+    /// what warms a chain up to the mark before it to the end of a buffer being run.
     fn kept_frames(&self, f: Format) -> u64 {
-        let reach = (f.rate as i64 * (self.capacity_us + self.track.depth_us() + KEPT_BEHIND_US) / 1_000_000) as u64;
+        let reach = (f.rate as i64 * (self.capacity_us + self.track.depth_us() + KEPT_BEHIND_US + WARM_UP_US) / 1_000_000) as u64;
         // Played faster, the same sound is made of more input.
         let reach = (reach as f64 * f64::from(self.settings.speed).max(1.0)) as u64;
         reach + crate::chain::MARK_FRAMES + 2 * BUFFER_FRAMES_MOST
@@ -905,14 +781,12 @@ impl<T: Track> Sink<T> {
 
     /// The limiter's look-ahead pushed out with silence, then what silence skipping and speed hold.
     fn drain(&mut self) {
-        let Some(f) = self.format else { return };
-        let held = self.runner.chain.eq.as_ref().filter(|e| !e.is_identity()).map_or(0, Equalizer::delay_frames);
-        if held > 0 {
-            self.runner.run(&vec![0u8; held * f.frame_bytes()], f.encoding == Encoding::Float, 1.0, f.channels);
-            self.made_output(0.0, None);
-        }
-        self.runner.drain_stages(true);
-        self.made_output(0.0, None);
+        let Some(chain) = &mut self.chain else { return };
+        self.out.clear();
+        chain.end(&mut self.out);
+        let place = chain.place();
+        self.mark_at(place);
+        self.made_output(None);
     }
 
     /// Output is waiting for room in the track, or kept input to be run again.
@@ -946,12 +820,12 @@ impl<T: Track> Sink<T> {
         self.reopen = None;
         self.rebuilds += 1;
         self.format = Some(f);
-        self.track.open(f);
-        self.build_chain();
+        self.open_track(f);
         self.start = Start::Unknown;
         self.submitted_frames = 0.0;
         self.paces.clear();
         self.restart_counts();
+        self.build_chain();
         true
     }
 }
@@ -971,10 +845,10 @@ impl<T: Track> Downstream for Sink<T> {
                 self.rebuilds += 1;
             }
             self.format = Some(f);
-            self.track.open(f);
-            self.build_chain();
+            self.open_track(f);
             // Frames of another format are not run again: the kept input starts here.
             self.kept.restart(self.run, f.frame_bytes(), self.kept_frames(f));
+            self.build_chain();
         }
     }
 
@@ -1010,26 +884,33 @@ impl<T: Track> Downstream for Sink<T> {
         let input = &data[from..];
         // Timeline position of the input's first frame.
         let pts = pts_us + ((from / fb) as f64 * self.pace * 1_000_000.0 / f.rate as f64) as i64;
-        if self.runner.processing(self.gain) {
+        if self.chain.as_ref().is_some_and(|c| !c.passes(self.gain)) {
             self.note_pace();
             self.submitted_frames += (input.len() / fb) as f64 * self.pace;
             self.kept.keep(input, self.pace, pts, self.gain, &self.song);
             self.fill();
             return (true, input.len());
         }
-        let n = self.room_bytes().min(input.len()) / fb * fb;
+        let mut n = (self.room_frames() * fb).min(input.len()) / fb * fb;
         if n > 0 {
             self.note_pace();
             let media = (n / fb) as f64 * self.pace;
             self.mark();
-            self.kept.keep(&input[..n], self.pace, pts, 1.0, &self.song);
             let song = self.song.clone();
             self.tell_song(&song);
-            self.track.write(&input[..n], media);
+            let taken = self.track.write(&input[..n], f.encoding, media);
+            let media = media * taken as f64 / n as f64;
+            n = taken;
+            if n > 0 {
+                self.kept.keep(&input[..n], self.pace, pts, 1.0, &self.song);
+            }
             self.submitted_frames += media;
             self.run += (n / fb) as u64;
             self.run_media += media;
             self.made += (n / fb) as u64;
+            if let Some(chain) = &mut self.chain {
+                chain.passed((n / fb) as u64);
+            }
         }
         if n < input.len() {
             self.owed = Some(key - n);
@@ -1048,9 +929,9 @@ impl<T: Track> Downstream for Sink<T> {
         self.pace = if pace.is_finite() && pace > 0.0 { pace } else { 1.0 };
     }
 
-    /// The chain applies it while it has an equalizer; a waiting reopen builds the chain again.
+    /// The chain applies it unless the output is to be bit-perfect; a waiting reopen builds the chain again.
     fn applies_gain(&self) -> bool {
-        self.reopen.is_none() && self.runner.chain.eq.is_some()
+        self.reopen.is_none() && self.chain_in()
     }
 
     fn song_gain(&mut self, gain: f32) {
@@ -1148,6 +1029,29 @@ mod tests {
             assert!(buffer > 700, "it played at twice the speed: {buffer} buffers");
             assert_eq!(sink.kept.held(), held, "changed at turn {changed_at}");
         }
+    }
+
+    /// A slider dragged over a short buffer: the change goes into the chain as it is, after what is written,
+    /// and one that makes music again afterwards goes on from it.
+    #[test]
+    fn a_change_over_a_short_buffer_drops_nothing() {
+        use crate::pipeline::Track;
+        let quieter = |db: f64| ChainSettings { sound: Sound { preamp_db: db, ..Sound::default() }, keep_eq: true, ..ChainSettings::default() };
+        let mut sink = Sink::new(10_000_000, quieter(0.0), AudioTrack::new());
+        sink.configure(F);
+        assert!(sink.handle_buffer(&[0, 64].repeat(100), 0, 0).0);
+        assert_eq!(sink.change(quieter(-6.0)), Some((100, 100)), "from the next input on");
+        assert_eq!(sink.track.queued_bytes(), 200, "what is written stays");
+        assert!(sink.handle_buffer(&[0, 64].repeat(900), 0, 100_000).0);
+        sink.track.play();
+        sink.advance(500_000);
+        assert_eq!(sink.change(quieter(-12.0)), Some((500, 500)), "from the ear on");
+        assert!(sink.fill());
+        sink.advance(500_000);
+        let heard = sink.heard_samples();
+        assert_eq!(heard.len(), 1000);
+        assert!(heard[..100].iter().all(|v| *v == 16_384));
+        assert!((heard[499] - 8_212).abs() < 4 && (heard[999] - 4_115).abs() < 4, "{} then {}", heard[499], heard[999]);
     }
 
     #[test]

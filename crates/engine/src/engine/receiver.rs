@@ -316,7 +316,8 @@ impl Playout {
         if !track.opened() {
             track.pause();
             track.source_bits(16);
-            track.open(FORMAT);
+            // The server decides how far ahead its packets come.
+            track.open_ahead(FORMAT, BUFFER_US);
             if let Some(message) = track.take_failure() {
                 return Err(message);
             }
@@ -343,11 +344,11 @@ impl Playout {
         let mut gap = delta.max(0) as usize * frame;
         while gap > 0 {
             let bytes = gap.min(SILENCE.len());
-            track.write(&SILENCE[..bytes], (bytes / frame) as f64);
+            track.write(&SILENCE[..bytes], FORMAT.encoding, (bytes / frame) as f64);
             gap -= bytes;
         }
         let skip = (-delta).max(0) as usize;
-        track.write(&pcm[skip * frame..], (count as usize - skip) as f64);
+        track.write(&pcm[skip * frame..], FORMAT.encoding, (count as usize - skip) as f64);
         self.origin_us = Some(origin);
         self.frames += added;
         Ok(())

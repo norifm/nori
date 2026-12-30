@@ -348,9 +348,11 @@ Trace a song selection from an album page to the audio output. Desktop routes it
 5. On a cache miss, `nori-load` resolves the provider URL (`nori_engine::core::resolving`)
    and fetches through the session’s `Audio` implementation and `nori-http`. Offline
    sessions reject the request. At the high watermark, the loader disconnects and sleeps.
+   While the song is being written to a file, only a window around each reader stays in memory
+   (`crates/engine/src/span.rs`). `nori-back` reads the rest back, so the engine never waits on that file.
 6. The engine demuxes with symphonia (`crates/engine/src/demux.rs`) and decodes with
    `nori_player::decode`. `nori_player::pipeline::Player` runs the transitions and the sound chain into
-   a lock-free ring (`RingTrack`) that holds 10 s.
+   a lock-free ring (`RingTrack`), filled about 4 s ahead (`AudioOutput::ahead_us`).
 7. cpal's callback thread pulls from the ring's `Feed`. The pull that drops the ring below its low mark
    wakes the engine for its next burst.
 8. The engine's `Event::Song` and `Event::State` reach the client as `Said::Engine`. `App::follow` reads
@@ -390,15 +392,27 @@ the decoder input.
    cache is the stream cache, and the engine's own `Store` is not used.
 6. The engine demuxes and decodes as on the desktop. HE-AAC decodes through MediaCodec
    (`crates/android/src/mediacodec.rs`).
-7. The `nori-track` writer thread (`crates/android/src/track.rs`) holds an AudioTrack with room for a
-   10 s burst and margin. It sleeps until 1 s is left, then moves the whole ring into the AudioTrack.
-   That wakes the engine for its next burst, about once every ten seconds.
+7. The engine writes the AudioTrack itself (`crates/android/src/track.rs`, `nori_engine::Direct`): 12 s,
+   the only buffer of finished music. It sleeps until 2 s are left, about ten seconds each time.
+   What the track holds cannot be changed. When the sound or what follows changes, the music is made
+   again from about 0.1 s past the ear into a second, silent AudioTrack. Once the two play heads are
+   known to be in step they swap volumes within one mix, so the change has no dip or gap. A skip or
+   seek crosses over the same way, with nothing to be in step with: the old music plays on until the
+   new is at the mixer, for 0.3 s at most. If the phone refuses a second track, a change waits for
+   what the first holds, and a skip fades it before it is emptied. A paused or bit-perfect track is
+   emptied at once.
 8. The engine's events go back through the `signal` up-call. `EnginePlayer` drains them on the main
    thread, and the media session, the notification and `PlayerConnection`'s `PlayerState` follow.
 
 When offload is allowed, the engine skips decoding. It hands compressed packets to an offload
 AudioTrack (`JavaOffload`) and can sleep for minutes. `nori_player::policy` allows offload only when
 nothing touches the samples and no USB output is attached.
+
+A skip or seek away from the offloaded track, and a sound setting that needs the samples, go to the CPU
+in an ordinary track beside it, which takes over once its music is at the ear: in step where it is the
+same music. The rest of that song stays on the CPU: offload takes the next one from its start, or this one
+as it plays on after a pause. A phone that refuses a track beside the offloaded one stops that first, with
+a short gap.
 
 ## Rules that hold
 
@@ -411,9 +425,10 @@ nothing touches the samples and no USB output is attached.
 - **Keep playback allocation-free.** The output callback must never allocate. Steady playback
   must avoid per-buffer allocations on the engine thread. See the `no_alloc` tests in
   `engine`, `player`, `look` and `stretch`.
-- **Wait for the output.** Decode in bursts, typically about ten seconds ahead. Wake when the
-  output needs more data. Run seek timers only while visible. Hidden desktop windows suspend
-  download progress updates while transfers continue. Drive media controls from events.
+- **Wait for the output.** Decode in bursts: about ten seconds ahead where the device sleeps between
+  them, about four where its own callback keeps waking. Wake when the output needs more data. Run
+  seek timers only while visible. Hidden desktop windows suspend download progress updates while
+  transfers continue. Drive media controls from events.
 - **Avoid background work for disabled features.** Start threads, listeners, sockets and audio
   processors only when enabled. Sample processing and USB output disable offload.
 - **Limit prefetch.** Opening an octo-fiesta `ext-` stream triggers a server download. Only the

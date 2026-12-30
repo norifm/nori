@@ -4,7 +4,7 @@
 
 use crate::apart::{Passage, Spans};
 use crate::burst::{Burst, Fed, BUFFER_US};
-use crate::engine::{Heard, Host, Plans, StreamFormat, StreamId, TransitionEngine};
+use crate::engine::{Heard, Host, Outgoing, Planning, Plans, StreamFormat, StreamId, TransitionEngine};
 use crate::heard::{HeardTracker, PlayerNow, Seen, StreamAt};
 use crate::key::ItemKey;
 use crate::pcm::Format;
@@ -71,6 +71,11 @@ pub trait Reading {
     fn file_quality(&self) -> Option<crate::types::FileQuality> {
         None
     }
+    /// Every byte up to its end is here, [`Reading::fill`] has each buffer at once, and [`Reading::duration_us`] is to the
+    /// frame what comes out: it can be read beside another song without ever keeping it waiting.
+    fn whole(&mut self) -> bool {
+        false
+    }
     /// Decodes and drops everything before `ms`, before the first buffer is handed out. False if it
     /// cannot (the song is then reopened there).
     fn skip_to_ms(&mut self, _ms: i64) -> bool {
@@ -97,7 +102,7 @@ pub enum Patience {
 
 /// Opens the songs a queue names.
 pub trait Songs {
-    type Reading: Reading;
+    type Reading: Reading + Send + 'static;
     /// Opens `id` from `from_ms`, its server waited for as `patience` says. An error is a song that will
     /// not play.
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
@@ -133,8 +138,13 @@ pub trait App: Host {
     /// Measures the unmeasured songs among `ids`.
     fn measure_ahead<S: Songs>(&mut self, _songs: &mut S, _ids: &[ItemKey]) {}
     /// How work the app does on threads of its own wakes the player's thread (through its clock, which a
-    /// test moves); given before the first call.
-    fn wakes_with(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    /// test moves), and tells that clock when a thread works on something the player waits for (true) and
+    /// no longer does; given before the first call.
+    fn wakes_with(&mut self, _wake: Arc<dyn Fn() + Send + Sync>, _working: Arc<dyn Fn(bool) + Send + Sync>) {}
+    /// A plan [`Host::ask_plan`] had none of yet was worked out since the last call.
+    fn planned(&mut self) -> bool {
+        false
+    }
     /// Distinct device changes reported by the output but not yet handled by `output_changed`.
     /// An app fetching a sound for the current connection must know when it has already ended.
     fn pending_outputs(&self) -> Option<Arc<std::sync::atomic::AtomicUsize>> {
@@ -397,6 +407,13 @@ impl<R: Reading> Reader<R> {
 
     fn ended(&self) -> bool {
         self.bytes == Bytes::Ended
+    }
+}
+
+/// The old song of a mix, read on beside the new one.
+impl<R: Reading> Outgoing for Reader<R> {
+    fn read(&mut self) -> Option<(&[u8], i64)> {
+        self.fill().then(|| (self.buffer(), self.r.at_us()))
     }
 }
 
@@ -671,7 +688,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             return;
         };
         // Reading a later stream, possibly another pass of this entry: leave only this one's ending.
-        if self.head.reader().is_some_and(|r| r.index != c || self.clock_period().is_some_and(|p| p.offset_us != r.offset_us)) {
+        if self.reads_past(c) {
             let at = self.position_ms();
             self.jump(c, at);
         }
@@ -682,6 +699,33 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.app.parting(&id, self.seqs[c], Parting::Refused);
             self.replan_ending();
         }
+    }
+
+    /// [`Player::pause_at_end`] with nothing heard of it: what was read past the song is dropped where it ends.
+    /// False if the output can no longer replace that.
+    pub fn end_with_current(&mut self) -> bool {
+        let Some(c) = self.current else { return false };
+        if !self.reads_past(c) {
+            self.pause_at_end(true);
+            return true;
+        }
+        self.stop_after = Some(c);
+        self.replan_ending();
+        if !self.ends_with_current() {
+            self.pause_at_end(false);
+            return false;
+        }
+        true
+    }
+
+    /// The song heard is the one stopped after, and nothing read past it is to be heard.
+    pub fn ends_with_current(&self) -> bool {
+        self.current.is_some_and(|c| self.stop_after == Some(c) && (!self.reads_past(c) || self.head.read().is_some_and(|r| r.remaking.is_some())))
+    }
+
+    /// Reading a later stream than song `c`'s heard, possibly another pass of the same entry.
+    fn reads_past(&self, c: usize) -> bool {
+        self.head.reader().is_some_and(|r| r.index != c || self.clock_period().is_some_and(|p| p.offset_us != r.offset_us))
     }
 
     /// The song [`Player::pause_at_end`] stops after.
@@ -771,8 +815,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// The plan out of the playing song is asked for again.
     pub fn replan(&mut self) {
-        let read_us = self.head.reader().map_or(0, |r| r.r.at_us());
-        self.call(|e, _, a| e.replan(a, read_us));
+        let reader = self.head.reader();
+        let read_us = reader.map_or(0, |r| r.r.at_us());
+        let next = reader.map(|r| r.index).or(self.current).filter(|&i| i < self.seqs.len()).and_then(|i| self.next_of(i)).map(|n| self.id_at(n));
+        self.call(|e, _, a| e.replan(a, read_us, next.as_ref()));
     }
 
     /// The plan out of the audible song is asked for again (settings, an analysis or the queue changed).
@@ -796,11 +842,20 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let astray = self.read_astray(period);
         self.app.clock(self.now_ms);
         // Made as it still is to be: its passage may be gone by now, the next song's ending being next.
-        let plan = self.engine.plans.plan_for(&mut self.app, &id, seq);
+        let plan = match self.engine.plans.ask(&mut self.app, &id, seq) {
+            Planning::Made(plan) => plan,
+            // A song that no longer follows is not played for want of a plan. The rest waits for the answer.
+            Planning::Working if astray => None,
+            Planning::Working => return,
+        };
         if !astray && self.ending_made(period, plan.as_ref().map(|p| p.out_start_us())) == Some(plan) {
             return;
         }
-        let plan = self.engine.plan_out_of(&mut self.app, &id, seq);
+        let plan = match self.engine.plan_out_of(&mut self.app, &id, seq) {
+            Planning::Made(plan) => plan,
+            Planning::Working if astray => None,
+            Planning::Working => return,
+        };
         let made = match self.ending_made(period, plan.as_ref().map(|p| p.out_start_us())) {
             Some(made) => made,
             None if astray => None,
@@ -1271,6 +1326,15 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.sink.fill();
     }
 
+    /// The output made again from the ear, the same, for a track that wants it so; false if there is nothing
+    /// to make it of.
+    pub fn again(&mut self) -> bool {
+        let made = self.sink.again().is_some();
+        self.burst.restart();
+        self.sink.fill();
+        made
+    }
+
     /// Speed and pitch as set.
     pub fn speed(&self) -> (f32, f32) {
         let s = self.sink.settings();
@@ -1512,9 +1576,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Prefetches the song after the current one once the song read has its bytes ([`Reading::fetched`]):
-    /// on a slow link they would share it.
+    /// on a slow link they would share it. And once the one before is read, for its bytes to make way first.
     fn fetch_when_free(&mut self) {
-        let Some(seq) = self.fetch_after else { return };
+        let Some(seq) = self.fetch_after.filter(|_| !self.engine.on_deck()) else { return };
         // Through a switch fade the old reader can still be running at the new song's index.
         let Some(r) = self.head.reader_mut() else { return };
         if r.seq != seq || !r.r.fetched() {
@@ -1712,6 +1776,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.sink.source_ended()
     }
 
+    /// All of it was given to the output.
+    pub fn given_out(&self) -> bool {
+        self.sink.source_ended() && !self.sink.pending()
+    }
+
     /// Everything has played.
     pub fn ended(&self) -> bool {
         self.sink.source_ended() && self.sink.drained()
@@ -1803,7 +1872,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     pub fn waiting_for_bytes(&self) -> bool {
         self.starved()
             || self.head.read().is_some_and(|read| {
-                read.remaking.is_some() || (matches!(read.after, After::Opened { waited: true, .. }) && read.reader.ended() && !read.reader.left())
+                read.remaking.is_some() || (matches!(read.after, After::Opened { waited: true, .. }) && (read.reader.ended() || self.engine.wants_deck()) && !read.reader.left())
             })
     }
 
@@ -1959,6 +2028,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if !self.sink.fill() {
             return;
         }
+        if !self.engine.holding() {
+            // One a plugin hears is read to its very end.
+            let decks = self.head.reader_mut().is_some_and(|r| r.tap.is_none() && r.r.in_step() && r.r.whole());
+            self.engine.set_decks(decks);
+        }
         for k in 0..BUFFERS_PER_TURN {
             if !self.ensure_buffer() {
                 break;
@@ -1991,15 +2065,17 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Ensures a buffer is in hand, moving on to the next song once this one is read and its end is
-    /// within [`READ_AHEAD_US`].
+    /// within [`READ_AHEAD_US`]; or, its ending begun to be held, with the rest of it left to read beside the next
+    /// ([`TransitionEngine::set_deck`]).
     fn ensure_buffer(&mut self) -> bool {
         loop {
+            let beside = self.engine.wants_deck();
             let Some(read) = self.head.read_mut() else { return false };
             let r = &mut read.reader;
             if r.left() {
                 return true;
             }
-            if !r.ended() {
+            if !r.ended() && !beside {
                 if !r.r.ready() {
                     r.bytes = Bytes::Missing;
                     return false;
@@ -2017,13 +2093,24 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             }
             let (i, end) = (read.reader.index, read.reader.offset_us + read.reader.r.duration_us());
             if matches!(read.after, After::Failed { .. }) {
+                if beside {
+                    // It ends alone.
+                    self.engine.hold_whole();
+                    continue;
+                }
                 return false;
             }
             // The outgoing reader cannot open a successor from the replacement queue.
             if read.reader.seq != self.seqs[i] {
                 return false;
             }
-            let Some(n) = self.next_of(i) else { return false };
+            let Some(n) = self.next_of(i) else {
+                if beside {
+                    self.engine.hold_whole();
+                    continue;
+                }
+                return false;
+            };
             let Player { head, tracks, queue, position_us, mode, engine, .. } = self;
             // Made ready for a start, the clock stands still, and a mix started inside makes no sound without
             // the next song: the ending it holds counts as played, as it does while playing.
@@ -2034,7 +2121,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 read.after = open_next(tracks, &queue.read(|q| q.ids()[n].clone()), n, Patience::Full);
             }
             let After::Opened { r: next, waited, key, .. } = &mut read.after else { return false };
-            let in_range = position_us.is_some_and(|pos| pos + made_us >= end - READ_AHEAD_US);
+            let in_range = beside || position_us.is_some_and(|pos| pos + made_us >= end - READ_AHEAD_US);
             if !next.ready() {
                 *waited |= in_range;
                 return false;
@@ -2047,18 +2134,33 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             }
             if let Some((kind, why)) = next.error() {
                 read.after = After::Failed { index: n, kind, why, alternate: next.take_alternate() };
+                if beside {
+                    continue;
+                }
                 return false;
             }
             if !in_range {
                 return false;
             }
+            // Read to its end already in the buffer the ending began in, it is held as it is.
+            let r = &read.reader;
+            let read_us = r.r.at_us() + r.r.format().us(r.r.buffer().len());
+            let (end_us, format) = (r.r.duration_us(), next.format());
+            if beside && !engine.fits_deck(read_us, end_us, format) {
+                engine.hold_whole();
+                continue;
+            }
             let After::Opened { r: next, key, .. } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("matched above") };
-            let (format, duration_us, file_quality) = (next.format(), next.duration_us(), next.file_quality());
+            let (duration_us, file_quality) = (next.duration_us(), next.file_quality());
             self.sink.track.source_bits(next.bits());
             let gain = self.song_gain(n);
             let serial = self.new_serial();
             let song = self.tell(n, serial, gain, 0);
             let reader = self.reader(n, end, next, &song, 0);
+            let outgoing = std::mem::replace(&mut self.head.read_mut().expect("reading").reader, reader);
+            if beside {
+                self.engine.set_deck(Box::new(outgoing), read_us, end_us);
+            }
             self.configure(n, serial, format);
             let unsung = self.take_apart(&self.id_at(n), key.as_deref());
             self.may_part_again(n);
@@ -2067,7 +2169,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.engine.set_output_stream_offset_us(end);
             self.engine.set_gain(gain);
             self.engine.set_song(song);
-            self.head.read_mut().expect("reading").reader = reader;
             self.periods.push(Period { index: n, seq: self.seq_at(n), offset_us: end, duration_us, gain, serial, mix_in_ms });
             if let Some(fq) = file_quality {
                 self.file_qualities.push((serial, self.id_at(n), fq));

@@ -232,10 +232,9 @@ impl Resampler {
         } else if self.ch == 1 {
             l.extend(input.as_chunks::<2>().0.iter().map(|f| (load(f[0]) + load(f[1])) * 0.5));
         } else {
-            for &[a, b] in input.as_chunks::<2>().0 {
-                l.push(load(a));
-                r.push(load(b));
-            }
+            let frames = input.as_chunks::<2>().0;
+            l.extend(frames.iter().map(|f| load(f[0])));
+            r.extend(frames.iter().map(|f| load(f[1])));
         }
     }
 
@@ -342,16 +341,16 @@ impl Table {
         let mut r1 = f32x4::ZERO;
         if right.is_empty() {
             for ((&h, &x), (&g, &y)) in window(a).zip(window(b)) {
-                l0 += f32x4::from_array(h) * f32x4::from_array(x);
-                l1 += f32x4::from_array(g) * f32x4::from_array(y);
+                l0 = f32x4::from_array(h).mul_add(f32x4::from_array(x), l0);
+                l1 = f32x4::from_array(g).mul_add(f32x4::from_array(y), l1);
             }
         } else {
             let stereo = |pos: (usize, usize)| window(pos).zip(right[pos.0..pos.0 + self.taps].as_chunks::<4>().0);
             for (((&h, &xl), &xr), ((&g, &yl), &yr)) in stereo(a).zip(stereo(b)) {
-                l0 += f32x4::from_array(h) * f32x4::from_array(xl);
-                r0 += f32x4::from_array(h) * f32x4::from_array(xr);
-                l1 += f32x4::from_array(g) * f32x4::from_array(yl);
-                r1 += f32x4::from_array(g) * f32x4::from_array(yr);
+                l0 = f32x4::from_array(h).mul_add(f32x4::from_array(xl), l0);
+                r0 = f32x4::from_array(h).mul_add(f32x4::from_array(xr), r0);
+                l1 = f32x4::from_array(g).mul_add(f32x4::from_array(yl), l1);
+                r1 = f32x4::from_array(g).mul_add(f32x4::from_array(yr), r1);
             }
         }
         let sum = |v: f32x4| {

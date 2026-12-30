@@ -338,7 +338,7 @@ fn long_song(k: u32, secs: usize, ext: &str, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// What the heap holds at its peak while songs arrive and are analysed, by owner: one song, and the queue's start with
-/// `NORI_SONGS`; then what stays while paused. With a digest of each analysis, equal when it is the same bit for bit.
+/// `NORI_SONGS`, as MP3 or with `NORI_EXT=flac` as 24-bit FLAC; then what stays while paused. With a digest of each analysis, equal when it is the same bit for bit.
 ///
 ///   tools/check.sh rust --cargo-profile release -p nori-engine --test engine arriving_heap --run-ignored only --no-capture
 #[test]
@@ -349,7 +349,13 @@ fn arriving_heap() {
     let songs = std::env::var("NORI_SONGS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
     let secs = std::env::var("NORI_SECONDS").ok().and_then(|n| n.parse().ok()).unwrap_or(240);
     let ids = ["h1", "h2", "h3", "h4", "h5"];
-    let rig = Rig::of("arriving-heap", &ids[..songs], true, |k| (secs, "mp3", long_song(k, secs as usize, "mp3", &["-b:a", &kbps]).expect("ffmpeg")));
+    let mp3 = ["-b:a", &kbps];
+    let (ext, args) = match std::env::var("NORI_EXT").as_deref() {
+        Ok("flac") => ("flac", ["-af", "volume=0.9", "-ar", "96000", "-sample_fmt", "s32"].as_slice()),
+        _ => ("mp3", mp3.as_slice()),
+    };
+    let rig = Rig::of("arriving-heap", &ids[..songs], true, |k| (secs, ext, long_song(k, secs as usize, ext, args).expect("ffmpeg")));
+    println!("heap: {} bytes in the first song", rig.len("h1"));
     let mb = |b: i64| b as f64 / 1_048_576.0;
     // Only what its songs bring is counted.
     crate::perf_alloc::start_ledger();

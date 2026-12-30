@@ -196,8 +196,9 @@ runs it on relevant PRs, weekly and on request.
   remote control between paired devices and jams through an in-memory sync server (`nori_sync::hub`).
   A jam's host there reaches the server late, in order, as over a slow mobile network
   (`HubSockets::lag`), so a message that depends on arriving before another shows its bug.
-- `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
-  every JNI method against its Kotlin `external fun`.
+- `crates/android/src/track.rs` tests the AudioTrack writer on simulated tracks, `track/air.rs` two of them
+  mixed as AudioFlinger does, and `track/whole.rs` the whole engine over that, against the songs' own
+  samples. `lib.rs` checks every JNI method against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.
 - nori-testdir checks that every test file is in a test binary, that the crate map matches the
   workspace and that paths in `AGENTS.md` exist.
@@ -683,7 +684,7 @@ with that reason.
 | `controls` | Pause, play, seek, next | media3's session over the real track |
 | `queue` | A queue edit reaches the player | media3's timeline |
 | `automix` | One AutoMix transition plays, and the next song plays out of it | The mix on a real track |
-| `eq` | The equalizer on and off, with the buffer resized in place | `AudioTrack.setBufferSizeInFrames` |
+| `eq` | The equalizer on and off, each time handed over to another track | Two AudioTracks in step |
 | `offload` | Offload on and off while playing | The platform's offload path |
 | `notification` | Play and pause from the notification. | Media notification |
 | `offline` | A downloaded song plays with the network off | media3's downloads and cache |
