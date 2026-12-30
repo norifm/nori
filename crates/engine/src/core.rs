@@ -1277,6 +1277,11 @@ impl Downloader {
             return Ok(writing);
         }
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
+        if let Some(parent) = &folder {
+            if self.store.recover_download(&name, parent).map_err(storage)? {
+                return Ok(writing);
+            }
+        }
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
         let (parts, approved) = {
             let mut w = self.work.lock();

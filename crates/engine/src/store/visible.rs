@@ -116,7 +116,9 @@ pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
 fn remove_record(folder: &Path, record: &Path) -> io::Result<()> {
     match resolve(folder, record) {
         Ok((path, _)) => fs::remove_file(path)?,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        // The card may have disappeared after the caller checked it. Keep
+        // the private record so a deferred removal can locate the file.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) && folder.is_dir() => {}
         Err(e) => return Err(e),
     }
     match fs::remove_file(record) {
@@ -192,6 +194,63 @@ pub(super) fn order_write(file: &File) -> io::Result<()> {
     }
 }
 
+// Called with the per-song writer lock before allocating space or asking
+// the server for bytes. Only a verified pending publication can resume here.
+pub(super) fn recover_pending(dir: &Path, folder: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
+    if folder.parent() == Some(dir) {
+        return Ok(false);
+    }
+    promote_pending(folder, &index(dir, folder), file, original)
+}
+
+fn promote_pending(folder: &Path, records: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
+    let temp = records.join(format!(".{file}"));
+    match resolve(folder, &temp) {
+        Ok((path, meta)) => {
+            // The original may have changed since an interrupted move. Only
+            // this recovery path needs to compare bytes before deleting it.
+            if let Some(original) = original {
+                verify_copy(original, &path)?;
+            }
+            #[cfg(unix)]
+            File::open(path.parent().unwrap())?.sync_all()?;
+            // A crash between hard-link publication and index promotion
+            // can leave a second name for the same bytes in staging.
+            let staging = folder.join(format!(".move-{file}"));
+            match fs::symlink_metadata(&staging) {
+                Ok(other) if other.is_file() && stamp(&other, &staging)? == stamp(&meta, &path)? => fs::remove_file(staging)?,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            fs::rename(&temp, records.join(file))?;
+            #[cfg(unix)]
+            File::open(records)?.sync_all()?;
+            Ok(true)
+        }
+        // Interrupted record writes and unclaimed filenames can be retried.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
+    let mut source = File::open(original)?;
+    let mut destination = File::open(copy)?;
+    let mut a = vec![0; 64 * 1024];
+    let mut b = vec![0; a.len()];
+    loop {
+        let n = source.read(&mut a)?;
+        if n == 0 && destination.read(&mut b[..1])? == 0 {
+            return Ok(());
+        }
+        destination.read_exact(&mut b[..n])?;
+        if n == 0 || a[..n] != b[..n] {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "download changed during move"));
+        }
+    }
+}
+
 pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
     let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if folder.parent() == Some(dir) {
@@ -203,27 +262,21 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
     }
     let record = records.join(file);
     let temp = records.join(format!(".{file}"));
-    // A crash can leave the audio published before either the index rename
-    // or the download row settles. Only reuse a record matching the file.
-    for candidate in [&record, &temp] {
-        match resolve(folder, candidate) {
-            Ok((_path, _)) => {
-                if candidate == &temp {
-                    #[cfg(unix)]
-                    File::open(_path.parent().unwrap())?.sync_all()?;
-                    fs::rename(&temp, &record)?;
-                }
-                #[cfg(unix)]
-                File::open(&records)?.sync_all()?;
-                return match fs::remove_file(part) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    result => result,
-                };
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
-            Err(e) if candidate == &temp && e.kind() == io::ErrorKind::InvalidData => {}
-            Err(e) => return Err(e),
+    // A crash may leave a published track before the download row settles.
+    let published = match resolve(folder, &record) {
+        Ok(_) => {
+            #[cfg(unix)]
+            File::open(&records)?.sync_all()?;
+            true
         }
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => promote_pending(folder, &records, file, None)?,
+        Err(e) => return Err(e),
+    };
+    if published {
+        return match fs::remove_file(part) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
     }
     let mut bytes = Vec::with_capacity(4096);
     let source = File::open(part)?;
@@ -379,6 +432,54 @@ mod tests {
         fs::write(&part, b"fLaC").unwrap();
         finish(&dir, &part, "new", track).unwrap();
         assert!(d.join("Band/Album/Track.flac").is_file());
+    }
+
+    #[test]
+    fn unplug_during_removal_keeps_the_record_for_the_returning_drive() {
+        let d = nori_testdir::TempDir::new("download-unplug");
+        let dir = d.join("music");
+        let card = d.join("card");
+        fs::create_dir(&card).unwrap();
+        let folder = prepare_download_folder(&dir, &card).unwrap();
+        let part = folder.join("song.part");
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        fs::rename(&card, d.join("away")).unwrap();
+        assert!(remove(&dir, &folder, "song").is_err());
+        assert!(index(&dir, &folder).join("song").exists());
+        fs::rename(d.join("away"), &card).unwrap();
+        remove(&dir, &folder, "song").unwrap();
+        assert!(!card.join("Band/Album/Track.flac").exists());
+    }
+
+    #[test]
+    fn recovering_a_linked_move_releases_only_the_staging_link() {
+        let d = nori_testdir::TempDir::new("download-link-recovery");
+        let dir = d.join("music");
+        let folder = prepare_download_folder(&dir, &d).unwrap();
+        let original = dir.join("original");
+        fs::write(&original, b"fLaC").unwrap();
+        let part = folder.join("song.part");
+        let staging = folder.join(".move-song");
+        let records = index(&dir, &folder);
+        for linked in [true, false] {
+            fs::copy(&original, &part).unwrap();
+            finish(&dir, &part, "song", track).unwrap();
+            let path = d.join("Band/Album/Track.flac");
+            if linked {
+                fs::hard_link(&path, &staging).unwrap();
+            } else {
+                fs::write(&staging, b"mine").unwrap();
+            }
+            fs::rename(records.join("song"), records.join(".song")).unwrap();
+            assert!(recover_pending(&dir, &folder, "song", Some(&original)).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), b"fLaC");
+            remove(&dir, &folder, "song").unwrap();
+            assert_eq!(staging.exists(), !linked);
+            if !linked {
+                assert_eq!(fs::read(&staging).unwrap(), b"mine");
+            }
+        }
     }
 
     #[test]
