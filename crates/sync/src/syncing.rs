@@ -2379,7 +2379,7 @@ impl Syncing {
             let link = s.sync_on().then(|| s.link(&server, running.unix_offset, now));
             let here = s.client.here();
             let previous = running.paired.as_ref().map(|p| &p.session);
-            let name = previous.and_then(Session::my_chosen_name).unwrap_or(name);
+            let name = previous.map_or_else(|| crate::group::Kept::previous_name(&s.settings).map(|(_, chosen)| chosen), Session::my_chosen_name).unwrap_or(name);
             let at = Duration::from_micros(now.max(0) as u64);
             let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, &here, previous, at, (now + running.unix_offset) / 1000);
             Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, meet_by: now + MEET_US, joining: Box::new(joining), via: Via::Door { link, outbox: Vec::new() } })
@@ -2917,9 +2917,9 @@ impl Syncing {
 }
 
 impl Syncing {
-    /// The names the user chose for the group's devices, by group id.
-    pub fn chosen_names(&self) -> std::collections::BTreeMap<String, String> {
-        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.chosen_names()).unwrap_or_default()
+    /// What the devices the user renamed are called now, by group id.
+    pub fn names_given(&self) -> std::collections::BTreeMap<String, String> {
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.names_given()).unwrap_or_default()
     }
 
     /// The name the user chose for this device.

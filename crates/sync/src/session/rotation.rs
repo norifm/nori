@@ -196,10 +196,10 @@ impl Session {
             group.key = key;
             group.keep = rotation.keep;
             group.pins = rotation.keys.into_iter().map(|(id, key)| (rotation.change.member(&id), key)).collect();
-            let names: Names = std::mem::take(&mut group.names).into_iter().filter(|(_, c)| !c.name.is_empty()).collect();
+            let names = std::mem::take(&mut group.names);
             group.seen.retain_mut(|d| {
                 if rotation.change.removes(&d.device) {
-                    out.events.push(SyncEvent::DeviceLeft { name: names.get(&d.device).map_or(&d.name, |c| &c.name).clone() });
+                    out.events.push(SyncEvent::DeviceLeft { name: names.get(&d.device).filter(|c| !c.name.is_empty()).map_or(&d.name, |c| &c.name).clone() });
                 }
                 if let Transition::Merge { devices, .. } = &rotation.change {
                     let Some(id) = devices.get(&d.device) else { return false };
@@ -207,7 +207,8 @@ impl Session {
                 }
                 group.pins.contains_key(&d.device)
             });
-            // A device that left takes its name along; one of a merged group goes by it under its new id.
+            // A device that left takes its name along; one of a merged group goes by it under its new id. A
+            // name taken back is kept too, or a device that was away would bring it back.
             group.names = names.into_iter().filter(|(id, _)| rotation.names.contains_key(id)).map(|(id, chosen)| (rotation.change.member(&id), chosen)).collect();
             for (id, name) in rotation.names {
                 let id = rotation.change.member(&id);

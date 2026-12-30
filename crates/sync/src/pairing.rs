@@ -23,7 +23,7 @@ use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Changes, Destination};
-use crate::group::{Chosen, new_device_id, Group, KeepCopy, Kept, Names, Seen};
+use crate::group::{new_device_id, Group, KeepCopy, Kept, Names, Seen};
 use crate::keys::{b64, digest, random, unb64, AuthKey, GroupKey, Lock, LockKey, RoomName};
 use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
@@ -606,10 +606,9 @@ impl Welcomed {
         let (book, renamed) = match previous {
             Some((session, relay)) => {
                 let Kept { group, book, .. } = session.leave(relay, now_ms);
-                let chosen = group.chosen(&group.device).map(str::to_string);
-                (book, chosen.map(|chosen| (group.name, chosen)))
+                (book, group.renamed())
             }
-            None => (Kept::previous_book(&store), None),
+            None => (Kept::previous_book(&store), Kept::previous_name(&store)),
         };
         let mut out = Outcome::default();
         book.keep_pictures(&self.profiles.profiles);
@@ -627,10 +626,7 @@ impl Welcomed {
             group.depart(&before);
         }
         group.names.values().for_each(|c| book.seen(&c.stamp));
-        if let Some((own, name)) = renamed {
-            group.name = own;
-            group.names.insert(group.device.clone(), Chosen { name, stamp: book.next(&group.device) });
-        }
+        group.keep_name(renamed, &mut book);
         let session = Session::with(Kept { note_due: true, ..Kept::new(group, book) }, store, true);
         session.save_pairing();
         Some((session, out))
@@ -972,16 +968,17 @@ impl Admitting {
 #[allow(clippy::too_many_arguments, reason = "all of a group that starts")]
 pub(crate) fn alone(key: GroupKey, server: String, name: String, keep_copy: bool, store: &Settings, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Kept, Outcome)> {
     let device = new_device_id();
-    let previous = Kept::previous_book(store);
+    let (previous, renamed) = (Kept::previous_book(store), Kept::previous_name(store));
     let mut out = Outcome::default();
-    let (book, keep) = servers.edit(&mut out, |current| {
+    let (mut book, keep) = servers.edit(&mut out, |current| {
         let mut list = current.to_vec();
         let mut book = previous.rejoining(&mut list);
         let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
         book.notice(&list, here, &device, now_ms);
         ((book, keep), (list != current).then(|| list.into()))
     })?;
-    let group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), names: Names::new(), keep, unpaired_by: None };
+    let mut group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), names: Names::new(), keep, unpaired_by: None };
+    group.keep_name(renamed, &mut book);
     Some((Kept::new(group, book), out))
 }
 

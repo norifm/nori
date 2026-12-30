@@ -626,9 +626,10 @@ impl Session {
         self.group().chosen(&self.group().device).map(str::to_string)
     }
 
-    /// The names the user chose, by group id.
-    pub(crate) fn chosen_names(&self) -> BTreeMap<String, String> {
-        self.group().names.iter().filter(|(_, c)| !c.name.is_empty()).map(|(device, c)| (device.clone(), c.name.clone())).collect()
+    /// What the devices the user ever renamed are called, by group id: the name chosen, or its own again once
+    /// that was taken back. What such a device last said of itself may still be the former name.
+    pub(crate) fn names_given(&self) -> BTreeMap<String, String> {
+        self.group().names.keys().map(|device| (device.clone(), self.device_name(device))).filter(|(_, name)| !name.is_empty()).collect()
     }
 
     /// Calls `device`, this one or another of the group, `name` on every device; blank or its own name, it
@@ -1525,11 +1526,12 @@ impl Session {
         self.on_server = OnServer::Known(Replaces::Copy(hash));
         let behind_contacts = self.contacts().keys().any(|id| !copy.contacts.contains_key(id)) || self.group().departed.iter().any(|id| matches!(copy.contacts.get(id), Some(Some(_))));
         let mut learned = Outcome::default();
-        self.learn(copy.contacts, now_ms, &mut learned);
+        // Names first, for the events to name a new device as the lists do.
         let behind_names = self.group().names_ahead(&copy.names);
         if self.take_names(copy.names) {
             self.save();
         }
+        self.learn(copy.contacts, now_ms, &mut learned);
         for seen in &mut self.kept.group.seen {
             seen.kind = copy.kinds.get(&seen.device).copied().unwrap_or(seen.kind);
         }
@@ -1798,8 +1800,7 @@ impl Session {
         self.removing = None;
         self.kept.group.pins.clear();
         self.kept.group.seen.clear();
-        let me = &self.kept.group.device;
-        self.kept.group.names.retain(|device, _| device == me);
+        self.kept.group.only_my_name();
         self.kept.group.unpaired_by = None;
         self.kept.home = None;
         self.kept.note_due = false;

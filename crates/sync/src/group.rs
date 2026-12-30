@@ -159,8 +159,27 @@ impl Group {
         self.pins.clear();
         self.departed.clear();
         self.seen.clear();
-        self.names.clear();
+        self.only_my_name();
         self.unpaired_by = None;
+    }
+
+    /// The others' names stay with the group this device left; its own goes with it to the next.
+    pub(crate) fn only_my_name(&mut self) {
+        let me = &self.device;
+        self.names.retain(|device, _| device == me);
+    }
+
+    /// This device's own name with the one the user chose for it, for the group it goes to.
+    pub(crate) fn renamed(&self) -> Option<(String, String)> {
+        Some((self.name.clone(), self.chosen(&self.device)?.to_string()))
+    }
+
+    /// Goes by the name chosen for this device in the group it was in before ([`Group::renamed`]).
+    pub(crate) fn keep_name(&mut self, renamed: Option<(String, String)>, book: &mut Book) {
+        if let Some((own, name)) = renamed {
+            self.name = own;
+            self.names.insert(self.device.clone(), Chosen { name, stamp: book.next(&self.device) });
+        }
     }
 
     /// The name the user chose for `device`, if any.
@@ -259,6 +278,11 @@ impl Kept {
         let mut book = Self::load(settings).filter(|k| k.unpaired).map(|k| k.book).unwrap_or_default();
         book.pictures = settings.pictures();
         book
+    }
+
+    /// [`Group::renamed`] of a device in no group anymore.
+    pub(crate) fn previous_name(settings: &Settings) -> Option<(String, String)> {
+        Self::load(settings).filter(|k| k.unpaired)?.group.renamed()
     }
 
     pub(crate) fn save(&self, settings: &Settings) {

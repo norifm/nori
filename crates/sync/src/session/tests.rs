@@ -1098,6 +1098,45 @@ fn a_new_device_learns_the_names_and_a_renamed_one_keeps_its_name_in_another_gro
     assert!(called(&pc).contains(&("Pixel".into(), "Pocket".into())), "{:?}", called(&pc));
 }
 
+#[test]
+fn a_name_taken_back_stays_so_after_another_device_is_removed() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let (phone_id, ipad_id) = (id(&pixel), id(&ipad));
+    rename(&mut pixel, &phone_id, "Kitchen");
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 1);
+    mac.link.drop_connection();
+    settle(&mut [&mut pixel, &mut ipad], NOW + 2);
+    rename(&mut pixel, &phone_id, "");
+    settle(&mut [&mut pixel, &mut ipad], NOW + 2);
+    assert!(pixel.act(|s, link| s.remove_device(link, &ipad_id)));
+    settle(&mut [&mut pixel, &mut ipad], NOW + 3);
+    mac.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel, &mut mac], NOW + 4);
+    assert_eq!((pixel.session().my_name(), called(&mac)), ("Pixel".into(), vec![("Pixel".into(), "Pixel".into())]));
+}
+
+#[test]
+fn a_device_new_in_the_kept_copy_is_announced_by_its_chosen_name() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    pixel.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW + 1);
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    let ipad_id = id(&ipad);
+    rename(&mut mac, &ipad_id, "Couch");
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    mac.link.drop_connection();
+    ipad.link.drop_connection();
+    pixel.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert_eq!(pixel.take_events(), [SyncEvent::NewDevice { name: "Couch".into() }]);
+}
+
 /// A nori without chosen names reads a card and a copy that carry them, and shows a renamed device by its
 /// new name; what it saves without them is made good by the next device that reads it.
 #[test]

@@ -319,7 +319,7 @@ impl Remote {
 
     /// [`Remote::active`] with the queue's rows apart, shared by every reader rather than copied.
     pub fn mirrored(&self) -> Option<(Mirror, MirrorRows)> {
-        let names = self.chosen_names();
+        let names = self.names_given();
         let mut i = self.inner.lock();
         let id = i.active.mirror()?.id.clone();
         let (own, kind) = i.who(&id)?;
@@ -3257,7 +3257,7 @@ impl Remote {
     /// What [`crate::destination`] needs of the remote control, without building the mirror: whether this
     /// is a jam guest's profile, the mirrored device's name, and whether this device hosts a jam.
     pub(crate) fn whereabouts(&self) -> (bool, Option<String>, bool) {
-        let names = self.chosen_names();
+        let names = self.names_given();
         let i = self.inner.lock();
         let mirrored = i.active.mirror().filter(|m| m.shown.is_some()).and_then(|m| Some(i.called(&names, &m.id, i.who(&m.id)?.0)));
         (self.me.kind == DeviceKind::Guest, mirrored, i.hosted().is_some())
@@ -3663,7 +3663,7 @@ impl Remote {
     /// My other devices with this profile open, nearby ones first, then those with another open.
     pub fn devices(&self) -> Vec<RemoteDevice> {
         let elsewhere = self.elsewhere();
-        let names = self.chosen_names();
+        let names = self.names_given();
         let clock = self.sync_clock();
         let now = self.now();
         let i = self.inner.lock();
@@ -4882,7 +4882,7 @@ impl Remote {
             peer_prompt: false,
             hosting: true,
             asked: Vec::new(),
-            device: i.who(id).map(|(name, _)| i.called(&self.chosen_names(), id, name)),
+            device: i.who(id).map(|(name, _)| i.called(&self.names_given(), id, name)),
             remote_songs_offered: desk.remote_songs_offered,
             remote_songs: jam.remote_songs,
             auto_accept: desk.auto_accept,
@@ -4963,9 +4963,9 @@ impl Remote {
         group.remote_playing(&room, playing);
     }
 
-    /// The names the user chose for my devices, by group id.
-    fn chosen_names(&self) -> BTreeMap<String, String> {
-        self.group.as_ref().map(|g| g.chosen_names()).unwrap_or_default()
+    /// What my devices the user renamed are called, by group id.
+    fn names_given(&self) -> BTreeMap<String, String> {
+        self.group.as_ref().map(|g| g.names_given()).unwrap_or_default()
     }
 
     /// The group's devices with this profile but another open, by group id, as their remotes say they

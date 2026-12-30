@@ -2490,8 +2490,11 @@ fn a_device_renamed_elsewhere_is_listed_and_mirrored_by_its_new_name() {
     desk.until("its own new name", |r| (r.me().name == "House").then_some(()));
     let this = desk.group.as_ref().unwrap().0.this_device().unwrap();
     assert_eq!((this.name.as_str(), this.own_name.as_str(), this.chosen_name.as_deref()), ("House", "First", Some("House")));
+    // The desk says its new name itself by now. Taken back, that is not what the phone goes on showing.
+    desk.remote.clone().played(Playing { playing: true, position_ms: 90_000, ..Default::default() });
+    relay.sim.settle();
     assert!(sync.rename_device(desk.group_id(), String::new()));
-    phone.until("its own name again", |r| r.active().filter(|m| m.name == "Desk"));
+    phone.until("its own name again", |r| r.active().filter(|m| m.name == "First"));
     relay.close();
 }
 
