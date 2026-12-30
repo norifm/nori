@@ -39,6 +39,8 @@ type PhysicalBorderRadius = BorderRadius<f32, PhysicalPx>;
 
 mod cached_image;
 mod font_cache;
+// NORI: for text the app measures itself.
+pub use font_cache::data_font_manager;
 mod itemrenderer;
 
 #[cfg(skia_backend_software)]
