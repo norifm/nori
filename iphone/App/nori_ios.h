@@ -522,11 +522,16 @@ typedef struct NoriLyricStep {
     uint32_t wait;    // next call: display frames while filling (still 0), else ms; 0 never
     int32_t still;
     int32_t redraw;
+    uint32_t held;    // the lines before `active` still sung with it, for nori_ios_lyric_held
 } NoriLyricStep;
 typedef struct LyricClock LyricClock;
 LyricClock *nori_ios_lyric_clock(const char *song, int64_t position_ms);
 int32_t nori_ios_lyric_sweeps(LyricClock *clock);
 void nori_ios_lyric_advance(LyricClock *clock, int64_t position_ms, int32_t sweep, int32_t force, NoriLyricStep *out);
+/// How far `line` is sung in the last frame, its backing vocals into `backing`.
+float nori_ios_lyric_sung(LyricClock *clock, int32_t line, float *backing);
+/// Whether `line` is still sung beside the lit line `active`.
+int32_t nori_ios_lyric_held(uint32_t held, int32_t line, int32_t active);
 /// The moment the last frame drew, on the lyrics' own clock.
 int64_t nori_ios_lyric_ms(LyricClock *clock);
 /// Starts the clock on the line standing for line `at` of the lyrics shown before; that line, -1 for none.

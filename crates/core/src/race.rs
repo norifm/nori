@@ -87,6 +87,8 @@ struct Screen {
 
 struct Displayed {
     pick: LyricsPick,
+    /// The lyrics as their source has them, before the voices were arranged for the screen: what is heard and checked.
+    source: nori_model::Lyrics,
     /// The service marks before alignment, for a whole-song check that finishes later.
     original: Option<nori_model::Lyrics>,
 }
@@ -96,16 +98,18 @@ impl Screen {
         Screen { to, last: parking_lot::Mutex::new(None), core, song_id, own, sent: AtomicBool::new(false) }
     }
 
-    /// Passes `pick` on as it is, unless it is what is shown or none after some; true when it was.
-    fn put(&self, pick: LyricsPick, original: Option<nori_model::Lyrics>) -> bool {
+    /// Passes `pick` on with its voices arranged, unless it is what is shown or none after some; what was passed on.
+    fn put(&self, mut pick: LyricsPick, original: Option<nori_model::Lyrics>) -> Option<LyricsPick> {
+        let source = pick.lyrics.clone();
+        nori_lyrics::voices::arrange(&mut pick.lyrics);
         let mut last = self.last.lock();
         if last.as_ref().is_some_and(|p| !p.pick.lyrics.lines.is_empty() && pick.lyrics.lines.is_empty()) || !lyrics_replaces(last.as_ref().map(|p| &p.pick), &pick) {
-            return false;
+            return None;
         }
-        *last = Some(Displayed { pick: pick.clone(), original });
+        *last = Some(Displayed { pick: pick.clone(), source, original });
         drop(last);
-        self.to.show(pick);
-        true
+        self.to.show(pick.clone());
+        Some(pick)
     }
 
     /// Shows the lyrics the device playing the song sent, from now on instead of its own lookup's.
@@ -144,7 +148,7 @@ impl LyricsShown for Screen {
             }
         }
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, yours);
-        if self.put(pick.clone(), original) {
+        if let Some(pick) = self.put(pick, original) {
             self.core.apply_lyrics(&self.song_id, &pick, LyricsUpdate::Answer { own: self.own });
             if self.own {
                 self.core.lyrics_changed_here();
@@ -417,7 +421,7 @@ impl Client {
     async fn lyrics_warm(&self, id: ItemKey) -> NetResult<Option<LyricsPick>> {
         let screen = Screen::new(Arc::new(Unseen), self.core.clone(), id.clone(), false);
         self.lyrics_in_source(&id, &self.lyrics_asked(), &screen).await?;
-        Ok(screen.last.into_inner().filter(|d| d.original.is_none()).map(|d| d.pick))
+        Ok(screen.last.into_inner().filter(|d| d.original.is_none()).map(|d| LyricsPick { lyrics: d.source, origin: d.pick.origin }))
     }
 
     /// Song `id`'s lyrics looked up with the services `asked` and shown to `shown` up to the check against
@@ -445,7 +449,7 @@ impl Client {
     async fn lyrics_checked(&self, id: &ItemKey, screen: &Screen) {
         if !self.core.sync_lyrics() { return; }
         let last = screen.last.lock().as_ref().map(|d| {
-            let lyrics = d.original.as_ref().filter(|l| l.word_timed).unwrap_or(&d.pick.lyrics);
+            let lyrics = d.original.as_ref().filter(|l| l.word_timed).unwrap_or(&d.source);
             LyricsPick { lyrics: lyrics.clone(), origin: d.pick.origin.clone() }
         });
         let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return };
@@ -460,7 +464,7 @@ impl Client {
 
     /// Shows what the lookup showed last again once its words were heard in the song (words.rs).
     async fn words_heard_for(&self, id: &ItemKey, screen: &Screen) {
-        let shown = || screen.last.lock().as_ref().filter(|_| !screen.sent.load(Ordering::Relaxed)).filter(|d| d.original.is_none()).map(|d| d.pick.clone());
+        let shown = || screen.last.lock().as_ref().filter(|_| !screen.sent.load(Ordering::Relaxed)).filter(|d| d.original.is_none()).map(|d| LyricsPick { lyrics: d.source.clone(), origin: d.pick.origin.clone() });
         let Some(pick) = shown() else { return };
         self.core.words_asked(id, &pick.lyrics).await;
         // As they are now: they may have been checked against the voice meanwhile.
@@ -560,8 +564,21 @@ pub(crate) const DOWNLOADED_SERVER_KEPT_MS: i64 = MISS_KEPT_MS;
 impl Core {
     /// The offset the listener gave `pick`'s words of song `song_id`, if they did.
     fn lyrics_yours(&self, song_id: &ItemKey, pick: &LyricsPick) -> Option<i64> {
-        let key = nori_lyrics::timing::key(&song_id.text(), &pick.origin, &pick.lyrics);
-        crate::db::kv_get(&self.db.lock(), &key).ok().flatten().and_then(|v| v.parse().ok())
+        let key = |lyrics: &Lyrics| nori_lyrics::timing::key(&song_id.text(), &pick.origin, lyrics);
+        let mut shown = pick.lyrics.clone();
+        nori_lyrics::voices::arrange(&mut shown);
+        let (shown, before) = (key(&shown), key(&pick.lyrics));
+        let c = self.db.lock();
+        let kept = |key: &str| crate::db::kv_get(&c, key).ok().flatten();
+        let yours = kept(&shown).or_else(|| {
+            // Given before the voices of these words were arranged: kept for them as they are shown now.
+            let yours = kept(&before)?;
+            if crate::db::kv_put(&c, &shown, &yours).is_ok() {
+                let _ = crate::db::kv_delete(&c, &before);
+            }
+            Some(yours)
+        });
+        yours.and_then(|v| v.parse().ok())
     }
 }
 
@@ -1069,6 +1086,22 @@ pub(crate) mod tests {
     fn vocal_answer(start_ms: i64, timing: LyricsTiming) -> LyricsPick {
         let line = nori_model::LyricLine { start_ms, end_ms: start_ms + 1_000, text: "the first line".into(), ..Default::default() };
         LyricsPick { lyrics: Lyrics { synced: true, lines: vec![line], timing, ..Default::default() }, origin: LyricsOrigin::Server }
+    }
+
+    #[test]
+    fn a_timing_given_before_the_voices_were_arranged_is_kept() {
+        let (c, id, screen) = vocal_view();
+        let mut pick = vocal_answer(8_000, LyricsTiming::NotChecked);
+        pick.lyrics.lines[0].text = "the first line (oh yeah)".into();
+        let before = nori_lyrics::timing::key(&id.text(), &pick.origin, &pick.lyrics);
+        crate::db::kv_put(&c.core.db.lock(), &before, "150").unwrap();
+        for _ in 0..2 {
+            screen.show(pick.clone());
+            let shown = c.core.lyrics_here(&id).unwrap().lyrics;
+            assert_eq!((shown.lines[0].text.as_str(), shown.lines[0].backing.as_str()), ("the first line", "(oh yeah)"));
+            assert_eq!(shown.timing, LyricsTiming::Yours { ms: 150, automatic: None });
+            assert_eq!(crate::db::kv_get(&c.core.db.lock(), &before).unwrap(), None, "moved to the words as shown");
+        }
     }
 
     #[test]

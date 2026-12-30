@@ -489,6 +489,8 @@ private final class LyricsController: UITableViewController {
     private var pace = Pace.still
     /// When the clock is asked again while words fill, by the display's own time.
     private var due = 0.0
+    /// The lines before the lit one still sung with it, as the clock says them.
+    private var beside: UInt32 = 0
     private var active = -1, sung: CGFloat = 0, backingSung: CGFloat = 0, ms = 0.0
     private var levels: [CGFloat] = [], held: [(CGFloat, CGFloat)] = []
     private var lighting: [Int: Change] = [:], filling: [Int: (Change, Change)] = [:], glide: Change?
@@ -708,13 +710,17 @@ private final class LyricsController: UITableViewController {
         }
     }
 
-    private func strength(_ row: Int) -> CGFloat { CGFloat(nori_ios_lyric_strength(words.synced ? 1 : 0, Int32(row), Int32(active))) }
+    private func sings(_ row: Int) -> Bool { row == active || nori_ios_lyric_held(beside, Int32(row), Int32(active)) == 1 }
+
+    private func strength(_ row: Int) -> CGFloat { words.synced && sings(row) ? 1 : CGFloat(nori_ios_lyric_strength(words.synced ? 1 : 0, Int32(row), Int32(active))) }
 
     private func show(_ step: NoriLyricStep) {
-        let was = active
+        let was = active, near = max(0, min(was, Int(step.active)) - 8)..<max(0, min(words.lines.count, max(was, Int(step.active)) + 1))
+        let sang = near.filter(sings), same = beside == step.held
         if words.lines.indices.contains(was), was == Int(step.active) || sweeps { held[was] = (sung, backingSung) }
         (active, sung, backingSung, ms) = (Int(step.active), CGFloat(step.sung), CGFloat(step.backing_sung), Double(nori_ios_lyric_ms(clock)))
-        if active != was {
+        beside = step.held
+        if active != was || !same {
             let seconds = Theme.shared.moves ? Double(step.glide_ms) / 1000 : 0, t = CACurrentMediaTime(), seen = Set(tableView.indexPathsForVisibleRows?.map(\.row) ?? [])
             for row in words.lines.indices {
                 let to = strength(row)
@@ -725,7 +731,7 @@ private final class LyricsController: UITableViewController {
                 if levels[row] != to { lighting[row] = Change(from: levels[row], to: to, start: t, seconds: seconds) }
             }
             // A line left before its last word was done is filled in as the light moves on, in a third of the time.
-            if sweeps, words.lines.indices.contains(was) {
+            for was in sang where sweeps && !sings(was) {
                 let full = (CGFloat(places[was].line?.length ?? 0), CGFloat(places[was].backing?.length ?? 0)), h = held[was]
                 let ends = (h.0 > 0 ? full.0 : 0, h.1 > 0 ? full.1 : 0)
                 if seconds > 0, h.0 < ends.0 || h.1 < ends.1 {
@@ -733,6 +739,15 @@ private final class LyricsController: UITableViewController {
                 } else { held[was] = ends }
             }
             filling[active] = nil
+        }
+        if sweeps, beside != 0 {
+            for row in near where row != active && sings(row) {
+                var behind: Float = 0
+                let far = nori_ios_lyric_sung(clock, Int32(row), &behind)
+                (held[row], filling[row]) = ((CGFloat(far), CGFloat(behind)), nil)
+            }
+        }
+        if active != was {
             follow(over: Double(step.glide_ms) / 1000)
         } else if !placed { follow(still: true) }
         paint()

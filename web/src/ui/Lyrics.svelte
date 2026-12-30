@@ -117,12 +117,15 @@
     browse(dragFrom.at - dy);
   }
 
-  /** How soft line `i` is: by how far it stands from the sung one, none while they are browsed. */
+  /** The first line being sung: the aimed one, or one before it still sung with it. */
+  const from = $derived(player.beside.reduce((first, [line]) => Math.min(first, line), aimed));
+
+  /** How soft line `i` is: by how far it stands from those sung, none while they are browsed. */
   function blur(i: number): number {
-    if (look !== "full" || browsed !== null || aimed < 0 || !synced || !tops[i] || !tops[aimed]) return 0;
+    if (look !== "full" || browsed !== null || aimed < 0 || !synced || !tops[i] || !tops[aimed] || !tops[from]) return 0;
     const a = tops[aimed];
     const t = tops[i];
-    const away = t.top > a.top ? t.top - (a.top + a.height) : a.top - (t.top + t.height);
+    const away = t.top > a.top ? t.top - (a.top + a.height) : tops[from].top - (t.top + t.height);
     return Math.min(5, Math.max(0, away + 16) / 90);
   }
 
@@ -161,14 +164,16 @@
       <div class="lines" class:held={browsed !== null} bind:this={box} style:transform="translateY({-offset}px)">
         {#each shown.lyrics.lines as l, i (i)}
           {@const lit = i === player.line}
-          {@const swept = lit && player.sung >= 0}
+          {@const beside = player.beside.find(([line]) => line === i)}
+          {@const cut = lit ? player.sung : (beside?.[1] ?? -1)}
+          {@const swept = cut >= 0}
           {#if synced}
-            <button class="line" class:on={lit} class:swept class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => { browsed = null; void player.tapLine(i); }}>
-              {@render words(l.text, swept ? player.sung : -1)}
+            <button class="line" class:on={lit || beside} class:swept class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => { browsed = null; void player.tapLine(i); }}>
+              {@render words(l.text, cut)}
               {#if l.backing}
                 <!-- Backing vocals sung over the line: smaller, under it, lit as they are sung. -->
                 <span class="backing">
-                  {@render words(l.backing, swept ? player.backingSung : -1)}
+                  {@render words(l.backing, swept ? (lit ? player.backingSung : (beside?.[2] ?? 0)) : -1)}
                 </span>
               {/if}
               {#if l.translation}<span class="tr">{l.translation}</span>{/if}

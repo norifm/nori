@@ -21,7 +21,7 @@ fn lyric_clock_does_not_allocate() {
             let mut t = 0;
             while t < 210_000 {
                 seen ^= clock.advance(t, sweep, sweep, t % 50_000 == 0).pack();
-                seen ^= clock.backing_sung().to_bits() as i64 ^ clock.shown_ms();
+                seen ^= clock.backing_sung().to_bits() as i64 ^ clock.shown_ms() ^ clock.held() as i64 ^ clock.sung_of(7).0.to_bits() as i64;
                 seen ^= std::hint::black_box(Step::unpack(seen)).frame.active as i64;
                 t += 33;
             }

@@ -26,6 +26,8 @@ pub struct LyricStep {
     pub still: i32,
     /// Whether anything visible changed.
     pub redraw: i32,
+    /// The lines before `active` still sung with it, by the bits of `nori_look::lyrics::LyricClock::held`.
+    pub held: u32,
 }
 
 /// A clock on the lyrics held for `song` at `position_ms`; NULL when none are held. Free it with
@@ -87,8 +89,29 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
             wait: s.wait,
             still: s.still.into(),
             redraw: s.redraw.into(),
+            held: c.held(),
         };
     })
+}
+
+/// How far `line` is sung in the last frame, its backing vocals into `backing`: a line sung beside the lit one.
+///
+/// # Safety
+/// As [`clock`]; `backing` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_lyric_sung(c: *mut LyricClock, line: i32, backing: *mut f32) -> f32 {
+    nori_core::door::door_or(0.0, || {
+        let (Some(c), Some(out), Ok(line)) = (unsafe { clock(c) }, unsafe { backing.as_mut() }, usize::try_from(line)) else { return 0.0 };
+        let (sung, behind) = c.sung_of(line);
+        *out = behind;
+        sung
+    })
+}
+
+/// Whether `line` is still sung beside the lit line `active`, by [`LyricStep::held`].
+#[no_mangle]
+pub extern "C" fn nori_ios_lyric_held(held: u32, line: i32, active: i32) -> i32 {
+    nori_core::door::door(|| nori_look::lyrics::is_held(held, line, active).into())
 }
 
 /// The moment the last frame drew, on the lyrics' own clock: what a word's rise and glow are worked out for.
@@ -184,7 +207,7 @@ mod tests {
     }
 
     fn step(c: *mut LyricClock, ms: i64) -> LyricStep {
-        let mut s = LyricStep { active: 0, sung: 0.0, backing_sung: 0.0, glide_ms: 0, wait: 0, still: 0, redraw: 0 };
+        let mut s = LyricStep { active: 0, sung: 0.0, backing_sung: 0.0, glide_ms: 0, wait: 0, still: 0, redraw: 0, held: 0 };
         unsafe { nori_ios_lyric_advance(c, ms, 1, 1, &mut s) };
         s
     }

@@ -49,6 +49,16 @@ impl Timed {
     }
 }
 
+impl Timed {
+    /// The line as one text, its backing vocals after the lead: how it reads without times.
+    pub(crate) fn whole(self) -> String {
+        match self.backing {
+            Some(b) => format!("{} {}", self.text.trim_end(), b.text),
+            None => self.text,
+        }
+    }
+}
+
 /// Lines in time order with their ends filled in: a line without an end runs to its last word or the
 /// next line, a word without an end to the next word. Words keep their written order.
 pub(crate) fn finish(mut lines: Vec<Timed>) -> Lyrics {
@@ -313,32 +323,39 @@ fn together(id: &str, kinds: &std::collections::HashMap<String, String>) -> bool
 /// song nearly all on side 1 is flipped.
 pub(crate) fn voices(lines: &mut [Timed], kinds: &std::collections::HashMap<String, String>) {
     lines.sort_by_key(|l| l.start);
-    let people: std::collections::HashSet<&str> =
-        lines.iter().filter_map(|l| l.agent.as_deref()).filter(|a| !together(a, kinds)).collect();
+    let sides = sides(&lines.iter().map(|l| l.agent.as_deref()).collect::<Vec<_>>(), kinds);
+    for (l, side) in lines.iter_mut().zip(sides) {
+        l.voice = side;
+    }
+}
+
+/// [`voices`] for lines in time order, by the agent of each.
+pub(crate) fn sides(agents: &[Option<&str>], kinds: &std::collections::HashMap<String, String>) -> Vec<u8> {
+    let people: std::collections::HashSet<&str> = agents.iter().flatten().copied().filter(|a| !together(a, kinds)).collect();
     let duet = people.len() >= 2;
     let mut side = 0u8;
-    let mut last: Option<String> = None;
-    for l in lines.iter_mut() {
-        l.voice = match l.agent.as_deref() {
+    let mut last: Option<&str> = None;
+    let mut out: Vec<u8> = agents
+        .iter()
+        .map(|agent| match agent {
             Some(a) if together(a, kinds) => 2,
             Some(a) if duet => {
-                if last.as_deref().is_some_and(|p| p != a) {
+                if last.is_some_and(|p| p != *a) {
                     side ^= 1;
                 }
-                last = Some(a.to_string());
+                last = Some(a);
                 side
             }
             Some(_) => 0,
             None => side,
-        };
-    }
-    let sung = lines.iter().filter(|l| l.voice < 2).count();
-    let right = lines.iter().filter(|l| l.voice == 1).count();
+        })
+        .collect();
+    let sung = out.iter().filter(|v| **v < 2).count();
+    let right = out.iter().filter(|v| **v == 1).count();
     if sung > 0 && right * 5 > sung * 4 {
-        for l in lines.iter_mut().filter(|l| l.voice < 2) {
-            l.voice ^= 1;
-        }
+        out.iter_mut().filter(|v| **v < 2).for_each(|v| *v ^= 1);
     }
+    out
 }
 
 /// Apple-style TTML (Unison, BiniLyrics): a `<p begin end>` per line, a `<span begin end>` per syllable.
@@ -367,7 +384,7 @@ pub(crate) fn from_ttml(text: &str) -> Lyrics {
                 line.end = attr(p, "end").and_then(clock);
                 lines.push(line);
             }
-            None => untimed.push(line.text),
+            None => untimed.push(line.whole()),
         }
     }
     // An untimed line in a timed document has no place: it is left out.

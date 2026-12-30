@@ -443,22 +443,32 @@ extern "system" fn lyrics_sweeps(h: jlong) -> jboolean {
     })
 }
 
-/// `LyricClock::advance`, packed by `Step::pack`; 0 for a null handle.
-/// The moment on screen and how far the lit line's backing vocals are sung there, left in
-/// LyricsClock.kt's view by [`lyrics_at`].
+/// The moment on screen, how far the lit line's backing vocals are sung there, and the lines sung beside it
+/// (`LyricClock::held`) with how far each and its backing vocals are, left in LyricsClock.kt's view by [`lyrics_at`].
 #[repr(C)]
 struct LyricsShown {
     ms: i64,
     backing_sung: f32,
+    held: u32,
+    fills: [[f32; 2]; nori_look::lyrics::MOST_HELD],
 }
 
-/// Also leaves [`LyricsShown`] in `view` (a `NativeView` address of 16 bytes).
+const _: () = assert!(size_of::<LyricsShown>() == 80);
+
+/// `LyricClock::advance`, packed by `Step::pack`; 0 for a null handle. Leaves [`LyricsShown`] in `view` (a
+/// `NativeView` address of 80 bytes).
 extern "system" fn lyrics_at(h: jlong, position_ms: jlong, sweep: jboolean, lively: jboolean, force: jboolean, view: jlong) -> jlong {
     nori_core::door::door_or(0, || {
         clock(h).map_or(0, |c| {
             let step = c.advance(position_ms, sweep != 0, lively != 0, force != 0).pack();
+            let (held, lit) = (c.held(), c.shown().active);
+            let mut fills = [[0.0; 2]; nori_look::lyrics::MOST_HELD];
+            for (k, fill) in fills.iter_mut().enumerate().filter(|(k, _)| held >> k & 1 == 1) {
+                let (sung, backing) = c.sung_of((lit - 1) as usize - k);
+                *fill = [sung, backing];
+            }
             // SAFETY: `view` is LyricsClock.kt's buffer, kept with the clock and written only here, on its thread.
-            unsafe { crate::view::put(view, LyricsShown { ms: c.shown_ms(), backing_sung: c.backing_sung() }) };
+            unsafe { crate::view::put(view, LyricsShown { ms: c.shown_ms(), backing_sung: c.backing_sung(), held, fills }) };
             step
         })
     })

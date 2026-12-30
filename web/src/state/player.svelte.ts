@@ -50,6 +50,8 @@ class Player {
   sung = $state(-1);
   /** How much of the lit line's backing vocals is sung, while its words light up. */
   backingSung = $state(0);
+  /** The lines before the lit one still sung with it: each line, how much of it is sung (-1 for one lit whole) and of its backing vocals. */
+  beside = $state.raw<[number, number, number][]>([]);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
   /** Counts the player's workers: another starts after a crash. */
@@ -469,11 +471,12 @@ class Player {
 
   /** The lyrics' state now, lit; ms until it changes (0: not until the position jumps). */
   async lyricsStep(frameMs: number): Promise<number> {
-    const s = JSON.parse(await ask<string>("lyrics_now", frameMs)) as { song: string; active: number; swept: boolean; sung: number; backing: number; wait: number } | null;
+    const s = JSON.parse(await ask<string>("lyrics_now", frameMs)) as { song: string; active: number; swept: boolean; sung: number; backing: number; held: [number, number, number][]; wait: number } | null;
     if (!s || s.song !== this.shown?.song) return 0;
     this.line = s.active;
     this.sung = s.swept ? s.sung : -1;
     this.backingSung = s.backing;
+    if (this.beside.length || s.held.length) this.beside = s.held;
     facts.lyricLine = s.active;
     return s.wait;
   }
@@ -486,6 +489,7 @@ class Player {
     this.line = tap.active;
     this.sung = tap.swept ? 0 : -1;
     this.backingSung = 0;
+    this.beside = [];
     facts.lyricLine = tap.active;
     await this.refresh();
   }

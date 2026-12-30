@@ -2734,7 +2734,7 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let synced = l.pick.lyrics.synced;
     let sweep = app.effective.lyrics_sweep && l.clock.timing().sweeps();
     let translate = app.effective.lyrics_translation;
-    let active = frame.active;
+    let (active, held) = (frame.active, l.clock.held());
     // After the last line `active` is past the end; stay on the last line.
     let focus = app.lyrics_sel.map_or(active.max(0) as usize, |(i, _)| i).min(l.pick.lyrics.lines.len().saturating_sub(1));
     let credit = l.credit(&|id| app.settings.own.plugins.iter().find(|c| c.id == id).map(|c| c.name.clone()));
@@ -2770,10 +2770,11 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         if at >= (body.y + body.height) as i32 {
             break;
         }
-        let strength = nori_look::lyrics::line_strength(synced, n as i32, active);
+        // A line sung on beside the one after it stays lit with it.
+        let is_active = synced && (n as i32 == active || nori_look::lyrics::is_held(held, n as i32, active));
+        let strength = if is_active { 1.0 } else { nori_look::lyrics::line_strength(synced, n as i32, active) };
         let lit = t.lit(strength);
-        let is_active = synced && n as i32 == active;
-        let mut sung = if is_active && sweep { l.sung_chars(n, frame.sung) } else { 0 };
+        let mut sung = if is_active && sweep { l.sung_chars(n, l.clock.sung_of(n).0) } else { 0 };
         for (part, kind) in block(n) {
             let spans = match kind {
                 0 if is_active && sweep => {

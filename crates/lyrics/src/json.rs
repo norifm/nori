@@ -203,7 +203,7 @@ fn apple_json(v: &Value) -> Option<Lyrics> {
         // PaxSenix gives the duet side itself.
         line.voice = u8::from(r.get("oppositeTurn").and_then(Value::as_bool).unwrap_or(false));
         if untimed {
-            text_only.push(line.text);
+            text_only.push(line.whole());
         } else {
             line.start = start;
             line.end = end.filter(|e| *e > start);
