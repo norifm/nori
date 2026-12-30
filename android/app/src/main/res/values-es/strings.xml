@@ -262,7 +262,7 @@
     <string name="settings_choose_local_folder">Elige una subcarpeta de Music o Download en este dispositivo o en una tarjeta SD.</string>
     <string name="settings_public_downloads">Otras apps pueden ver estos archivos. nori los gestiona y los borra cuando eliminas las descargas.</string>
     <string name="settings_use_folder">Usar carpeta</string>
-    <string name="settings_internal_storage">Almacenamiento interno</string>
+    <string name="settings_internal_storage">Almacenamiento de la app (recomendado)</string>
     <string name="settings_storage_unavailable">Almacenamiento no disponible</string>
     <string name="settings_move_downloads_title">¿Mover las descargas existentes?</string>
     <string name="settings_move_downloads_detail">Incluye las descargas completadas de todos los perfiles. Las que estén en curso terminarán donde empezaron.</string>

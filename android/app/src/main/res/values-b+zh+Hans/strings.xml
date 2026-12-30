@@ -256,7 +256,7 @@
     <string name="settings_choose_local_folder">请选择此设备或 SD 卡上 Music 或 Download 下的子文件夹。</string>
     <string name="settings_public_downloads">其他应用可以看到这些文件。nori 会管理这些文件，并在你移除下载时将其删除。</string>
     <string name="settings_use_folder">使用此文件夹</string>
-    <string name="settings_internal_storage">内部存储</string>
+    <string name="settings_internal_storage">应用存储（推荐）</string>
     <string name="settings_storage_unavailable">存储不可用</string>
     <string name="settings_move_downloads_title">移动现有下载？</string>
     <string name="settings_move_downloads_detail">包括所有档案中已完成的下载。进行中的下载会在原位置完成。</string>

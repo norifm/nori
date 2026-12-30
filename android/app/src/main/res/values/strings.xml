@@ -313,7 +313,7 @@
     <string name="settings_choose_local_folder">Choose a subfolder of Music or Download on this device or an SD card.</string>
     <string name="settings_public_downloads">Other apps can see these files. nori manages them and deletes them when you remove the downloads.</string>
     <string name="settings_use_folder">Use folder</string>
-    <string name="settings_internal_storage">Internal storage</string>
+    <string name="settings_internal_storage">App storage (recommended)</string>
     <string name="settings_storage_unavailable">Storage unavailable</string>
     <string name="settings_move_downloads_title">Move existing downloads?</string>
     <string name="settings_move_downloads_detail">This includes completed downloads from all profiles. Downloads in progress will finish where they started.</string>
