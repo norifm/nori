@@ -33,6 +33,9 @@ pub enum Source {
     /// A file on this device the library opens itself: a local profile's, which a browser reads through
     /// the handle it was given.
     Opened(Arc<dyn Fn() -> std::io::Result<Box<dyn MediaSource>> + Send + Sync>),
+    /// A finished download opened by its storage provider. Keep the path as the
+    /// identity for passage reads, even when playback uses a descriptor.
+    Download { path: PathBuf, open: Arc<dyn Fn() -> std::io::Result<Box<dyn MediaSource>> + Send + Sync> },
     Url { url: String, bytes: Arc<dyn ByteSource> },
     /// A URL cached under `key`: read from disk when whole there, else written there as it loads.
     Cached { url: String, bytes: Arc<dyn ByteSource>, store: Arc<Store>, key: String },
@@ -124,6 +127,7 @@ impl Source {
         match self {
             Source::File(paths) => paths.first().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
             Source::Opened(_) => String::new(),
+            Source::Download { path, .. } => path.to_string_lossy().into_owned(),
             Source::Cached { key, .. } => key.clone(),
             Source::Url { url, .. } | Source::CachedFiles { url, .. } | Source::Live { url, .. } => url.clone(),
         }
@@ -387,6 +391,10 @@ impl<L: Library> Sources<L> {
                 self.loaders.retain(|(held, _)| !held.is(id));
                 file(paths)
             }
+            Source::Download { open, .. } => {
+                self.loaders.retain(|(held, _)| !held.is(id));
+                opened(open().map_err(open_error)?, at.hint.clone())
+            }
             Source::Opened(open) => opened(open().map_err(open_error)?, at.hint.clone()),
             Source::CachedFiles { url, bytes, files } => {
                 if let Some(d) = cached_file(files, &mut || {
@@ -443,6 +451,9 @@ impl<L: Library> Sources<L> {
         };
         match source {
             Source::File(paths) => return Some(files(paths, hint)),
+            Source::Download { open, .. } => return Some(Box::new(move || {
+                Demuxed::for_passage(open().ok()?, hint.as_deref(), passage_ms, duration_ms, encoding, platform).filter(|d| !d.cut_short())
+            })),
             Source::Opened(open) => return Some(Box::new(move || Demuxed::for_passage(open().ok()?, hint.as_deref(), passage_ms, duration_ms, encoding, platform))),
             Source::CachedFiles { files: paths, .. } if self.whole(id).is_none() => return Some(files(paths, hint)),
             Source::Cached { store, key, .. } => {

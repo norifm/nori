@@ -287,9 +287,15 @@ The core records the folder of an unfinished transfer in `downloads.partial_fold
 on the same drive. The app saves both locations before it moves any files.
 It checks each copy before it deletes the original, so a failed move leaves the songs playable.
 
-On Android, `MediaSources` opens a Media3 cache in the app folder on each volume you choose.
+Android keeps private downloads in a Media3 cache per volume. On Android 11 and later, a local
+folder under Music or Download can instead hold regular audio files. The picker identifies the
+volume and path. `PublicDownloads` writes to an app-owned pending MediaStore entry and publishes
+it after syncing the bytes. Its private index maps each download key to a URI and file identity.
+The app checks for external changes when it returns to the foreground. A missing volume preserves
+the association. Removing a public download also removes the managed audio file.
+
 The desktop and terminal apps keep separate caches under `.nori-downloads` in the chosen folder.
-When you remove a download while a drive is away, `Settings` records the removal for that drive in `app_kv`.
+For private downloads, `Settings` records removals from absent drives in `app_kv`.
 Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
 measure storage or start a download.
 
