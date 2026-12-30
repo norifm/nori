@@ -173,8 +173,7 @@ impl Root {
         if !parent.is_absolute() || !parent.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        let folder = nori_engine::store::download_folder(&crate::music_dir(&self.data), parent);
-        fs::create_dir_all(&folder)?;
+        let folder = nori_engine::store::prepare_download_staging(&crate::music_dir(&self.data), parent)?;
         // The chosen folder and .nori-downloads hold the two new directory entries.
         #[cfg(unix)]
         for parent in folder.ancestors().skip(1).take(2) {
@@ -194,6 +193,9 @@ impl Root {
             None => "",
         };
         let names = if move_existing { self.completed_downloads()? } else { Vec::new() };
+        if let Some(parent) = parent {
+            nori_engine::store::prepare_download_folder(&crate::music_dir(&self.data), parent)?;
+        }
         let settings = &self.app.settings;
         settings.edit_by_name("downloadFolder", path).ok_or(io::ErrorKind::InvalidInput)?;
         if !names.is_empty() {
@@ -886,6 +888,40 @@ mod tests {
         for name in &names {
             assert_eq!(std::fs::read_to_string(store.download_path(name)).unwrap(), *name);
         }
+    }
+
+    #[test]
+    fn moving_downloads_uses_each_profiles_metadata_and_keeps_replacements() {
+        let home = nori_testdir::TempDir::new("visible-move");
+        let root = Root::new(home.path());
+        root.open_settings().unwrap();
+        let db = nori_core::db::open(&crate::db_path(home.path()), "a").unwrap();
+        db.execute_batch("INSERT INTO downloads(server,id,ts,named,done,artist,album,title) VALUES
+            ('a','1',0,1,1,'Artist','Album','Track'),('b','1',0,1,1,'Artist','Album','Track')").unwrap();
+        drop(db);
+        let store = nori_engine::Store::open_for(crate::music_dir(home.path()), root.app.settings.clone()).unwrap();
+        let names = root.completed_downloads().unwrap();
+        let card = home.join("card");
+        std::fs::create_dir(&card).unwrap();
+        for name in &names {
+            std::fs::write(store.download_path(name), format!("fLaC{name}")).unwrap();
+        }
+        root.set_download_location(Some(&card), true).unwrap();
+        let album = card.join("Artist").join("Album");
+        let a = album.join("Track.flac");
+        let b = album.join("Track (2).flac");
+        assert_eq!(store.downloaded(&names[0]), Some(a.clone()));
+        assert_eq!(store.downloaded(&names[1]), Some(b.clone()));
+        root.set_download_location(None, true).unwrap();
+        assert!(!a.exists() && !b.exists());
+        for name in &names {
+            assert_eq!(std::fs::read_to_string(store.download_path(name)).unwrap(), format!("fLaC{name}"));
+        }
+        root.set_download_location(Some(&card), true).unwrap();
+        std::fs::write(&a, "a different file").unwrap();
+        store.delete_downloads(&names).unwrap();
+        assert_eq!(std::fs::read_to_string(a).unwrap(), "a different file");
+        assert!(!b.exists());
     }
 
     #[test]

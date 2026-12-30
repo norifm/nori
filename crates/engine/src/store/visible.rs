@@ -1,0 +1,389 @@
+//! Finished files in a user-selected music folder. Keep the association with
+//! a profile's storage key in app data, never in the user-editable music tree.
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+fn root(folder: &Path) -> io::Result<&Path> {
+    folder.parent().and_then(Path::parent).ok_or(io::ErrorKind::InvalidInput.into())
+}
+
+/// Encode the drive path without relying on process-specific hashes or the
+/// case sensitivity of the local filesystem. Bound each directory component.
+pub(super) fn index(dir: &Path, folder: &Path) -> PathBuf {
+    use std::fmt::Write;
+    let mut path = dir.join("download-paths");
+    for chunk in folder.as_os_str().as_encoded_bytes().chunks(100) {
+        let mut part = String::new();
+        for byte in chunk {
+            write!(part, "{byte:02x}").unwrap();
+        }
+        path.push(part);
+    }
+    path.join("files")
+}
+
+// MetadataExt::file_index is still nightly-only. FileIdInfo returns both
+// the volume serial number and the file ID, including on ReFS.
+#[cfg(windows)]
+fn windows_identity(path: &Path) -> io::Result<String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32, info: *mut c_void, size: u32) -> i32;
+    }
+    const FILE_ID_INFO: i32 = 18;
+    let file = File::open(path)?;
+    // FILE_ID_INFO contains an eight-byte volume serial and a 16-byte ID.
+    let mut info = [0u64; 3];
+    // SAFETY: The handle stays open and the aligned buffer holds all 24 bytes.
+    let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FILE_ID_INFO, info.as_mut_ptr().cast(), std::mem::size_of_val(&info) as u32) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(format!("{info:x?}"))
+}
+
+fn stamp(meta: &fs::Metadata, _path: &Path) -> io::Result<String> {
+    let time = meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        // Device numbers can change across remounts. Keep the inode to
+        // distinguish replacements even when size and mtime are preserved.
+        let birth = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
+        format!("{} {birth}", meta.ino())
+    };
+    #[cfg(windows)]
+    let identity = windows_identity(_path)?;
+    #[cfg(not(any(unix, windows)))]
+    let identity = "";
+    Ok(format!("{} {} {identity}", meta.len(), time.as_nanos()))
+}
+
+pub(super) fn directory(path: &Path, create: bool) -> io::Result<bool> {
+    if create {
+        match fs::create_dir(path) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(false)
+}
+
+/// Reject traversal, linked directories, and files replaced by the user.
+pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
+    let mut data = String::new();
+    File::open(record)?.take(1024).read_to_string(&mut data)?;
+    if data.len() == 1024 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let fields = data.split('\n').collect::<Vec<_>>();
+    let [expected, artist, album, title] = fields.as_slice() else { return Err(io::ErrorKind::InvalidData.into()) };
+    for part in [artist, album, title] {
+        if Path::new(part).file_name() != Some(std::ffi::OsStr::new(part)) || part.contains(['/', '\\', ':']) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    let mut path = root(folder)?.join(artist);
+    directory(&path, false)?;
+    path.push(album);
+    directory(&path, false)?;
+    path.push(title);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || stamp(&meta, &path)? != *expected {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok((path, meta))
+}
+
+pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
+    let records = index(dir, folder);
+    remove_record(folder, &records.join(file))?;
+    let pending = records.join(format!(".{file}"));
+    match remove_record(folder, &pending) {
+        // Interrupted writes can leave a partial record with no published file.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => fs::remove_file(pending),
+        result => result,
+    }
+}
+
+fn remove_record(folder: &Path, record: &Path) -> io::Result<()> {
+    match resolve(folder, record) {
+        Ok((path, _)) => fs::remove_file(path)?,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        Err(e) => return Err(e),
+    }
+    match fs::remove_file(record) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// A plain rename can overwrite a user's file. Ask the filesystem to reject
+/// collisions atomically, including on removable drives without hard links.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: Both NUL-terminated paths live through the synchronous call.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE)
+    };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+// FAT drivers synthesize inode numbers that can change after a remount.
+// Keep these downloads in staging, where the storage key is the filename.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stable_inodes(source: &File) -> bool {
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsRawFd;
+    let mut info = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the supplied buffer on success.
+    let info = unsafe {
+        if libc::fstatfs(source.as_raw_fd(), info.as_mut_ptr()) != 0 {
+            return false;
+        }
+        info.assume_init()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+        const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
+        !matches!(info.f_type as u32, MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let name = info.f_fstypename.map(|c| c as u8);
+        !name.starts_with(b"msdos\0") && !name.starts_with(b"exfat\0")
+    }
+}
+
+pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+    let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if folder.parent() == Some(dir) {
+        return fs::rename(part, folder.join(file));
+    }
+    let records = index(dir, folder);
+    if !records.try_exists()? {
+        return fs::rename(part, folder.join(file));
+    }
+    let record = records.join(file);
+    let temp = records.join(format!(".{file}"));
+    // A crash can leave the audio published before either the index rename
+    // or the download row settles. Only reuse a record matching the file.
+    for candidate in [&record, &temp] {
+        match resolve(folder, candidate) {
+            Ok((_path, _)) => {
+                if candidate == &temp {
+                    #[cfg(unix)]
+                    File::open(_path.parent().unwrap())?.sync_all()?;
+                    fs::rename(&temp, &record)?;
+                }
+                #[cfg(unix)]
+                File::open(&records)?.sync_all()?;
+                return match fs::remove_file(part) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                };
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+            Err(e) if candidate == &temp && e.kind() == io::ErrorKind::InvalidData => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut bytes = Vec::with_capacity(4096);
+    let source = File::open(part)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !stable_inodes(&source) {
+        return fs::rename(part, folder.join(file));
+    }
+    (&source).take(4096).read_to_end(&mut bytes)?;
+    let Some(parts) = layout(bytes) else {
+        // Keep unknown formats playable in the original private store.
+        return fs::rename(part, folder.join(file));
+    };
+    let [artist, album, title] = parts.as_slice() else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
+    let artist_dir = root(folder)?.join(artist);
+    if directory(&artist_dir, true)? {
+        #[cfg(unix)]
+        File::open(root(folder)?)?.sync_all()?;
+    }
+    let album_dir = artist_dir.join(album);
+    if directory(&album_dir, true)? {
+        #[cfg(unix)]
+        File::open(&artist_dir)?.sync_all()?;
+    }
+    let before = match stamp(&source.metadata()?, part) {
+        Ok(identity) => identity,
+        // A filesystem without usable file IDs cannot safely own visible files.
+        #[cfg(windows)]
+        Err(_) => return fs::rename(part, folder.join(file)),
+        #[cfg(not(windows))]
+        Err(e) => return Err(e),
+    };
+    for n in 1..=9999 {
+        let name = if n == 1 { title.clone() } else { format!("{stem} ({n}).{ext}") };
+        let path = album_dir.join(&name);
+        // Avoid writing a pending record for an obvious collision. Publication
+        // itself still has to be exclusive if another writer races this check.
+        if path.try_exists()? {
+            continue;
+        }
+        let stage = |identity: &str| -> io::Result<()> {
+            let mut out = File::create(&temp)?;
+            write!(out, "{identity}\n{artist}\n{album}\n{name}")?;
+            out.sync_all()
+        };
+        stage(&before)?;
+        let linked = match rename_exclusive(part, &path) {
+            Ok(()) => false,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => match fs::hard_link(part, &path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // Neither exclusive operation is available. Keep the private layout.
+                Err(_) => {
+                    fs::remove_file(&temp)?;
+                    return fs::rename(part, folder.join(file));
+                }
+            },
+        };
+        let save = || -> io::Result<()> {
+            // Some filesystems derive the inode from the directory entry.
+            let after = stamp(&source.metadata()?, &path)?;
+            if after != before {
+                stage(&after)?;
+            }
+            #[cfg(unix)]
+            File::open(&album_dir)?.sync_all()?;
+            fs::rename(&temp, &record)
+        };
+        if let Err(e) = save() {
+            // Keep the pending record for recovery if rollback is unsafe or fails.
+            if resolve(folder, &temp).is_ok() {
+                if linked {
+                    fs::remove_file(path)?;
+                } else {
+                    rename_exclusive(&path, part)?;
+                }
+                let _ = fs::remove_file(temp);
+            }
+            return Err(e);
+        }
+        #[cfg(unix)]
+        File::open(&records)?.sync_all()?;
+        if linked {
+            fs::remove_file(part)?;
+        }
+        return Ok(());
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{download_folder, prepare_download_folder};
+
+    fn track(_: Vec<u8>) -> Option<Vec<String>> {
+        Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn publishing_a_download_exclusively_keeps_both_files_on_collision() {
+        let d = nori_testdir::TempDir::new("download-collision");
+        let from = d.join("song.part");
+        let to = d.join("song.flac");
+        fs::write(&from, b"fLaC").unwrap();
+        fs::write(&to, b"mine").unwrap();
+        assert_eq!(rename_exclusive(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"mine");
+        assert_eq!(fs::read(&from).unwrap(), b"fLaC");
+        fs::remove_file(&to).unwrap();
+        rename_exclusive(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"fLaC");
+    }
+
+    #[test]
+    fn old_download_folders_stay_private_until_selected_again() {
+        let d = nori_testdir::TempDir::new("download-upgrade");
+        let dir = d.join("music");
+        let folder = download_folder(&dir, &d);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::prepare_download_staging(&dir, &d).unwrap();
+        let part = folder.join("song.part");
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "old", track).unwrap();
+        assert_eq!(fs::read(folder.join("old")).unwrap(), b"fLaC");
+        assert!(!d.join("Band").exists());
+        prepare_download_folder(&dir, &d).unwrap();
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "new", track).unwrap();
+        assert!(d.join("Band/Album/Track.flac").is_file());
+    }
+
+    #[test]
+    fn retry_after_publication_keeps_one_managed_download() {
+        let d = nori_testdir::TempDir::new("download-retry");
+        let dir = d.join("music");
+        let folder = prepare_download_folder(&dir, &d).unwrap();
+        let part = folder.join("song.part");
+        for _ in 0..2 {
+            fs::write(&part, b"fLaC").unwrap();
+            finish(&dir, &part, "song", track).unwrap();
+            assert!(!part.exists());
+        }
+        let records = index(&dir, &folder);
+        fs::rename(records.join("song"), records.join(".song")).unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        assert!(records.join("song").is_file());
+        remove(&dir, &folder, "song").unwrap();
+        assert_eq!(fs::read_dir(d.join("Band/Album")).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_download_detaches_replaced_files_and_directories() {
+        let d = nori_testdir::TempDir::new("download-replaced");
+        let dir = d.join("music");
+        let folder = prepare_download_folder(&dir, &d).unwrap();
+        let part = folder.join("song.part");
+        let path = d.join("Band/Album/Track.flac");
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        let original = fs::metadata(&path).unwrap();
+        fs::write(&part, b"mine").unwrap();
+        File::options().write(true).open(&part).unwrap().set_modified(original.modified().unwrap()).unwrap();
+        fs::rename(&part, &path).unwrap();
+        remove(&dir, &folder, "song").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        fs::rename(d.join("Band"), d.join("Original")).unwrap();
+        std::os::unix::fs::symlink(d.join("Original"), d.join("Band")).unwrap();
+        remove(&dir, &folder, "song").unwrap();
+        assert!(!index(&dir, &folder).join("song").exists());
+        assert!(d.join("Original/Album/Track (2).flac").is_file());
+    }
+}

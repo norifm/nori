@@ -5,6 +5,9 @@
 //! `.part` file. The cache is held to a size limit, evicting whole songs in [`CacheOrder`]'s order (unused
 //! this run first, then least recently used).
 
+#[cfg(feature = "core")]
+mod visible;
+
 use nori_player::key::ItemKey;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -189,11 +192,28 @@ impl SavedDownloads {
     }
 }
 
-/// Keep nori's cache separate from music files in the chosen folder.
+/// Private staging directory, also home to downloads made before visible files.
 #[cfg(feature = "core")]
 pub fn download_folder(dir: &Path, parent: &Path) -> PathBuf {
     let owner = dir.parent().and_then(Path::file_name).unwrap_or_else(|| std::ffi::OsStr::new("nori"));
     parent.join(".nori-downloads").join(owner)
+}
+
+/// A chosen directory may already contain links with the staging folders' names.
+#[cfg(feature = "core")]
+pub fn prepare_download_staging(dir: &Path, parent: &Path) -> io::Result<PathBuf> {
+    let path = download_folder(dir, parent);
+    visible::directory(parent.join(".nori-downloads").as_path(), true)?;
+    visible::directory(&path, true)?;
+    Ok(path)
+}
+
+/// Only a fresh selection opts an existing folder into visible downloads.
+#[cfg(feature = "core")]
+pub fn prepare_download_folder(dir: &Path, parent: &Path) -> io::Result<PathBuf> {
+    let path = prepare_download_staging(dir, parent)?;
+    fs::create_dir_all(visible::index(dir, &path))?;
+    Ok(path)
 }
 
 struct DownloadDirs {
@@ -222,6 +242,21 @@ impl DownloadDirs {
     }
 }
 
+/// A private download or a previously published file in a custom folder.
+fn finished_file(_dir: &Path, folder: &Path, file: &str) -> Option<(PathBuf, fs::Metadata)> {
+    let path = folder.join(file);
+    if let Ok(meta) = path.metadata() {
+        if meta.is_file() {
+            return Some((path, meta));
+        }
+    }
+    #[cfg(feature = "core")]
+    if folder.parent() != Some(_dir) {
+        return visible::resolve(folder, &visible::index(_dir, folder).join(file)).ok();
+    }
+    None
+}
+
 /// Told the key of a streamed song that became whole ([`Store::on_whole`]).
 pub type OnWhole = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -237,6 +272,40 @@ pub struct Store {
     /// [`Store::on_whole`] listeners.
     whole: Mutex<Vec<OnWhole>>,
     me: std::sync::Weak<Store>,
+}
+
+/// Keep the old file independent until publication succeeds, including for
+/// callers that still have it open. APFS can share the data blocks safely.
+#[cfg(feature = "core")]
+fn stage_move(mut from: File, temp: &Path) -> io::Result<()> {
+    let source = from.metadata()?;
+    if !source.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawFd};
+        let path = CString::new(temp.as_os_str().as_bytes())?;
+        // Cloning preserves mode bits. Copy files with unusual permissions
+        // normally so an external file cannot bring execute or write access.
+        let ordinary = matches!(source.mode() & 0o7777, 0o600 | 0o640 | 0o644);
+        const CLONE_NOOWNERCOPY: u32 = 0x0002;
+        // SAFETY: The source descriptor and NUL-terminated destination live
+        // through the call. fclonefileat creates the destination exclusively.
+        if ordinary && unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, path.as_ptr(), CLONE_NOOWNERCOPY) } == 0 {
+            let to = File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(temp)?;
+            if to.metadata()?.len() != source.len() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            return to.sync_all();
+        }
+    }
+    let mut to = File::create_new(temp)?;
+    if io::copy(&mut from, &mut to)? != source.len() || to.metadata()?.len() != source.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    to.sync_all()
 }
 
 impl Store {
@@ -319,7 +388,7 @@ impl Store {
         self.download_dirs().selected
     }
 
-    /// The destination of a new download. Use `downloaded` to find an existing one.
+    /// The private file path. Use `downloaded` to find a completed download in any location.
     pub fn download_path(&self, name: &str) -> PathBuf {
         self.download_dir().join(file_name(name))
     }
@@ -362,8 +431,8 @@ impl Store {
 
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
-    pub(crate) fn finish_download(part: &Path, name: &str) -> io::Result<()> {
-        fs::rename(part, part.with_file_name(file_name(name)))
+    pub(crate) fn finish_download(&self, part: &Path, name: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        visible::finish(&self.dir, part, &file_name(name), layout)
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -387,30 +456,26 @@ impl Store {
         for name in names {
             let _writing = writing(dir, name)?;
             let file = file_name(name);
-            let target = dirs.selected.join(&file);
-            if target.is_file() {
+            if finished_file(dir, &dirs.selected, &file).is_some() {
                 continue;
             }
-            let Some(source) = dirs.others.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
+            let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
                 missing = true;
                 continue;
             };
             // Publish only a complete file. A failed copy leaves the original playable.
             let temp = dirs.selected.join(format!(".move-{file}"));
             let copy = || -> io::Result<()> {
-                let mut from = File::open(&source)?;
+                let from = File::open(&source)?;
                 if temp.try_exists()? {
                     fs::remove_file(&temp)?;
                 }
-                {
-                    let mut to = File::create_new(&temp)?;
-                    let length = from.metadata()?.len();
-                    if io::copy(&mut from, &mut to)? != length || to.metadata()?.len() != length {
-                        return Err(io::ErrorKind::UnexpectedEof.into());
-                    }
-                    to.sync_all()?;
-                }
-                fs::rename(&temp, &target)?;
+                stage_move(from, &temp)?;
+                visible::finish(dir, &temp, &file, |prefix| {
+                    let db = settings.app_db()?;
+                    let layout = nori_core::transfers::moved_download_layout(&db.lock(), name, &prefix);
+                    layout
+                })?;
                 #[cfg(unix)]
                 File::open(&dirs.selected)?.sync_all()?;
                 Ok(())
@@ -419,7 +484,11 @@ impl Store {
                 let _ = fs::remove_file(temp);
                 return Err(e);
             }
-            fs::remove_file(source)?;
+            if source == folder.join(&file) {
+                fs::remove_file(source)?;
+            } else {
+                visible::remove(dir, folder, &file)?;
+            }
         }
         if missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
     }
@@ -481,7 +550,15 @@ impl Store {
         for batch in names.chunks(64) {
             let _locks = batch.iter().map(|name| writing(dir, name)).collect::<io::Result<Vec<_>>>()?;
             for folder in &folders {
-                if let Err(e) = Self::remove_files(folder, batch.iter().map(|name| file_name(name))) {
+                let remove = || -> io::Result<()> {
+                    if folder.parent() != Some(dir) && folder.is_dir() {
+                        for name in batch {
+                            visible::remove(dir, folder, &file_name(name))?;
+                        }
+                    }
+                    Self::remove_files(folder, batch.iter().map(|name| file_name(name)))
+                };
+                if let Err(e) = remove() {
                     deferred(folder, batch, e)?;
                 }
             }
@@ -533,13 +610,25 @@ impl Store {
     /// The finished download saved under `name`, if present.
     pub fn downloaded(&self, name: &str) -> Option<PathBuf> {
         let file = file_name(name);
-        self.download_dirs().all().map(|d| d.join(&file)).find(|p| p.is_file())
+        self.download_dirs().all().find_map(|d| finished_file(&self.dir, d, &file).map(|(p, _)| p))
     }
 
     /// The downloads saved, whole and in part, each folder read once.
     pub fn saved_downloads(&self) -> SavedDownloads {
         let mut saved = SavedDownloads::default();
-        for e in self.download_dirs().all().filter_map(|dir| fs::read_dir(dir).ok()).flatten().flatten() {
+        let dirs = self.download_dirs();
+        #[cfg(feature = "core")]
+        for folder in dirs.all().filter(|d| d.parent() != Some(&self.dir)) {
+            if let Ok(files) = fs::read_dir(visible::index(&self.dir, folder)) {
+                for file in files.flatten() {
+                    let Ok(name) = file.file_name().into_string() else { continue };
+                    if !name.starts_with('.') && visible::resolve(folder, &file.path()).is_ok() {
+                        saved.whole.insert(name);
+                    }
+                }
+            }
+        }
+        for e in dirs.all().filter_map(|dir| fs::read_dir(dir).ok()).flatten().flatten() {
             let Ok(n) = e.file_name().into_string() else { continue };
             match n.strip_suffix(PART) {
                 // `<name>.<quality>.part`, or `<name>.part` from before qualities were kept apart.
@@ -667,7 +756,7 @@ impl Store {
         let dirs = self.download_dirs();
         names.iter().filter_map(|name| {
             let file = file_name(name);
-            dirs.all().find_map(|dir| fs::metadata(dir.join(&file)).ok())
+            dirs.all().find_map(|dir| finished_file(&self.dir, dir, &file).map(|(_, meta)| meta))
         }).map(|m| m.len()).sum()
     }
 
@@ -1042,7 +1131,7 @@ mod tests {
         assert_eq!(resume().unwrap_err().kind(), io::ErrorKind::NotFound);
         fs::rename(&away, &card).unwrap();
         assert_eq!(resume().unwrap(), part);
-        Store::finish_download(&part, "b").unwrap();
+        s.finish_download(&part, "b", |_| None).unwrap();
         let reopened = store();
         assert_eq!(reopened.download_path("c"), original.join("c"));
         assert_eq!(reopened.downloaded("b"), Some(card.join("b")));
@@ -1051,6 +1140,41 @@ mod tests {
         Store::remove_downloads(&s.dir, &settings, &["b".into()]).unwrap();
         assert!(s.downloaded("b").is_none());
         assert_eq!(s.downloaded("a"), Some(original.join("a")));
+    }
+
+    #[cfg(all(feature = "core", unix))]
+    #[test]
+    fn a_download_refuses_linked_folders_and_waits_for_the_drive_to_return() {
+        let d = dir("linked-download");
+        let settings = Settings::new();
+        settings.open(&d.join("app.db").to_string_lossy()).unwrap();
+        let music = d.join("music");
+        let card = d.join("card");
+        let away = d.join("away");
+        fs::create_dir(&card).unwrap();
+        let store = Store::open_for(music.clone(), settings.clone()).unwrap();
+        let link = |name| std::os::unix::fs::symlink(&music, card.join(name)).unwrap();
+        link(".nori-downloads");
+        assert!(prepare_download_folder(&music, &card).is_err());
+        fs::remove_file(card.join(".nori-downloads")).unwrap();
+        prepare_download_folder(&music, &card).unwrap();
+        settings.edit_by_name("downloadFolder", card.to_str().unwrap()).unwrap();
+        let part = store.download_part("a", "flac");
+        fs::write(&part, b"fLaC").unwrap();
+        let finish = || store.finish_download(&part, "a", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()]));
+        link("Band");
+        assert!(finish().is_err());
+        assert!(!music.join("Album").exists());
+        fs::remove_file(card.join("Band")).unwrap();
+        finish().unwrap();
+        let path = card.join("Band/Album/Track.flac");
+        assert_eq!(store.downloaded("a"), Some(path.clone()));
+        fs::rename(&card, &away).unwrap();
+        store.delete_downloads(&["a".into()]).unwrap();
+        fs::rename(&away, &card).unwrap();
+        assert!(path.exists());
+        Store::open_for(music, settings).unwrap();
+        assert!(!path.exists());
     }
 
     #[cfg(feature = "core")]
@@ -1076,6 +1200,27 @@ mod tests {
         settings.edit_by_name("downloadFolder", "").unwrap();
         Store::move_downloads(&store.dir, &settings, &["a".into()]).unwrap();
         assert_eq!(fs::read(&song).unwrap(), b"finished");
+    }
+
+    #[cfg(all(feature = "core", unix))]
+    #[test]
+    fn moving_a_download_leaves_open_handles_on_the_old_file() {
+        let d = dir("move-open-download");
+        let settings = Settings::new();
+        settings.open(&d.join("app.db").to_string_lossy()).unwrap();
+        let store = Store::open_for(d.join("music"), settings.clone()).unwrap();
+        let folder = prepare_download_folder(&store.dir, &d).unwrap();
+        let part = folder.join("song.part");
+        fs::write(&part, b"fLaC").unwrap();
+        store.finish_download(&part, "song", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
+        settings.edit_by_name("downloadFolder", d.path().to_str().unwrap()).unwrap();
+        let path = store.downloaded("song").unwrap();
+        let mut external = File::options().write(true).open(&path).unwrap();
+        settings.edit_by_name("downloadFolder", "").unwrap();
+        Store::move_downloads(&store.dir, &settings, &["song".into()]).unwrap();
+        assert!(!path.exists());
+        external.write_all(b"edit").unwrap();
+        assert_eq!(fs::read(store.download_path("song")).unwrap(), b"fLaC");
     }
 
     #[test]

@@ -2682,7 +2682,7 @@ pub enum Target {
     QueueSetting(String),
     DownloadsMenu,
     DownloadLocation,
-    MoveDownloads(Option<String>),
+    ConfirmDownloadLocation { parent: Option<String>, has_downloads: bool },
     /// A new group's name.
     GroupName,
     /// A new radio station's name, asked first, then its stream's address.
@@ -2838,7 +2838,7 @@ impl Target {
         match self {
             Target::Setting(name) => Some(Cmd::Setting(name, value)),
             Target::QueueSetting(name) => Some(Cmd::QueueSetting(name, value)),
-            Target::DownloadsMenu | Target::DownloadLocation | Target::MoveDownloads(_) => None,
+            Target::DownloadsMenu | Target::DownloadLocation | Target::ConfirmDownloadLocation { .. } => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
             Target::SoundProfile => value.strip_prefix(SOUND_PROFILE).map(|name| Cmd::LoadSoundProfile(name.to_string())),
@@ -4351,13 +4351,20 @@ impl App {
             Msg::DownloadLocationChecked(result) => {
                 self.download_location_work = None;
                 match result {
-                    Ok((parent, 0)) => self.set_download_location(parent, false),
-                    Ok((parent, _)) => self.overlay = Some(Overlay::Picker {
-                        title: tr("Move existing downloads?").into(),
-                        options: vec![(tr("Keep in place").into(), "keep".into()), (tr("Move downloads").into(), "move".into())],
-                        sel: Sel::default(),
-                        target: Target::MoveDownloads(parent),
-                    }),
+                    Ok((None, 0)) => self.set_download_location(None, false),
+                    Ok((parent, count)) => {
+                        let (title, options) = if count == 0 {
+                            (tr("Download location"), vec![(tr("Use folder").into(), "use".into())])
+                        } else {
+                            (tr("Move existing downloads?"), vec![(tr("Keep in place").into(), "keep".into()), (tr("Move downloads").into(), "move".into())])
+                        };
+                        self.overlay = Some(Overlay::Picker {
+                            title: title.into(),
+                            options,
+                            sel: Sel::default(),
+                            target: Target::ConfirmDownloadLocation { parent, has_downloads: count > 0 },
+                        });
+                    }
                     Err(_) => self.say(tr("Choose a folder nori can write to"), true),
                 }
             }
@@ -5047,7 +5054,7 @@ impl App {
     }
 
     fn paste(&mut self, text: &str) {
-        if self.download_location_work.is_some() || matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. })) {
+        if self.download_location_work.is_some() || matches!(self.overlay, Some(Overlay::Picker { target: Target::ConfirmDownloadLocation { .. }, .. })) {
             self.dirty = false;
             return;
         }
@@ -6096,7 +6103,7 @@ impl App {
                                     None
                                 }
                                 Target::DownloadsMenu => self.downloads_menu_picked(&value),
-                                Target::MoveDownloads(parent) => {
+                                Target::ConfirmDownloadLocation { parent, .. } => {
                                     self.set_download_location(parent, value == "move");
                                     None
                                 }
@@ -8808,9 +8815,9 @@ impl App {
 
     fn hit(&self, col: u16, row: u16) -> Option<Hit> {
         // Last drawn wins: overlays are drawn last.
-        let move_downloads = matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. }));
+        let confirming_location = matches!(self.overlay, Some(Overlay::Picker { target: Target::ConfirmDownloadLocation { .. }, .. }));
         self.hits.iter().rev().find(|(r, h)| {
-            r.contains(Position { x: col, y: row }) && (!move_downloads || matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)))
+            r.contains(Position { x: col, y: row }) && (!confirming_location || matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)))
         }).map(|(_, h)| *h)
     }
 
