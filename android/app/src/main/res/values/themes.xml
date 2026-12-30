@@ -9,6 +9,10 @@
         <item name="android:dialogTheme">@style/Theme.Nori.Dialog</item>
     </style>
 
+    <!-- Used from Android 12 on (values-v31). -->
+    <style name="Theme.Nori.Back" />
+    <style name="Theme.Nori.Back.Light" />
+
     <style name="Theme.Nori.Dialog" parent="@android:style/Theme.Material.Dialog">
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:backgroundDimEnabled">false</item>

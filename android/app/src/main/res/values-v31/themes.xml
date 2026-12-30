@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The splash of a screen that comes back after it was let go of while hidden (MainActivity.plainSplash):
+         paper about as the page left, and no icon. -->
+    <style name="Theme.Nori.Back">
+        <item name="android:windowSplashScreenBackground">#0D0D0D</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/no_icon</item>
+    </style>
+    <style name="Theme.Nori.Back.Light">
+        <item name="android:windowSplashScreenBackground">#F3F1EF</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/no_icon</item>
+    </style>
+</resources>

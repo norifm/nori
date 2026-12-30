@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
 import dev.nori.music.app.ui.App
+import dev.nori.music.playback.PlaybackService
 import dev.nori.music.app.ui.LaunchMotion
 import dev.nori.music.app.ui.DriverSide
 import dev.nori.music.settings.loggedIn
@@ -61,9 +62,68 @@ class MainActivity : ComponentActivity() {
         /** A home-screen widget's tap: [EXTRA_ROUTE] is where it goes (App's launch routes), none for the app as it was. */
         const val ACTION_WIDGET = "dev.nori.music.WIDGET"
         const val EXTRA_ROUTE = "route"
+        private const val UI_ID = "nori.ui"
     }
 
     private var started = false
+
+    /** This screen's id among the saved state: the one made in its place asks for its view models by it ([KeptUi]). */
+    private var uiId = java.util.UUID.randomUUID().toString()
+    /** The view models of the screen this one takes the place of; none on a fresh start. */
+    private var kept: androidx.lifecycle.ViewModelStore? = null
+    /** Being let go of while hidden (LetGo.kt): to the pages, as a change of configuration, for they come back. */
+    private var lettingGo = false
+    private var hidden: kotlinx.coroutines.Job? = null
+
+    override val viewModelStore: androidx.lifecycle.ViewModelStore get() = kept ?: super.viewModelStore
+
+    override fun isChangingConfigurations(): Boolean = lettingGo || super.isChangingConfigurations()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(UI_ID, uiId)
+    }
+
+    override fun onDestroy() {
+        val comesBack = lettingGo && !isFinishing
+        if (comesBack) KeptUi.keep(uiId, viewModelStore) else lettingGo = false
+        super.onDestroy()
+        if (comesBack) {
+            dev.nori.music.NoriLog.i("the screen was let go of")
+            Tidy.screenGone(this)
+        }
+    }
+
+    /** Out of sight: after [HIDDEN_MS] the screen is let go of, once the service keeps the process. The wait wakes nothing. */
+    private fun letGoLater() {
+        hidden = lifecycleScope.launch(dev.nori.music.caught) {
+            kotlinx.coroutines.delay(HIDDEN_MS)
+            PlaybackService.held.first { it }
+            if (!letsGo(standing(serviceHolds = true))) return@launch
+            lettingGo = true
+            // False when Android would not: it stays as it is.
+            lettingGo = releaseInstance()
+        }
+    }
+
+    /**
+     * Android draws the splash before the app runs, so it is told the app's own choice of light or dark, which it
+     * keeps: a splash in the phone's would flash where the two differ.
+     */
+    private fun nightAsSet() {
+        if (Build.VERSION.SDK_INT < 31) return
+        lifecycleScope.launch(dev.nori.music.caught) {
+            Nori.get(this@MainActivity).settings.prefs.map { it.theme }.distinctUntilChanged().collect { theme ->
+                val night = when (theme) {
+                    dev.nori.music.ffi.settings.ThemeMode.SYSTEM -> android.app.UiModeManager.MODE_NIGHT_AUTO
+                    dev.nori.music.ffi.settings.ThemeMode.LIGHT -> android.app.UiModeManager.MODE_NIGHT_NO
+                    dev.nori.music.ffi.settings.ThemeMode.DARK, dev.nori.music.ffi.settings.ThemeMode.MIDNIGHT -> android.app.UiModeManager.MODE_NIGHT_YES
+                }
+                dev.nori.music.logged("night") { getSystemService(android.app.UiModeManager::class.java).setApplicationNightMode(night) }
+            }
+        }
+    }
+
     /** The same one App's messages come from: one per activity. */
     private val actions: dev.nori.music.app.vm.ActionsViewModel by viewModels()
     private val remote: dev.nori.music.app.vm.RemoteViewModel by viewModels()
@@ -74,6 +134,14 @@ class MainActivity : ComponentActivity() {
     private val launchRoute = androidx.compose.runtime.mutableStateOf<LaunchRoute?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before anything asks for a view model.
+        val from = savedInstanceState?.getString(UI_ID)
+        kept = KeptUi.take(from)
+        // One opened in another app's task hands its link on to the screen that was let go of.
+        if (kept == null && !inOthersTask()) KeptUi.drop()
+        if (from != null) uiId = from
+        if (kept != null) first.returns()
+        Tidy.screenBack()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null && inOthersTask()) {
             // Gone first, or the link would be handed back to this one.
@@ -138,7 +206,7 @@ class MainActivity : ComponentActivity() {
         // from the device alone, never the network, so the page comes whole rather than filling in.
         window.decorView.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                if (!first.open) return false
+                if (!first.drawing()) return false
                 window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
                 launchMotion?.firstFrame()
                 return true
@@ -146,6 +214,7 @@ class MainActivity : ComponentActivity() {
         })
         addContentView(islands, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
         shownSignedIn()
+        afterNextDraw { nightAsSet() }
     }
 
     /**
@@ -210,6 +279,8 @@ class MainActivity : ComponentActivity() {
     private val inFront = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {}
 
     override fun onStart() {
+        hidden?.cancel()
+        lettingGo = false
         // On screen: the controller the page connects is held until it leaves (onStop).
         Nori.get(this).player.shown(true)
         // Before the screen draws again: the song may have changed while it was away (see catchUp), and the
@@ -277,6 +348,7 @@ class MainActivity : ComponentActivity() {
         launchMotion = null
         super.onStop()
         started = false
+        letGoLater()
         Nori.get(this).remotes.appShown(false)
         Nori.get(this).http.watch.leave(inFront)
         Nori.get(this).sync.shown(false)
