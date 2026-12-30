@@ -47,7 +47,7 @@ import dev.nori.music.playback.DeviceSound
 fun DevicesSection(vm: SettingsViewModel) {
     val rows by vm.deviceRows.collectAsStateWithLifecycle()
     val p by vm.prefs.collectAsStateWithLifecycle()
-    var picking by remember { mutableStateOf<String?>(null) }
+    var picking by rememberKept<String?> { null }
     NoriSheet(rows.firstOrNull { it.output == picking }, { picking = null }, skipPartiallyExpanded = false) { d -> DeviceSheet(vm, d) { picking = null } }
     val pick = { d: DeviceRow -> vm.clearAssignError(); picking = d.output }
 
@@ -172,7 +172,7 @@ private fun DeviceSheet(vm: SettingsViewModel, d: DeviceRow, onDone: () -> Unit)
     val busy by vm.assigning.collectAsStateWithLifecycle()
     val error by vm.assignError.collectAsStateWithLifecycle()
     val suggested by produceState(emptyList<dev.nori.music.ffi.model.AutoEqEntry>(), d.output, eq.count) { value = vm.autoEqFor(d.output) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberKept { "" }
     // Which profiles it offers and whether it can be forgotten are the core's (device_sheet); what it says, Say's.
     val sheet = remember(d.output, d.current, profiles) {
         dev.nori.music.ffi.devices.deviceSheet(d.output, d.current, profiles.map { it.name })

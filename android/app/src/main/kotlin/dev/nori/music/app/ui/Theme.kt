@@ -34,7 +34,7 @@ fun NoriTheme(prefs: StoredPrefs, look: suspend (Palette, Boolean) -> Palette? =
         Today.now().let { if (it != today) today = it }
         onPauseOrDispose {}
     }
-    var worn by remember(dark, prefs.season, prefs.theme, today) { mutableStateOf<Palette?>(null) }
+    var worn by rememberKept<Palette?>(dark, prefs.season, prefs.theme, today) { null }
     LaunchedEffect(dark, prefs.season, prefs.theme, today) { worn = look(paletteOf(prefs, dark, today), dark) }
     val scheme = remember(dark, prefs.season, prefs.theme, today, worn) { schemeOf(prefs, dark, today, worn) }
     val papers = remember(prefs.season, prefs.theme, dark, today) {

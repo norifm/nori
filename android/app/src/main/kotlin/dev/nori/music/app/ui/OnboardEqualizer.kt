@@ -61,9 +61,9 @@ internal fun OnboardEqualizer(vm: SettingsViewModel, view: OnboardView) {
 @Composable
 private fun Held(vm: SettingsViewModel, name: String, read: OnboardRead.Ready, onDevice: Boolean, preview: OnboardSave.Preview?) {
     val status by vm.onboardStatus.collectAsStateWithLifecycle()
-    var expanded by remember(onDevice) { mutableStateOf(onDevice) }
-    var keep by remember(read, status) { mutableStateOf(false) }
-    var copying by remember(read) { mutableStateOf(false) }
+    var expanded by rememberKept(onDevice) { onDevice }
+    var keep by rememberKept(read, status) { false }
+    var copying by rememberKept(read) { false }
     val both = !onDevice && status == OnboardStatus.BOTH && !keep
     val curve = preview?.fit?.curve ?: read.curve
     val number = remember { DecimalFormat("0.0##") }
@@ -110,7 +110,7 @@ private fun Held(vm: SettingsViewModel, name: String, read: OnboardRead.Ready, o
 /** Fit, then Save, which asks first, or Load from the device. */
 @Composable
 private fun SaveActions(vm: SettingsViewModel, name: String, slot: String?, save: OnboardSave, preview: OnboardSave.Preview?) {
-    var confirming by remember(preview) { mutableStateOf(false) }
+    var confirming by rememberKept(preview) { false }
     if (save == OnboardSave.Saving || save == OnboardSave.Restarting) return
     GroupCard {
         if (preview == null) {

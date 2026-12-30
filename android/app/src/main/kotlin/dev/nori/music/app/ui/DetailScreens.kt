@@ -386,7 +386,7 @@ fun ArtistScreen(
     }
     val load by vm.ui.collectAsStateWithLifecycle()
     val uri = LocalUriHandler.current
-    var leaving by remember { mutableStateOf<String?>(null) }
+    var leaving by rememberKept<String?> { null }
     NoriDialog(leaving, { leaving = null }) { url ->
         AlertCard(title = { Text(say.openInBrowser) }, text = { Text(url) },
             confirmButton = { TextAction(say.open, { runCatching { uri.openUri(url) }; leaving = null }) }, dismissButton = { TextAction(say.cancel, { leaving = null }) })

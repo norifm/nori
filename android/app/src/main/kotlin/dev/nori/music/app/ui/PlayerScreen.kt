@@ -3159,7 +3159,7 @@ private fun QueueModeControl(
     q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?,
     modifier: Modifier, showIcon: Boolean, pick: (String) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     Box(modifier.testTag("queue-${q.row.name}")) {
         val show = { open = true }
         QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), showIcon, hold = show, tap = show)
@@ -3267,7 +3267,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.
-        var keeping by remember { mutableStateOf<List<Song>?>(null) }
+        var keeping by rememberKept<List<Song>?> { null }
         NoriSheet(keeping, { keeping = null }) { songs -> PlaylistPicker(songs, actions) { keeping = null } }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             // Where what plays next comes from (the core's `QueueRows::from`), else how much plays next, under the title.

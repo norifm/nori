@@ -105,8 +105,8 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
         onDispose { vm.accountPage(null) }
     }
     LaunchedEffect(name) { signed(name) }
-    var open by remember { mutableStateOf(false) }
-    var pasting by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
+    var pasting by rememberKept { false }
     val signedIn = ui.account == AccountState.SIGNED_IN
     // Signed in, the sheet's work is done: it closes.
     LaunchedEffect(signedIn) { if (signedIn) pasting = false }
@@ -177,7 +177,7 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, profile: Strin
 /** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */
 @Composable
 private fun PasteSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi, words: AccountWords) {
-    var answer by remember { mutableStateOf("") }
+    var answer by rememberKept(secret = true) { "" }
     val inLine = Modifier.padding(horizontal = Space.gutter)
     Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         SheetTitle(words.pasteInstead)
@@ -200,7 +200,7 @@ private fun PasteSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.m
 /** A saved profile's circle atop its page; a tap picks what it shows (its icon or a picture). */
 @Composable
 private fun ProfileHead(vm: SettingsViewModel, profile: SavedServer) {
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberKept { false }
     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         ProfileMark(
@@ -277,6 +277,7 @@ private fun Check(title: String, detail: String, value: Boolean, divider: Boolea
  */
 @Composable
 fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: ServerKind? = null, onClose: (() -> Unit)? = null) {
+    HoldsUi()
     val add by vm.add.collectAsStateWithLifecycle()
     // What the form holds outlives the screen being made anew behind a picker or a permission (the core's
     // `server_form_kept`). The certificate sheet's password field does not: it comes back empty.
@@ -292,7 +293,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     // An API key typed takes the user and password away.
     val shown = remember(info, p.apiKey, adding) { info?.let { dev.nori.music.ffi.formFields(it, dev.nori.music.ffi.Platform.PHONE, p, adding) }.orEmpty() }
     // A saved profile with a value under Advanced opens with it shown.
-    var advanced by remember(info != null) { mutableStateOf(!adding && dev.nori.music.ffi.advancedShown(shown, p)) }
+    var advanced by rememberKept(info != null) { !adding && dev.nori.music.ffi.advancedShown(shown, p) }
     var proxySheet by rememberSaveable { mutableStateOf(false) }
     var certSheet by rememberSaveable { mutableStateOf(false) }
     // Saving a synced profile with another address asks who uses it.
@@ -565,9 +566,9 @@ private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.
  */
 @Composable
 private fun ProxySheet(proxy: dev.nori.music.ffi.settings.SavedProxy?, close: () -> Unit, saved: (dev.nori.music.ffi.settings.SavedProxy?) -> Unit) {
-    var address by remember { mutableStateOf(proxy?.let { dev.nori.music.ffi.settings.proxyAddress(it) }.orEmpty()) }
-    var user by remember { mutableStateOf(proxy?.login?.user.orEmpty()) }
-    var password by remember { mutableStateOf(proxy?.login?.password.orEmpty()) }
+    var address by rememberKept { proxy?.let { dev.nori.music.ffi.settings.proxyAddress(it) }.orEmpty() }
+    var user by rememberKept { proxy?.login?.user.orEmpty() }
+    var password by rememberKept(secret = true) { proxy?.login?.password.orEmpty() }
     var failed by remember { mutableStateOf<dev.nori.music.ffi.settings.ProxyException?>(null) }
     val save = {
         try {
@@ -611,7 +612,7 @@ private fun ProviderChoice(vm: SettingsViewModel, onClose: (() -> Unit)?, choose
     val providers by vm.providers.collectAsStateWithLifecycle()
     val offers by plugins.providerOffers.collectAsStateWithLifecycle()
     val cards by plugins.cards.collectAsStateWithLifecycle()
-    var more by remember { mutableStateOf(false) }
+    var more by rememberKept { false }
     var grouping by rememberSaveable { mutableStateOf(false) }
     if (grouping) return NewGroupPage(vm, back = { grouping = false }) { onClose?.invoke() }
     // The page of a plugin a repo offers, open to install it, then that plugin installing on this screen
@@ -714,7 +715,7 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
     val id = (profile.kind as? ServerKind.Plugin)?.id ?: return
     LaunchedEffect(Unit) { plugins.loadOffers() }
     val name = remember(id, cards, offers) { dev.nori.music.ffi.plugins.pluginDisplayName(id, cards, offers.offers) }
-    var installing by remember { mutableStateOf(false) }
+    var installing by rememberKept { false }
     NoriDialog(installing, { installing = false }, DialogStyle.Page) {
         Surface(Modifier.fillMaxSize()) { Column(Modifier.systemBarsPadding()) { PluginPage(plugins, vm, id) { installing = false } } }
     }
@@ -768,7 +769,7 @@ fun UnopenedProfile(vm: SettingsViewModel, message: String) {
 @Composable
 private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
     var adding by rememberSaveable { mutableStateOf(false) }
-    var removing by remember(profile.id) { mutableStateOf(false) }
+    var removing by rememberKept(profile.id) { false }
     NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
     NoriDialog(removing, { removing = false }) {
         AlertCard(
