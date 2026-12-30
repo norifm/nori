@@ -2980,12 +2980,12 @@ if want jam; then
   forget_added
 fi
 
-if want first-sign-in; then section "the first sign-in: this phone is another device's choice at once, and its first queue refills"
+if want first-sign-in; then section "the first sign-in: the playback service starts at once, and the first queue refills"
   if [ "$NORI_E2E_SERVER" != local ]; then
     echo "  NOTE  needs the local server: it clears the app's data and signs the fixture in afresh"
   else
     # The app's data cleared, as a fresh install has it, and signed in on screen: the playback service starts
-    # and the phone is announced (remote control is on by default) without the app being opened again.
+    # without the app being opened again. With no device paired, the phone announces itself to nobody.
     adb shell am force-stop "$pkg"
     data_cleared() { [ "$(adb shell pm clear "$pkg" | tr -d '\r')" = Success ]; }
     check "the app's data is cleared" data_cleared
@@ -2997,7 +2997,8 @@ if want first-sign-in; then section "the first sign-in: this phone is another de
     check "with no playback service" service_stopped
     check "the sign-in succeeds" app_up
     check "the playback service starts" wait_until 10 service_runs
-    check "the phone is announced to the account's devices" wait_until 10 advertised
+    not_advertised() { ! advertised; }
+    check "the phone, paired with nothing, announces no door" not_advertised
     # The first song of a fresh install's first queue: autofill's songs join it, as on a used install.
     "$app" set autoFill songs >/dev/null
     "$app" play "$SONG" >/dev/null

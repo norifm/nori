@@ -694,7 +694,8 @@ When the remote enters, it announces itself (`GroupSaid::Here`) to peers that ca
 it and asks for their state. A peer still joining gets the current state from `ready`. If all peers
 are joining, the initial broadcast can be skipped. The player remembers which playback sequence
 it sent each device at introduction. When that device first announces itself, the player sends
-any newer state. A profile that opens later can still ask explicitly for the current state.
+any newer state. While nobody reads its state, the player only marks it out of date
+(`Remote::read_now`) and makes it when a device asks (`Remote::freshen`). A profile that opens later can still ask explicitly for the current state.
 
 When renamed, the remote announces itself again and keeps the devices it heard. They hear it
 once their own identity changes too. Leaving the room removes all devices heard there. A change
@@ -906,7 +907,9 @@ message count. Check daily quotas, active duration and storage separately.
 Two of my devices on one network talk through each other's LAN door (`crates/remote/src/lan`). They use
 the server only for what the door does not take. A door admits and announces by `lan_secret`, a key
 derived from the group key and the profile's sync identity. So a device of another group, or with another
-profile open, neither reaches the door nor lists it.
+profile open, neither reaches the door nor lists it. A device alone in its group has no `lan_secret`: it
+opens no door, announces nothing and looks for nobody until another device pairs. A jam opens its host's
+door by itself.
 
 - A command goes to the door first, and through the group room when the door does not take it.
 - A state goes to a device through the door while that device polls this one's door
