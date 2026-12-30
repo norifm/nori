@@ -24,6 +24,13 @@ A wgpu 30 renderer can be made retained, as the OpenGL layers are: drawing into 
 holds its last frame repaints only what changed (`SkiaWGPU30Renderer::retained`,
 `render_to_texture_kept`), so a seek bar step repaints the bar, not the whole player.
 
+Retained wgpu renderers can draw with one Skia context (`context`), as the OpenGL layers do, for one glyph atlas
+and one resource cache. `free_gpu_resources` and `OpenGLSurface::release_window` give back what a hidden window
+does not need; `replace_window` makes its drawable again.
+
+Fonts are opened by a font manager that knows no system fonts (`data_font_manager`): fontique has chosen the
+file already, and a system one on Linux reads fontconfig's lists a second time.
+
 A wgpu texture with no native one (wgpu could not make it, its memory full) is left out of a frame:
 the crate's import panicked, which lost the frame.
 
