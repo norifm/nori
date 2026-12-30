@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.draw.clip
+import dev.nori.music.ffi.DevicePage
 import dev.nori.music.ffi.PlaceInput
 import dev.nori.music.ffi.PlaceList
 import dev.nori.music.ffi.PlaceKind
@@ -88,7 +89,7 @@ internal fun refusal(r: Refusal): String = words(
 
 /**
  * The devices sheet's page: the devices, a jam (who is in, its settings) or its invite, joining a jam (its invite
- * scanned or pasted), or a controlled device's page.
+ * scanned or pasted), the headphones' page, or that of another of the account's devices.
  */
 private sealed interface RoomPage {
     data object Main : RoomPage
@@ -99,6 +100,8 @@ private sealed interface RoomPage {
     data object Start : RoomPage
     /** The page of the controlled device [id]. */
     data class Device(val id: String) : RoomPage
+    /** The page of the account's device [id]: what plays there, and leaving or controlling it. */
+    data class Remote(val id: String) : RoomPage
 }
 
 /** The sheet opens on the devices or, with [onJam] (a tap on who waits), on the jam's page: going back closes it. */
@@ -155,9 +158,14 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         var inviteFromJam by remember(hosted?.link) { mutableStateOf(false) }
         val order = remember { arrayOf(emptyList<String>()) }
         val pageDevice = (page as? RoomPage.Device)?.let { p -> controlled.firstOrNull { it.id == p.id } }
+        val pageRemote = (page as? RoomPage.Remote)?.let { p ->
+            devices.indexOfFirst { it.id == p.id && it.page != null }.takeIf { it >= 0 }?.let { devices[it] to (names.getOrNull(it) ?: devices[it].name) }
+        }
+        // Its page is over for good: it must not open again by itself when the device is back.
+        if (page is RoomPage.Remote && pageRemote == null) LaunchedEffect(Unit) { page = RoomPage.Main }
         // What is showing: a page whose reason for being is gone is the main one.
         val showing = when {
-            pageDevice != null -> page
+            pageDevice != null || pageRemote != null -> page
             page == RoomPage.Invite && (hosted != null || onJam) -> page
             page == RoomPage.Jam && (jam != null || onJam) -> page
             page == RoomPage.Join && jam == null -> page
@@ -188,6 +196,10 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
             val heldDevice = remember { arrayOfNulls<dev.nori.music.ffi.plugins.ControlledDevice>(1) }
             val shownDevice = (p as? RoomPage.Device)?.let { d -> controlled.firstOrNull { it.id == d.id } ?: heldDevice[0] }
             heldDevice[0] = shownDevice
+            // Left, it keeps the action that was tapped, not the one that takes its place.
+            val heldRemote = remember { arrayOfNulls<Pair<dev.nori.music.ffi.RemoteDevice, String>>(1) }
+            if (p is RoomPage.Remote && p == showing) heldRemote[0] = pageRemote
+            val shownRemote = heldRemote[0]
             val scroll = if (p == RoomPage.Main) listScroll else rememberScrollState()
             // On very short screens let the whole page scroll so the footer cannot hide the list.
             val compact = tallest < 304.dp || density.fontScale > 1.4f
@@ -200,6 +212,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                     RoomPage.Join -> words(R.string.jam_join_title)
                     RoomPage.Start -> words(R.string.jam_start)
                     is RoomPage.Device -> shownDevice?.let(called).orEmpty()
+                    is RoomPage.Remote -> shownRemote?.second.orEmpty()
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (p != first) GlyphButton(Iconoir.ArrowLeft, say.setupBack, Modifier.padding(start = SHEET_SIDE), onClick = back)
@@ -210,6 +223,12 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                 Column(body.padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
                     if (shownDevice != null) {
                         ControlledDevicePage(plugins, shownDevice)
+                    } else if (shownRemote != null) {
+                        // Back on the list, the result is in sight, as when a device is picked there.
+                        RemotePage(shownRemote.first, { player.cover(it, CoverSize.ROW) }, { page = RoomPage.Main; vm.disconnect() }) {
+                            page = RoomPage.Main
+                            vm.connect(shownRemote.first.id)
+                        }
                     } else if (p == RoomPage.Invite) {
                         seen[0]?.let { j ->
                             Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(j) }
@@ -242,6 +261,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                             "nori.chromecast" -> "Chromecast"
                             else -> cards.firstOrNull { it.id == id }?.name ?: id
                         }
+                        val own by player.state.collectAsStateWithLifecycle()
                         // Bind actions and labels now: rows fading out can outlive their source list.
                         val rows = places.rows.mapNotNull { row ->
                             val i = row.index.toInt()
@@ -249,9 +269,13 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                                 // Playing here, the row opens the system's outputs. Playing elsewhere, it brings the music back.
                                 PlaceKind.HERE -> OutputRow(
                                     row.key, words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE),
-                                    detail = if (row.active && here == null) {
+                                    detail = (if (row.active && here == null) {
                                         if (route.glyph != dev.nori.music.ffi.devices.OutputGlyph.PHONE) say.outputName(route.port, route.name) else null
-                                    } else null,
+                                    } else null) ?: when (row.detail) {
+                                        PlaceDetail.PLAYING -> own.current?.takeIf { own.playing }?.let { words(R.string.devices_playing, say.title(it.title)) }
+                                        PlaceDetail.BRING -> words(R.string.devices_bring)
+                                        else -> null
+                                    },
                                     local = true, opens = if (row.active) words(R.string.devices_output) else null,
                                 ) { if (row.active) pickOutput() else pick(null) }
                                 PlaceKind.HEADPHONES -> {
@@ -281,7 +305,11 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                                         PlaceDetail.PLAYING -> words(R.string.devices_playing, d.now?.title.orEmpty())
                                         else -> null
                                     }
-                                    OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail) { pick(d.id) }
+                                    val options = if (d.page != null) ({ page = RoomPage.Remote(d.id) }) else null
+                                    // Picking the device already controlled does nothing: its whole row opens the page.
+                                    OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail, options = options) {
+                                        if (row.active) options?.invoke() else pick(d.id)
+                                    }
                                 }
                             }.copy(active = row.active)
                         }
@@ -289,7 +317,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                             val reveal = remember { BringIntoViewRequester() }
                             LaunchedEffect(r.active) { if (r.active) reveal.bringIntoView() }
                             Box(Modifier.bringIntoViewRequester(reveal)) {
-                                DeviceRow(r.name, r.icon, r.detail, r.active, local = r.local, opens = r.opens, onClick = r.pick)
+                                DeviceRow(r.name, r.icon, r.detail, r.active, local = r.local, opens = r.opens, onOptions = r.options, onClick = r.pick)
                             }
                         }
                         if (!guest) PluginDeviceSections(plugins, sound)
@@ -331,6 +359,33 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                     }
                 }
             }
+        }
+    }
+}
+
+/** What plays on [d], and the one thing to do about it: leave it playing, or control it. */
+@Composable
+private fun RemotePage(d: dev.nori.music.ffi.RemoteDevice, cover: (String?) -> String?, onDisconnect: () -> Unit, onConnect: () -> Unit) {
+    Column(Modifier.padding(horizontal = SHEET_SIDE)) {
+        d.now?.let { song ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(cover(song.coverArt), 44.dp, radius = Radius.cover)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(say.title(song.title), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (song.artist.isNotEmpty()) Text(
+                        song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        when (d.page) {
+            DevicePage.DISCONNECT -> DeviceRow(
+                words(R.string.devices_disconnect), Iconoir.LinkSlash,
+                words(if (d.state?.playing == true) R.string.devices_disconnect_playing else R.string.devices_disconnect_paused), wraps = true, onClick = onDisconnect,
+            )
+            DevicePage.CONNECT -> DeviceRow(words(R.string.connect), Iconoir.Link, words(R.string.devices_connect_detail), wraps = true, onClick = onConnect)
+            null -> {}
         }
     }
 }
@@ -505,12 +560,13 @@ private fun outputIcon(look: dev.nori.music.ffi.remote.OutputLook) = when (look)
 /**
  * A disabled row can still have an independent end action, such as joining a jam. [opens] names what a tap
  * opens and ends the row in a chevron. An active row that opens nothing is ticked and takes no taps.
+ * [onOptions] ends the row in a chevron that is a button of its own, after the tick.
  */
 @Composable
 internal fun DeviceRow(
     name: String, icon: ImageVector, subtitle: String? = null, active: Boolean = false,
     enabled: Boolean = true, wraps: Boolean = false, local: Boolean = false, opens: String? = null,
-    action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+    onOptions: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val ink = when {
@@ -523,10 +579,16 @@ internal fun DeviceRow(
         active -> scheme.surface
         else -> Color.Transparent
     }
-    val taps = if (active && opens == null) Modifier else Modifier.clickable(enabled = enabled, onClickLabel = opens, onClick = onClick)
+    val options = if (onOptions != null) words(R.string.devices_options, name) else null
+    val links = if (onOptions != null) rememberRowLinks() else null
+    val taps = if (active && opens == null && onOptions == null) Modifier
+        else Modifier.clickable(enabled = enabled, onClickLabel = opens ?: options.takeIf { active }, onClick = onClick)
+    // The button's own room stands in for the row's: its chevron lines up with the other rows' and the row is no taller.
+    val room = if (onOptions != null) Modifier.padding(start = GROUP_INSET, end = GROUP_INSET - (GLYPH_TARGET - GROUP_ICON) / 2, top = 3.dp, bottom = 3.dp)
+        else Modifier.padding(horizontal = GROUP_INSET, vertical = 4.dp)
     Column(Modifier.clip(TileShape).background(plate).semantics { selected = active }) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 54.dp).then(taps).padding(horizontal = GROUP_INSET, vertical = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).remoteRow(links).then(taps).then(room),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(GROUP_ICON), tint = ink)
@@ -537,6 +599,7 @@ internal fun DeviceRow(
             }
             if (opens != null) Icon(Iconoir.NavArrowRight, null, Modifier.size(20.dp), tint = ink)
             else if (active) Icon(Iconoir.Check, null, Modifier.size(22.dp), tint = ink)
+            if (onOptions != null) RowControls(links) { GlyphButton(Iconoir.NavArrowRight, options.orEmpty(), quiet = true, iconSize = GROUP_ICON, onClick = onOptions) }
             action?.invoke()
         }
     }
@@ -544,5 +607,5 @@ internal fun DeviceRow(
 
 private data class OutputRow(
     val key: String, val name: String, val icon: ImageVector, val detail: String? = null,
-    val local: Boolean = false, val opens: String? = null, val active: Boolean = false, val pick: () -> Unit,
+    val local: Boolean = false, val opens: String? = null, val options: (() -> Unit)? = null, val active: Boolean = false, val pick: () -> Unit,
 )

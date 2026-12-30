@@ -125,6 +125,12 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** Moves the playback to [device], or to this phone (null). */
     fun pick(device: String?) = remotes.pick(device)
 
+    /** Leaves the device controlled here playing, and shows this phone's own player again. */
+    fun disconnect() = remotes.disconnect()
+
+    /** Controls [device] without replacing what it plays. */
+    fun connect(device: String) = remotes.connect(device)
+
     /** The music goes to [output], through the device reaching it. */
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = remotes.castOn(output)
 
