@@ -4825,7 +4825,8 @@ impl App {
             self.dye_again();
         }
         match self.look.clone() {
-            Some(now) if now != want && !reduced => {
+            // Off screen nobody sees it fade.
+            Some(now) if now != want && !reduced && !self.hidden => {
                 let from = self.fade.shown.clone().unwrap_or(now);
                 self.fade.start(from);
                 let me = self.me.clone();
