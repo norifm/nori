@@ -170,8 +170,6 @@ data class StorageUi(
     val unsentDropped: Int = 0,
 )
 
-internal data class DownloadLocationChange(val path: String, val files: List<String>)
-
 class SettingsViewModel(app: Application) : NoriViewModel(app) {
     val prefs: StateFlow<StoredPrefs> = nori.settings.prefs
 
@@ -499,16 +497,26 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         )
     }
 
-    internal suspend fun prepareDownloadLocation(path: String): DownloadLocationChange? {
-        if (path == prefs.value.downloadFolders.selected.orEmpty() || downloadMove.value is DownloadMove.Running) return null
+    internal suspend fun prepareDownloadLocation(path: String, label: String?): DownloadLocationChange? {
+        val folders = prefs.value.downloadFolders
+        if (path == folders.selected.orEmpty() || downloadMove.value is DownloadMove.Running) return null
+        // A picker result has no trusted volume label. Validate it even if the URI is malformed.
+        val publicLabel = if (label == null || path.isPublicDownloadFolder()) {
+            withContext(Dispatchers.IO) {
+                logged("check download folder") { nori.sources.publicDestination(android.net.Uri.parse(path)) }
+            } ?: return DownloadLocationChange.Unsupported
+        } else null
         val files = withContext(Dispatchers.IO) { nori.downloads.filesToMove() } ?: return null
-        if (files.isNotEmpty()) return DownloadLocationChange(path, files)
+        if (files.isNotEmpty()) return DownloadLocationChange.Move(path, files, publicLabel)
+        if (publicLabel != null) return DownloadLocationChange.Keep(path, publicLabel)
         changeDownloadLocation(path)
         return null
     }
 
-    internal fun changeDownloadLocation(path: String, files: List<String> = emptyList()) =
-        nori.downloads.changeLocation(path, files)
+    internal fun changeDownloadLocation(path: String, files: List<String> = emptyList(), publicLabel: String? = null) {
+        if (publicLabel != null) _storage.update { it.copy(downloadVolumes = it.downloadVolumes.orEmpty() + (path to publicLabel)) }
+        viewModelScope.launch(Dispatchers.IO) { nori.downloads.changeLocation(path, files) }
+    }
 
     private fun clearDownloads() {
         val owner = nori.coreNow ?: return

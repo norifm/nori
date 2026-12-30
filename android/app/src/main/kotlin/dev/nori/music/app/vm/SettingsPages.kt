@@ -781,13 +781,12 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingsAction.DOWNLOAD_FOLDER -> {
                 val title = str(R.string.settings_download_folder)
                 val volumes = f.storage.downloadVolumes
-                val options = listOf(SettingOption(str(R.string.settings_internal_storage), "")) +
-                    volumes.orEmpty().map { (path, label) -> SettingOption(label, path) }
+                val internalLabel = str(R.string.settings_internal_storage)
+                val options = appStorageOptions(volumes, if (android.os.Build.VERSION.SDK_INT >= 30) str(R.string.settings_this_device) else internalLabel)
                 val selected = p.downloadFolders.selected.orEmpty()
-                val shown = options.firstOrNull { it.value == selected }?.label
-                    ?: volumes?.let { str(R.string.settings_storage_unavailable) }
-                val canChoose = enabled && volumes != null && (options.size > 1 || selected.isNotEmpty())
-                val hint = if (volumes?.isEmpty() == true && selected.isEmpty()) str(R.string.settings_download_card) else null
+                val shown = downloadLocationLabel(volumes, selected, internalLabel, str(R.string.settings_storage_unavailable))
+                val canChoose = enabled && canChooseDownloadLocation(android.os.Build.VERSION.SDK_INT, volumes, selected)
+                val hint = if (android.os.Build.VERSION.SDK_INT < 30 && volumes?.isEmpty() == true && selected.isEmpty()) str(R.string.settings_download_card) else null
                 SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose, hint)
             }
             SettingsAction.CLEAR_DOWNLOADS -> actionRow(R.string.settings_downloads, str(R.string.settings_downloads_detail), clearing, enabled, "clear-downloads")

@@ -37,6 +37,11 @@ internal fun publicFolder(document: String): String? {
     return path
 }
 
+internal fun publicFolderLabel(relative: String, volume: String?): String {
+    val folders = relative.replace("/", " › ")
+    return if (volume.isNullOrBlank()) folders else "$volume › $folders"
+}
+
 internal class InvalidDownloadRange : IOException("Invalid download range")
 
 // Public transfers always ask for the entire tail. Never append a different range,
@@ -352,8 +357,12 @@ internal class PublicDownloads(private val context: Context) {
             return Target(File(root, path), path, collection, volume)
         }
 
-        fun destination(context: Context, tree: Uri): String? =
-            if (Build.VERSION.SDK_INT >= 30) target(context, tree)?.let { "${it.volume.getDescription(context)} / ${it.relative}" } else null
+        fun destination(context: Context, tree: Uri): String? {
+            if (Build.VERSION.SDK_INT < 30) return null
+            val target = target(context, tree) ?: return null
+            val volume = if (target.volume.isPrimary) null else target.volume.getDescription(context)
+            return publicFolderLabel(target.relative, volume)
+        }
 
         fun directory(context: Context, folder: String): File? =
             if (Build.VERSION.SDK_INT >= 30) target(context, Uri.parse(folder))?.directory else null

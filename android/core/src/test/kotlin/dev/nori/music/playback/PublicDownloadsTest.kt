@@ -11,6 +11,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class PublicDownloadsTest {
+    @Test fun folderLabelsKeepTheCardNameAndShowEachFolder() {
+        assertEquals("Music › Nori", publicFolderLabel("Music/Nori", null))
+        assertEquals("SD card › Music › Nori", publicFolderLabel("Music/Nori", "SD card"))
+        assertEquals("Download › My songs › Live", publicFolderLabel("Download/My songs/Live", null))
+    }
+
     @Test fun onlyLocalMusicAndDownloadSubtreesHaveMediaStoreDestinations() {
         assertEquals("Music", publicFolder("primary:Music"))
         assertEquals("Download/My songs", publicFolder("1234-ABCD:Download/My songs"))

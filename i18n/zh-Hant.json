@@ -505,6 +505,7 @@
     "Anyone on your network can join": "同一網路上的任何人都能加入",
     "Anyone with the link": "任何有連結的人",
     "App storage": "應用程式儲存空間",
+    "App storage (recommended)": "應用程式儲存空間（建議）",
     "App updates": "應用程式更新",
     "Appearance": "外觀",
     "Apple Music's lyrics and others', syllable by syllable, from volunteers. Unofficial.": "Apple Music 等來源的逐音節歌詞，由志願者提供。非官方。",
@@ -683,6 +684,7 @@
     "Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac).": "選擇「文件」（Firefox 中為 HTML），然後按 Ctrl+Shift+R（Mac 上為 Cmd+Shift+R）重新載入。",
     "Choose a .p12 file": "選擇 .p12 檔案",
     "Choose a control or a band (seek with , and . here)": "選擇控制項或頻段（此處用 , 和 . 跳轉進度）",
+    "Choose a folder": "選擇檔案夾",
     "Choose a folder nori can write to": "選擇 nori 可寫入的資料夾",
     "Choose a provider": "選擇提供者",
     "Choose an amount": "選擇金額",
@@ -889,6 +891,7 @@
     "Curves by the AutoEQ project (jaakkopasanen/AutoEq). Tapping one sets the graphic equalizer's sliders to follow it.": "曲線來自 AutoEQ 專案（jaakkopasanen/AutoEq）。輕觸一條會讓圖形等化器的滑桿貼合它。",
     "Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.": "曲線來自 AutoEQ（autoeq.app），由每條下方註明的評測者測量。",
     "Custom": "自訂",
+    "Custom folder": "自訂檔案夾",
     "Custom order": "自訂順序",
     "Cut": "剪下",
     "Czech Koruna": "捷克克朗",
@@ -1233,7 +1236,6 @@
     "Instant mix from the playing song, where the server has it": "根據正在播放的歌曲產生即時合輯（需伺服器支援）",
     "Integrated loudness": "整體響度",
     "Interface": "介面",
-    "Internal storage": "內部儲存空間",
     "Intro ends": "前奏結束",
     "Invalid nori repository index. Check the address.": "nori 儲存庫索引無效。請檢查位址。",
     "Invite": "邀請",
@@ -3289,6 +3291,10 @@
     "Use P2P": "使用 P2P",
     "Use P2P for this Jam?": "在這次 Jam 中使用 P2P？",
     "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "請使用權限受限的獨立帳號。需要 HTTPS。獲准加入 Jam 的人離開後仍可使用此帳號。若要撤銷存取權，請在伺服器上停用來賓帳號。",
-    "nori checks for share links when a listener needs one.": "當聽眾需要分享連結時，nori 會檢查伺服器是否支援。"
+    "nori checks for share links when a listener needs one.": "當聽眾需要分享連結時，nori 會檢查伺服器是否支援。",
+    "Choose a subfolder of Music or Download on this device or an SD card.": "請選擇此裝置或 SD 卡上 Music 或 Download 下的子資料夾。",
+    "Could not open the folder picker.": "無法開啟資料夾選擇器。",
+    "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "其他 App 可以看到這些檔案。nori 會管理這些檔案，並在你移除下載項目時將其刪除。",
+    "Use folder": "使用此資料夾"
   }
 }

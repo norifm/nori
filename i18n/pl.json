@@ -667,6 +667,7 @@
     "Anyone on your network can join": "Każdy w twojej sieci może dołączyć",
     "Anyone with the link": "Każdy z linkiem",
     "App storage": "Pamięć aplikacji",
+    "App storage (recommended)": "Pamięć aplikacji (zalecane)",
     "App updates": "Aktualizacje aplikacji",
     "Appearance": "Wygląd",
     "Apple Music's lyrics and others', syllable by syllable, from volunteers. Unofficial.": "Teksty z Apple Music i innych, sylaba po sylabie, od wolontariuszy. Nieoficjalne.",
@@ -845,6 +846,7 @@
     "Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac).": "Wybierz Dokument (w Firefoksie HTML), potem odśwież przez Ctrl+Shift+R (Cmd+Shift+R na Macu).",
     "Choose a .p12 file": "Wybierz plik .p12",
     "Choose a control or a band (seek with , and . here)": "Wybierz kontrolkę lub pasmo (przewijaj tu , i .)",
+    "Choose a folder": "Wybierz folder",
     "Choose a folder nori can write to": "Wybierz folder, do którego nori może zapisywać",
     "Choose a provider": "Wybierz dostawcę",
     "Choose an amount": "Wybierz kwotę",
@@ -1051,6 +1053,7 @@
     "Curves by the AutoEQ project (jaakkopasanen/AutoEq). Tapping one sets the graphic equalizer's sliders to follow it.": "Suwaki graficznego EQ dopasują się do wybranej krzywej z projektu AutoEQ (jaakkopasanen/AutoEq).",
     "Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.": "Krzywe AutoEQ (autoeq.app). Autorzy pomiarów są podani przy każdym modelu.",
     "Custom": "Własne",
+    "Custom folder": "Własny folder",
     "Custom order": "Własna kolejność",
     "Cut": "Wytnij",
     "Czech Koruna": "Korona czeska",
@@ -1395,7 +1398,6 @@
     "Instant mix from the playing song, where the server has it": "Szybki miks na podstawie bieżącego utworu, jeśli serwer obsługuje tę funkcję",
     "Integrated loudness": "Głośność całkowita",
     "Interface": "Interfejs",
-    "Internal storage": "Pamięć wewnętrzna",
     "Intro ends": "Koniec wstępu",
     "Invalid nori repository index. Check the address.": "Nieprawidłowy indeks repozytorium nori. Sprawdź adres.",
     "Invite": "Zaproś",
@@ -3451,6 +3453,10 @@
     "Use P2P": "Użyj P2P",
     "Use P2P for this Jam?": "Użyć P2P w tym Jamie?",
     "Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access.": "Użyj osobnego konta z ograniczonymi uprawnieniami. Wymagany jest HTTPS. Każda osoba przyjęta do Jamu może nadal korzystać z konta po wyjściu. Aby odebrać dostęp, wyłącz konto gościa na serwerze.",
-    "nori checks for share links when a listener needs one.": "Gdy słuchacz potrzebuje linku, nori sprawdza, czy serwer pozwala go udostępnić."
+    "nori checks for share links when a listener needs one.": "Gdy słuchacz potrzebuje linku, nori sprawdza, czy serwer pozwala go udostępnić.",
+    "Choose a subfolder of Music or Download on this device or an SD card.": "Wybierz podfolder w Music lub Download na tym urządzeniu lub na karcie SD.",
+    "Could not open the folder picker.": "Nie udało się otworzyć okna wyboru folderu.",
+    "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "Inne aplikacje mogą zobaczyć te pliki. nori zarządza nimi i usuwa je, gdy usuwasz pobrane utwory.",
+    "Use folder": "Użyj folderu"
   }
 }
