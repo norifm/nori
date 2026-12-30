@@ -107,6 +107,12 @@ class CoverLoader private constructor(context: Context) {
         })
     }
 
+    /** The screen is gone, not only hidden: the covers it drew go with it, and come from the disk again. */
+    fun letGo() {
+        memory.evictAll()
+        CoverPixels.rest(loader)
+    }
+
     /** What is kept for [url], at whatever size; nothing while it has no key. */
     fun kept(url: String): Kept? = key(url).takeIf { it != NO_KEY }?.let(memory::get)
 
