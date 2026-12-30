@@ -11,6 +11,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -66,6 +71,7 @@ import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.BuildConfig
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
+import dev.nori.music.app.vm.isPublicDownloadFolder
 import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingOption
 import dev.nori.music.app.vm.SettingRow
@@ -261,7 +267,6 @@ private const val DIMMED = 0.38f
 @Composable
 private fun Choice(
     row: SettingRow.Choice, divider: Boolean,
-    extra: (@Composable (close: () -> Unit) -> Unit)? = null,
     onChange: (SettingOption) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -271,7 +276,6 @@ private fun Choice(
         trailing = {
             NoriPopover(open, { open = false }) {
                 row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o); open = false } }
-                extra?.invoke { open = false }
             }
         },
     )
@@ -280,6 +284,28 @@ private fun Choice(
 private object LocalDownloadTree : ActivityResultContracts.OpenDocumentTree() {
     override fun createIntent(context: android.content.Context, input: android.net.Uri?): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+
+@Composable
+private fun StorageOption(
+    title: String, subtitle: String?, selected: Boolean, enabled: Boolean, chevron: Boolean, onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .alpha(if (enabled) 1f else DIMMED)
+            .padding(horizontal = GROUP_INSET, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(GROUP_INSET),
+    ) {
+        RadioButton(selected, onClick = null, modifier = Modifier.size(GROUP_ICON))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        if (chevron) Icon(Iconoir.NavArrowRight, null, Modifier.size(GROUP_ICON), tint = scheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -306,16 +332,41 @@ private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice
     val tell = LocalMessages.current
     val unavailable = stringResource(R.string.settings_picker_unavailable)
     fun openPicker() {
-        if (dev.nori.music.logged("open download folder picker") { picker.launch(null) } == null) tell(unavailable)
+        val initial = row.selected.takeIf { it.isPublicDownloadFolder() }?.let(android.net.Uri::parse)
+        if (dev.nori.music.logged("open download folder picker") { picker.launch(initial) } == null) tell(unavailable)
     }
-    Choice(row.copy(enabled = canChoose), divider = divider && status == null, extra = { close ->
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            PopoverItem(stringResource(R.string.settings_choose_folder)) {
-                close()
-                openPicker()
+    if (android.os.Build.VERSION.SDK_INT < 30) {
+        Choice(row.copy(enabled = canChoose), divider = divider && status == null) { choose(it.value, it.label) }
+    } else {
+        val custom = row.selected.isPublicDownloadFolder()
+        val cards = row.options.size > 1
+        var showVolumes by remember { mutableStateOf(false) }
+        Column(Modifier.selectableGroup().spotlight(row.key)) {
+            Box {
+                StorageOption(
+                    stringResource(R.string.settings_internal_storage),
+                    if (custom) null else if (row.selected.isNotEmpty()) row.shown else row.options.first().label.takeIf { cards },
+                    selected = !custom, enabled = canChoose, chevron = cards,
+                ) {
+                    if (cards) showVolumes = true else choose("", row.options.first().label)
+                }
+                NoriPopover(showVolumes && cards && canChoose, { showVolumes = false }) {
+                    row.options.forEach { option ->
+                        PopoverItem(option.label, chosen = option.value == row.selected) {
+                            showVolumes = false
+                            choose(option.value, option.label)
+                        }
+                    }
+                }
             }
+            Hairline(startIndent = GROUP_INSET * 2 + GROUP_ICON)
+            StorageOption(
+                stringResource(R.string.settings_custom_folder),
+                if (custom) row.shown else stringResource(R.string.settings_folder_hint),
+                selected = custom, enabled = canChoose, chevron = true, onClick = ::openPicker,
+            )
         }
-    }) { choose(it.value, it.label) }
+    }
 
     NoriDialog(change, { change = null }) { pending ->
         when (pending) {
@@ -933,7 +984,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     seasons.forEachIndexed { at, row -> RowOf(at, row, divider = false) }
     if (rows.isEmpty()) return
     @Composable
-    fun Controls() {
+    fun Controls(rows: List<SettingRow>) {
         rows.forEachIndexed { at, row ->
             if (row in section.nested) {
                 Column(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }
@@ -942,8 +993,16 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             }
         }
     }
+    if (section.id == SectionId.DOWNLOADS && android.os.Build.VERSION.SDK_INT >= 30) {
+        val location = rows.filterIsInstance<SettingRow.Choice>().firstOrNull { it.name == "downloadFolder" }
+        if (location != null) {
+            if (rows.size > 1) Section(section.title) { Controls(rows - location) }
+            Section(location.title) { DownloadLocationChoice(vm, location, divider = false) }
+            return
+        }
+    }
     if (section.id == SectionId.ADVANCED_OUTPUT) {
-        AdvancedOutput(section) { Controls() }
+        AdvancedOutput(section) { Controls(rows) }
         return
     }
     if (rows.any { it is SettingRow.Ranked }) {
@@ -963,7 +1022,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         GroupLabel(current?.let { say.outputDescription(it.port, it.givenName) } ?: section.title)
     } else if ((rows.first() as? SettingRow.Link)?.title != section.title) GroupLabel(section.title)
     else if (section.id == SectionId.EQUALIZER) Spacer(Modifier.height(10.dp))
-    GroupCard { Controls() }
+    GroupCard { Controls(rows) }
 }
 
 /** Open the group before a search result reports its position. A tap reveals the group itself. */

@@ -11,6 +11,15 @@ internal fun downloadLocationLabel(
 internal fun canChooseDownloadLocation(api: Int, volumes: Map<String, String>?, selected: String): Boolean =
     volumes != null && (api >= 30 || volumes.isNotEmpty() || selected.isNotEmpty())
 
+// Shared locations belong to the system picker. The app storage menu
+// only needs the phone and mounted private card directories.
+internal fun appStorageOptions(volumes: Map<String, String>?, device: String): List<SettingOption> = buildList {
+    add(SettingOption(device, ""))
+    volumes?.forEach { (path, label) ->
+        if (!path.isPublicDownloadFolder()) add(SettingOption(label, path))
+    }
+}
+
 internal fun String.isPublicDownloadFolder() = startsWith("content://")
 
 internal sealed interface DownloadLocationChange {

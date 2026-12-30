@@ -252,6 +252,9 @@
     <string name="settings_download_folder">下載位置</string>
     <string name="settings_hint_download_folder">位置、儲存空間、SD 卡</string>
     <string name="settings_choose_folder">選擇資料夾…</string>
+    <string name="settings_custom_folder">自訂檔案夾</string>
+    <string name="settings_folder_hint">選擇檔案夾</string>
+    <string name="settings_this_device">此裝置</string>
     <string name="settings_picker_unavailable">無法開啟資料夾選擇器。</string>
     <string name="settings_choose_local_folder">請選擇此裝置或 SD 卡上 Music 或 Download 下的子資料夾。</string>
     <string name="settings_public_downloads">其他 App 可以看到這些檔案。nori 會管理這些檔案，並在你移除下載項目時將其刪除。</string>

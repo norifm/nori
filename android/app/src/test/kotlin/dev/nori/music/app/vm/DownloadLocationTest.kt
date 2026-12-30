@@ -19,6 +19,14 @@ class DownloadLocationTest {
     }
 
     @Test
+    fun previouslyChosenFoldersNeverBecomeExtraStorageModes() {
+        val volumes = mapOf(tree to "Music › nori", card to "SD card", "content://previous" to "Download › Offline")
+        assertEquals(listOf(SettingOption("This device", ""), SettingOption("SD card", card)), appStorageOptions(volumes, "This device"))
+        assertEquals(listOf(SettingOption("This device", "")), appStorageOptions(mapOf(tree to "Music › nori"), "This device"))
+        assertEquals("Music › nori", downloadLocationLabel(volumes, tree, "Internal", "Unavailable"))
+    }
+
+    @Test
     fun savedTreeShowsItsLabelOnceStorageIsKnown() {
         assertNull(downloadLocationLabel(null, tree, "Internal", "Unavailable"))
         assertEquals("Music/nori", downloadLocationLabel(mapOf(tree to "Music/nori"), tree, "Internal", "Unavailable"))

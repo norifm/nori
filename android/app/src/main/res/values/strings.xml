@@ -309,6 +309,9 @@
     <string name="settings_download_folder">Download location</string>
     <string name="settings_hint_download_folder">Location, storage, SD card</string>
     <string name="settings_choose_folder">Choose folder…</string>
+    <string name="settings_custom_folder">Custom folder</string>
+    <string name="settings_folder_hint">Choose a folder</string>
+    <string name="settings_this_device">This device</string>
     <string name="settings_picker_unavailable">Could not open the folder picker.</string>
     <string name="settings_choose_local_folder">Choose a subfolder of Music or Download on this device or an SD card.</string>
     <string name="settings_public_downloads">Other apps can see these files. nori manages them and deletes them when you remove the downloads.</string>

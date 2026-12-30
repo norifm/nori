@@ -782,8 +782,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val title = str(R.string.settings_download_folder)
                 val volumes = f.storage.downloadVolumes
                 val internalLabel = str(R.string.settings_internal_storage)
-                val options = listOf(SettingOption(internalLabel, "")) +
-                    volumes.orEmpty().map { (path, label) -> SettingOption(label, path) }
+                val options = appStorageOptions(volumes, if (android.os.Build.VERSION.SDK_INT >= 30) str(R.string.settings_this_device) else internalLabel)
                 val selected = p.downloadFolders.selected.orEmpty()
                 val shown = downloadLocationLabel(volumes, selected, internalLabel, str(R.string.settings_storage_unavailable))
                 val canChoose = enabled && canChooseDownloadLocation(android.os.Build.VERSION.SDK_INT, volumes, selected)
