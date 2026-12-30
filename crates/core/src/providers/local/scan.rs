@@ -475,18 +475,17 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
 /// `files`, and indexes them in place of what the index held; the `playlists` listing them are kept too.
 /// Returns how many albums' pictures the platform failed to find: those are indexed without one.
 fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[DevicePlaylist]) -> Result<u32> {
-    let (entries, modified, found_then) = {
+    let (entries, files_at, found_then) = {
         let c = core.db.lock();
-        let (entries, modified) = entries(&c)?;
+        let (entries, files_at) = entries(&c)?;
         let found_then: HashMap<String, Asked> = db::kv_get(&c, FOUND)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-        (entries, modified, found_then)
+        (entries, files_at, found_then)
     };
-    let sizes: HashMap<&str, u64> = entries.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    let as_kept: HashMap<&str, (u64, i64)> = entries.iter().zip(files_at).map(|(e, at)| (e.path.as_str(), (e.size, at))).collect();
     let found_now = RefCell::new(HashMap::new());
     let (failed, first_failure) = (Cell::new(0u32), RefCell::new(None));
     let mut lib = group::group(&entries, pictures, files.root(), &|music| {
-        let size = sizes.get(music).copied().unwrap_or_default();
-        let modified_ms = modified.get(music).copied().unwrap_or_default();
+        let (size, modified_ms) = as_kept.get(music).copied().unwrap_or_default();
         let asked = match found_then.get(music) {
             Some(a) if a.size == size && a.modified_ms == modified_ms => a.clone(),
             _ => match files.album_art(music) {
@@ -505,6 +504,10 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     if let Some(e) = first_failure.into_inner() {
         crate::alog::info(&format!("local: {} album pictures could not be kept, the first: {e}", failed.get()));
     }
+    drop((as_kept, found_then));
+    let lists = scanned_playlists(core, files, playlists, &entries)?;
+    // Every file's tags: the songs made of them are held from here on.
+    drop(entries);
     let sealed = sealed(&core.db.lock())?;
     let has = |kind: db::ItemKind, id: &str| sealed.get(&(kind as i64)).is_some_and(|ids| ids.contains(id));
     lib.songs.iter_mut().for_each(|s| s.starred = has(db::ItemKind::Song, &s.id));
@@ -521,7 +524,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     for songs in lib.songs.chunks(INDEXED) {
         kept.extend(core.index_page(&mut core.db.lock(), &[], &[], songs)?);
     }
-    let lists = scanned_playlists(core, files, playlists, &entries)?;
+    drop(lib);
     let lists = serde_json::to_string(&lists).expect("playlists are plain data");
     let found_now = serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data");
     let mut c = core.db.lock();
@@ -564,15 +567,15 @@ fn scanned_playlists(core: &Core, files: &dyn Files, playlists: &[DevicePlaylist
     }).collect())
 }
 
-/// The music files in the library, as grouping takes them, and each one's time by its path.
-fn entries(c: &Connection) -> rusqlite::Result<(Vec<Entry>, HashMap<String, i64>)> {
+/// The music files in the library, as grouping takes them, and when each was modified, in the same order.
+fn entries(c: &Connection) -> rusqlite::Result<(Vec<Entry>, Vec<i64>)> {
     let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags, modified FROM local_files WHERE server=sid() AND tags IS NOT NULL AND gone IS NULL")?;
-    let mut modified = HashMap::new();
+    let mut modified = Vec::new();
     let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?;
     let entries = rows
         .map(|r| {
             let (row, path, size, added, tags, at) = r?;
-            modified.insert(path.clone(), at);
+            modified.push(at);
             Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
         })
         .collect::<rusqlite::Result<Vec<Entry>>>()?;

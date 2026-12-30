@@ -115,7 +115,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
     val nav = LocalNav.current
     NoriSheet(open, onDismiss) {
         // Let the sheet finish sliding away before asking Android to show its own chooser.
-        var showPicker by remember { mutableStateOf(false) }
+        var showPicker by rememberKept { false }
         val openPicker by rememberUpdatedState(onOutput)
         DisposableEffect(Unit) { onDispose { if (showPicker) openPicker() } }
         LaunchedEffect(open) { if (open) showPicker = false }
@@ -138,7 +138,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         }
         val hosted = jam?.takeIf { it.hosting }
         val first = if (onJam) RoomPage.Jam else RoomPage.Main
-        var page by remember(hosted?.link) { mutableStateOf(first) }
+        var page by rememberKept(hosted?.link) { first }
         // The jam it was opened on ended: the sheet goes with it, and shows it as it was while it does.
         val seen = remember { arrayOfNulls<dev.nori.music.ffi.JamView>(1) }
         jam?.let { seen[0] = it }
@@ -157,7 +157,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         val guest = destination is dev.nori.music.ffi.Destination.Guest
         val manage = { onDismiss(); nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) }
         val listScroll = rememberScrollState()
-        var inviteFromJam by remember(hosted?.link) { mutableStateOf(false) }
+        var inviteFromJam by rememberKept(hosted?.link) { false }
         val order = remember { arrayOf(emptyList<String>()) }
         val pageDevice = (page as? RoomPage.Device)?.let { p -> controlled.firstOrNull { it.id == p.id } }
         val pageRemote = (page as? RoomPage.Remote)?.let { p ->
@@ -402,7 +402,7 @@ private fun JamsToJoin(vm: RemoteViewModel, onJoined: () -> Unit) {
     val held = remember { arrayOf(found) }
     if (found.isNotEmpty()) held[0] = found
     var trying by remember { mutableStateOf<String?>(null) }
-    var failed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var failed by rememberKept<Pair<String, String>?> { null }
     val joining = words(R.string.jam_joining)
     AnimatedVisibility(found.isNotEmpty(), enter = AppMotion.grow(), exit = AppMotion.shrink()) {
         Column(Modifier.animateContentSize(AppMotion.settle()).testTag("jams-to-join")) {
@@ -436,9 +436,9 @@ private fun JamsToJoin(vm: RemoteViewModel, onJoined: () -> Unit) {
 private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
-    var pasting by remember { mutableStateOf(false) }
+    var pasting by rememberKept { false }
     var trying by remember { mutableStateOf(false) }
-    var said by remember { mutableStateOf<String?>(null) }
+    var said by rememberKept<String?> { null }
     val other = words(R.string.jam_join_scan_other)
     val joining = words(R.string.jam_joining)
     val w = ScanWords(
@@ -498,7 +498,7 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
  */
 @Composable
 private fun JamStartPage(vm: RemoteViewModel) {
-    var choice by remember { mutableStateOf(RemoteViewModel.JamChoice()) }
+    var choice by rememberKept { RemoteViewModel.JamChoice() }
     val homeOnly = remember(vm) { vm.homeOnly() }
     val remoteSongsOffered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
     val route by vm.jamRoute.collectAsStateWithLifecycle()

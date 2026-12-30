@@ -968,6 +968,7 @@
 "Presets" = "Presets";
 "Prevents clipping. Adds 5 ms of delay." = "Evita la saturación. Añade 5 ms de retardo.";
 "Previous" = "Anterior";
+"Previous queue" = "Cola anterior";
 "Previous song" = "Canción anterior";
 "Profile" = "Perfil";
 "Profiles" = "Perfiles";

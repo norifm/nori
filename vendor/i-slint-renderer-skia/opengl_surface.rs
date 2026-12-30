@@ -49,13 +49,17 @@ impl Drop for GlutinContext {
     }
 }
 
+/// NORI: Drawn to while its window's buffers are given back.
+const NO_DRAWABLE: &str = "the window has no drawable";
+
 /// This surface type renders into the given window with OpenGL, using glutin and glow libraries.
 pub struct OpenGLSurface {
     fb_info: skia_safe::gpu::gl::FramebufferInfo,
     surface: RefCell<skia_safe::Surface>,
     gr_context: RefCell<skia_safe::gpu::DirectContext>,
     glutin_context: GlutinContext,
-    glutin_surface: RefCell<glutin::surface::Surface<WindowSurface>>,
+    // NORI: None while the window is hidden and its buffers are given back.
+    glutin_surface: RefCell<Option<glutin::surface::Surface<WindowSurface>>>,
 }
 
 impl super::Surface for OpenGLSurface {
@@ -136,7 +140,7 @@ impl super::Surface for OpenGLSurface {
         let result = callback(
             skia_canvas,
             Some(gr_context),
-            u8::try_from(self.glutin_surface.borrow().buffer_age()).unwrap_or_default(),
+            u8::try_from(self.glutin_surface.borrow().as_ref().map_or(0, |s| s.buffer_age())).unwrap_or_default(),
         );
         skia_canvas.restore();
         result?;
@@ -145,7 +149,7 @@ impl super::Surface for OpenGLSurface {
             pre_present_callback();
         }
 
-        self.glutin_surface.borrow().swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
+        self.glutin_surface.borrow().as_ref().ok_or(NO_DRAWABLE)?.swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
             |glutin_error| {
                 format!("Skia OpenGL Renderer: Error swapping buffers: {glutin_error}").into()
             },
@@ -156,7 +160,7 @@ impl super::Surface for OpenGLSurface {
         self.ensure_context_current()?;
 
         if let Some((width, height)) = size.width.try_into().ok().zip(size.height.try_into().ok()) {
-            self.glutin_surface.borrow().resize(&self.glutin_context, width, height);
+            self.glutin_surface.borrow().as_ref().ok_or(NO_DRAWABLE)?.resize(&self.glutin_context, width, height);
         }
 
         Ok(())
@@ -242,11 +246,12 @@ impl OpenGLSurface {
     ) -> Result<(), PlatformError> {
         self.ensure_context_current()?;
         let surface = self.glutin_surface.borrow();
+        let surface = surface.as_ref().ok_or(NO_DRAWABLE)?;
         let age = if partly { surface.buffer_age() } else { 0 };
         let changed = callback(&mut self.gr_context.borrow_mut(), age)?;
         #[cfg(target_os = "linux")]
         if let (false, glutin::surface::Surface::Egl(egl), glutin::context::PossiblyCurrentContext::Egl(context)) =
-            (changed.is_empty(), &*surface, &*self.glutin_context)
+            (changed.is_empty(), surface, &*self.glutin_context)
         {
             let changed: Vec<_> = changed.iter().map(|&[x, y, w, h]| glutin::surface::Rect::new(x, y, w, h)).collect();
             return egl
@@ -279,13 +284,40 @@ impl OpenGLSurface {
             .map_err(|e| format!("Error creating OpenGL window surface: {e}"))?;
         self.glutin_context.make_current(&surface)
             .map_err(|e| format!("Error binding OpenGL window surface: {e}"))?;
-        self.glutin_surface.replace(surface);
+        self.glutin_surface.replace(Some(surface));
         Ok(())
+    }
+
+    /// NORI: Gives back the window's buffers and what Skia holds only for reuse; the context, and every
+    /// texture in use, stay. The window has no drawable until [`replace_window`](Self::replace_window). A
+    /// driver whose context can't be current without a drawable keeps it.
+    #[cfg(target_os = "linux")]
+    pub fn release_window(&self) -> Result<(), PlatformError> {
+        self.ensure_context_current()?;
+        self.gr_context.borrow_mut().free_gpu_resources();
+        if Self::make_current_surfaceless(&self.glutin_context).is_ok() {
+            self.glutin_surface.take();
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn make_current_surfaceless(context: &glutin::context::PossiblyCurrentContext) -> glutin::error::Result<()> {
+        match context {
+            glutin::context::PossiblyCurrentContext::Egl(context) => context.make_current_surfaceless(),
+            _ => Err(glutin::error::ErrorKind::NotSupported("a context without a drawable").into()),
+        }
+    }
+
+    /// NORI: Whether [`release_window`](Self::release_window) took the window's drawable.
+    #[cfg(target_os = "linux")]
+    pub fn released(&self) -> bool {
+        self.glutin_surface.borrow().is_none()
     }
 
     /// NORI: The desktop compositor controls pacing when an X11 compositor supplies vsync.
     pub fn set_swap_interval(&self, wait: bool) -> Result<(), PlatformError> {
-        self.glutin_surface.borrow().set_swap_interval(
+        self.glutin_surface.borrow().as_ref().ok_or(NO_DRAWABLE)?.set_swap_interval(
             &self.glutin_context,
             if wait { glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()) }
             else { glutin::surface::SwapInterval::DontWait },
@@ -386,7 +418,7 @@ impl OpenGLSurface {
             surface,
             gr_context: RefCell::new(gr_context),
             glutin_context: GlutinContext::new(current_glutin_context),
-            glutin_surface: RefCell::new(glutin_surface),
+            glutin_surface: RefCell::new(Some(glutin_surface)),
         })
     }
 
@@ -589,7 +621,15 @@ impl OpenGLSurface {
 
     fn ensure_context_current(&self) -> Result<(), PlatformError> {
         if !self.glutin_context.is_current() {
-            self.glutin_context.make_current(&self.glutin_surface.borrow()).map_err(
+            // NORI: a hidden window's textures are made and let go with no drawable.
+            match &*self.glutin_surface.borrow() {
+                Some(surface) => self.glutin_context.make_current(surface),
+                #[cfg(target_os = "linux")]
+                None => Self::make_current_surfaceless(&self.glutin_context),
+                #[cfg(not(target_os = "linux"))]
+                None => unreachable!("only Linux releases the drawable"),
+            }
+            .map_err(
                 |glutin_error| -> PlatformError {
                     format!("Skia Renderer: Error making context current: {glutin_error}").into()
                 },

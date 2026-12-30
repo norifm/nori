@@ -40,6 +40,7 @@ pub mod autofill;
 mod similar;
 pub mod car;
 pub mod playlist;
+mod previous;
 pub mod library;
 mod discover;
 /// What plugins add to Home and Search.
@@ -83,6 +84,21 @@ const SETTLE: &str = "settle:";
 pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
 pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
+
+impl Core {
+    /// The covers the downloads name, finished ones first, the latest first, each once: without reading
+    /// the songs. A cover of another source's names that source, as its song's does ([`Keyed::of_source`]).
+    pub(crate) fn downloads_covers(&self) -> Result<Vec<String>> {
+        let c = self.db.lock();
+        let mut covers = Vec::new();
+        for done in [true, false] {
+            let mut st = c.prepare_cached(&format!("SELECT cover_art, nullif(server, sid()) FROM downloads WHERE {} AND cover_art IS NOT NULL GROUP BY server, cover_art ORDER BY max(ts) DESC", downloads_where(done)))?;
+            let rows = st.query_map([], |r| Ok(ItemKey { id: r.get(0)?, source: r.get(1)? }))?;
+            covers.extend(db::decoded(rows, "downloads' covers")?.into_iter().map(|key| key.text().into_owned()));
+        }
+        Ok(covers)
+    }
+}
 
 /// The finished downloads, or the others, of the profile. `done` is written out since the index of the
 /// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
@@ -318,6 +334,10 @@ pub struct Core {
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
     saved_queue: Mutex<Option<queue::SavedQueue>>,
+    /// The queue played before this one, while it can be restored (previous.rs).
+    previous: Mutex<previous::Previous>,
+    /// Account this window opened. A pending queue must never be saved as another window's account.
+    queue_account: RwLock<Option<String>>,
     /// What the server says it is, as its last answer naming itself said ([`Core::heard_from_server`]).
     server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
@@ -331,7 +351,7 @@ crosses_threads!(Core {
     artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
-    artist_twins, imports_updating, kinds, saved_queue, server_said, lyrics_here, words,
+    artist_twins, imports_updating, kinds, saved_queue, previous, queue_account, server_said, lyrics_here, words,
     #[cfg(not(target_arch = "wasm32"))] favorites_version,
 });
 
@@ -437,6 +457,7 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
+        let queue_account = RwLock::new(db::kv_get(&db, "server")?);
         let kept_sync = transfers::kept_sync_lock(&db, &server);
         #[cfg(feature = "neural-beats")]
         automix::remove_downloaded_weights(&db_path);
@@ -488,6 +509,8 @@ impl Core {
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
+            previous: Mutex::default(),
+            queue_account,
             server_said: Mutex::default(),
             lyrics_here: Default::default(),
             words: Default::default(),
@@ -554,7 +577,7 @@ impl Core {
             arranged: queue.arranged,
             ..Default::default()
         };
-        self.write_queue(list, &songs, None).map(drop)
+        self.write_queue(list, &songs, None, None).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
@@ -563,19 +586,10 @@ impl Core {
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
+        self.read_previous();
         let q = self.read_queue()?;
         let (stored, len) = (q.stored(), q.songs.len());
-        let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
-        let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
-        let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
-        let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto, arranged: q.arranged };
-        let q = queue_without(saved, |song| !self.restores_song(song));
-        self.session.register(q.songs.clone());
-        self.session.queue_read(&q);
-        // Set again, the queue follows its songs list as before it was saved.
-        if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
-            self.session.songs_listed(list);
-        }
+        let q = self.register_saved(self.restorable(q));
         if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
             self.queue_loaded(stamp, rows, &q.songs);
         }
@@ -749,14 +763,20 @@ impl Core {
         {
             let db = self.db.lock();
             if db::kv_get(&db, "server")?.as_deref() == Some(ident) {
+                if self.queue_account.read().as_deref() != Some(ident) {
+                    *self.queue_account.write() = Some(ident.into());
+                    self.forget_previous();
+                }
                 return Ok(());
             }
             db::clear_library(&db)?;
             db::kv_delete(&db, companions::KEPT)?;
             db::kv_put(&db, "server", ident)?;
+            *self.queue_account.write() = Some(ident.into());
         }
         // What this session made of the old library goes with it.
         self.kept.lock().clear();
+        self.forget_previous();
         *self.home.lock() = None;
         self.shelves_answered.lock().clear();
         *self.board.lock() = Default::default();

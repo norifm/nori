@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/flatpak.yml
+      - crates/gtk/**
       - packaging/flatpak/fm.nori.nori.yml
       - packaging/linux/**
       - tools/flatpak.py

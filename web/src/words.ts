@@ -341,6 +341,8 @@ export const W = localized({
   removed: (title: string) => tf("Removed “%1$s”", title),
   clear: "Clear",
   cleared: (n: number) => tp("queue_cleared", n, "Cleared %1$d song", "Cleared %1$d songs"),
+  previousQueue: "Previous queue",
+  restoreQueue: "Restore",
   undo: "Undo",
   more: "More",
   newMix: "New mix",

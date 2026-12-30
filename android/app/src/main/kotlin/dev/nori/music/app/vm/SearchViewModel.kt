@@ -70,12 +70,12 @@ internal val NO_RESULTS = SearchResult(artists = emptyList(), albums = emptyList
 data class Browse(val genres: List<dev.nori.music.ffi.library.GenreTile> = emptyList(), val decades: List<dev.nori.music.ffi.library.Decade> = emptyList())
 
 @OptIn(FlowPreview::class)
-class SearchViewModel(app: Application) : NoriViewModel(app) {
+class SearchViewModel(app: Application, private val handle: androidx.lifecycle.SavedStateHandle) : NoriViewModel(app) {
     private val session = SearchSession()
     /** What is in the field, as typed; the session is told off the main thread. */
-    private val text = MutableStateFlow("")
+    private val text = MutableStateFlow(handle.get<String>(TYPED).orEmpty())
     private val query = MutableStateFlow("")
-    private val _ui = MutableStateFlow(SearchUi())
+    private val _ui = MutableStateFlow(SearchUi(query = text.value))
     val ui: StateFlow<SearchUi> = _ui
     private val localLimit by lazy { dev.nori.music.ffi.library.librarySizes().localSearch }
 
@@ -95,11 +95,15 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
                 dev.nori.music.NoriLog.w("search history could not be read", e)
             }
         }
+        // The search open when Android ended the process, its kind picked once the core knows the words.
+        var kind = handle.get<String>(KIND)?.let { k -> SearchKind.entries.firstOrNull { it.name == k } }
         viewModelScope.launch {
             text.collectLatest { t ->
                 val v = logged("search typed") { withContext(Dispatchers.Default) { session.typed(t) } } ?: return@collectLatest
                 _ui.update { it.with(v) }
                 query.value = v.query
+                kind?.let { pick(it) }
+                kind = null
             }
         }
         viewModelScope.launch {
@@ -136,6 +140,7 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
     fun setQuery(text: String) {
         _ui.update { it.copy(query = text) }
         this.text.value = text
+        handle[TYPED] = text
     }
 
     /** Called when the user acts on a result: that is a query worth remembering. */
@@ -154,6 +159,7 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
     }
 
     fun pick(kind: SearchKind?) {
+        handle[KIND] = kind?.name
         viewModelScope.launch {
             val view = logged("search selection") { withContext(Dispatchers.Default) { session.pick(kind) } } ?: return@launch
             _ui.update { it.with(view) }
@@ -194,5 +200,10 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         } catch (e: Exception) {
             dev.nori.music.NoriLog.w("search could not be removed from history", e)
         }
+    }
+
+    private companion object {
+        const val TYPED = "search.typed"
+        const val KIND = "search.kind"
     }
 }

@@ -126,6 +126,13 @@ impl Draw {
         }
     }
 
+    pub(super) fn release(&mut self, shared: &Shared) {
+        match self {
+            Draw::Wgpu(d) => d.release(shared),
+            Draw::Gl(d) => d.release(shared),
+        }
+    }
+
     /// Whether the frame is done with (drawn, or the window hidden); false when it is drawn again soon.
     pub(super) fn frame(&mut self, shared: &Shared, win: LogicalSize) -> Result<bool, String> {
         match self {

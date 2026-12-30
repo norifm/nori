@@ -665,7 +665,7 @@ impl Balance {
     /// [`Balance::feed`] over a run of stereo frames, whose energies `also` hears of.
     fn feed_run(&mut self, d: usize, x: &[[f64; 2]], mut also: impl FnMut(f64)) {
         let mut state = self.state[d];
-        energies(Some(self.high), &mut state, x, |energy| {
+        energies(self.high, &mut state, x, |energy| {
             self.take(d, energy);
             also(energy);
         });
@@ -2278,7 +2278,7 @@ impl Mixer {
             let mut meter = self.meter.as_mut().filter(|m| m.decks[deck]);
             if let Some(b) = &mut self.balance {
                 // Fed the same from the same start, one filter does for both.
-                match meter.as_mut().filter(|m| m.band.is_some() && m.band == Some(b.high)) {
+                match meter.as_mut().filter(|m| m.band.is_some() && m.band == b.high) {
                     Some(m) => {
                         b.feed_run(deck, x, |energy| m.take(2 * deck, energy, 2.0, per_full));
                         continue;

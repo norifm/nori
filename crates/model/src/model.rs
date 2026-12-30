@@ -1029,6 +1029,29 @@ pub struct PlayQueue {
     pub arranged: Option<u32>,
 }
 
+/// A song's cover, standing for the queue it is in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default)]
+pub struct QueueCover {
+    pub song: String,
+    pub source: Option<String>,
+    pub cover_art: Option<String>,
+}
+
+/// The queue played before this one, which the queue view offers to restore.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PreviousQueue {
+    /// When it was replaced, ms since the epoch on the device it played on. A restore names it, so a press
+    /// meant for one queue never brings back another.
+    pub id: i64,
+    pub songs: u32,
+    /// The first few different ones, for its picture.
+    #[serde(default)]
+    pub covers: Vec<QueueCover>,
+}
+
 /// How a device's queue plays on: the values of its AutoMix and autofill settings, as they are stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -1056,6 +1079,10 @@ pub struct QueueMarks {
     #[cfg_attr(feature = "ffi", uniffi(default))]
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "index_or_none")]
     pub arranged: Option<u32>,
+    /// Songs added by hand to an empty queue started it; those carry no mark.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub started: bool,
 }
 
 /// An index into a queue; anything else reads as none, so that a damaged one costs nothing around it.

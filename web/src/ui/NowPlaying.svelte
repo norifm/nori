@@ -428,6 +428,7 @@
     font-weight: 600;
   }
   .pane-phone {
+    --queue-side: var(--gutter);
     flex: 1;
     min-height: 0;
     display: flex;
@@ -534,6 +535,7 @@
       align-items: center;
     }
     .art-space, .pane-phone {
+      --queue-side: 0px;
       grid-area: 1 / 1 / -1 / 2;
       align-self: stretch;
       margin: 42px 0 0;

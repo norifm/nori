@@ -232,7 +232,7 @@ pub enum Msg {
     PluginsUpdated(nori_plugins::Looked),
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control, changed.
     PluginsChanged,
-    DownloadFolderPicked(Option<PathBuf>),
+    DownloadFolderPicked(crate::picker::Picked),
     DownloadLocationChecked(Option<PathBuf>, std::io::Result<u64>),
     DownloadLocationApplied(std::io::Result<()>),
     /// A backup saved, or why not.
@@ -283,6 +283,14 @@ impl Tx {
         if self.inbox.send(m).is_ok() {
             let _ = self.ui.upgrade_in_event_loop(|ui| ui.invoke_messages_arrived());
         }
+    }
+
+    /// What the user chose in a picker; one that did not open is said.
+    pub fn picked(&self, picked: crate::picker::Picked) -> Option<PathBuf> {
+        picked.unwrap_or_else(|crate::picker::NoPicker| {
+            self.send(Msg::Note { text: crate::words::no_picker().into(), error: true });
+            None
+        })
     }
 }
 

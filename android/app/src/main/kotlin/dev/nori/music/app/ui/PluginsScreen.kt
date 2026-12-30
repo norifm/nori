@@ -147,6 +147,7 @@ fun Nav.pluginPages() = PluginPages(::plugin, ::pluginBrowser, ::pluginRepos)
 internal fun rememberPluginDownload(): (() -> Unit) -> Unit {
     if (!dev.nori.music.app.BuildConfig.STORE) return { download -> download() }
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    HoldsUi(pending != null)
     val cancel = { pending = null }
     NoriDialog(pending != null, cancel) {
         AlertCard(
@@ -174,7 +175,7 @@ private const val REPOS = "repos"
  */
 @Composable
 fun PluginsPages(vm: PluginsViewModel, sound: SettingsViewModel) {
-    var stack by remember { mutableStateOf(listOf<String>()) }
+    var stack by rememberKept { listOf<String>() }
     val back = { stack = stack.dropLast(1) }
     val pages = PluginPages({ stack = stack + it }, { stack = stack + BROWSER }, { stack = stack + REPOS })
     BackHandler(stack.isNotEmpty(), back)
@@ -334,8 +335,8 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
 fun PluginRepos(vm: PluginsViewModel) {
     val repos by vm.repos.collectAsStateWithLifecycle()
     val offers by vm.offers.collectAsStateWithLifecycle()
-    var adding by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<Repo?>(null) }
+    var adding by rememberKept { false }
+    var renaming by rememberKept<Repo?> { null }
     LaunchedEffect(Unit) { vm.loadOffers() }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         LargeTitle(say.pluginRepos, trailing = { GlyphButton(Iconoir.Plus, say.pluginAddRepo, Modifier.testTag("plugin-add-repo")) { vm.addRepoAsked(); adding = true } })
@@ -446,7 +447,7 @@ private fun SheetPage(title: String, buttons: @Composable () -> Unit, content: @
 private fun AddRepoSheet(vm: PluginsViewModel, visible: Boolean, close: () -> Unit) {
     val adding by vm.repoAdding.collectAsStateWithLifecycle()
     NoriSheet(visible, close) {
-        var typed by remember { mutableStateOf("") }
+        var typed by rememberKept { "" }
         val add = { if (typed.isNotBlank()) vm.addRepo(typed, close) }
         SheetPage(say.pluginAddRepo, {
             TextAction(say.cancel, close)
@@ -480,7 +481,7 @@ private fun InstallSheet(vm: PluginsViewModel) {
     val preview by vm.preview.collectAsStateWithLifecycle()
     val repos by vm.repos.collectAsStateWithLifecycle()
     // One asking to reach any website installs once the dialog after the sheet allows it.
-    var askAnyHost by remember { mutableStateOf<String?>(null) }
+    var askAnyHost by rememberKept<String?> { null }
     AnyHostDialog(askAnyHost, { askAnyHost = null }) { askAnyHost = null; vm.installPreview() }
     NoriSheet(preview, vm::dropPreview) { p ->
         val c = p.card
@@ -557,7 +558,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
     val refused by vm.refused.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val requestDownload = rememberPluginDownload()
-    var removing by remember { mutableStateOf<PluginCard?>(null) }
+    var removing by rememberKept<PluginCard?> { null }
     LaunchedEffect(Unit) { vm.loadOffers() }
     val card = cards.firstOrNull { it.id == id }
     val offer = remember(offers, card) { vm.offerOf(id, card) }
@@ -600,7 +601,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
             if (card.usb && card.enabled) UsbAsk(vm, id, Modifier.padding(top = Space.section))
             // An update that newly asks to reach any website waits for the user here.
             if (card.anyHost == false && card.packageId != null) {
-                var asking by remember { mutableStateOf(false) }
+                var asking by rememberKept { false }
                 AnyHostDialog(card.name.takeIf { asking }, { asking = false }) { asking = false; vm.allowAnyHost(card) }
                 GroupCard(Modifier.padding(top = Space.section)) { GroupRow(say.allowAnyHost, { asking = true }, icon = Iconoir.Globe, chevron = true, divider = false) }
             }
@@ -715,7 +716,7 @@ internal fun PluginRow.onDevicePage() = dev.nori.music.ffi.plugins.rowOnDevicePa
 fun PluginRows(vm: PluginsViewModel, card: PluginCard, title: String?, page: String? = null, flat: Boolean = false, only: (PluginRow) -> Boolean = { true }) {
     val status by vm.status.collectAsStateWithLifecycle()
     val shown by vm.shown.collectAsStateWithLifecycle()
-    var opened by remember { mutableStateOf<String?>(null) }
+    var opened by rememberKept<String?> { null }
     val groups = mutableListOf<Pair<String?, MutableList<PluginRow>>>(title to mutableListOf())
     card.rows.filter { it.page == page && only(it) && shown[RowRef(card.id, it.id)]?.shown != false }.forEach { r ->
         if (r.kind == RowKind.SECTION) groups += (title?.let { say.pluginSection(it, r.label) } ?: r.label) to mutableListOf() else groups.last().second += r
@@ -782,7 +783,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
     when (r.kind) {
         RowKind.SWITCH -> Toggle(r.label, r.hint.orEmpty(), (r.value as? Value.Switch)?.v1 == true, enabled = enabled, divider = divider) { vm.set(card.id, r.id, Value.Switch(it)) }
         RowKind.CHOICE -> {
-            var open by remember { mutableStateOf(false) }
+            var open by rememberKept { false }
             val chosen = (r.value as? Value.Choice)?.v1?.toInt()
             val selected = chosen?.let(r.options::getOrNull)
             val searchable = remember(r.options.size) { dev.nori.music.ffi.library.filterSearchOffered(r.options.size.toUInt()) }
@@ -800,7 +801,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
                 },
             )
             if (searchable) NoriSheet(open, { open = false }) {
-                var query by remember { mutableStateOf("") }
+                var query by rememberKept { "" }
                 val shown = remember(r.options, query) { dev.nori.music.ffi.library.matchingChoices(r.options, query) }
                 val list = rememberLazyListState(initialFirstVisibleItemIndex = ((chosen ?: 0) - 3).coerceAtMost(r.options.lastIndex).coerceAtLeast(0))
                 SheetTitle(r.label)
@@ -855,7 +856,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
         }
         RowKind.TEXT, RowKind.SECRET -> {
             val stored = (r.value as? Value.Text)?.v1.orEmpty()
-            var text by remember(stored) { mutableStateOf(stored) }
+            var text by rememberKept(stored, secret = r.kind == RowKind.SECRET) { stored }
             val changed = text != stored
             Column(dim) {
                 GroupField(

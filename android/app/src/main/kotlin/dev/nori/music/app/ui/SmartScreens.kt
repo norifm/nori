@@ -80,7 +80,7 @@ import dev.nori.music.app.vm.SmartViewModel
 
 @Composable
 private fun <T> Pick(value: T, options: List<T>, modifier: Modifier = Modifier, label: (T) -> String = { it.toString() }, onPick: (T) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     // The quiet arrow says it opens a choice, as Settings' values do.
     Row(modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).clickable { open = true }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label(value), color = MaterialTheme.colorScheme.onSurface)
@@ -252,7 +252,7 @@ fun MixScreen(id: String, actions: ActionsViewModel, vm: MixViewModel = viewMode
 fun SmartList(vm: SmartViewModel = viewModel()) {
     val saved by vm.saved.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.SmartPlaylist?>(null) }
+    var deleting by rememberKept<dev.nori.music.ffi.model.SmartPlaylist?> { null }
     DeleteQuestion(deleting, { say.smartName(it) }, { vm.delete(it.id) }, { deleting = null })
     SaidFailures(vm.failures)
     val scroll = rememberLazyListState()
@@ -368,12 +368,12 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
         }
         return
     }
-    var draft by remember(opened) { mutableStateOf(opened) }
+    var draft by rememberKept(opened) { opened }
     // Changes are not dropped by a stray back: back asks first.
     val changed = draft != opened
     val pages = LocalPages.current!!
     DisposableEffect(changed) { pages.asks = changed; onDispose { pages.asks = false } }
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberKept { false }
     BackHandler(changed) { asking = true }
     NoriDialog(asking, { asking = false }) {
         AlertCard(

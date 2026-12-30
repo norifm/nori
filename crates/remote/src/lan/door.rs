@@ -101,6 +101,8 @@ struct Shared {
     inside: Mutex<Inside>,
     handler: Handler,
     carry: Mutex<Option<Arc<Carry>>>,
+    /// See [`Door::asked_first`].
+    fresh: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     library: Mutex<Option<Arc<Library>>>,
     /// The keys a library read may be signed with besides `secret`.
     readers: Mutex<Vec<String>>,
@@ -158,7 +160,7 @@ impl Door {
     pub fn open(me: Member, secret: String, handler: Handler, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { secret: Mutex::new(secret), closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0, holding: HashMap::new() }), handler, carry: Mutex::new(None), library: Mutex::new(None), readers: Mutex::default(), jam: Mutex::new(None), tasks });
+        let shared = Arc::new(Shared { secret: Mutex::new(secret), closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0, holding: HashMap::new() }), handler, carry: Mutex::new(None), fresh: Mutex::new(None), library: Mutex::new(None), readers: Mutex::default(), jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, wake: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), shared })
@@ -239,6 +241,12 @@ impl Door {
         i.seq += 1;
         f(&mut i);
         i.ring();
+    }
+
+    /// Called before one of my devices' polls is answered, with no lock held: a state nobody read is only
+    /// made once somebody asks.
+    pub fn asked_first(&self, fresh: impl Fn() + Send + Sync + 'static) {
+        *self.shared.fresh.lock() = Some(Arc::new(fresh));
     }
 
     /// This device's state, as polls answer it from now on.
@@ -551,6 +559,12 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let since = query(target, "since").and_then(|v| v.parse::<u64>().ok());
             let hold = query(target, "hold") == Some("1");
             let came_ms = s.tasks.unix_ms();
+            if guest.is_none() {
+                let fresh = s.fresh.lock().clone();
+                if let Some(fresh) = fresh {
+                    fresh();
+                }
+            }
             let mut i = s.inside.lock();
             if let (Some(since), true) = (since, hold) {
                 let mine = guest.is_none().then(|| dev.clone());

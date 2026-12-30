@@ -39,6 +39,29 @@ pub(crate) struct Queue {
     loaded: Option<Loaded>,
     /// The list last read by [`Session::view_for`].
     sent: Option<Sent>,
+    /// A kept queue about to be set again ([`Session::queue_kept`]).
+    kept: Option<KeptQueue>,
+    order_before: Option<OrderBefore>,
+}
+
+/// What a queue kept from before was like, besides what sets it again.
+struct KeptQueue {
+    first: ItemKey,
+    last: (usize, ItemKey),
+    /// Songs added by hand to an empty queue started it.
+    started: bool,
+    /// Restore the previous queue without reapplying shuffle or reloading a completed page.
+    exact: bool,
+    list: Option<crate::follow::SongList>,
+    given: Option<Vec<ItemKey>>,
+}
+
+/// The play order of list `list_rev` before a new queue's shuffle was set on it ([`Session::replacing`]).
+struct OrderBefore {
+    list_rev: u64,
+    order: Option<Vec<usize>>,
+    /// That shuffle is still to be set: one set later is the user's own.
+    coming: bool,
 }
 
 /// A saved shuffled queue and how far its order is settled ([`PlayQueue::arranged`](nori_model::PlayQueue)). The clients
@@ -89,6 +112,7 @@ impl Queue {
         self.origin = origin;
         self.flow = Default::default();
         self.loaded = None;
+        self.order_before = None;
     }
 
     /// Sets the queue in `order` from list index `start`, that order settled up to `arranged`. Where the order does not
@@ -110,7 +134,32 @@ impl Queue {
             queued: marked(Hand::by_user),
             auto: marked(|h| h == Hand::Auto),
             arranged: self.flow.settled_to(&self.list),
+            started: self.list.started_by_hand(),
         }
+    }
+
+    /// The list just set is as it was if it is the one kept from before; true when nothing more is to be
+    /// decided about its order.
+    fn begun(&mut self) -> bool {
+        let Some(kept) = self.kept.take() else { return false };
+        let (at, last) = kept.last;
+        let ids = self.list.ids();
+        if ids.len() != at + 1 || ids[0] != kept.first || ids[at] != last {
+            return false;
+        }
+        if kept.started {
+            self.list.start_by_hand();
+        }
+        // Songs taken out of a page that had come whole don't join it again.
+        if kept.exact {
+            self.from_list = kept.list;
+            self.follows = self.origin.clone().zip(kept.given).map(|(origin, given)| crate::follow::Follow {
+                origin, given, queue: self.origin_gen, list: None,
+            });
+        } else if kept.list.is_some() {
+            self.from_list = kept.list;
+        }
+        kept.exact
     }
 
     pub(crate) fn change(&self, at: Option<usize>) -> QueueChange {
@@ -303,6 +352,21 @@ impl Session {
     pub fn marked<R>(&self, f: impl FnOnce(&Playlist, nori_model::QueueMarks) -> R) -> R {
         let q = self.queue.lock();
         f(&q.list, q.marks())
+    }
+
+    /// Kept queue `songs` is about to be set again. `started`: by songs added by hand, which carry no mark.
+    /// On an exact restore only an unfinished page resumes, after the songs originally `given`.
+    pub fn queue_kept(&self, songs: &[Song], started: bool, exact: bool, list: Option<crate::follow::SongList>, given: Option<Vec<ItemKey>>) {
+        use nori_model::Keyed;
+        let ends = songs.first().zip(songs.last());
+        self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, exact, list, given });
+    }
+
+    /// The play order the queue had before [`Session::replacing`], while it is still the same list.
+    pub fn order_before(&self) -> Option<Option<Vec<u32>>> {
+        let q = self.queue.lock();
+        let before = q.order_before.as_ref().filter(|b| b.list_rev == q.list.list_rev())?;
+        Some(before.order.as_ref().map(|o| o.iter().map(|&i| i as u32).collect()))
     }
 
     /// Changes with every new queue (`PlaylistJni.origin`).
@@ -517,12 +581,31 @@ impl Session {
         self.playlist(|p| BridgeState { bridging: p.bridging(), next_is_parked: p.next_is_parked(), parked: p.parked_id().cloned(), current: p.current_id().cloned() })
     }
 
+    /// A player that sets a new queue's shuffle before its songs is about to: the queue it replaces keeps
+    /// the play order it has now, to be restored in (`Core::queue_replaced`).
+    #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_replacing"))]
+    pub fn replacing(&self) {
+        let mut q = self.queue.lock();
+        let list_rev = q.list.list_rev();
+        // Another queue picked before the last one's songs came: its shuffle is set already.
+        if let Some(before) = q.order_before.as_mut().filter(|b| b.list_rev == list_rev) {
+            before.coming = true;
+            return;
+        }
+        let order = q.list.queued_by_user().next().is_some().then(|| q.list.shuffle_order().map(<[usize]>::to_vec));
+        q.order_before = order.map(|order| OrderBefore { list_rev, order, coming: true });
+    }
+
     /// Sets a new queue starting at `start` (None: wherever shuffle starts), from page `origin`.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set"))]
     pub fn set(&self, ids: Vec<ItemKey>, start: Option<u32>, shuffle: bool, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
         q.set_origin(origin, &ids);
         let at = q.list.set(ids, start.map(|s| s as usize), shuffle, seed());
+        if q.begun() {
+            q.follow_list();
+            return q.change(at);
+        }
         drop(q);
         self.shuffled(at, shuffle)
     }
@@ -538,6 +621,10 @@ impl Session {
         q.set_origin(origin, &ids);
         let start = start.or(order.first().copied()).map_or(0, |i| i as usize);
         let at = q.set_in_order(ids, start, order, arranged);
+        if q.begun() {
+            q.follow_list();
+            return q.change(at);
+        }
         drop(q);
         self.shuffled(at, fresh)
     }
@@ -551,6 +638,7 @@ impl Session {
         let marks = marks.unwrap_or_default();
         let hands = queue_saved_hands(ids.len() as u32, marks.queued, marks.auto);
         q.set_origin(marks.origin, &ids);
+        q.kept = None;
         // The queue is the one handed: nothing of its page joins it here.
         q.follows = None;
         q.from_list = None;
@@ -559,6 +647,9 @@ impl Session {
             (true, None) => q.list.set(ids, None, true, seed()),
             (false, _) => q.list.set(ids, Some(index as usize), false, seed()),
         };
+        if marks.started {
+            q.list.start_by_hand();
+        }
         q.list.mark(hands);
         q.list.set_repeat(repeat);
         q.change(at)
@@ -657,7 +748,10 @@ impl Session {
     /// Shows shuffle as `on` right away, before the queue change that follows.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_show_shuffle"))]
     pub fn show_shuffle(&self, on: bool) {
-        self.queue.lock().list.show_shuffle(on);
+        let mut q = self.queue.lock();
+        q.list.show_shuffle(on);
+        // Pressed by the user, after a new queue that never came.
+        q.order_before.take_if(|b| !std::mem::take(&mut b.coming));
     }
 
     /// Sets repeat (media3 numbering: off 0, one 1, all 2).

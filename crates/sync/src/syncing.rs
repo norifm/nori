@@ -1146,7 +1146,8 @@ impl Syncing {
         }
         let Some(a) = inner.remote.as_mut() else { return };
         let in_room = open.and_then(|p| Some((p.session.sync_id(&a.local)?.to_string(), p.session.room())));
-        let lan_secret = paired.and_then(|p| Some(p.session.key().lan_secret(p.session.sync_id(&a.local)?)));
+        // Alone in its group, a device has nobody to open a door to or look for.
+        let lan_secret = paired.filter(|p| !p.session.alone()).and_then(|p| Some(p.session.key().lan_secret(p.session.sync_id(&a.local)?)));
         // The same room on a connection that is coming back: a rekeyed group, a phone letting go and a
         // refusal are not.
         let returning = |was: &(String, RoomName)| {
@@ -2856,7 +2857,7 @@ impl Syncing {
     }
 
     /// What the group's devices with profile `local` open sign their requests to each other's LAN doors
-    /// with and announce them by; None while not paired or the profile does not sync.
+    /// with and announce them by; None without another device in the group, or while the profile does not sync.
     pub fn lan_secret(&self, local: &str) -> Option<String> {
         let inner = self.inner();
         inner.remote.as_ref().filter(|a| a.local == local)?.lan_secret.clone()

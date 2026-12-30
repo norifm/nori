@@ -1,10 +1,13 @@
-//! A provider's sign-in page for a desktop client, in a window of its own: the client's own program run
-//! again with `--sign-in`, so a client ships as one binary. The window ([`window`]) writes each page's
+//! A provider's sign-in page for a desktop client, in a window and a process of its own (`nori-sign-in-page`):
+//! the client's own program run again with `--sign-in`, except on Linux, where it is [`GTK_HELPER`]. A client
+//! that could show the page itself would link WebKitGTK and GTK, and every one of their libraries would be
+//! loaded for as long as it runs: 7 MB of memory of its own. The window writes each page's
 //! address and cookies to stdout; [`SignInWindow`] reads them in the client and hands over the cookies
 //! once the provider says the account is signed in. The page goes through the profile's proxy; a proxy
 //! with a login is refused ([`NoWindow::ProxyUnsupported`]), as no web view here takes one.
 
 use std::io::BufRead;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -12,14 +15,43 @@ use nori_core::providers::Kinds;
 use nori_core::proxy::{proxy_address, proxy_from_form, SavedProxy};
 use nori_core::settings::ServerKind;
 
-mod window;
+/// The window's first line, once its web view is there.
+pub const READY: &str = "ready";
+/// Written instead of [`READY`] where the web view has no TLS: every https page would be its error.
+pub const NO_TLS: &str = "no-tls";
+
+/// The program with nori's GTK windows on Linux (`crates/gtk`).
+pub const GTK_HELPER: &str = "nori-gtk";
+
+/// The program to start a window of the system's with: this one, or on Linux [`GTK_HELPER`], beside this one
+/// or in the `lib` folder of its package.
+pub fn program() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    if cfg!(not(target_os = "linux")) {
+        return Some(me);
+    }
+    let found = helper_of(&me);
+    if found.is_none() {
+        nori_core::alog::info(&format!("{GTK_HELPER} is not installed with {}", me.display()));
+    }
+    found
+}
+
+fn helper_of(me: &Path) -> Option<PathBuf> {
+    // A nix wrapper runs the client as `.nori-desktop-wrapped`.
+    let client = me.file_name()?.to_str()?;
+    let client = client.strip_prefix('.').and_then(|c| c.strip_suffix("-wrapped")).unwrap_or(client);
+    let packaged = me.parent()?.with_file_name("lib").join(client).join(GTK_HELPER);
+    [me.with_file_name(GTK_HELPER), packaged].into_iter().find(|p| p.is_file())
+}
 
 /// WebKitGTK's switch for its GPU-buffer renderer; set by the user, theirs stands.
 #[cfg(target_os = "linux")]
 const WEBKIT_DMABUF: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 
-/// The window, when this process was started as one: call first thing in `main`. Returns otherwise.
-pub fn serve_if_asked() {
+/// The window, `run` (`nori_sign_in_page::run`), when this process was started as one: call first thing in
+/// `main`. Returns otherwise.
+pub fn serve_if_asked(run: fn(String, String, Option<SavedProxy>) -> !) {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--sign-in") {
         return;
@@ -28,7 +60,7 @@ pub fn serve_if_asked() {
         eprintln!("usage: --sign-in TITLE ADDRESS [PROXY]");
         std::process::exit(2);
     };
-    window::run(title, start, args.next().and_then(|p| proxy_from_form(p, String::new(), String::new()).ok().flatten()));
+    run(title, start, args.next().and_then(|p| proxy_from_form(p, String::new(), String::new()).ok().flatten()));
 }
 
 /// A sign-in window open; closed when dropped.
@@ -69,8 +101,7 @@ impl SignInWindow {
         kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>,
         done: impl FnOnce(u32, Result<Option<String>, NoWindow>) + Send + 'static,
     ) -> Option<SignInWindow> {
-        let me = std::env::current_exe().ok()?;
-        let mut window = Command::new(me);
+        let mut window = Command::new(program()?);
         // WebKitGTK hands the page's frames to the window as GPU buffers, which fail silently where its
         // graphics libraries do not fit the system's driver (an AppImage's bundled ones, NVIDIA's): the
         // window stays blank. Shared memory works with every driver, and a sign-in page costs nothing to draw.
@@ -105,8 +136,8 @@ impl SignInWindow {
 fn read_window(out: impl BufRead, signed_in: impl Fn(&str, &str) -> bool) -> Result<Option<String>, NoWindow> {
     let mut lines = out.lines().map_while(Result::ok);
     match lines.next().as_deref() {
-        Some(window::READY) => {}
-        Some(window::NO_TLS) => return Err(NoWindow::NoTls),
+        Some(READY) => {}
+        Some(NO_TLS) => return Err(NoWindow::NoTls),
         _ => return Err(NoWindow::Unavailable),
     }
     for line in lines {
@@ -129,6 +160,23 @@ impl Drop for SignInWindow {
 mod tests {
     use super::*;
     use nori_core::proxy::ProxyLogin;
+
+    #[test]
+    fn the_gtk_program_is_found_where_each_package_puts_it() {
+        let dir = nori_testdir::TempDir::new("gtk-helper");
+        let put = |path: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let packaged = put("lib/nori-desktop/nori-gtk");
+        assert_eq!(helper_of(&dir.join("bin/nori-desktop")), Some(packaged.clone()));
+        assert_eq!(helper_of(&dir.join("bin/.nori-desktop-wrapped")), Some(packaged));
+        assert_eq!(helper_of(&dir.join("bin/nori-cli")), None, "another client's own");
+        let beside = put("bin/nori-gtk");
+        assert_eq!(helper_of(&dir.join("bin/nori-cli")), Some(beside));
+    }
 
     #[test]
     fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {

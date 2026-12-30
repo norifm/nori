@@ -1204,6 +1204,11 @@ pub fn queue_from(album: &str) -> String {
 }
 
 /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+/// The queue played before this one, in the queue's own panel.
+pub fn previous_queue(songs: u32) -> String {
+    format!("{} · {}", tr("Previous queue"), count(songs as u64, "song", "songs"))
+}
+
 pub fn queue_next(songs: u32, seconds: u64) -> String {
     match (songs, seconds) {
         (0, _) => String::new(),

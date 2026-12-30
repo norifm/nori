@@ -15,7 +15,7 @@ use nori_player::automix::plan::{matches_duration, sung_opening, tempo_limit};
 use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
 use nori_player::played::{differing, Answer, Change, Changed, Offers, Record, Step, Trace};
-use nori_player::transitions::{engine_plan, pick, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
+use nori_player::transitions::{engine_plan, pick, plans, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
 use nori_player::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;

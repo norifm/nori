@@ -82,7 +82,8 @@ def install_appimage_metadata(app, desktop, metainfo):
 def appimage(binaries, output, version, arch, work, icon, desktop, metainfo):
     app = work / "AppDir"
     (app / "usr/bin").mkdir(parents=True)
-    shutil.copy2(binaries / "nori-desktop", app / "usr/bin/nori-desktop")
+    for program in ("nori-desktop", "nori-gtk"):
+        shutil.copy2(binaries / program, app / "usr/bin" / program)
     shutil.copy2(icon, app / "nori.png")
     install_appimage_metadata(app, desktop, metainfo)
     licenses = app / "usr/share/licenses/nori"
@@ -116,8 +117,8 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     (bundle / "metadata").write_text(
         f"[Application]\nname={APP_ID}\nruntime=org.gnome.Platform/{arch}/{RUNTIME}\nsdk=org.gnome.Sdk/{arch}/{RUNTIME}\n"
     )
-    for client in ("desktop", "cli"):
-        shutil.copy2(binaries / f"nori-{client}", files / "bin" / f"nori-{client}")
+    for program in ("nori-desktop", "nori-cli", "nori-gtk"):
+        shutil.copy2(binaries / program, files / "bin" / program)
     applications = files / "share/applications"
     applications.mkdir(parents=True)
     shutil.copy2(desktop, applications / desktop.name)
@@ -145,6 +146,8 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     assert "usage: nori-cli" in result.stdout + result.stderr, result.stderr
     result = subprocess.run(["flatpak", "run", f"--arch={arch}", APP_ID, "--help"], capture_output=True, text=True)
     assert "usage: nori-desktop" in result.stdout + result.stderr, result.stderr
+    result = subprocess.run(["flatpak", "run", f"--arch={arch}", "--command=nori-gtk", APP_ID, "--help"], capture_output=True, text=True)
+    assert "nori's own windows" in result.stderr, result.stderr
     return artifact
 
 

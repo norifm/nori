@@ -1192,6 +1192,11 @@ pub fn known_caption(kind: i32, year: i32, n: i32, seconds: i32) -> String {
 }
 
 /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+/// The queue played before this one, in the queue's own panel.
+pub fn previous_queue() -> &'static str {
+    tr("Previous queue")
+}
+
 pub fn queue_next(songs: u32, seconds: u64) -> String {
     match (songs, seconds) {
         (0, _) => String::new(),
@@ -2113,6 +2118,11 @@ pub fn code_copied() -> &'static str {
 #[cfg(test)]
 pub fn browser_unavailable() -> &'static str {
     tr("Couldn’t open the browser. Copy the link to open it yourself.")
+}
+
+/// No file or folder picker opened (Linux: its program is missing or does not start).
+pub fn no_picker() -> &'static str {
+    tr("Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.")
 }
 
 /// Why the sign-in window did not open, over the pasting it falls back to.

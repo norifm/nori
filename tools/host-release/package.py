@@ -53,7 +53,11 @@ def build_deb(binary, stage, work, output, version, arch, client):
     metadata = work / f"metadata-{client}/debian"
     metadata.mkdir(parents=True)
     (metadata / "control").write_text(f"Source: nori-{client}\n\nPackage: nori-{client}\nArchitecture: any\n")
-    deps = subprocess.check_output(["dpkg-shlibdeps", "-O", str(deb / "usr/bin" / binary.name)], cwd=metadata.parent, text=True).strip().split("=", 1)[1]
+    # Its GTK windows are in a folder of its own, as the desktop's and the terminal's packages install together.
+    windows = deb / f"usr/lib/nori-{client}/nori-gtk"
+    windows.parent.mkdir(parents=True)
+    shutil.copy2(stage / "nori-gtk", windows)
+    deps = subprocess.check_output(["dpkg-shlibdeps", "-O", str(deb / "usr/bin" / binary.name), str(windows)], cwd=metadata.parent, text=True).strip().split("=", 1)[1]
     if client == "desktop":
         deps += ", libegl1, libgl1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxrandr2, libxi6, libxcursor1, libx11-xcb1"
     (deb / "DEBIAN/control").write_text(
@@ -76,6 +80,8 @@ def package_client(binaries, output, version, system, arch, work, client):
     if system == "windows":
         for dll in sorted(pe.runtime_needed(binary)):
             shutil.copy2(pe.runtime_folder() / dll, stage / dll)
+    if system == "linux":
+        shutil.copy2(binaries / "nori-gtk", stage / "nori-gtk")
     if system == "macos":
         sign(stage / binary.name)
     shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
@@ -83,7 +89,7 @@ def package_client(binaries, output, version, system, arch, work, client):
     (stage / "README.txt").write_text(
         "nori music\nhttps://github.com/norifm/nori\n\n"
         + (f"Run {binary.name}.\nIts data is in %XDG_DATA_HOME%\\{folder} if XDG_DATA_HOME is set, else in %LOCALAPPDATA%\\{folder}.\n" if system == "windows" else
-           f"Run ./{binary.name} or install it on your PATH.\n"
+           f"Run ./{binary.name} or install it on your PATH{', with nori-gtk beside it' if system == 'linux' else ''}.\n"
            + f"Its data is in $XDG_DATA_HOME/{folder} if XDG_DATA_HOME is set, else in ~/.local/share/{folder}.\n")
         + ("Up to 1.3.0 the terminal used the desktop's nori folder too; it now starts in its own, empty.\n" if client == "cli" else ""))
 

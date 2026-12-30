@@ -442,10 +442,10 @@ pub fn read_through(c: &Connection, rows: &str) -> rusqlite::Result<&'static str
 }
 
 /// Whether reading `all` rows of the table in its order costs less than finding `own` of them by an index, with
-/// nothing read from the disk yet. The page cache (16 MB) holds some 30,000 songs: up to that, the index reads
+/// nothing read from the disk yet. The page cache (4 MB) holds some 7,500 songs: up to that, the index reads
 /// no page twice and the table must be nearly all theirs; a larger library makes up for twice as many others.
 fn by_table(own: i64, all: i64) -> bool {
-    let most = if own < 40_000 { own + own / 2 } else { own.saturating_mul(3) };
+    let most = if own < 10_000 { own + own / 2 } else { own.saturating_mul(3) };
     own > 0 && all <= most
 }
 
@@ -1025,9 +1025,9 @@ mod tests {
 
     #[test]
     fn a_table_is_read_through_only_where_that_reads_less() {
-        assert!(by_table(10_000, 11_400), "alone, with its albums and artists");
-        assert!(!by_table(10_000, 34_000), "its pages fit the cache, twice as many others would not");
-        assert!(by_table(100_000, 114_000) && by_table(40_000, 120_000), "too large for the cache");
-        assert!(!by_table(40_000, 160_000) && !by_table(0, 0));
+        assert!(by_table(5_000, 5_700), "alone, with its albums and artists");
+        assert!(!by_table(5_000, 14_000), "its pages fit the cache, twice as many others would not");
+        assert!(by_table(100_000, 114_000) && by_table(10_000, 30_000), "too large for the cache");
+        assert!(!by_table(10_000, 40_000) && !by_table(0, 0));
     }
 }

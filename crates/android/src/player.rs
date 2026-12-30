@@ -58,6 +58,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"applySettings", c"(J)Z", apply_settings),
         native!(c"setVolume", c"(JF)V", set_volume),
         native!(c"positionMs", c"(J)J", position_ms),
+        native!(c"heardEntry", c"(J)J", heard_entry),
         native!(c"shownMs", c"(JI)J", shown_ms),
         native!(c"look", c"(J)V", look),
         native!(c"mixing", c"(J)Z", mixing),
@@ -1910,6 +1911,14 @@ extern "system" fn set_volume(h: jlong, level: jfloat) {
         if let Some(p) = player(h) {
             p.engine.set_volume(level);
         }
+    })
+}
+
+/// The sequence of the queue entry [`position_ms`] is in, which trails the player's current one as a song's
+/// ending is held for a mix; -1 when nothing plays yet or a jump is on its way.
+extern "system" fn heard_entry(h: jlong) -> jlong {
+    nori_core::door::door_or(-1, || {
+        player(h).and_then(|p| p.engine.status_with(|s| s.seq.filter(|_| !s.switching))).map_or(-1, |s| s as jlong)
     })
 }
 

@@ -34,6 +34,10 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package"
     client
+  ]
+  ++ lib.optionals (stdenv.hostPlatform.isLinux && withSignInWindow) [
+    "--package"
+    "nori-gtk"
   ];
   buildNoDefaultFeatures = !withSignInWindow;
 
@@ -79,6 +83,12 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm644 LICENSE "$out/share/licenses/nori-cli/LICENSE"
+  ''
+  # In a folder of the package's own: a profile holds the desktop and the terminal together. It is started by
+  # the wrapped client, so it needs no wrapper.
+  + lib.optionalString (stdenv.hostPlatform.isLinux && withSignInWindow) ''
+    mkdir -p "$out/lib/nori-cli"
+    mv "$out/bin/nori-gtk" "$out/lib/nori-cli/nori-gtk"
   '';
 
   preFixup = lib.optionalString (stdenv.hostPlatform.isLinux && withSignInWindow) ''
@@ -99,6 +109,12 @@ rustPlatform.buildRustPackage {
     runHook preInstallCheck
     output="$("$out/bin/nori-cli" --help 2>&1 || true)"
     grep -q "usage: nori-cli" <<< "$output"
+  ''
+  + lib.optionalString (stdenv.hostPlatform.isLinux && withSignInWindow) ''
+    helper="$("$out/lib/nori-cli/nori-gtk" --help 2>&1 || true)"
+    grep -q "nori's own windows" <<< "$helper"
+  ''
+  + ''
     runHook postInstallCheck
   '';
 

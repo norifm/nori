@@ -25,6 +25,8 @@
         <item quantity="one">Se quitó %1$d canción</item>
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
+    <string name="queue_previous">Cola anterior</string>
+    <string name="queue_restore">Restaurar</string>
     <string name="cancel">Cancelar</string>
     <string name="done">Hecho</string>
     <string name="close">Cerrar</string>

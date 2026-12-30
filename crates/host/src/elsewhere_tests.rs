@@ -501,13 +501,22 @@ impl Discovery for Browsing {
 fn a_remote_made_out_of_sight_starts_out_of_sight() {
     let dir = nori_testdir::TempDir::new("host-hidden-remote");
     let settings = Settings::new();
+    let profile = SavedServer { id: "desk".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
     let mut p = settings.open(&db_path(dir.path())).unwrap();
     (p.remote_control, p.auto_fill, p.third_party_lookups) = (false, None, false);
+    (p.sync, p.servers, p.active_server_id) = (true, vec![profile.clone()], profile.id.clone());
     settings.put(p);
+    // Another device to look for: alone, it never looks.
+    let other_dir = nori_testdir::TempDir::new("host-hidden-remote-other");
+    let other = Settings::new();
+    let mut p = other.open(&db_path(other_dir.path())).unwrap();
+    p.sync = true;
+    other.put(p);
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("hidden-remote-sync").unwrap()));
+    let syncs = nori_sync::hub::grouped(&hub, &sim, &[&settings, &other]);
     let queue = Arc::new(nori_core::queue::Session::new(settings));
     let browsing = Arc::new(Browsing::default());
-    let profile = SavedServer { id: "desk".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
-    let open = Open { http: Patient::new(), discovery: Some(browsing.clone()), tasks: Standing::new(), ..test_open(queue, dir.path(), profile, Box::new(Card::new())) };
+    let open = Open { http: Patient::new(), discovery: Some(browsing.clone()), tasks: Standing::new(), sync: Some(syncs[0].clone()), ..test_open(queue, dir.path(), profile, Box::new(Card::new())) };
     let s = Session::open_on(open, Virtual::default()).unwrap();
     s.in_sight(false);
     s.setting("remoteControl", "true").expect("a setting");
@@ -516,4 +525,130 @@ fn a_remote_made_out_of_sight_starts_out_of_sight() {
     s.in_sight(true);
     assert!(browsing.0.load(std::sync::atomic::Ordering::Relaxed), "in sight, it looks");
     s.close();
+}
+
+/// What a session's queue shows of itself: its songs, the current one, those added by hand and the
+/// previous queue's length.
+fn queue_of(d: &Desk) -> (Vec<String>, i32, Vec<u32>, Option<u32>) {
+    let q = d.s.queue_shown(None);
+    (q.songs.iter().map(|s| s.id.clone()).collect(), q.view.index, q.view.queued, q.previous.map(|p| p.songs))
+}
+
+/// Restores the queue `d` offers, once the double click it could be part of is over.
+fn restore(d: &Desk) {
+    let id = d.s.queue_shown(None).previous.expect("a previous queue").id;
+    while (0..600).contains(&(nori_core::db::now_ms() - id)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    d.s.restore_previous(id);
+    // Loading runs on the host executor. A paused engine can advance through its entire
+    // virtual timeout before that task has had a turn. Wait for it to submit the change.
+    if matches!(d.s.playback(), Playback::Here) {
+        let until = Instant::now() + nori_testdir::STUCK;
+        while d.s.core.previous_id() == Some(id) {
+            assert!(Instant::now() < until, "restore has not finished");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(d.s.plays.lock());
+    }
+}
+
+/// A song tapped by accident replaces a hand-built queue. Restore plays it on from where it was, the
+/// tapped song's queue can be gone back to, and paused music stays paused.
+#[test]
+fn a_replaced_queue_plays_on_where_it_was() {
+    let files = song_files();
+    let d = desk("Mac", DeviceKind::Desktop, grouped(2).remove(0), &["a", "b"], &files);
+    let song = |id: &str| d.s.core.session.song(&ItemKey::own(id)).unwrap();
+    let queue = |ids: &[&str], at, by_hand: &[u32], previous| (ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(), at, by_hand.to_vec(), previous);
+    d.s.enqueue(vec![song("b")], true);
+    d.s.engine.play_at(0, 12_000);
+    assert!(d.time.until(Duration::from_secs(5), || d.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)));
+    d.s.play(vec![song("old")], 0, false, None);
+    assert_eq!(queue_of(&d), queue(&["old"], 0, &[], Some(3)));
+    assert!(d.time.until(Duration::from_secs(5), || (d.card.last_second_hz() - 880.0).abs() < 5.0), "the tapped song plays");
+
+    let left_at = d.s.engine.status().position_now();
+    let left = d.s.core.previous_queue().unwrap().id;
+    let was = d.s.core.previous_load(left).unwrap().unwrap().position_ms as i64;
+    assert!((12_000..16_000).contains(&was), "{was}");
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3));
+    assert_eq!(queue_of(&d), queue(&["a", "b", "b"], 0, &[1], Some(1)));
+    assert!(d.time.until(Duration::from_secs(5), || (d.card.last_second_hz() - 440.0).abs() < 5.0));
+    let st = d.s.engine.status();
+    assert!(st.state == State::Playing && (was..was + 6_000).contains(&st.position_now()), "at {} from {was}", st.position_now());
+
+    // Paused, the other one comes back paused at its place.
+    d.s.halt();
+    assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().state == State::Paused));
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 1));
+    d.time.run(Duration::from_secs(1));
+    let quiet = d.secs();
+    d.time.run(Duration::from_secs(2));
+    assert_eq!((d.secs(), d.s.engine.status().state), (quiet, State::Paused));
+    let at = d.s.engine.status().position_now();
+    assert!((left_at - 100..left_at + 1_000).contains(&at), "at {at}, left at {left_at}");
+    assert_eq!(queue_of(&d).3, Some(3), "and back again");
+
+    // Tapped in another list, the song playing goes on, and does again as its queue comes back.
+    restore(&d);
+    let waits_at_a = || d.s.engine.status_with(|s| s.id == Some(ItemKey::own("a")) && s.state == State::Paused);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3 && waits_at_a()));
+    let at = d.s.engine.status().position_now();
+    assert!(d.s.keep_playing(vec![song("a"), song("old")], 0, None));
+    assert_eq!(queue_of(&d), queue(&["a", "old"], 0, &[], Some(3)));
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3));
+    assert_eq!((d.s.engine.status().position_now(), d.s.engine.status().state), (at, State::Paused));
+
+    // A separate play of the same song has its own position.
+    d.s.play(vec![song("old")], 0, false, None);
+    assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("old"))));
+    d.s.play(vec![song("a")], 0, false, None);
+    assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("a"))));
+    d.s.halt();
+    assert!(d.time.until(Duration::from_secs(5), waits_at_a));
+    // Pause is visible before the last 150 ms of the fade have been heard.
+    d.time.run(Duration::from_secs(1));
+    let independent = d.s.engine.status().position_now();
+    assert!(independent < at);
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3 && waits_at_a() && d.s.engine.status().position_now() == at));
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 1 && waits_at_a() && d.s.engine.status().position_now() == independent), "queue {:?} at {} expected {independent}, original {at}", queue_of(&d), d.s.engine.status().position_now());
+    d.s.close();
+}
+
+/// The previous queue stays with the device that played it: one controlling it shows and restores that
+/// device's, never its own, and a queue handed over replaces one like any other.
+#[test]
+fn the_previous_queue_is_the_one_of_the_device_playing() {
+    let files = song_files();
+    let mut devices = grouped(2).into_iter();
+    let phone = desk("Phone", DeviceKind::Phone, devices.next().unwrap(), &["a"], &files);
+    let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
+    let song = |d: &Desk, id: &str| d.s.core.session.song(&ItemKey::own(id)).unwrap();
+    // The Mac has one of its own from before.
+    mac.s.enqueue(vec![song(&mac, "b")], false);
+    mac.s.play(vec![song(&mac, "old")], 0, false, None);
+    mac.s.halt();
+    assert_eq!(queue_of(&mac).3, Some(2));
+
+    phone.s.enqueue(vec![song(&phone, "b"), song(&phone, "old")], false);
+    phone.s.engine.play_at(0, 0);
+    assert!(phone.time.until(Duration::from_secs(5), || phone.hz().is_some()), "the phone plays");
+    mac.follow(&phone, &mut Vec::new());
+    assert_eq!(queue_of(&mac).3, None, "the phone has none");
+
+    mac.s.play(vec![song(&mac, "old")], 0, false, None);
+    mac.until("the phone's queue is replaced from the Mac", &mut Vec::new(), |m| queue_of(m).3 == Some(3));
+    assert_eq!(queue_of(&phone).3, Some(3));
+    restore(&mac);
+    mac.until("the phone's queue is back", &mut Vec::new(), |m| queue_of(m).0 == ["a", "b", "old"]);
+    assert_eq!(queue_of(&phone).2, [1, 2], "with its marks");
+    assert_eq!(mac.s.core.previous_queue().map(|p| p.songs), Some(2), "the Mac's own stays");
+    mac.s.close();
+    phone.s.close();
 }

@@ -5439,6 +5439,7 @@ dependencies = [
  "nori-output-cpal",
  "nori-player",
  "nori-plugins",
+ "nori-sign-in-page",
  "nori-sign-in-window",
  "nori-testdir",
  "nori-windows-res",
@@ -5556,6 +5557,7 @@ dependencies = [
  "nori-mpris",
  "nori-output-cpal",
  "nori-plugins",
+ "nori-sign-in-page",
  "nori-sign-in-window",
  "nori-testdir",
  "nori-windows-res",
@@ -5629,6 +5631,16 @@ dependencies = [
  "sha2 0.11.3",
  "symphonia",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nori-gtk"
+version = "1.4.0-beta.4"
+dependencies = [
+ "libc",
+ "nori-sign-in-page",
+ "nori-sign-in-window",
+ "rfd",
 ]
 
 [[package]]
@@ -6016,13 +6028,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "nori-sign-in-window"
+name = "nori-sign-in-page"
 version = "1.4.0-beta.4"
 dependencies = [
  "gio",
  "nori-core",
+ "nori-sign-in-window",
  "tao",
  "wry",
+]
+
+[[package]]
+name = "nori-sign-in-window"
+version = "1.4.0-beta.4"
+dependencies = [
+ "nori-core",
+ "nori-testdir",
 ]
 
 [[package]]

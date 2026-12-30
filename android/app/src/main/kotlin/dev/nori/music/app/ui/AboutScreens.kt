@@ -92,7 +92,7 @@ private val CREDITS: List<Pair<(Say) -> String, List<Credit>>> by lazy {
  */
 @Composable
 internal fun LicencesContent(section: @Composable (String, @Composable ColumnScope.() -> Unit) -> Unit) {
-    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Credit?>(null) }
+    var open by rememberKept<Credit?> { null }
     CREDITS.forEach { (heading, credits) ->
         section(heading(say)) {
             credits.forEachIndexed { i, c -> InfoRow(c.name, c.what, end = c.licence, divider = i < credits.lastIndex) { open = c } }

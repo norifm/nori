@@ -341,6 +341,22 @@ fn run(t: &mut Table, n: usize) {
     t.row("queue: load", || core.load_queue().unwrap());
     t.row("queue: saved?", || core.queue_saved().unwrap());
 
+    // Only the offer is read at startup, even when the previous queue held the whole library.
+    s.register(songs.clone());
+    s.set(ids.clone(), Some(0), false, None);
+    s.take(1, vec![ids[5].clone()], vec![Hand::Next]);
+    t.row("previous: capture", || core.queue_replaced_at(None, 1000, &[]));
+    core.queue_replaced_at(None, 1000, &[]);
+    s.set(vec![ids[0].clone()], Some(0), false, None);
+    core.playlist_save(0).unwrap();
+    let previous = core.previous_id().unwrap();
+    t.row("previous: read header", || {
+        *core.previous.lock() = Default::default();
+        core.read_previous();
+        core.previous_queue().unwrap()
+    });
+    t.row("previous: read songs", || assert!(core.previous_prepare(previous).unwrap()));
+
     // A playlist of the whole library, and as many playlists as albums, as the server answers them.
     let (c, fake) = client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
     let entry: Vec<String> = songs
@@ -363,6 +379,11 @@ fn run(t: &mut Table, n: usize) {
     let page = crate::PlaylistDetail { songs: songs.clone(), ..Default::default() };
     t.row("playlist: overlay", || c.overlaid(&read, Page::PlaylistPage { v: page.clone() }));
     t.row("playlist: clone alone", || page.clone());
+
+    // Most of a library is never played: the mixes of what was go by the songs played.
+    core.db.lock().execute("DELETE FROM song_stats WHERE song_id NOT IN (SELECT song_id FROM song_stats ORDER BY last_played_ms DESC LIMIT 1000)", []).unwrap();
+    t.row("mixes: top, 1000 played", || nori_library::mixes::top(&core.db.lock(), 50, now).unwrap());
+    t.row("mixes: quick picks, 1000 played", || nori_library::mixes::quick_picks(&core.db.lock(), 50, 7, now).unwrap());
 }
 
 #[test]

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- values/themes.xml, with the splash on the page's paper instead of the platform's gray, which flashed
+         between the launcher and the page. Light or dark is the app's own setting (MainActivity.nightAsSet). -->
+    <style name="Theme.Nori" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:dialogTheme">@style/Theme.Nori.Dialog</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_paper</item>
+    </style>
+</resources>

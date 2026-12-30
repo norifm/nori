@@ -140,6 +140,10 @@ impl RemotePlayer for HostPlayer {
             Op::RestoreCleared => {
                 h.restore_all_here();
             }
+            Op::RestoreQueue { id } => h.restore_previous_here(id),
+            Op::DismissQueue { id, back } => {
+                h.dismiss_previous_here(id, back);
+            }
             Op::Move { from, to, .. } => h.move_here(from as usize, to as usize),
             Op::Restore { song, index } => h.put_back_from_afar(song, index as usize),
             Op::Add { songs, next } => h.enqueue_here(songs, next),
@@ -209,6 +213,11 @@ pub struct Elsewhere {
 }
 
 impl Elsewhere {
+    /// Whether it offers previous queue `id` to be restored.
+    pub(crate) fn offers(&self, id: i64) -> bool {
+        self.mirror.previous_queue.as_ref().is_some_and(|p| p.id == id)
+    }
+
     /// The song playing there.
     pub fn song(&self) -> Option<&Song> {
         self.row().map(|r| &r.song)
@@ -515,12 +524,44 @@ fn art(file: Vec<u8>, draws_art: bool, draws_webp: bool) -> Option<Arc<[u8]>> {
 #[cfg(feature = "desktop")]
 const NOW_COVER_PX: u32 = 600;
 
-/// mDNS for nearby doors, over mdns-sd's own thread; made with the remote, so nothing runs while it is off.
+/// mDNS for nearby doors, over mdns-sd's own thread; running while something is announced or
+/// looked for.
 #[cfg(feature = "desktop")]
 pub(crate) struct Mdns {
-    daemon: mdns_sd::ServiceDaemon,
+    state: Mutex<MdnsState>,
     remote: std::sync::OnceLock<Weak<Remote>>,
-    announced: Mutex<Option<String>>,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Default)]
+struct MdnsState {
+    daemon: Option<mdns_sd::ServiceDaemon>,
+    announced: Option<String>,
+    browsing: bool,
+}
+
+#[cfg(feature = "desktop")]
+impl MdnsState {
+    fn daemon(&mut self) -> Option<&mdns_sd::ServiceDaemon> {
+        if self.daemon.is_none() {
+            self.daemon = mdns_daemon();
+            // A door listens on IPv4: over IPv6 the daemon would announce it at every interface's link-local
+            // address, on each link, where it does not answer.
+            if let Some(d) = &self.daemon {
+                let _ = d.disable_interface(mdns_sd::IfKind::IPv6);
+            }
+        }
+        self.daemon.as_ref()
+    }
+
+    /// Stops the daemon when nothing is announced or looked for.
+    fn settle(&mut self) {
+        if self.announced.is_none() && !self.browsing {
+            if let Some(d) = self.daemon.take() {
+                let _ = d.shutdown();
+            }
+        }
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -541,12 +582,8 @@ pub(crate) fn mdns_daemon() -> Option<mdns_sd::ServiceDaemon> {
 
 #[cfg(feature = "desktop")]
 impl Mdns {
-    pub(crate) fn start() -> Option<Arc<Mdns>> {
-        let daemon = mdns_daemon()?;
-        // A door listens on IPv4: over IPv6 the daemon would announce it at every interface's link-local
-        // address, on each link, where it does not answer.
-        let _ = daemon.disable_interface(mdns_sd::IfKind::IPv6);
-        Some(Arc::new(Mdns { daemon, remote: Default::default(), announced: Mutex::new(None) }))
+    pub(crate) fn new() -> Arc<Mdns> {
+        Arc::new(Mdns { state: Mutex::default(), remote: Default::default() })
     }
 
     pub(crate) fn serve(&self, remote: &Arc<Remote>) {
@@ -557,33 +594,44 @@ impl Mdns {
 #[cfg(feature = "desktop")]
 impl Drop for Mdns {
     fn drop(&mut self) {
-        let _ = self.daemon.shutdown();
+        if let Some(d) = self.state.get_mut().daemon.take() {
+            let _ = d.shutdown();
+        }
     }
 }
 
 #[cfg(feature = "desktop")]
 impl Discovery for Mdns {
     fn announce(&self, door: Option<Announcement>) {
-        if let Some(old) = self.announced.lock().take() {
-            let _ = self.daemon.unregister(&old);
+        let mut s = self.state.lock();
+        if let (Some(old), Some(d)) = (s.announced.take(), &s.daemon) {
+            let _ = d.unregister(&old);
         }
-        let Some(door) = door else { return };
-        let host = format!("{}.local.", door.name);
-        let txt: std::collections::HashMap<String, String> = door.txt.into_iter().map(|p| (p.key, p.value)).collect();
-        let Ok(info) = mdns_sd::ServiceInfo::new(SERVICE_TYPE, &door.name, &host, "", door.port, txt) else { return };
-        let info = info.enable_addr_auto();
-        let name = info.get_fullname().to_string();
-        if self.daemon.register(info).is_ok() {
-            *self.announced.lock() = Some(name);
+        if let Some(door) = door {
+            let host = format!("{}.local.", door.name);
+            let txt: std::collections::HashMap<String, String> = door.txt.into_iter().map(|p| (p.key, p.value)).collect();
+            if let Ok(info) = mdns_sd::ServiceInfo::new(SERVICE_TYPE, &door.name, &host, "", door.port, txt) {
+                let info = info.enable_addr_auto();
+                let name = info.get_fullname().to_string();
+                if s.daemon().is_some_and(|d| d.register(info).is_ok()) {
+                    s.announced = Some(name);
+                }
+            }
         }
+        s.settle();
     }
 
     fn browse(&self, on: bool) {
+        let mut s = self.state.lock();
         if !on {
-            let _ = self.daemon.stop_browse(SERVICE_TYPE);
-            return;
+            s.browsing = false;
+            if let Some(d) = &s.daemon {
+                let _ = d.stop_browse(SERVICE_TYPE);
+            }
+            return s.settle();
         }
-        let (Ok(events), Some(remote)) = (self.daemon.browse(SERVICE_TYPE), self.remote.get().cloned()) else { return };
+        let (Some(events), Some(remote)) = (s.daemon().and_then(|d| d.browse(SERVICE_TYPE).ok()), self.remote.get().cloned()) else { return s.settle() };
+        s.browsing = true;
         crate::spawn("nori-mdns", move || {
             while let Ok(e) = events.recv() {
                 let Some(r) = remote.upgrade() else { return };
@@ -908,6 +956,7 @@ pub(crate) mod tests {
             shuffle: true,
             repeat: 0,
             modes: None,
+            previous_queue: None,
             next: Some(2),
             previous: Some(0),
             volume: Some(40),

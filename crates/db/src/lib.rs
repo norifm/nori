@@ -32,8 +32,9 @@ impl rusqlite::ToSql for ItemKind {
 /// One database for the app. Per-server rows carry the profile id in `server`; a connection filters by
 /// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read
 /// into a cache, never mapped: a page the disk can't give is an error then, not a signal that ends the app, and
-/// with this cache a library of 100,000 songs is read and searched as fast. 8 KiB leaf pages reduce index page splits
-/// during imports. Existing databases retain their original page size.
+/// with this cache a library of 100,000 songs is read and searched as fast (`page_cache_read_perf`: four times as
+/// much saves a tenth of the widest searches). The connections share the sum of theirs, so each one open adds to it.
+/// 8 KiB leaf pages reduce index page splits during imports. Existing databases retain their original page size.
 const PRAGMAS: &str = "
 PRAGMA page_size=8192;
 PRAGMA journal_mode=WAL;
@@ -41,7 +42,7 @@ PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
 PRAGMA busy_timeout=5000;
 PRAGMA mmap_size=0;
-PRAGMA cache_size=-16000;
+PRAGMA cache_size=-4000;
 ";
 
 pub(crate) const SCHEMA: &str = "
@@ -560,6 +561,8 @@ fn update_analysis_columns(c: &Connection) -> rusqlite::Result<()> {
 /// Opens the database for app-wide tables only (settings, app_kv, sound profiles).
 pub fn open_app(path: &str) -> rusqlite::Result<Connection> {
     let c = connect(path)?;
+    // The caches are one pool the size of all their limits: the library's is what the library's connection asks for.
+    c.execute_batch("PRAGMA cache_size=-500")?;
     app_tables(&c)?;
     Ok(c)
 }
@@ -720,13 +723,14 @@ pub fn now_ms() -> i64 {
 
 /// Raises SQLite's page cache for a large bulk write (`index`, `prune`) so dirty index and search pages
 /// stay in memory instead of spilling to the WAL mid-transaction; the limit to restore, none when it was
-/// already as high.
+/// already as high. Importing 40,000 songs writes as much as with 32 MB, pruning half of them 8 %
+/// more; with 4 MB it is a tenth more and ten times as much (`page_cache_import_perf`).
 fn raise_cache(c: &Connection) -> rusqlite::Result<Option<i64>> {
     let cur: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-    if cur <= -32_000 {
+    if cur <= -8_000 {
         return Ok(None);
     }
-    c.execute_batch("PRAGMA cache_size = -32000")?;
+    c.execute_batch("PRAGMA cache_size = -8000")?;
     Ok(Some(cur))
 }
 
@@ -1165,7 +1169,7 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'", [])?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms', 'index.plugin_scope');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'queue_previous', 'queue_previous_songs', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms', 'index.plugin_scope');
          DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;
@@ -1193,13 +1197,51 @@ fn group_song_text(from: &str, song: String) -> String {
 pub fn copy_group_queue(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     // An app which has only added profiles has no library tables yet.
     if !has_table(tx, "kv")? { return Ok(()) }
-    let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
-    if let Some(queue) = queue {
+    for key in ["queue", "queue_previous", "queue_previous_songs"] {
+        let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key=?2", [from, key], |r| r.get(0)).optional()?;
+        let Some(queue) = queue else { continue };
         let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
-        if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
-            songs.iter_mut().for_each(|s| source_group_song(from, s));
+        if key == "queue_previous" {
+            let Some(header) = v.as_object_mut() else { continue };
+            header.insert("account".into(), format!("group:{group}").into());
+            if let Some(counts) = header.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+                for source in counts.iter_mut().filter_map(|pair| pair.get_mut(0)).filter(|s| s.is_null()) {
+                    *source = from.into();
+                }
+            }
+            if let Some(covers) = header.get_mut("covers").and_then(serde_json::Value::as_array_mut) {
+                for cover in covers.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                    if cover.get("source").is_none_or(|s| s.is_null()) {
+                        cover.insert("source".into(), from.into());
+                        if let Some(serde_json::Value::String(art)) = cover.get_mut("cover_art") {
+                            *art = ItemKey { source: Some(from.into()), id: std::mem::take(art) }.text().into_owned();
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+                songs.iter_mut().for_each(|s| source_group_song(from, s));
+            }
+            if let Some(origin) = v.get_mut("origin") {
+                if let Ok(mut page) = serde_json::from_value::<PageOrigin>(origin.clone()) {
+                    if page.kind.of_item() && page.source.is_none() {
+                        page.source = Some(from.into());
+                        *origin = serde_json::json!(page);
+                    }
+                }
+            }
+            if let Some(given) = v.get_mut("given").and_then(serde_json::Value::as_array_mut) {
+                for key in given {
+                    if let Some(id) = key.as_str() {
+                        let mut item = ItemKey::from_text(id);
+                        item.source.get_or_insert_with(|| from.into());
+                        *key = item.text().into_owned().into();
+                    }
+                }
+            }
         }
-        tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'queue', ?2)", params![group, v.to_string()])?;
+        tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, ?2, ?3)", params![group, key, v.to_string()])?;
     }
     tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
     let queued: Vec<(i64, String)> = {
@@ -1225,7 +1267,7 @@ pub fn copy_group_queue(tx: &Connection, from: &str, group: &str) -> rusqlite::R
 pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
     copy_group_queue(tx, from, group)?;
-    tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place')", [from])?;
+    tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place', 'queue_previous', 'queue_previous_songs')", [from])?;
     tx.execute("DELETE FROM queue_songs WHERE server=?1", [from])?;
     tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     let songs: Vec<(String, i64, String)> = {

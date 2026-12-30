@@ -433,10 +433,17 @@ class Remotes(private val context: Context, private val nori: Nori) {
         current()?.watch(on)
     }
 
+    private val telling = java.util.concurrent.atomic.AtomicBoolean()
+
     /** The player's state changed: [tell] tells the remote where it is, at the media volume; nothing happens unless a remote exists. */
     fun played(tell: (Remote, Int?) -> Unit) {
-        val r = remote ?: return
-        work { tell(r, volumePercent(context)) }
+        if (remote == null) return
+        // Read as the worker gets to it: one waiting covers what changed since it was asked.
+        if (!telling.compareAndSet(false, true)) return
+        work {
+            telling.set(false)
+            remote?.let { tell(it, volumePercent(context)) }
+        }
     }
 
     /**

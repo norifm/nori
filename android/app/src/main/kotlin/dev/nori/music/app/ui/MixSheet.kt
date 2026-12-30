@@ -70,11 +70,11 @@ internal fun MixSheet(
     val live = screen.page == MixPage.LIVE
     // Keep manual inspection through takeover, but follow a new live pair
     // even if its preview was zoomed in or showing the comparison.
-    var comparing by remember(view?.fromSeq, view?.toSeq, live) { mutableStateOf(screen.page == MixPage.ANALYSIS) }
+    var comparing by rememberKept(view?.fromSeq, view?.toSeq, live) { screen.page == MixPage.ANALYSIS }
     val scroll = rememberScrollState()
-    val zoomed = remember(view?.fromSeq, view?.toSeq, view?.durationMs, live) { mutableStateOf(false) }
+    val zoomed = rememberKept(view?.fromSeq, view?.toSeq, view?.durationMs, live) { false }
     val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-    var inspect by remember(view?.fromSeq, view?.toSeq, view?.durationMs, live) { mutableStateOf<Int?>(null) }
+    var inspect by rememberKept<Int?>(view?.fromSeq, view?.toSeq, view?.durationMs, live) { null }
     Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
             Text(if (comparing) say.mixAnalysis else say.automix, Modifier.weight(1f),

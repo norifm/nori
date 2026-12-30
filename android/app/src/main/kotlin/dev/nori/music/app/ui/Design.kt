@@ -1629,7 +1629,7 @@ fun FavoriteButton(starred: Boolean, modifier: Modifier = Modifier, onClick: () 
 /** The ⋯ that holds whatever did not fit beside a page's Play button. */
 @Composable
 fun MoreButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     Box(modifier) {
         GlyphButton(Iconoir.MoreHoriz, say.more) { open = true }
         NoriPopover(open, { open = false }) {

@@ -320,6 +320,7 @@ pub fn for_guest(state: &mut DeviceState) {
     state.received_queue = None;
     state.page = None;
     state.modes = None;
+    state.previous = None;
     state.takes_jam = false;
     if let Some(jam) = &mut state.jam {
         jam.desk = None;
@@ -459,13 +460,13 @@ mod tests {
     #[test]
     fn guest_playback_keeps_the_queue_without_the_hosts_personal_details() {
         let row = Entry { starred: true, cover_art: Some("file:///private/folder/art.jpg".into()), title: "Now".into(), ..Default::default() };
-        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), received_queue: Some(crate::wire::Obeyed { from: "desk".into(), id: 8 }), jam: Some(JamState::default()), ..Default::default() };
+        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), received_queue: Some(crate::wire::Obeyed { from: "desk".into(), id: 8 }), jam: Some(JamState::default()), previous: Some(Default::default()), ..Default::default() };
         let mut guest = host.clone();
         for_guest(&mut guest);
         assert!(host.entries[0].starred);
         assert_eq!(guest.entries[0], Entry { title: "Now".into(), ..Default::default() });
         assert!(guest.handed_to.is_none() && guest.jam.unwrap().moves, "told that it moves, not where to");
-        assert!(guest.received_queue.is_none());
+        assert!(guest.received_queue.is_none() && guest.previous.is_none());
     }
 
     #[test]

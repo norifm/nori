@@ -84,6 +84,8 @@ enum Wake {
     Show { ask: Option<Ask>, activation: Option<String> },
     /// The window off screen while the app runs on.
     Hide,
+    /// What only a window on screen needs is let go of, if it is still off screen.
+    Rest,
     /// The window hidden if it is in front, else shown as by [`Wake::Show`].
     Toggle(Option<String>),
     /// AppKit took over a scroll after the fingers rested on the pad.
@@ -212,6 +214,8 @@ struct Shared {
     player_seen: Cell<PillShown>,
     /// nori draws the title bar: the caption buttons show, and the window's edges resize it.
     own_title_bar: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    traffic_lights: Cell<bool>,
     /// The window is maximized, as `on_maximized` was last told.
     maximized: Cell<bool>,
     on_maximized: RefCell<Option<Maximized>>,
@@ -651,7 +655,7 @@ impl Shared {
     /// What the window's top corners keep clear of the top pill on each side.
     fn corner(&self) -> f32 {
         #[cfg(target_os = "macos")]
-        return TRAFFIC;
+        return if self.traffic_lights.get() { TRAFFIC } else { SIDE };
         #[cfg(not(target_os = "macos"))]
         if self.own_title_bar.get() { CAPTION_W + CAPTION_GAP } else { SIDE }
     }
@@ -789,6 +793,8 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         top_seen: Cell::new(PillShown::default()),
         player_seen: Cell::new(PillShown::default()),
         own_title_bar: Cell::new(false),
+        #[cfg(target_os = "macos")]
+        traffic_lights: Cell::new(false),
         maximized: Cell::new(false),
         on_maximized: RefCell::new(None),
         page_colour: Cell::new([0.0; 3]),
@@ -854,6 +860,12 @@ impl Compositor {
     /// [`Remote::show`] show it again.
     pub fn hide_window(&self) {
         let _ = self.0.proxy.send_event(Wake::Hide);
+    }
+
+    /// Lets go of the GPU memory only a window on screen needs, if it is off screen, and then of the heap's
+    /// unused memory.
+    pub fn rest(&self) {
+        let _ = self.0.proxy.send_event(Wake::Rest);
     }
 
     /// Puts `text` on the system clipboard, where it stays after the call.
@@ -923,7 +935,10 @@ impl Compositor {
 
     /// macOS moves its window controls out of the content area in native full screen.
     pub fn traffic_lights(&self) -> bool {
-        cfg!(target_os = "macos") && self.0.window.borrow().as_ref().is_some_and(|w| w.fullscreen().is_none())
+        #[cfg(target_os = "macos")]
+        return self.0.traffic_lights.get();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     /// The pills' x and width (logical pixels), top then player, for the page's popovers.
@@ -1092,6 +1107,13 @@ type History = Rc<dyn Fn(bool)>;
 type Shortcut = Rc<dyn Fn(&str, crate::keys::Mods) -> bool>;
 /// Called with whether the window is maximized now.
 type Maximized = Rc<dyn Fn(bool)>;
+
+/// Memory freed goes back to the system: glibc keeps it for as long as anything above it is in use.
+/// Elsewhere the system's allocator sees to it.
+fn rest() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    nori_host::spawn("nori-tidy", nori_engine::arriving::give_memory_back);
+}
 
 /// Notes whether the window is off screen, telling `on_shown` when that changes.
 fn set_occluded(s: &Shared, occluded: bool) {
@@ -1906,7 +1928,14 @@ impl Runner {
         #[cfg(target_os = "macos")]
         {
             self.swipe_monitor = macos_window(&window, &self.shared);
-            self.placement.enter_fullscreen(&window);
+            // Let AppKit finish launching and install the menu before switching Spaces.
+            // Entering during launch can leave the native title bar pinned over the page.
+            if let Some(mode) = self.placement.initial_fullscreen() {
+                let window = window.clone();
+                let _ = self.shared.proxy.send_event(Wake::Call(Box::new(move || {
+                    window.set_fullscreen(Some(mode));
+                })));
+            }
         }
         #[cfg(target_os = "windows")]
         if let Some(f) = self.shared.on_window.borrow_mut().take() {
@@ -1938,6 +1967,18 @@ impl Runner {
     }
 
     fn update_window_state(&mut self, window: &WinitWindow) {
+        #[cfg(target_os = "macos")]
+        if let Some(ns) = macos_view(window).and_then(|view| view.window()) {
+            // The empty toolbar positions the traffic lights, but AppKit paints it over
+            // nori's navigation and player tabs in full screen. The native style already
+            // reflects the new layout during resize, before winit finishes the transition.
+            let visible = !ns.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen);
+            if self.shared.traffic_lights.replace(visible) != visible {
+                use objc2::MainThreadOnly;
+                let toolbar = visible.then(|| objc2_app_kit::NSToolbar::new(ns.mtm()));
+                ns.setToolbar(toolbar.as_deref());
+            }
+        }
         let maximized = window.is_maximized();
         self.placement.remember(window, maximized);
         if self.shared.maximized.replace(maximized) != maximized {
@@ -2102,6 +2143,12 @@ impl ApplicationHandler<Wake> for Runner {
             }
             Wake::Show { ask, activation } => self.show_window(el, ask, activation),
             Wake::Hide => self.hide_window(),
+            Wake::Rest => {
+                if let Some(d) = self.draw.as_mut().filter(|_| self.shared.occluded.get()) {
+                    d.release(&self.shared);
+                }
+                rest();
+            }
             Wake::Toggle(activation) => {
                 if self.focused && !self.shared.hidden.get() {
                     self.hide_window();
@@ -2401,20 +2448,21 @@ fn with_raised(mut u: Uniforms, raised: &[Raised], scale: f32) -> Uniforms {
     u
 }
 
-/// Install native swipe tracking and lower the traffic lights with an empty unified toolbar.
 #[cfg(target_os = "macos")]
-fn macos_window(window: &WinitWindow, shared: &Rc<Shared>) -> Option<swipe::Monitor> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle};
+fn macos_view(window: &WinitWindow) -> Option<&objc2_app_kit::NSView> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let mtm = MainThreadMarker::new()?;
     let handle = window.window_handle().ok()?;
     let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
     // SAFETY: winit's AppKit handle is the content view, alive as long as the window.
-    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    Some(unsafe { h.ns_view.cast().as_ref() })
+}
+
+/// Install native swipe tracking and use unified spacing for the windowed toolbar.
+#[cfg(target_os = "macos")]
+fn macos_window(window: &WinitWindow, shared: &Rc<Shared>) -> Option<swipe::Monitor> {
+    use objc2_app_kit::{NSView, NSWindowToolbarStyle};
+    let view = macos_view(window)?;
     let ns = view.window()?;
-    let toolbar = NSToolbar::new(mtm);
-    ns.setToolbar(Some(&toolbar));
     ns.setToolbarStyle(NSWindowToolbarStyle::Unified);
     // The toolbar's height would drag the window from any press that moves a pixel, the top pill's
     // included; the page's title strip drags it instead (`TitleStrip`, through `drag_window`).

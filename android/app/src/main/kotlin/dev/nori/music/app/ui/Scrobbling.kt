@@ -47,7 +47,7 @@ import dev.nori.music.ffi.settings.ScrobblerKind
  */
 @Composable
 fun ScrobblingPart(vm: SettingsViewModel, profile: SavedServer) {
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberKept { false }
     // The profile's rules, read off the UI thread: a plugin's provider is asked.
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
     val itself by produceState(false, profile.id, profile.kind, reported) { value = withContext(Dispatchers.IO) { vm.scrobblesItself(profile) } }
@@ -84,7 +84,7 @@ fun ScrobblingPart(vm: SettingsViewModel, profile: SavedServer) {
 /** Adding an account: the services to pick from, then the picked one's form. */
 @Composable
 private fun AddScrobbler(vm: SettingsViewModel, profile: SavedServer, added: () -> Unit) {
-    var kind by remember { mutableStateOf<ScrobblerKind?>(null) }
+    var kind by rememberKept<ScrobblerKind?> { null }
     val picked = kind
     if (picked != null) return ScrobblerFormPart(vm, profile, picked, added)
     SheetTitle(say.addScrobblerTitle)
@@ -108,8 +108,8 @@ private fun AddScrobbler(vm: SettingsViewModel, profile: SavedServer, added: () 
 private fun ScrobblerFormPart(vm: SettingsViewModel, profile: SavedServer, kind: ScrobblerKind, added: () -> Unit) {
     val ui by vm.scrobblerAdd.collectAsStateWithLifecycle()
     val uri = LocalUriHandler.current
-    var form by remember(kind) { mutableStateOf(ScrobblerForm(kind, "", "", "", "", "", "")) }
-    var advanced by remember(kind) { mutableStateOf(false) }
+    var form by rememberKept(kind) { ScrobblerForm(kind, "", "", "", "", "", "") }
+    var advanced by rememberKept(kind) { false }
     val asks = remember(kind) { scrobblerFields(kind) }
     val browser = remember(kind) { scrobblerSignIn(kind) == ScrobblerSignIn.BROWSER }
     val approval = ui.approval
