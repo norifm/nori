@@ -4,7 +4,7 @@
 
 use nori_player::key::ItemKey;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -1361,14 +1361,10 @@ impl Downloader {
         self.work.lock().asked_at.insert(id.source.clone(), url.clone());
         core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
-        let size = |part: &std::path::Path| match std::fs::metadata(part) {
-            Ok(m) => Ok(m.len()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(storage(e)),
-        };
+        let mut output = crate::store::DownloadWriter::new(&self.store, part, &name, request_key.as_deref()).map_err(storage)?;
         // Measured as it downloads from the first byte; one taken up is measured from the disk later.
         let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
-        let mut taker = if size(&part.path)? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
+        let mut taker = if output.size().map_err(storage)? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
         let (mut idle, mut locked) = (0, 0);
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
         let mut furthest = 0;
@@ -1376,13 +1372,16 @@ impl Downloader {
         // useful on a later retry if that request brings nothing.
         let mut restart = false;
         loop {
-            let have = if restart { 0 } else { size(&part.path)? };
+            let have = if restart { 0 } else { output.size().map_err(storage)? };
             furthest = have.max(furthest);
-            check_network()?;
+            if let Err(e) = check_network() {
+                output.pause().map_err(storage)?;
+                return Err(e);
+            }
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
                 // A range from another version cannot be appended. A full response can
                 // replace the part directly once the first bytes arrive.
-                Ok(b) if have > 0 && b.start != 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
+                Ok(b) if have > 0 && b.start != 0 && idle < DOWNLOAD_TRIES && output.part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
                     drop(b);
                     restart = true;
                     (taker, idle, furthest) = (None, idle + 1, 0);
@@ -1397,7 +1396,7 @@ impl Downloader {
                     continue;
                 }
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return self.store.finish_download(&part.path, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return output.finish(&self.store, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.
                 Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
                     restart = true;
@@ -1414,43 +1413,38 @@ impl Downloader {
                         OpenError::Failed(_) => Failure::Network,
                         _ => Failure::Other,
                     };
+                    output.pause().map_err(storage)?;
                     return Err((reason, e.to_string()));
                 }
             };
             let append = have > 0 && body.start == have;
             // A server ignoring the range can send an empty response. Keep the part
             // until the replacement's first bytes arrive.
-            let mut open_file = || {
-                if !append {
-                    part.anew(body.len);
-                }
-                std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path).map_err(storage)
-            };
-            let mut file = None;
             let start = if append { have } else { 0 };
             let (mut at, mut reader) = (start, body.reader);
             let read_error = loop {
-                check_network()?;
+                if let Err(e) = check_network() {
+                    output.pause().map_err(storage)?;
+                    return Err(e);
+                }
                 match reader.read(&mut chunk) {
                     Ok(0) => break None,
                     Ok(n) => {
-                        let file = match &mut file {
-                            Some(file) => file,
-                            None => {
-                                if !append && have > 0 {
-                                    taker = None;
-                                }
-                                restart = false;
-                                file.insert(open_file()?)
+                        if at == start {
+                            if !append && have > 0 {
+                                taker = None;
                             }
-                        };
-                        file.write_all(&chunk[..n]).map_err(storage)?;
+                            restart = false;
+                            output.begin(append, body.len).map_err(storage)?;
+                        }
+                        output.write(&chunk[..n], |prefix| core.download_layout(id, prefix)).map_err(storage)?;
                         if let Some(t) = taker.as_mut() {
                             t.take(&chunk[..n]);
                         }
                         at += n as u64;
                         core.transfers().with(|t| t.note(slot, body.len.unwrap_or(0) as i64, at as i64, nori_core::db::now_ms()));
                         if self.stopped(id) {
+                            output.pause().map_err(storage)?;
                             return Err((Failure::Other, "Stopped".into()));
                         }
                     }
@@ -1458,10 +1452,7 @@ impl Downloader {
                 }
             };
             if at > start && read_error.is_none() && body.len.is_none_or(|l| at == l) {
-                if let Some(mut file) = file {
-                    file.flush().map_err(storage)?;
-                }
-                let kept = self.store.finish_download(&part.path, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map_err(storage);
+                let kept = output.finish(&self.store, &name, request_key.as_deref(), |prefix| core.download_layout(id, prefix)).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }
@@ -1471,6 +1462,7 @@ impl Downloader {
             idle = if at > furthest { 0 } else { idle + 1 };
             furthest = furthest.max(at);
             if idle >= DOWNLOAD_TRIES {
+                output.pause().map_err(storage)?;
                 return Err(match read_error {
                     Some(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => (Failure::Timeout, "The download timed out".into()),
                     Some(e) => (Failure::Network, format!("The download was interrupted: {e}")),

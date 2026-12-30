@@ -1,5 +1,6 @@
 //! exFAT inode numbers need not survive a remount. Bind records to the
 //! selected card, and check the complete contents before destructive use.
+pub(in crate::store) mod stream;
 use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{Seek, SeekFrom};
@@ -29,6 +30,10 @@ fn card(folder: &Path) -> io::Result<u128> {
 // Song locks are independent. Serialize the first marker write in app data,
 // where locking works even if the removable filesystem lacks advisory locks.
 fn ensure_card(folder: &Path, records: &Path) -> io::Result<u128> {
+    // A fully written marker is immutable. Only initialization needs the lock.
+    if let Ok(volume) = card(folder) {
+        return Ok(volume);
+    }
     let lock = File::options().write(true).create(true).truncate(false)
         .custom_flags(libc::O_NOFOLLOW).open(records.join("..volume.lock"))?;
     lock.lock()?;
@@ -60,14 +65,18 @@ fn identity(volume: u128, meta: &fs::Metadata) -> io::Result<String> {
 fn fingerprint(mut source: impl Read, mut destination: impl Write, prefix: &[u8]) -> io::Result<String> {
     let mut hash = Sha256::new();
     hash.update(prefix);
-    let mut buffer = vec![0; 128 * 1024];
+    let mut buffer = vec![0; 1024 * 1024];
+    // The random token already occupies the first bytes of a copy.
+    let mut offset = prefix.len();
     loop {
-        let n = source.read(&mut buffer)?;
+        let n = source.read(&mut buffer[offset..])?;
         if n == 0 {
             return Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect());
         }
-        destination.write_all(&buffer[..n])?;
-        hash.update(&buffer[..n]);
+        let bytes = &buffer[offset..offset + n];
+        destination.write_all(bytes)?;
+        hash.update(bytes);
+        offset = 0;
     }
 }
 
@@ -75,6 +84,23 @@ fn same_file(file: &File, path: &Path) -> io::Result<bool> {
     let open = file.metadata()?;
     let current = fs::symlink_metadata(path)?;
     Ok(current.is_file() && open.dev() == current.dev() && open.ino() == current.ino())
+}
+
+// A mount path can be reused by another initialized card. A missing file
+// there is not evidence that the owner's copy was deleted.
+pub(super) fn check_volume(folder: &Path, stamp: &str) -> io::Result<()> {
+    let mut fields = stamp.split(' ');
+    let volume = match fields.next() {
+        Some("exfat") => fields.next(),
+        Some("copy" | "stream") => fields.nth(2),
+        _ => return Ok(()),
+    };
+    if let Some(id) = volume.and_then(|id| u128::from_str_radix(id, 16).ok()) {
+        if card(folder).ok() != Some(id) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "download volume unavailable"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn matches(folder: &Path, path: &Path, meta: &fs::Metadata, expected: &str, verify: bool) -> io::Result<bool> {

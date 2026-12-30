@@ -133,9 +133,115 @@ impl Part {
     #[cfg(feature = "core")]
     pub(crate) fn anew(&mut self, len: Option<u64>) {
         let _ = fs::remove_file(&self.path);
+        self.set_length(len);
+    }
+
+    #[cfg(feature = "core")]
+    fn set_length(&mut self, len: Option<u64>) {
         let end = len.map_or_else(String::new, |l| format!("-{l}"));
         self.path.set_file_name(format!("{}{end}{PART}", self.stem));
         self.len = len;
+    }
+}
+
+/// A single response can be split across several range requests. Keep
+/// buffered bytes and their logical offset together across those requests.
+#[cfg(feature = "core")]
+pub(crate) struct DownloadWriter<'a> {
+    pub part: &'a mut Part,
+    file: Option<File>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    card: Option<Box<visible::exfat::stream::Card>>,
+}
+
+#[cfg(feature = "core")]
+impl<'a> DownloadWriter<'a> {
+    pub fn new(_store: &Store, part: &'a mut Part, _name: &str, _request: Option<&str>) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            card: _request.map(|key| visible::exfat::stream::Card::open(&_store.dir, part, _name, key)).transpose()?.flatten(),
+            part, file: None,
+        })
+    }
+
+    pub fn size(&self) -> io::Result<u64> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &self.card {
+            return Ok(card.size());
+        }
+        match fs::metadata(&self.part.path) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn begin(&mut self, append: bool, len: Option<u64>) -> io::Result<()> {
+        self.file = None;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if !append {
+                card.restart()?;
+                self.part.len = len;
+            }
+            return Ok(());
+        }
+        if !append {
+            self.part.anew(len);
+        }
+        self.file = Some(File::options().create(true).write(true).append(append).truncate(!append).open(&self.part.path)?);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn fallback(&mut self, bytes: Vec<u8>) -> io::Result<()> {
+        self.card = None;
+        self.begin(false, self.part.len)?;
+        self.file.as_mut().unwrap().write_all(&bytes)
+    }
+
+    pub fn write(&mut self, bytes: &[u8], _layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.write(bytes, self.part.len, _layout)? {
+                self.fallback(prefix)?;
+            }
+            return Ok(());
+        }
+        self.file.as_mut().unwrap().write_all(bytes)
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = &mut self.card {
+            if let Some(prefix) = card.flush()? {
+                self.fallback(prefix)?;
+            }
+        }
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+
+    // Stop removes the queue row. Preserve its bytes like an ordinary part,
+    // without leaving a token-headed track visible in the music folder.
+    pub fn pause(&mut self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card.take() {
+            self.part.set_length(self.part.len);
+            card.pause(&self.part.path)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, store: &Store, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        self.flush()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(card) = self.card {
+            return card.finish();
+        }
+        store.finish_download(&self.part.path, name, request, layout)
     }
 }
 
@@ -629,7 +735,11 @@ impl Store {
             lock.lock()?;
             let names = pending()?;
             if !names.is_empty() {
-                Self::remove_in(dir, None, [folder], &names)?;
+                match Self::remove_in(dir, None, [folder], &names) {
+                    // Another card at this mount point must not block unrelated songs.
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => continue,
+                    result => result?,
+                }
                 settings.downloads_deleted(&path, names).map_err(io::Error::other)?;
             }
         }
