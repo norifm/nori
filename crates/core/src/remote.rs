@@ -2409,9 +2409,10 @@ impl Inner {
     }
 
     /// Whether the door of nearby device `id` is followed: every one while a picker is open, else only
-    /// the one mirrored.
+    /// the one mirrored. A search passes over a device disconnected from this one: each held poll would wake
+    /// a phone that plays with its screen off.
     fn follows_peer(&self, id: &str) -> bool {
-        self.watching || self.active.discovering() || self.active.taking().is_some_and(|t| t.from == id) || (self.follows_mirror() && self.active.mirror().is_some_and(|m| m.id == id))
+        self.watching || self.active.discovering() && !self.apart.has(id) || self.active.taking().is_some_and(|t| t.from == id) || (self.follows_mirror() && self.active.mirror().is_some_and(|m| m.id == id))
     }
 
     /// Ends the door poller; its held poll is given up once [`Remote::cancel`] is notified.
@@ -3373,29 +3374,27 @@ impl Remote {
 
     /// Keeps whether device `id` is disconnected from this one, and tells it.
     fn choose_apart(self: &Arc<Self>, id: &str, on: bool) {
-        let changed = {
+        let tells = {
             let mut i = self.inner.lock();
             let theirs = i.said_apart(id, &self.id);
             let changed = i.apart.choose(id, on, theirs.as_ref());
             if changed {
                 i.apart.save(&self.client.core.session.settings);
             }
-            changed
+            changed && (i.serving || i.hosted().is_some())
         };
-        if changed {
+        if tells {
             self.publish();
         }
     }
 
     /// Takes what the other devices say of being disconnected from this one.
     fn hear_apart(self: &Arc<Self>) {
-        let (changed, leaves) = {
+        let (changed, tells, leaves) = {
             let mut i = self.inner.lock();
-            // Nearly always nobody is: every state heard comes through here.
-            if i.apart.0.is_empty() && !i.peers.iter().map(|p| &p.member).chain(&i.group).any(|m| m.state.as_ref().is_some_and(|s| !s.apart.is_empty())) {
-                return;
-            }
-            let ids: Vec<String> = i.peers.iter().map(|p| &p.member).chain(&i.group).filter(|m| m.state.is_some()).map(|m| m.id.clone()).collect();
+            // Every state heard comes through here, and nearly always none names this device.
+            let names_me = |m: &&Member| m.state.as_ref().is_some_and(|s| s.apart.iter().any(|a| a.id == self.id));
+            let ids: Vec<String> = i.peers.iter().map(|p| &p.member).chain(&i.group).filter(names_me).map(|m| m.id.clone()).collect();
             let mut changed = false;
             for id in ids {
                 let theirs = i.said_apart(&id, &self.id);
@@ -3405,13 +3404,15 @@ impl Remote {
                 i.apart.save(&self.client.core.session.settings);
             }
             let leaves = changed && i.active.mirror().is_some_and(|m| i.apart.has(&m.id) && i.can_leave(&m.id, self.now()));
-            (changed, leaves)
+            (changed, changed && (i.serving || i.hosted().is_some()), leaves)
         };
         if leaves {
             self.set_active(None, Becomes::Followed);
         }
-        if changed {
+        if tells {
             self.publish();
+        }
+        if changed {
             self.shown.changed();
         }
     }
@@ -6293,7 +6294,6 @@ impl Remote {
             // While its playback comes here (asked for, or handed and not yet in the player), the device's
             // state saying it handed it here shows as the queue playing here, not as a pause on the way.
             let coming = i.active.taking().is_some() || i.handed_at_rev.is_some();
-            let stays: Vec<String> = i.apart.0.iter().filter(|a| a.on).map(|a| a.id.clone()).collect();
             let m = i.active.mirror_mut().expect("mirrored");
             if let (Some((st, _)), Some(last)) = (&heard, m.last()) {
                 liked = liked_since(last, st);
@@ -6304,10 +6304,13 @@ impl Remote {
                     // It may have started or stopped playing: the time keeper looks again.
                     self.timing.notify();
                     let newer = m.handed_at.is_none_or(|h| (st.instance, st.seq) > h);
-                    st.handed_to.filter(|to| *to != me && *to != id && newer && !stays.contains(to))
+                    st.handed_to.filter(|to| *to != me && *to != id && newer)
                 }
                 _ => None,
             };
+            // It handed its music to a device this one is disconnected from: not followed there.
+            let moved = moved.filter(|to| !i.apart.has(to));
+            let m = i.active.mirror_mut().expect("mirrored");
             if moved.is_none() {
                 if let Some((from, count)) = m.wanted() {
                     m.asking = Some((from, self.now() + FORESEEN_US));
@@ -8581,6 +8584,16 @@ mod tests {
         a.here();
         a.set_mirror(None);
         assert!(a.discovering(), "nothing mirrored, the discovery goes on");
+    }
+
+    #[test]
+    fn a_search_does_not_poll_a_disconnected_device() {
+        let mut i = Inner { active: Active::Here { discovering: true }, ..Inner::default() };
+        assert!(i.follows_peer("phone"));
+        i.apart.choose("phone", true, None);
+        assert!(!i.follows_peer("phone") && i.follows_peer("tv"));
+        i.watching = true;
+        assert!(i.follows_peer("phone"), "an open picker shows what it plays");
     }
 
     #[test]
