@@ -1606,7 +1606,36 @@ struct Row {
     /// Whether the saved file's actual quality has been probed and stored on the row.
     probed: bool,
     /// The quality kept on disk.
-    quality: DownloadQuality,
+    quality: RowQuality,
+}
+
+/// A [`DownloadQuality`] as the table holds one for every download: most are the original, which has
+/// nothing more to it.
+#[derive(Debug, Clone)]
+enum RowQuality {
+    Unknown,
+    Original,
+    Transcoded(Box<DownloadQuality>),
+}
+
+impl From<DownloadQuality> for RowQuality {
+    fn from(q: DownloadQuality) -> Self {
+        match q {
+            DownloadQuality::Unknown => Self::Unknown,
+            DownloadQuality::Original => Self::Original,
+            q => Self::Transcoded(Box::new(q)),
+        }
+    }
+}
+
+impl RowQuality {
+    fn whole(&self) -> DownloadQuality {
+        match self {
+            Self::Unknown => DownloadQuality::Unknown,
+            Self::Original => DownloadQuality::Original,
+            Self::Transcoded(q) => DownloadQuality::clone(q),
+        }
+    }
 }
 
 /// In-memory mirror of the downloads table (id -> finished, and how its file is named), so rows and
@@ -1670,7 +1699,7 @@ impl Held {
             let quality = DownloadQuality::from_row(dl_quality.as_deref(), probed, &suffix, bit_rate, size);
             Ok((
                 ItemKey { source: source.map(str::to_string), id: r.get(0)? },
-                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed, quality },
+                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed, quality: quality.into() },
             ))
         })?;
         for (id, row) in nori_db::decoded(rows, "downloads")? {
@@ -1698,20 +1727,20 @@ impl Held {
 
     pub fn queued_with_quality(&mut self, id: &ItemKey, quality: DownloadQuality) {
         if !self.ids.contains_key(id) {
-            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false, quality });
+            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false, quality: quality.into() });
             self.version += 1;
         }
     }
 
     /// Quality of finished download `id`; [`DownloadQuality::Unknown`] when absent or not finished.
     pub fn quality(&self, id: &ItemKey) -> DownloadQuality {
-        self.ids.get(id).filter(|r| r.done).map_or(DownloadQuality::Unknown, |r| r.quality.clone())
+        self.ids.get(id).filter(|r| r.done).map_or(DownloadQuality::Unknown, |r| r.quality.whole())
     }
 
     /// Updates `id`'s recorded download quality in memory.
     pub fn set_quality(&mut self, id: &ItemKey, quality: DownloadQuality) {
         if let Some(r) = self.ids.get_mut(id) {
-            r.quality = quality;
+            r.quality = quality.into();
         }
     }
 
@@ -1749,7 +1778,7 @@ impl Held {
         if let Some(r) = self.ids.get_mut(id) {
             r.probed = true;
             if let Some(q) = quality {
-                r.quality = q;
+                r.quality = q.into();
             }
         }
     }

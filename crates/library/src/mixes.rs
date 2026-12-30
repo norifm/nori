@@ -132,10 +132,14 @@ impl Among {
     }
 }
 
+/// [`Among::Played`]'s tables. CROSS JOIN pins the order: without ANALYZE data the planner starts from the
+/// library, and reads all of it for the few songs played.
+pub const PLAYED: &str = concat!("song_stats s CROSS JOIN items i ON s.server ", db::in_mixes!(), " AND i.server=s.server AND i.kind=2 AND i.id=s.song_id");
+
 /// Up to `n` songs matching `cond` (which numbers its own parameters from ?1), never an excluded one.
 fn pool(c: &Connection, among: Among, cond: &str, mut args: Vec<Value>, order: Order, n: usize, now_ms: i64) -> rusqlite::Result<Vec<Cand>> {
     let items = match among {
-        Among::Played => concat!("song_stats s JOIN items i ON s.server ", db::in_mixes!(), " AND i.server=s.server AND i.kind=2 AND i.id=s.song_id"),
+        Among::Played => PLAYED,
         Among::Found => "items i",
         Among::Each(items) => items,
     };

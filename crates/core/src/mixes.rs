@@ -350,6 +350,9 @@ pub(crate) mod tests {
             let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap();
             rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
         };
+        let played = format!("EXPLAIN QUERY PLAN SELECT i.id FROM {} WHERE {SONGS} AND s.plays>0 ORDER BY s.plays DESC, i.rowid LIMIT 50", nori_library::mixes::PLAYED);
+        let first: String = c.query_row(&played, [], |r| r.get(3)).unwrap();
+        assert!(first.starts_with("SEARCH s "), "the songs played lead, not the library: {first}");
         assert!(plan("i.genre='x' COLLATE NOCASE").contains("items_genre"));
         assert!(plan("i.artist_id='x'").contains("items_artist"));
         assert!(plan("i.year BETWEEN 1 AND 2").contains("items_year"));
