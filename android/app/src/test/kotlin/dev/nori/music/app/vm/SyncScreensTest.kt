@@ -1,5 +1,6 @@
 package dev.nori.music.app.vm
 
+import dev.nori.music.app.ui.atMost
 import dev.nori.music.ffi.sync.Confirmation
 import dev.nori.music.ffi.sync.PairSide
 import dev.nori.music.ffi.sync.PairingRefused
@@ -79,6 +80,11 @@ class SyncScreensTest {
         assertFalse("not paired", syncOffAsks("a", paired.copy(inGroup = false)))
         // Offline is still paired: the profile syncs once the connection is back.
         assertTrue(syncOffAsks("a", paired.copy(state = SyncState.Offline(0))))
+    }
+
+    @Test fun `a device name is cut between characters, never inside an emoji`() {
+        assertEquals("Kitchen", "Kitchen".atMost(64))
+        assertEquals("a".repeat(63) + "🎧", ("a".repeat(63) + "🎧🎧").atMost(64))
     }
 
     @Test fun `install is offered for a plugin with a repo to fetch it from`() {

@@ -1359,6 +1359,7 @@
     <string name="sync_reset">Unpair this device</string>
     <string name="sync_reset_title">Unpair this device?</string>
     <string name="sync_reset_text">It stops syncing. Nothing is deleted.</string>
+    <string name="sync_rename_note">Shown on all your devices. Leave empty to use the device’s own name.</string>
     <string name="sync_remove_title">Unpair %1$s?</string>
     <string name="sync_remove_note">It keeps your sign-ins. If it’s lost, change your passwords.</string>
     <string name="sync_remove_note_auth_key">It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.</string>

@@ -46,6 +46,8 @@ data class SyncView(
     /** The core has this phone in a group, while sync runs. */
     val inGroup: Boolean = false,
     val pairing: PairingView = PairingView.Idle,
+    /** This device as its group lists it; null while not paired. */
+    val me: Seen? = null,
     /** The group's other devices, in the core's order: those in the room first, then the most recently seen. */
     val devices: List<Seen> = emptyList(),
     /** An encrypted copy is kept on the server: by the group, or by the one this phone would start. */
@@ -179,8 +181,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             val p = nori.settings.value
             val next = sync.call { s ->
                 val server = s.serverInUse()
+                val me = s.thisDevice()
                 SyncView(
-                    read = true, on = p.sync, ownServer = server.own, serverFixed = server.fixed, authKey = s.authKey(), inGroup = s.inGroup(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
+                    read = true, on = p.sync, ownServer = server.own, serverFixed = server.fixed, authKey = s.authKey(), inGroup = s.inGroup(), state = s.state(), pairing = s.pairing(), me = me,
+                    devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(me?.name ?: name, kind), kindWords()),
                     keepsCopy = s.keepsCopy(), offers = s.offers(), synced = p.servers.map { it.id }.filter(s::synced).toSet(),
                     needed = s.neededPlugins(), installing = _view.value.installing,
                 )
@@ -324,6 +328,9 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** What Reset pairing does, for its confirmation; null while not paired. */
     suspend fun resetNotice(): ResetNotice? = logged("reset notice") { sync.call { it.resetNotice() } }
+
+    /** Calls the group's device [id], this one too, [name] on all of them; blank, it goes by its own name again. */
+    fun renameDevice(id: String, name: String) = act { it.renameDevice(id, name) }
 
     suspend fun removeDevice(id: String): Boolean = logged("remove a device") { sync.call { it.removeDevice(id) } } ?: false
 

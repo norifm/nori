@@ -1594,6 +1594,7 @@ class Say(private val r: Resources) {
     fun syncRemoveTitle(name: String): String = r.getString(R.string.sync_remove_title, name)
     /** With an auth key held ([authKey]), a lost device could still get in with it. */
     fun syncRemoveNote(authKey: Boolean): String = r.getString(if (authKey) R.string.sync_remove_note_auth_key else R.string.sync_remove_note)
+    val syncRenameNote: String get() = r.getString(R.string.sync_rename_note)
     val syncRemoveFailed: String get() = r.getString(R.string.sync_remove_failed)
     val syncResetConfirm: String get() = r.getString(R.string.sync_reset_confirm)
     val syncSectionDevices: String get() = r.getString(R.string.sync_section_devices)

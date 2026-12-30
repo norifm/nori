@@ -649,15 +649,30 @@ internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDon
     )
 }
 
-/** A new name for what is called [name]; [shown] stands in the field while it is blank. [title] what it asks. */
+/** Its first [most] characters, counted as the core counts them: an emoji's two halves are never parted. */
+internal fun String.atMost(most: Int): String = if (codePointCount(0, length) <= most) this else substring(0, offsetByCodePoints(0, most))
+
+/**
+ * A new name for what is called [name]; [shown] stands in the field while it is blank. [title] what it asks,
+ * [note] a line under the field, [most] the characters it takes, [startButton] another action at the left.
+ */
 @Composable
-internal fun RenameDialog(name: String, shown: String, onDismiss: () -> Unit, title: String = say.rename, onSave: (String) -> Unit) {
+internal fun RenameDialog(
+    name: String, shown: String, onDismiss: () -> Unit, title: String = say.rename, note: String? = null, most: Int = Int.MAX_VALUE,
+    startButton: (@Composable () -> Unit)? = null, onSave: (String) -> Unit,
+) {
     var text by remember { mutableStateOf(name) }
     AlertCard(
         title = { Text(title) },
-        text = { FormField(text, { text = it }, Modifier.fillMaxWidth().testTag("rename"), placeholder = { Text(shown) }, singleLine = true, autofocus = true, onDone = { onSave(text) }) },
+        text = {
+            Column {
+                FormField(text, { text = it.atMost(most) }, Modifier.fillMaxWidth().testTag("rename"), placeholder = { Text(shown) }, singleLine = true, autofocus = true, onDone = { onSave(text) })
+                if (note != null) Text(note, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         confirmButton = { TextAction(say.save, { onSave(text) }) },
         dismissButton = { TextAction(say.cancel, onDismiss) },
+        startButton = startButton,
     )
 }
 

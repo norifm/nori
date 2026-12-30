@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,6 +58,9 @@ import dev.nori.music.ffi.sync.Confirmation
 import dev.nori.music.ffi.sync.Seen
 import kotlinx.coroutines.launch
 
+/** The most characters the core keeps of a device's chosen name (`NAME_MOST` in crates/sync). */
+private const val DEVICE_NAME_MOST = 64
+
 /**
  * Your devices: this device and its group's others with when each was last seen, Pair a device, the sync
  * server's settings and the kept copy, and Reset pairing. Not paired, one line says so over Pair a device.
@@ -75,18 +79,36 @@ fun YourDevices(settings: SettingsViewModel) {
         PillButton(say.syncPair, Iconoir.Plus, { asks.launch { if (draft.keep(vm, v)) nav.go("pair-device") } }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
     } else {
         val scope = rememberCoroutineScope()
+        var renaming by remember { mutableStateOf<Seen?>(null) }
         var removing by remember { mutableStateOf<Seen?>(null) }
         var failed by remember { mutableStateOf(false) }
         GroupLabel(say.syncSectionDevices)
         GroupCard(Modifier.testTag("your-devices")) {
-            GroupRow(vm.name, subtitle = say.syncThisDevice, icon = kindIcon(vm.kind))
+            val pencil: @Composable RowScope.() -> Unit = {
+                Icon(Iconoir.EditPencil, say.rename, Modifier.padding(start = 10.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val me = v.me.takeIf { v.on }
+            GroupRow(
+                v.me?.name ?: vm.name, me?.let { { renaming = it } }, Modifier.testTag("rename-this-device"),
+                subtitle = say.syncThisDevice, icon = kindIcon(vm.kind), trailing = pencil.takeIf { me != null },
+            )
             val now = remember(v.devices) { System.currentTimeMillis() }
             v.devices.forEachIndexed { index, d ->
-                GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = kindIcon(d.kind), divider = v.on || index < v.devices.lastIndex) {
-                    if (v.on) TextAction(say.syncResetConfirm, { removing = d }, Modifier.testTag("unpair-${d.device}"))
-                }
+                GroupRow(
+                    d.name, if (v.on) ({ renaming = d }) else null, Modifier.testTag("rename-${d.device}"),
+                    subtitle = say.syncSeen(d, now), icon = kindIcon(d.kind), divider = v.on || index < v.devices.lastIndex, trailing = pencil.takeIf { v.on },
+                )
             }
             if (v.on) GroupRow(say.syncPair, { nav.go("pair-device") }, Modifier.testTag("pair-device"), icon = Iconoir.Plus, divider = false)
+        }
+        NoriDialog(renaming, { renaming = null }) { d ->
+            RenameDialog(
+                d.chosenName ?: d.ownName, d.ownName, { renaming = null }, title = d.name, note = say.syncRenameNote, most = DEVICE_NAME_MOST,
+                // This device leaves with Unpair this device, below.
+                startButton = if (d.device == v.me?.device) null else ({
+                    TextAction(say.syncResetConfirm, { renaming = null; removing = d }, Modifier.testTag("unpair-${d.device}"), destructive = true)
+                }),
+            ) { name -> renaming = null; vm.renameDevice(d.device, name) }
         }
         NoriDialog(removing, { removing = null }) { d ->
             AlertCard(
