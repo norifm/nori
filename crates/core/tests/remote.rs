@@ -2518,6 +2518,12 @@ fn a_device_disconnected_plays_on_and_neither_follows_the_other_until_connected(
     assert!(desk.ops.try_recv().is_err(), "nothing replaced the house's queue");
     assert!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()) == ["run1", "run2"], "its own queue waits here");
 
+    // Disconnected and connected in one go, before the desk's word is back: connected it stays.
+    phone.remote.clone().disconnect();
+    phone.remote.clone().connect(desk_id.clone());
+    relay.sim.pass(Duration::from_secs(30));
+    assert!(phone.remote.active().is_some() && page(&phone, &desk_id) == Some(DevicePage::Disconnect));
+
     // Disconnected again, and connected from the other side this time.
     phone.remote.clone().disconnect();
     desk.remote.clone().played(Playing { playing: false, position_ms: 9_500, index: Some(0), ..Default::default() });

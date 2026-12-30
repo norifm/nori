@@ -46,22 +46,20 @@ impl Aparts {
         true
     }
 
-    /// Device `id` said `theirs` of this one, or nothing. Whether anything changed here.
+    /// Device `id` said `theirs` of this one, or nothing. Whether anything changed here. A pair connected again
+    /// keeps its count: forgotten, an older word still on its way would part the two once more.
     pub fn heard(&mut self, id: &str, theirs: Option<&Apart>) -> bool {
-        let mine = self.of(id);
-        if let Some(t) = theirs.filter(|t| mine.is_none_or(|m| t.n > m.n)) {
-            // Connected is how two devices start: there is nothing to keep of it.
-            if mine.is_none() && !t.on {
-                return false;
-            }
+        let Some(t) = theirs else { return false };
+        let news = match self.of(id) {
+            // Two choices made at once, neither knowing of the other: apart, on both.
+            Some(m) => t.n > m.n || t.n == m.n && t.on && !m.on,
+            // Connected is how two devices start.
+            None => t.on,
+        };
+        if news {
             self.put(Apart { id: id.into(), ..t.clone() });
-            return true;
         }
-        // Connected again, and the other knows, as it says the same or keeps nothing anymore.
-        if mine.is_some_and(|m| !m.on && theirs.is_none_or(|t| t.n == m.n)) {
-            return self.forget(id);
-        }
-        false
+        news
     }
 
     /// Device `id` left the group.
@@ -76,22 +74,24 @@ impl Aparts {
 mod tests {
     use super::*;
 
-    /// Two devices, each hearing the other's side in turn.
     #[test]
-    fn both_come_to_the_last_choice_and_keep_nothing_once_connected() {
+    fn both_come_to_the_last_choice_whatever_arrives_late() {
         let (mut a, mut b) = (Aparts::default(), Aparts::default());
         let said = |s: &Aparts, of: &str| s.of(of).cloned();
-        assert!(a.choose("b", true, None));
-        assert!(!a.choose("b", true, None));
-        assert!(b.heard("a", said(&a, "b").as_ref()) && b.has("a"));
-        assert!(!b.heard("a", said(&a, "b").as_ref()), "said again, it is no news");
-        // Connected on the other one, while this one is away and still says otherwise.
-        assert!(b.choose("a", false, said(&a, "b").as_ref()));
-        assert!(!b.heard("a", said(&a, "b").as_ref()) && !b.has("a"));
-        assert!(a.heard("b", said(&b, "a").as_ref()) && !a.has("b"));
-        assert!(b.heard("a", said(&a, "b").as_ref()) && b.0.is_empty());
-        // Before `a` heard that `b` keeps nothing, it is disconnected there again: that is the newer choice.
-        assert!(b.choose("a", true, said(&a, "b").as_ref()));
-        assert!(a.heard("b", said(&b, "a").as_ref()) && a.has("b"));
+        assert!(a.choose("b", true, None) && !a.choose("b", true, None));
+        let first = said(&a, "b");
+        assert!(b.heard("a", first.as_ref()) && b.has("a"));
+        assert!(!b.heard("a", first.as_ref()), "said again, it is no news");
+        // Connected again before `b`'s word is back: what `b` said before it heard, nothing or the first
+        // choice, does not part them.
+        assert!(a.choose("b", false, None));
+        assert!(!a.heard("b", None) && !a.heard("b", said(&b, "a").as_ref()) && !a.has("b"));
+        assert!(b.heard("a", said(&a, "b").as_ref()) && !b.has("a"));
+        assert!(!b.heard("a", first.as_ref()) && !b.has("a"));
+        // The other one's turn, and then both at once.
+        assert!(b.choose("a", true, said(&a, "b").as_ref()) && a.heard("b", said(&b, "a").as_ref()) && a.has("b"));
+        assert!(a.choose("b", false, None) && b.choose("a", false, None));
+        assert!(!a.heard("b", said(&b, "a").as_ref()) && !b.heard("a", said(&a, "b").as_ref()));
+        assert!(!a.has("b") && !b.has("a"));
     }
 }

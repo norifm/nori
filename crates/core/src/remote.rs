@@ -2674,14 +2674,15 @@ impl Inner {
 
     /// Whether device `id`, mirrored here, can be left playing: not while a jam or a queue is on its way
     /// between the two.
-    fn can_leave(&self, id: &str) -> bool {
-        !self.jams() && !self.hosts_jam(id) && self.active.taking().is_none() && self.handed_at_rev.is_none()
+    fn can_leave(&self, id: &str, now: i64) -> bool {
+        let handing = self.active.mirror().and_then(|m| m.pending_cast.as_ref()).is_some_and(|p| now < p.until);
+        !handing && !self.jams() && !self.hosts_jam(id) && self.active.taking().is_none() && self.handed_at_rev.is_none()
     }
 
     /// What device `id`'s page offers.
-    fn page_of(&self, id: &str) -> Option<DevicePage> {
+    fn page_of(&self, id: &str, now: i64) -> Option<DevicePage> {
         match self.active.mirror().is_some_and(|m| m.id == id) {
-            true => self.can_leave(id).then_some(DevicePage::Disconnect),
+            true => self.can_leave(id, now).then_some(DevicePage::Disconnect),
             false => (self.plays(id) && !self.jams() && !self.hosts_jam(id)).then_some(DevicePage::Connect),
         }
     }
@@ -3307,14 +3308,16 @@ impl Remote {
             if stays {
                 return self.refused_by(d, Refusal::JamStaysHere);
             }
+            let connects = !cast && { let i = self.inner.lock(); i.apart.has(d) && i.plays(d) };
+            // First, for the profile it has open to find it when that opens here.
+            self.choose_apart(d, false);
             if self.switch_first(d, AfterSwitch::Pick { cast }) {
                 return;
             }
             // Disconnected, it plays its own: picked, that is not to be replaced.
-            if !cast && { let i = self.inner.lock(); i.apart.has(d) && i.plays(d) } {
+            if connects {
                 return self.connect(d.to_string());
             }
-            self.choose_apart(d, false);
         }
         self.clone().set_discovering(false);
         // Picked here again while the queue asked for is on its way: asked anew, the device would hand
@@ -3401,7 +3404,7 @@ impl Remote {
             if changed {
                 i.apart.save(&self.client.core.session.settings);
             }
-            let leaves = changed && i.active.mirror().is_some_and(|m| i.apart.has(&m.id) && i.can_leave(&m.id));
+            let leaves = changed && i.active.mirror().is_some_and(|m| i.apart.has(&m.id) && i.can_leave(&m.id, self.now()));
             (changed, leaves)
         };
         if leaves {
@@ -3745,7 +3748,7 @@ impl Remote {
         let i = self.inner.lock();
         let active = i.active.mirror().map(|m| m.id.as_str());
         let song = |m: &Member| m.state.as_ref().filter(|s| s.playing || active == Some(m.id.as_str())).and_then(|s| s.entries.iter().find(|e| Some(e.index) == s.index).cloned());
-        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: self.listed_name(&i, &m.id, m.name.clone()), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false, page: i.page_of(&m.id) };
+        let seen = |m: &Member, age_ms: i64, nearby: bool| RemoteDevice { id: m.id.clone(), name: self.listed_name(&i, &m.id, m.name.clone()), kind: m.kind, state: m.state.clone(), now: song(m), age_ms, nearby, refused: i.refused.get(&m.id).copied(), elsewhere: false, page: i.page_of(&m.id, now) };
         let mut out: Vec<RemoteDevice> = Vec::new();
         for id in i.peers.iter().map(|p| p.member.id.as_str()).chain(i.group.iter().map(|m| m.id.as_str())) {
             let Some((m, received)) = i.heard_of(id).filter(|(m, _)| m.state.is_some() && !out.iter().any(|d| d.id == m.id)) else { continue };
@@ -3764,7 +3767,7 @@ impl Remote {
     /// before. Neither follows the other anymore, until either is connected to the other ([`Remote::connect`],
     /// [`Remote::pick`]) or takes its music. A jam goes on where it is hosted: nothing happens while there is one.
     pub fn disconnect(self: Arc<Self>) {
-        let Some(id) = ({ let i = self.inner.lock(); i.active.mirror().map(|m| m.id.clone()).filter(|id| i.can_leave(id)) }) else { return };
+        let Some(id) = ({ let i = self.inner.lock(); i.active.mirror().map(|m| m.id.clone()).filter(|id| i.can_leave(id, self.now())) }) else { return };
         self.choose_apart(&id, true);
         self.set_active(None, Becomes::Followed);
         self.end_foresight();
@@ -3774,9 +3777,11 @@ impl Remote {
     /// Controls device `device`, which goes on with what it plays; music playing here pauses. One that plays
     /// nothing is picked ([`Remote::pick`]).
     pub fn connect(self: Arc<Self>, device: String) {
-        let (follows, playing) = {
-            let i = self.inner.lock();
-            (i.plays(&device) && !i.jams() && i.active.taking().is_none(), i.playing.playing)
+        let follows = {
+            let mut i = self.inner.lock();
+            // Another device picked before is not to take over once its profile is open.
+            i.switching = None;
+            i.plays(&device) && !i.jams() && i.active.taking().is_none()
         };
         self.choose_apart(&device, false);
         if !follows {
@@ -3785,9 +3790,7 @@ impl Remote {
         self.clone().set_discovering(false);
         // As handing it a queue does: mirrored before the pause here can be told.
         self.set_active(Some(device), Becomes::Followed);
-        if playing {
-            self.player.apply(Op::Pause);
-        }
+        self.player.apply(Op::Pause);
         self.player.stop_cast();
         self.shown.changed();
     }

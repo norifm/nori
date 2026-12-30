@@ -19,6 +19,7 @@ pub enum PlaceDetail {
     None,
     Refused,
     Offline,
+    /// Its song. For the local device, only while music plays here, which the client knows.
     Playing,
     /// The local device, while another one is controlled: picking it moves the music here.
     Bring,

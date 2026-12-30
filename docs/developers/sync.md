@@ -732,6 +732,21 @@ member by that identity. The receiver maps it to its own profile ID before looki
 servers can give unrelated songs the same ID. A transfer with an unknown source must fail before
 the sender pauses.
 
+### Leaving a device that plays
+
+`Remote::disconnect` lets go of the device controlled and leaves it playing. The local player shows its own queue
+again, paused, and both devices can play at once. Neither takes up the other's playback by itself anymore,
+whichever is opened or stops first. `Remote::connect` joins them again, from either side, and so does picking the
+device. Neither replaces the queue of a disconnected device that plays.
+
+Each device keeps the choice over a restart (`crates/core/src/remote/apart.rs`) and publishes its side in
+`DeviceState::apart`, so it needs no message of its own and works at a door as in the group's room. A count tells
+the newer of two choices, and stays once they are connected again, so a late word cannot part them. An older nori says nothing and
+may still follow the other device.
+
+`RemoteDevice::page` says what a device's page in the picker offers. There is none while a jam or a queue is on
+its way between the two.
+
 ### Devices on different profiles
 
 Each device chooses its own profile. Opening another one changes nothing on the others.
