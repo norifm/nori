@@ -2424,6 +2424,7 @@ pub(super) fn trade_last_line(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
             band: Some(Band { low_hz: 350.0, high_hz: 6_600.0 }),
         });
         next.reverb = Some(room(3, 4.8, -3.0));
+        if !super::moves::make_room(&mut next, a, b) { next.echo = None; }
         next.reason += ", one bar of drums between the voices";
         *m = next;
     } else {
@@ -3941,6 +3942,19 @@ mod tests {
         assert_eq!(next.in_song_ms(next.duration_ms as f64), m.in_song_ms(m.duration_ms as f64));
         assert_eq!(next.bass_swap.unwrap().at_ms, 6_000);
         assert_eq!(next.echo.unwrap().delay_ms, 750);
+        // The repeats are far enough under a full verse. A soft one needs them to step back as it starts.
+        let measured = TrackAnalysis { lufs: -14.0, tail: Some(Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() }), ..a.clone() };
+        let verse = |level: u8| {
+            let (mut b, mut q) = (b.clone(), m.clone());
+            b.vocal_start_ms = 13_500;
+            b.head.as_mut().unwrap().levels[67..].fill(level);
+            trade_last_line(&mut q, &measured, &b, room, DJ_DRIFT_LIMIT);
+            (q.wall_of_in_song(13_500.0) as i64, q.echo.unwrap().duck)
+        };
+        assert_eq!(verse(28).1, None);
+        let (word, duck) = verse(52);
+        let duck = duck.unwrap();
+        assert!(duck.at_ms + duck.len_ms == word && (-8.0..-4.0).contains(&duck.db), "{duck:?} for {word}");
         let mut capped = m.clone();
         trade_last_line(&mut capped, &a, &b, Room { max_len: 18_000, ..room }, DJ_DRIFT_LIMIT);
         assert!(capped.sounds_same(&m), "the extra bar would exceed the mix length");

@@ -130,6 +130,10 @@ impl Host for CoreApp {
         self.session.planner.parting(outgoing_seq, parting);
     }
 
+    fn mix_step(&mut self, from: u64, step: nori_player::played::Step) {
+        self.session.planner.mix_step(from, step);
+    }
+
     fn ends_by(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64, plan: Option<&Plan>) {
         self.session.planner.ends_by(outgoing_id, outgoing_seq, plan);
     }
@@ -156,6 +160,10 @@ impl Host for CoreApp {
 }
 
 impl App for CoreApp {
+    fn sung_opening(&mut self, pair: (u64, u64), plan: &Plan) -> Option<nori_player::types::TransitionPlan> {
+        self.session.planner.sung_opening(pair, plan)
+    }
+
     fn clock(&mut self, now_ms: i64) {
         self.now_ms = now_ms;
     }

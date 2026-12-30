@@ -6385,9 +6385,7 @@ impl Remote {
     }
 
     fn own_queue(&self) -> OwnQueue {
-        let session = &self.client.core.session;
-        let (songs, order) = session.playlist(|p| (p.ids().to_vec(), p.lit().then(|| p.play_order().map(|i| i as u32).collect())));
-        OwnQueue { songs, order, marks: session.marks() }
+        self.client.core.session.marked(|p, marks| OwnQueue { songs: p.ids().to_vec(), order: p.lit().then(|| p.play_order().map(|i| i as u32).collect()), marks })
     }
 
     /// Whether every one of `songs` opens here with no other device's help: none is a paired device's file,
@@ -7018,11 +7016,10 @@ impl Remote {
         };
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
-        let (entries, index, order, shuffle, repeat, rev) = session.playlist(|p| {
+        let (entries, index, order, shuffle, repeat, rev, marks) = session.marked(|p, marks| {
             let entries: Vec<_> = p.ids().iter().cloned().zip(p.seqs().iter().copied()).collect();
-            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat(), p.rev())
+            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat(), p.rev(), marks)
         });
-        let marks = session.marks();
         let Some(current) = index.or(hosts.then_some(0)) else {
             // The queue may have cleared since the controller saw it. An
             // acknowledgment without a queue would leave it waiting.
@@ -8042,8 +8039,8 @@ fn fitted_with(op: Op, most: usize, own_handoff: bool, on_queue: impl FnOnce(&[b
             on_queue(&kept);
             let marked = marks.is_some();
             let marks = marks.unwrap_or_default();
-            let q = crate::queue_of(crate::PlayQueue { songs, index, position_ms: 0, origin: marks.origin, order, repeat, queued: marks.queued, auto: marks.auto }, kept);
-            let marks = marked.then_some(nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto });
+            let q = crate::queue_of(crate::PlayQueue { songs, index, position_ms: 0, origin: marks.origin, order, repeat, queued: marks.queued, auto: marks.auto, arranged: marks.arranged }, kept);
+            let marks = marked.then_some(nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto, arranged: q.arranged });
             // A mix is out of the song it starts at.
             let mix = mix.map(|m| Mix { from: q.index, ..m });
             Op::Replace { songs: q.songs, index: q.index, position_ms, play, order: q.order, shuffle, repeat, transfer, listen, mix, marks, jam }
@@ -9472,7 +9469,7 @@ mod tests {
         let one = serde_json::to_vec(&songs[999]).unwrap().len() + 1;
         let replace = |order: Option<Vec<u32>>, index: u32| Op::Replace {
             shuffle: order.is_some(), songs: songs.clone(), index, position_ms: 7, play: true, order, repeat: 0, transfer: None, listen: None, mix: None,
-            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], origin: None }), jam: None,
+            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], ..Default::default() }), jam: None,
         };
         assert_eq!(fitted(replace(None, 950), usize::MAX), replace(None, 950), "one that fits goes whole");
         let Op::Replace { songs: sent, index, position_ms: 7, marks: Some(marks), .. } = fitted(replace(None, 950), one * 100) else { panic!() };
@@ -9513,6 +9510,53 @@ mod tests {
                 assert_eq!(p.ids()[p.previous().unwrap()].id, "s001");
             });
         }
+    }
+
+    /// How far the user's order reaches goes with a queue handed over, whole or in part, each song in it twice.
+    #[test]
+    fn a_handoff_says_how_far_the_order_is_settled() {
+        let dir = nori_testdir::TempDir::new("settled-handoff");
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
+        let (laptop, sends) = with_nearby_phone(&client, &dir);
+        laptop.inner.lock().routes.insert("phone".into(), "paired".into());
+        let session = &client.core.session;
+        let count = 300;
+        let ids: Vec<ItemKey> = (0..count).map(|i| ItemKey::own(format!("s{}", i % (count / 2)))).collect();
+        session.register(ids.iter().map(|k| Song { title: "t".repeat(100), ..Song::only_key(k.clone()) }).collect());
+        for to in [10, 25, 40, 250] {
+            session.set_shuffled(ids.clone(), (0..count).rev().collect(), None, None);
+            let at = |turn: usize| session.playlist(|p| p.upcoming().nth(turn).unwrap() as u32);
+            session.move_range(at(2), at(2) + 1, at(to));
+            let moved = at(to);
+            laptop.transfer(&Via::Group, &laptop.id, "phone".into(), None, Asks::default()).unwrap();
+            let sent = sends.queue.lock().waiting.drain(..).find_map(|o| match o {
+                Out::Send(_, out) => match out.body {
+                    Some(Body::Command { op, .. }) if matches!(*op, Op::Replace { .. }) => Some(*op),
+                    _ => None,
+                },
+                _ => None,
+            }).expect("the queue went");
+            let arrives = |op: Op| {
+                let text = serde_json::to_string(&op).unwrap();
+                let Op::Replace { songs, index, order, shuffle, repeat, marks, .. } = serde_json::from_str(&text).unwrap() else { panic!() };
+                let there = nori_queue::Session::new(crate::settings_store::Settings::new());
+                there.handed(songs.iter().map(crate::Keyed::key).collect(), index, order, shuffle, repeat, marks);
+                let last = there.marks().arranged.expect("settled") as usize;
+                there.playlist(|p| (p.len(), p.upcoming().position(|i| i == last).unwrap(), p.ids()[last].clone()))
+            };
+            assert_eq!(arrives(sent.clone()), (count as usize, to, ids[moved as usize].clone()));
+            // A hundred songs fit: settled up to the one moved, or all of them.
+            let Op::Replace { songs, .. } = &sent else { panic!() };
+            let one = serde_json::to_vec(&songs[299]).unwrap().len() + 1;
+            let (len, last, id) = arrives(fitted(sent, one * 100));
+            assert!((100..=102).contains(&len), "{len}");
+            if to < 100 {
+                assert_eq!((last, &id), (to, &ids[moved as usize]));
+            } else {
+                assert_eq!(last, len - 1);
+            }
+        }
+        laptop.stop();
     }
 
     #[test]
@@ -10701,21 +10745,43 @@ mod tests {
 
     #[test]
     fn a_planned_mix_reaches_guests_whole() {
-        let settings = nori_player::types::AutoMixSettings { max_transition_s: 8.0, ..Default::default() };
+        use nori_player::types::{AutoMixSettings, InLoop, LoopPickup, TransitionKind};
+
+        let settings = AutoMixSettings { max_transition_s: 8.0, ..Default::default() };
         let mut t = nori_player::automix::plan::plan(None, None, 200_000, 180_000, &settings);
         t.tempo_ratio = 1.03;
         t.tempo_ramp_ms = 2_500;
         let plan = engine_plan(&t, &ItemKey::own("s2")).expect("a mix");
         let entries = [Entry { index: 4, id: "s1".into(), ..Default::default() }, Entry { index: 5, id: "s2".into(), ..Default::default() }];
-        let mix = mix_of(4, &plan).unwrap();
-        let wire: Mix = serde_json::from_str(&serde_json::to_string(&mix).unwrap()).unwrap();
+        let sent = |plan: &Plan| -> Mix {
+            let mix = mix_of(4, plan).unwrap();
+            serde_json::from_str(&serde_json::to_string(&mix).unwrap()).unwrap()
+        };
+        let wire = sent(&plan);
         // A plan from a device that knows of no old singer to take out has no such field, and one that does keeps it.
         assert!(!wire.plan.contains("unsung"));
         let open = Plan { parted: Some(Box::new(TransitionPlan { out_unsung_from_ms: Some(190_000), ..t })), ..plan.clone() };
         assert_eq!(mix_of(4, &open), None, "not settled yet");
         let swap = Plan { mixer: *open.parted.unwrap(), parted: None, ..open };
         assert_eq!(plan_of(&mix_of(4, &swap).unwrap(), &entries).unwrap().1, swap);
-        assert_eq!(plan_of(&wire, &entries), Some((ItemKey::own("s1"), plan)));
+        assert_eq!(plan_of(&wire, &entries), Some((ItemKey::own("s1"), plan.clone())));
         assert_eq!(plan_of(&Mix { from: 9, ..wire }, &entries), None, "not in the queue window");
+
+        // An older host sends the same repeats without the pickup control.
+        let mut t = plan.mixer;
+        t.kind = TransitionKind::BeatMatched;
+        t.in_start_ms = 5_000;
+        t.in_loop = Some(InLoop { ms: 2_000, repeats: 2 });
+        let ordinary = sent(&engine_plan(&t, &plan.incoming_id).unwrap());
+        assert!(!ordinary.plan.contains("loop_pickup"));
+        assert_eq!(plan_of(&ordinary, &entries).unwrap().1.mixer, t);
+
+        t.loop_pickup = Some(LoopPickup { cue_ms: t.in_start_ms, slice_ms: 2_000, tempo_ratio: t.tempo_ratio });
+        let mut protected = sent(&engine_plan(&t, &plan.incoming_id).unwrap());
+        assert_eq!(plan_of(&protected, &entries).unwrap().1.mixer, t);
+
+        t.in_start_ms += 1;
+        protected.plan = serde_json::to_string(&t).unwrap();
+        assert_eq!(plan_of(&protected, &entries), None, "pickup checked for a different cue");
     }
 }

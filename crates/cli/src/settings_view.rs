@@ -1867,7 +1867,6 @@ fn option_words(name: &str, v: &str) -> String {
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
         ("autoMix", "OFF") => tr("Off").into(),
-        ("autoMix", "SMOOTH") => tr("Smooth").into(),
         ("autoMix", "DJ") => "DJ".into(),
         ("autoFillBasis", "SIMILAR") => tr("Similar music").into(),
         ("autoFillBasis", "ARTIST") => tr("The same artist").into(),

@@ -59,7 +59,7 @@ impl Rig {
         let ids: Vec<&str> = songs.iter().map(|s| s.0).collect();
         let secs: Vec<usize> = songs.iter().map(|s| s.1).collect();
         let dir = nori_testdir::TempDir::new(name);
-        let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+        let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
         let prefs = core.session.settings.current().unwrap();
         let store = Store::open(dir.join("music"), 256 << 20).unwrap();
         let songs: Vec<Song> = ids
@@ -187,7 +187,7 @@ fn each_setting_change_is_planned_with() {
     let cases: [Case; 3] = [
         ("crossfadeSec", "3", |n| n.duration_ms > 0 && n.duration_ms <= 3_000),
         ("crossfadeSec", "5", |n| n.duration_ms > 3_000 && n.duration_ms <= 5_000),
-        ("autoMix", "SMOOTH", |n| n.kind != nori_player::types::TransitionKind::Gapless),
+        ("autoMix", "DJ", |n| n.kind != nori_player::types::TransitionKind::Gapless),
     ];
     for (k, (name, value, ok)) in cases.into_iter().enumerate() {
         rig.set(name, value);
@@ -218,7 +218,7 @@ fn automix_on_before_play_mixes() {
     rig.engine.set_settings(settings(&prefs, Default::default()));
     rig.engine.play_at(2, 0);
     assert!(rig.until(20, |r| r.engine.status().index == Some(2) && r.engine.status().position_ms > 2_000));
-    let effect = rig.set_only("autoMix", "SMOOTH");
+    let effect = rig.set_only("autoMix", "DJ");
     rig.engine.play_at(0, 0);
     rig.relay(effect);
     assert!(rig.until(20, |r| r.engine.status().index == Some(0) && r.engine.status().position_ms > 1_000));

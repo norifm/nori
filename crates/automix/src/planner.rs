@@ -10,13 +10,14 @@ use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
 use nori_player::automix::flow;
-use nori_player::automix::plan::{matches_duration, tempo_limit};
+use nori_player::automix::plan::{matches_duration, sung_opening, tempo_limit};
 #[cfg(test)]
 use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
-use nori_player::transitions::{engine_plan, pick, plans, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
+use nori_player::played::{differing, Answer, Change, Changed, Offers, Record, Step, Trace};
+use nori_player::transitions::{engine_plan, pick, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
-use nori_player::types::{AutoMixSettings, TrackAnalysis, TransitionPlan};
+use nori_player::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;
 
 use super::mixing::{adopt, refined, Mixing};
@@ -36,6 +37,8 @@ struct Made {
     pair: Option<(u64, u64)>,
     note: TransitionNote,
     plan: Option<Plan>,
+    /// An alternative for this exact plan and window if its incoming voice is still present.
+    sung: Option<Box<(u64, TransitionPlan)>>,
 }
 
 /// The sending device's sequence numbers don't apply here. Bind the
@@ -66,11 +69,13 @@ struct State {
     /// learn the plan out of the song heard once the host's decoder has planned the next one.
     made: Vec<Made>,
     handed: Option<Handed>,
+    /// What became of each mix, while [`Planner::trace_mixes`] is on.
+    trace: Option<Trace>,
 }
 
 impl State {
     const fn new() -> Self {
-        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, partings: [(0, Parting::Open); 2], none: None, made: Vec::new(), handed: None }
+        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, partings: [(0, Parting::Open); 2], none: None, made: Vec::new(), handed: None, trace: None }
     }
 
     fn take_prefs(&mut self, prefs: TransitionPrefs) {
@@ -123,11 +128,15 @@ impl State {
     }
 
     fn keep(&mut self, pair: Option<(u64, u64)>, note: TransitionNote, plan: Option<Plan>) {
-        self.forget(pair.map(|p| p.0));
+        self.remember(Made { pair, note, plan, sung: None });
+    }
+
+    fn remember(&mut self, made: Made) {
+        self.forget(made.pair.map(|p| p.0));
         if self.made.len() >= NOTES_KEPT {
             self.made.remove(0);
         }
-        self.made.push(Made { pair, note, plan });
+        self.made.push(made);
     }
 }
 
@@ -149,6 +158,8 @@ pub struct Planner {
     beats_read: AtomicBool,
     /// Told when an analysis is stored or forgotten, or the window moves: what [`Planner::may_measure`] reads.
     pub changed: nori_tasks::Notify,
+    /// Whether `state` holds a trace, so that the player's steps lock nothing while it does not.
+    tracing: AtomicBool,
     /// Where plugins answer for AutoMix; None with none that does.
     mixing: Mutex<Option<Arc<dyn Mixing>>>,
 }
@@ -168,13 +179,35 @@ impl Planner {
     }
 
     pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None) })
     }
 
     /// Where plugins answer for AutoMix from now on.
     pub fn set_mixing(&self, mixing: Option<Arc<dyn Mixing>>) {
         *self.mixing.lock() = mixing;
         self.analyses_changed();
+    }
+
+    /// Keeps what becomes of each mix from now on ([`Planner::mixes`]), for tests and tools: in memory, the last few only.
+    pub fn trace_mixes(&self, on: bool) {
+        self.state.lock().trace = on.then(Trace::default);
+        self.tracing.store(on, Ordering::Relaxed);
+    }
+
+    /// What became of the last mixes, oldest first.
+    pub fn mixes(&self) -> Vec<Record> {
+        self.state.lock().trace.iter().flat_map(Trace::records).cloned().collect()
+    }
+
+    /// The player took a step of the ending of stream `from`. One line is logged of an ending that is over.
+    pub fn mix_step(&self, from: u64, step: Step) {
+        if !self.tracing.load(Ordering::Relaxed) {
+            return;
+        }
+        let line = self.state.lock().trace.as_mut().and_then(|t| t.step(from, step)).map(Record::to_string);
+        if let Some(line) = line {
+            alog::info(&line);
+        }
     }
 
     /// Song `song`'s `track` as plugins refine nori's analysis of it; as it is when none does, or what
@@ -286,26 +319,47 @@ impl Planner {
         let (a, b) = if prefs.auto_mix { (self.analysis(&o.id), self.analysis(&n.id)) } else { (None, None) };
         let gapless = chosen.gapless(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms);
         chosen.settings.gapless = mixing.as_ref().and_then(|m| m.mixes(&o.id, &n.id, !gapless)).map_or(gapless, |mixes| !mixes);
-        let (mut t, mut parted) = plans(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings, parting);
+        let mut offers = self.tracing.load(Ordering::Relaxed).then(Offers::default);
+        let (mut t, mut parted) = plans_telling(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings, parting, offers.as_mut());
+        let mut answer = offers.map(|offers| Answer { seq, offers: Some(offers), chosen: t.clone(), changes: Vec::new(), plugin_refused: false, given: None });
         let theirs = mixing.as_ref().and_then(|m| m.plan(&o.id, &n.id, a.as_ref(), b.as_ref(), &t));
+        let own = theirs.is_none();
         if let Some(p) = theirs {
             let max_tempo_pct = (tempo_limit(&chosen.settings) * 100.0) as f32;
             match adopt(&t, p, o.duration_ms, n.duration_ms, max_tempo_pct) {
                 Some(mut adopted) => {
                     // A plugin can change tempo even when nori only planned a fade.
                     adopted.keep_pitch = chosen.settings.keep_pitch;
+                    if let Some(answer) = &mut answer {
+                        let squeezed = adopted.kind != TransitionKind::Gapless && t.duration_ms > 0 && adopted.duration_ms != t.duration_ms;
+                        answer.changes.push(Changed { why: Change::Plugin { squeezed }, fields: differing(&t, &adopted), plan: adopted.clone() });
+                    }
                     (t, parted) = (adopted, None);
                 }
-                None => alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title)),
+                None => {
+                    alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title));
+                    if let Some(answer) = &mut answer {
+                        answer.plugin_refused = true;
+                    }
+                }
             }
         }
         let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (self.unread(&a, &o.id, MixEnd::Outro) || self.unread(&b, &n.id, MixEnd::Intro)), parted, ..p });
+        // The extra ride assumes leveled decks. Keep the original plan for
+        // unscaled audio, plugin proposals and unsettled endings.
+        let sung = if own && prefs.auto_mix && prefs.style == MixStyle::Dj && prefs.replay_gain
+            && plan.as_ref().is_some_and(|p| !p.awaits_analysis && p.parted.is_none()) {
+            a.as_ref().zip(b.as_ref()).and_then(|(a, b)| sung_opening(&t, a, b)).map(|m| Box::new((generation, m)))
+        } else { None };
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
         let planned_before = {
             let mut p = self.state.lock();
             p.none = plan.is_none().then_some((seq, generation, None));
             let before = p.made.iter().any(|m| m.pair == pair && m.note == note);
-            p.keep(pair, note, plan.clone());
+            p.remember(Made { pair, note, plan: plan.clone(), sung });
+            if let (Some(trace), Some(answer)) = (&mut p.trace, answer) {
+                trace.answered(Answer { given: plan.clone(), ..answer });
+            }
             before
         };
         if let Some(told) = &*self.planned.lock() {
@@ -329,6 +383,26 @@ impl Planner {
         plan
     }
 
+    /// Commit only the alternative made alongside this exact pair, while the
+    /// queue and analyses are still current. Never ask for a new plan here.
+    pub fn sung_opening(&self, pair: (u64, u64), plan: &Plan) -> Option<TransitionPlan> {
+        // A busy planner is another reason to keep the ordinary duck.
+        let mut state = self.state.try_lock()?;
+        if state.handed.is_some() || plan.awaits_analysis || plan.parted.is_some() { return None; }
+        let generation = state.generation;
+        let made = state.made.iter_mut().find(|m| m.pair == Some(pair))?;
+        if made.sung.as_ref()?.0 != generation { return None; }
+        let current = made.plan.as_mut()?;
+        if current != plan { return None; }
+        let planned = self.planned.try_lock()?;
+        let (_, sung) = *made.sung.take()?;
+        current.mixer = sung.clone();
+        made.note.reason.clone_from(&sung.reason);
+        drop(state);
+        if let Some(told) = &*planned { told(); }
+        Some(sung)
+    }
+
     /// The player's word on the ending of queue entry `seq`: plans out of it are made with it from now on.
     pub fn parting(&self, seq: u64, parting: Parting) {
         let p = &mut self.state.lock().partings;
@@ -349,6 +423,7 @@ impl Planner {
             Some(plan) => TransitionNote::of(outgoing_id, &plan.incoming_id, &plan.mixer, true),
             None => TransitionNote { kind: TransitionKind::Gapless, duration_ms: 0, ..last.note.clone() },
         };
+        last.sung = None;
         last.plan = plan.cloned();
         drop(p);
         if let Some(told) = &*self.planned.lock() {
@@ -376,19 +451,42 @@ impl Planner {
         (prefs.auto_mix && prefs.beat_match && !self.transitions_off()).then(|| prefs.mix())
     }
 
+    /// Seed shuffle with the same preceding mix as playback. The
+    /// queue can change between draws, including repeated song IDs.
+    pub fn previous_move(&self, seq: u64) -> Option<TransitionKind> {
+        let state = self.state.lock();
+        state.previous(state.seqs.iter().position(|&id| id == seq)?)
+    }
+
     /// Song `id` as [`Planner::flows_into`] takes it; None while it is not analysed.
     pub fn heard(&self, id: &ItemKey) -> Option<Heard> {
         let track = self.analysis(id)?;
         Some(Heard { ends: flow::Ends::of(&track), track })
     }
 
+    /// Recheck the proposed texture match at the playback cue.
+    pub fn clear_pickup(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> bool {
+        let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
+        nori_player::automix::plan::clear_pickup(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+    }
+
+    /// Reuse the playback clocks, including any last correction that
+    /// the cheaper shortlist did not attempt.
+    pub fn performance(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<nori_player::automix::plan::Performance> {
+        if song.0.radio || next.0.radio { return None; }
+        let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
+        nori_player::automix::plan::Performance::of(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+    }
+
     /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None without a reliable score.
     pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<f64> {
+        self.assess(s, song, next).score()
+    }
+
+    pub fn assess(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> nori_player::automix::plan::Assessment {
+        if song.0.radio || next.0.radio { return Default::default(); }
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
-        if song.0.radio || next.0.radio {
-            return None;
-        }
-        nori_player::automix::plan::worth(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+        nori_player::automix::plan::assess(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// Window songs the queue knows no length of (a YouTube feed's) take the length their analysis
@@ -714,6 +812,54 @@ mod tests {
         assert_eq!((stretched.tempo_ratio, stretched.keep_pitch), (1.04, true));
     }
 
+    /// The same song twice, a plugin planning the ending of the first one shorter and of the second one past its end. Traced,
+    /// each entry has its own reason; not traced, nothing is kept and the plans are the same.
+    #[test]
+    fn a_trace_tells_what_a_plugin_made_of_each_plan() {
+        use crate::mixing::{Proposal, Proposed, Refined};
+        use nori_player::engine::StreamId;
+
+        struct Shorter(AtomicBool);
+        impl Mixing for Shorter {
+            fn mixes(&self, _: &ItemKey, _: &ItemKey, _: bool) -> Option<bool> { None }
+            fn refine(&self, _: &ItemKey, _: &TrackAnalysis) -> Option<Refined> { None }
+            fn plan(&self, _: &ItemKey, _: &ItemKey, _: Option<&TrackAnalysis>, _: Option<&TrackAnalysis>, _: &TransitionPlan) -> Option<Proposal> {
+                let out_start_ms = if self.0.swap(false, Ordering::Relaxed) { 190_000 } else { 199_000 };
+                Some(Proposal { kind: Proposed::Crossfade, out_start_ms, duration_ms: 3_000, in_start_ms: 0, tempo_ratio: 1.0, bass_swap: false, filter: false })
+            }
+        }
+        let run = |traced| {
+            let (planner, ..) = crossfading();
+            planner.trace_mixes(traced);
+            planner.set_mixing(Some(Arc::new(Shorter(true.into()))));
+            planner.transition_window(["a", "b", "a", "b"].map(|id| song(id, 200_000)).into(), vec![1, 2, 3, 4], false);
+            let plans = [1, 3].map(|seq| {
+                let plan = planner.plan_for(&k("a"), seq);
+                let from = StreamId { song: k("a"), seq, serial: 10 * seq };
+                planner.mix_step(from.serial, Step::Planned { from: &from, plan: plan.as_ref() });
+                plan.unwrap()
+            });
+            (plans, planner.mixes())
+        };
+        let (plans, mixes) = run(true);
+        let [first, second] = &mixes[..] else { panic!("{mixes:?}") };
+        for (r, (seq, plan)) in mixes.iter().zip([1, 3].into_iter().zip(&plans)) {
+            assert_eq!((r.from.seq, r.from.serial, r.plans.len(), &r.plans[0].plan), (seq, 10 * seq, 1, &Some(plan.clone())), "{r}");
+        }
+        let answers = [first, second].map(|r| r.plans[0].answer.as_ref().unwrap());
+        let [change] = &answers[0].changes[..] else { panic!("{first}") };
+        assert_eq!((change.why, answers[0].plugin_refused), (Change::Plugin { squeezed: true }, false), "{first}");
+        assert!(change.fields.contains(&"duration_ms") && change.plan == plans[0].mixer && answers[0].chosen.duration_ms == 6_000, "{first}");
+        assert_eq!((answers[1].changes.len(), answers[1].plugin_refused, &answers[1].chosen), (0, true, &plans[1].mixer), "{second}");
+        let (plain, none) = run(false);
+        assert!(none.is_empty() && plain == plans);
+        // Off, a step waits for nobody: this would hang.
+        let (planner, ..) = crossfading();
+        let state = planner.state.lock();
+        planner.mix_step(1, Step::Heard);
+        drop(state);
+    }
+
     /// A planner over an empty database whose crossfade length the test sets (0: off).
     fn crossfading() -> (Arc<Planner>, Arc<Mutex<i32>>, Arc<Mutex<rusqlite::Connection>>) {
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
@@ -980,6 +1126,39 @@ mod tests {
     }
 
     #[test]
+    fn a_wash_keeps_the_fraction_missing_from_the_queue() {
+        use nori_player::types::{Edge, MixStyle};
+        let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
+        let profile = Arc::new(nori_db::Profile::default());
+        profile.set(&db);
+        let prefs = TransitionPrefs { auto_mix: true, beat_match: true, filter_effects: true, bass_swap: true,
+            auto_mix_max_s: MixStyle::Dj.longest_s(), max_tempo_change_pct: MixStyle::Dj.tempo_pct(), style: MixStyle::Dj, ..nori_player::sim::prefs_off() };
+        let planner = Planner::new(profile, Box::new(move || Some(prefs)));
+        let edge = || Some(Edge { db: -11.0, bands: vec![-14.0; 8], chroma: vec![0.0; 12], levels: vec![22; Edge::LEVELS], ..Default::default() });
+        let mut row = nori_model::TrackAnalysis {
+            song_id: "a".into(), analysis_version: ANALYSIS_VERSION, duration_ms: 200_339, lufs: -11.0,
+            silence_end_ms: 200_339, stop_ms: 200_300, mixramp_end_ms: 200_200, bpm: 120.0, outro_bpm: 120.0,
+            vocal_start_ms: 20_000, vocal_end_ms: 180_000, ..Default::default()
+        };
+        // The same song twice. Without the level curves, trust the queue.
+        planner.transition_window(vec![song("a", 200_000), song("a", 200_000)], vec![1, 2], false);
+        let mix = || planner.plan_for(&k("a"), 1).unwrap();
+        super::super::store::put(&db.lock(), &row).unwrap();
+        let before = mix().mixer;
+        assert_eq!(before.out_start_ms + before.out_heard_until_ms() as i64, 200_000);
+        (row.head, row.tail) = (edge(), edge());
+        super::super::store::put(&db.lock(), &row).unwrap();
+        let p = mix();
+        assert_eq!(p.mixer.kind, TransitionKind::ReverbWash);
+        assert_eq!(p.mixer.out_start_ms + p.mixer.out_heard_until_ms() as i64, 200_339);
+        assert!(p.parted.is_none());
+        for (seq, state) in [(1, Parting::Ready), (1, Parting::Refused), (2, Parting::Ready), (1, Parting::Open)] {
+            planner.parting(seq, state);
+            assert_eq!(mix().mixer, p.mixer);
+        }
+    }
+
+    #[test]
     fn previous_move_follows_the_queue_entries() {
         let mut p = State::new();
         p.seqs = vec![1, 2, 3, 4];
@@ -989,6 +1168,36 @@ mod tests {
         assert_eq!(p.previous(3), Some(TransitionKind::EchoOut));
         p.seqs.swap(0, 2);
         assert_eq!(p.previous(1), None, "a different entry now leads into b");
+    }
+
+    #[test]
+    fn only_the_same_current_plan_can_take_its_opening_once() {
+        let (planner, _, _db) = crossfading();
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![1, 2], false);
+        let plan = planner.plan_for(&k("a"), 1).unwrap();
+        let mut delayed = plan.mixer.clone();
+        delayed.in_delay_ms = 1_000;
+        delayed.reason = "waiting for the last line".into();
+        let prepare = || {
+            let mut state = planner.state.lock();
+            let generation = state.generation;
+            state.made.last_mut().unwrap().sung = Some(Box::new((generation, delayed.clone())));
+        };
+        prepare();
+        let mut other = plan.clone();
+        other.mixer.in_start_ms += 1;
+        assert!(planner.sung_opening((1, 3), &plan).is_none());
+        assert!(planner.sung_opening((1, 2), &other).is_none());
+        planner.analyses_changed();
+        assert!(planner.sung_opening((1, 2), &plan).is_none());
+        prepare();
+        let busy = planner.state.lock();
+        assert!(planner.sung_opening((1, 2), &plan).is_none());
+        drop(busy);
+        assert_eq!(planner.sung_opening((1, 2), &plan).unwrap(), delayed);
+        assert_eq!(planner.made(1).flatten().unwrap().mixer, delayed);
+        assert_eq!(planner.notes_for(1, false).0.unwrap().reason, delayed.reason);
+        assert!(planner.sung_opening((1, 2), &plan).is_none());
     }
 
     /// A plan too late for the player: the one it keeps to is what everyone asking gets, note and all.

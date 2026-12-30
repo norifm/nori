@@ -540,7 +540,7 @@ fn an_entered_song_ends_as_one_read_through() {
             let prefs = |p: &mut nori_core::settings::StoredPrefs| {
                 p.crossfade_sec = crossfade;
                 p.crossfade_keep_albums = false;
-                p.auto_mix = if mix { AutoMixMode::Smooth } else { AutoMixMode::Off };
+                p.auto_mix = if mix { AutoMixMode::Dj } else { AutoMixMode::Off };
             };
             let rig = Rig::with(resolving(Arc::new(Both(cdn.clone(), b.clone()))), true, clock, prefs, |core| {
                 core.session.register(vec![nori_core::Song { id: "b".into(), title: "b".into(), duration: 40, suffix: "opus".into(), ..Default::default() }]);

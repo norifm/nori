@@ -417,9 +417,7 @@
     <string name="setup_no_mixing">Bez miksowania</string>
     <string name="setup_no_mixing_detail">Utwory grają w całości, jeden po drugim</string>
     <string name="setup_automix">AutoMix</string>
-    <string name="setup_automix_detail">Łączy każdy utwór z następnym, w rytm</string>
-    <string name="setup_automix_dj">DJ</string>
-    <string name="setup_automix_dj_detail">Pętle, zmiany tempa i dropy, jak u DJ-a</string>
+    <string name="setup_automix_detail">Pętle, zmiany tempa i dropy, jak u DJ-a</string>
     <string name="setup_data">W sieci komórkowej</string>
     <string name="setup_online">Dodatki online</string>
     <string name="setup_original">Oryginalna jakość</string>

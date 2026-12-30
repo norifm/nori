@@ -87,7 +87,7 @@ impl Entrance {
         match self {
             Self::Hit { at, beat } => {
                 meet_stop(m, a, room, at, beat);
-                if let Some(next) = bright_pickup(m, a, b, room, at, beat) {
+                if let Some(next) = dry_pickup(m, a, b, room, at, beat) {
                     *m = next;
                 } else {
                     shape_hit(m, a, b, room, s, at, beat);
@@ -518,7 +518,7 @@ fn after_roll(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Ro
     });
     soften(&mut build);
     build.reason += ", landing on the first downbeat";
-    Some(build)
+    moves::make_room(&mut build, a, b).then_some(build)
 }
 
 /// Put the drumless swell under the departing phrase, even if a
@@ -579,9 +579,51 @@ fn detached_pickup(b: &TrackAnalysis, cue: i64, hit: i64, period: i64) -> bool {
     level(cue, split).zip(level(split, hit)).is_some_and(|(first, last)| first >= -14.0 && last <= -17.0 && first - last >= 5.0)
 }
 
+/// A strong last stroke can give way to a ringing tail. Bring up
+/// only the last half beat of an approaching riff, after its upbeat,
+/// so the two drummers never play a second beat together.
+fn into_release(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, at: i64, beat: i64) -> Option<TransitionPlan> {
+    use super::ear::{BAND, DRUMS};
+
+    let exit = m.out_start_ms + at;
+    let hit = m.in_start_ms + at - m.in_delay_ms;
+    let lead = (30_000.0 / b.intro_bpm).round() as i64;
+    let cue = hit - lead;
+    if !(MIN_FADE_MS..=beat.min(at)).contains(&lead) || cue < b.silence_start_ms || 2 * m.duration_ms > room.in_dur - cue
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= (STEP / 2) as u64)
+        || sings_after(a, (exit - lead) as f64) || super::sings_before(b, hit as f64)
+        || a.vocals.last().is_some_and(|v| v.end_ms > exit - lead)
+        || b.vocals.iter().any(|v| v.start_ms < hit && v.end_ms > cue)
+        || moves::sings_over(a, a.tail.as_ref(), true, (exit - lead / 2) as f64, moves::LEAD_UNDER_DB)?
+        || moves::sings_over(b, b.head.as_ref(), false, (hit - lead / 2) as f64, moves::LEAD_UNDER_DB)? { return None; }
+
+    let tail = bridge::Levels::outro(a)?;
+    if tail.db(exit - beat, 2)? - tail.db(exit + STEP, 3)? < 6.0 { return None; }
+    // Require the band to overtake the drums before the hit. Exclude
+    // the block containing the hit itself from the pickup measurement.
+    let head = b.head.as_ref()?;
+    let band = bridge::Levels::starting(head.part(BAND));
+    let drums = bridge::Levels::starting(head.part(DRUMS));
+    let last = hit - hit.rem_euclid(STEP) - STEP;
+    let riff = band.db(last, 1)?;
+    if riff < b.lufs - 10.0 || riff < drums.db(last, 1)? || band.db(hit, 3)? - riff < 2.0
+        || band.db(last + STEP, 1)? < drums.db(last + STEP, 1)? { return None; }
+
+    let mut next = m.clone();
+    next.in_start_ms = cue;
+    next.in_delay_ms = at - lead;
+    next.in_fade_start_ms = next.in_delay_ms;
+    let before = forecast(m, a, b, at)?;
+    let after = forecast(&next, a, b, at)?;
+    if after.preview < 0.1 || after.peak > before.peak + 0.5 || after.dip > before.dip + 0.5
+        || after.step > before.step + 0.5 { return None; }
+    next.reason += ", bringing the riff up under the last stroke";
+    Some(next)
+}
+
 /// A dry switch can keep the level steady and still bring in an entire
 /// treble band at once. Let the recording's own pickup announce the hit.
-fn bright_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, at: i64, beat: i64) -> Option<TransitionPlan> {
+fn dry_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, at: i64, beat: i64) -> Option<TransitionPlan> {
     let hp = m.high_pass?;
     if m.kind != TransitionKind::ReverbWash || m.reverb.is_some() || m.bass_swap.is_none() || m.low_pass.is_some()
         || m.opening.is_some() || m.fader_ride.is_some() || m.highs_in.is_some()
@@ -591,7 +633,10 @@ fn bright_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room:
     let exit = m.out_start_ms + at;
     let hit = m.in_start_ms + at - m.in_delay_ms;
     let levels = bridge::hit_levels(a, b, exit, hit)?;
-    if levels.ending > -3.0 || levels.attack < 2.0 || levels.pickup < -3.0 { return None; }
+    if levels.ending > -3.0 {
+        return into_release(m, a, b, room, at, beat);
+    }
+    if levels.attack < 2.0 || levels.pickup < -3.0 { return None; }
     let before = forecast(m, a, b, at)?;
     if before.bright < 7.0 { return None; }
 
@@ -1315,6 +1360,15 @@ mod tests {
         assert!(after.cost() < before.cost());
         assert_eq!(before.preview, 0.0);
         assert!(after.preview > 0.25);
+        // The pickup may not cut in on a line that only the lyrics or bars know of.
+        let sung = |start_ms, end_ms| TrackAnalysis {
+            vocal_start_ms: 1_000, vocal_end_ms: 57_000, vocals: vec![crate::types::VocalSpan { start_ms, end_ms }],
+            head: b.head.clone().map(|head| Edge { parts: vec![], ..head }), ..b.clone()
+        };
+        assert_eq!(mix(&a, &sung(1_000, 6_000), &s), p);
+        assert_ne!(mix(&a, &sung(1_000, 3_000), &s), p);
+        let bars = (0..30).map(|i| crate::types::BarProfile { start_ms: i * 2_000, voice: 1.0, pulse: 1.0, ..Default::default() }).collect();
+        assert_eq!(mix(&a, &TrackAnalysis { vocals: vec![], intro_bars: bars, ..sung(0, 0) }, &s), p);
         let mut silent = b.clone();
         silent.head = Some(edge(120));
         assert!(forecast(&m, &a, &silent, 2_000).unwrap().preview < 0.01, "the fader alone cannot prepare an attack");
@@ -1411,6 +1465,14 @@ mod tests {
         b.vocal_start_ms = 8_100;
         b.vocal_end_ms = 30_000;
         assert!(land(&b).is_none(), "never jump over a lyric");
+        // A line two beats after the landing comes in as the second repeat dies.
+        b.vocal_start_ms = 11_706;
+        assert!(land(&b).unwrap().echo.unwrap().duck.is_none(), "as loud as the band");
+        let mut soft = b.clone();
+        soft.head.as_mut().unwrap().levels[58..].fill(72);
+        let duck = land(&soft).unwrap().echo.unwrap().duck.expect("a murmured line");
+        assert_eq!(duck.at_ms + duck.len_ms, 2_000 + 1_206);
+        b.vocal_start_ms = 8_100;
         b.vocal_end_ms = 0;
         b.intro_beats.insert(0, Beat { at_ms: 7_000, downbeat: false, sure: true });
         assert!(land(&b).is_none(), "never jump over a confirmed beat");
@@ -1875,11 +1937,58 @@ mod tests {
         b.vocals.push(crate::types::VocalSpan { start_ms: 5_100, end_ms: 6_800 });
         assert_eq!(mix(&a, &b), p, "no cutting in on a word before the pickup");
         b.vocals.clear();
+        // Nobody has listened to this opening. Its bars know of a line across the pickup.
+        let bars = |voice| TrackAnalysis {
+            vocal_start_ms: 1_000, head: b.head.clone().map(|head| Edge { parts: vec![], ..head }),
+            intro_bars: (0..30).map(|i| crate::types::BarProfile { start_ms: i * 2_000, voice, ..Default::default() }).collect(), ..b.clone()
+        };
+        assert_eq!(mix(&a, &bars(1.0)), p);
+        assert_eq!(mix(&a, &bars(0.2)).in_start_ms, 5_800, "a quiet bar is no line");
         a.tail.as_mut().unwrap().parts[voice + 3] = 38;
         assert_eq!(mix(&a, &b), p, "the old voice returns on the new beat");
         a.tail.as_mut().unwrap().parts[voice + 3] = 160;
         a.tail.as_mut().unwrap().highs.fill(46);
         assert_eq!(mix(&a, &b), p, "a level treble band needs no extra treatment");
+    }
+
+    #[test]
+    fn only_a_rising_riff_can_overlap_the_last_drum_stroke() {
+        let (mut a, mut b, room, s) = pair();
+        b.intro_bpm = 90.0;
+        b.intro_beats.push(crate::types::Beat { at_ms: 6_000, downbeat: true, sure: true });
+        let band = super::super::ear::BAND * Edge::LEVELS;
+        let head = b.head.as_mut().unwrap();
+        head.parts[..29].fill(32);
+        head.parts[29] = 46;
+        head.parts[band + 29] = 42;
+        head.parts[band + 30..band + 35].fill(34);
+        let mut p = wash(6_000);
+        p.reverb = None;
+        p.out_fade_start_ms = 2_000;
+        p.out_fade_end_ms = p.duration_ms;
+        p.bass_swap = Some(BassSwap { at_ms: 1_875, len_ms: 125, cut_hz: BASS_CUT_HZ });
+        p.high_pass = Some(Sweep { start_ms: 2_000, end_ms: p.duration_ms, from_hz: 20.0, to_hz: 300.0 });
+        let mix = |a: &TrackAnalysis, b: &TrackAnalysis| {
+            let mut m = p.clone();
+            Entrance::Hit { at: 2_000, beat: 500 }.shape(&mut m, a, b, room, &s);
+            m
+        };
+        a.tail.as_mut().unwrap().parts[..260].fill(32);
+        assert_eq!(mix(&a, &b), p, "the old groove keeps playing");
+        a.tail.as_mut().unwrap().levels[261..].fill(54);
+        let m = mix(&a, &b);
+        assert_eq!((m.in_start_ms, m.in_delay_ms, m.in_fade_start_ms), (5_667, 1_667, 1_667));
+        assert_eq!(m.in_start_ms + m.in_fade_end_ms - m.in_delay_ms, 6_000);
+        assert_eq!(m.bass_swap, p.bass_swap);
+        assert_eq!((m.high_pass, m.out_start_ms, m.duration_ms), (p.high_pass, p.out_start_ms, p.duration_ms));
+        a.vocal_end_ms = 51_900;
+        assert_eq!(mix(&a, &b), p, "keep the last word clear");
+        a.vocal_end_ms = 0;
+        b.head.as_mut().unwrap().parts[band + 29] = 160;
+        assert_eq!(mix(&a, &b), p, "a lone hit has no pickup");
+        b.head.as_mut().unwrap().parts[band + 29] = 42;
+        b.head.as_mut().unwrap().parts[29] = 30;
+        assert_eq!(mix(&a, &b), p, "the second drummer is still in front");
     }
 
     #[test]

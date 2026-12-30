@@ -409,9 +409,7 @@
     <string name="setup_no_mixing">Sin mezcla</string>
     <string name="setup_no_mixing_detail">Las canciones suenan enteras, una tras otra</string>
     <string name="setup_automix">AutoMix</string>
-    <string name="setup_automix_detail">Funde cada canción con la siguiente, al ritmo</string>
-    <string name="setup_automix_dj">DJ</string>
-    <string name="setup_automix_dj_detail">Loops, cambios de tempo y drops, como un DJ</string>
+    <string name="setup_automix_detail">Loops, cambios de tempo y drops, como un DJ</string>
     <string name="setup_data">Con datos móviles</string>
     <string name="setup_online">Extras en línea</string>
     <string name="setup_original">Calidad original</string>

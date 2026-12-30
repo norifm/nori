@@ -369,7 +369,7 @@ mod tests {
         let (_dir, s) = crate::playlist::tests::opened(|p| {
             p.songs_ahead_wifi = 0;
             p.songs_ahead_mobile = 0;
-            p.auto_mix = nori_settings::settings::AutoMixMode::Smooth;
+            p.auto_mix = nori_settings::settings::AutoMixMode::Dj;
         });
         s.set(ids(&["playing", "ext-next", "ext-later"]), Some(0), false, None);
         assert_eq!(plain(s.measure()), ["playing", "ext-next"]);

@@ -153,8 +153,24 @@ fn gelu(values: &mut [f32]) {
     }
 }
 
+// The same steps and rounding as `wide`'s exp, whose range checks a sigmoid does not need: beyond 87
+// it is flat. The vectors stay constant for the reason given in `exp_negative`.
+#[inline(always)]
 fn sigmoid(v: f32x8) -> f32x8 {
-    f32x8::ONE / (f32x8::ONE + (-v).exp())
+    use wide::{bytemuck::cast, i32x8};
+    const LIMIT: f32x8 = f32x8::splat(87.);
+    let x = (-v).fast_max(-LIMIT).fast_min(LIMIT);
+    let n = (x * f32x8::LOG2_E).round_ties_even();
+    let power: f32x8 = cast((n.fast_trunc_int() + const { i32x8::splat(127) }) << 23);
+    let r = n.mul_neg_add(const { f32x8::splat(0.693_359_4) }, x);
+    let r = n.mul_neg_add(const { f32x8::splat(-0.000_212_194_44) }, r);
+    let r2 = r * r;
+    let low = const { f32x8::splat(1. / 6.) }.mul_add(r, const { f32x8::splat(0.5) });
+    let middle = const { f32x8::splat(1. / 120.) }.mul_add(r, const { f32x8::splat(1. / 24.) });
+    let high = const { f32x8::splat(1. / 5040.) }.mul_add(r, const { f32x8::splat(1. / 720.) });
+    let p = middle.mul_add(r2, high.mul_add(r2 * r2, low));
+    let exp = (p.mul_add(r2, r) + f32x8::ONE) * power;
+    f32x8::ONE / (f32x8::ONE + exp)
 }
 
 // Reduce a nonpositive argument by powers of two and evaluate exp on [-ln(2)/2, ln(2)/2].
@@ -214,10 +230,31 @@ fn workspace(scratch: &mut Vec<f32>, n: usize) -> &mut [f32] {
 fn normalize_into(x: &[f32], scale: &[f32], out: &mut [f32]) {
     debug_assert_eq!(x.len(), out.len());
     let width = scale.len();
-    for (row, dst) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
-        // Add eight sums side by side, which the compiler may not do on its own.
-        let squares = row.as_chunks::<8>().0.iter().fold(f32x8::ZERO, |sum, &v| f32x8::from_array(v).mul_add(f32x8::from_array(v), sum));
-        let factor = (width as f32).sqrt() / squares.reduce_add().sqrt().max(1e-12);
+    // Each sum waits for the one before it, so four rows take turns.
+    let rows = x.chunks_exact(4 * width);
+    let done = x.len() - rows.remainder().len();
+    let (quads, rest) = out.split_at_mut(done);
+    for (rows, dst) in rows.zip(quads.chunks_exact_mut(4 * width)) {
+        normalize_rows::<4>(rows, scale, dst);
+    }
+    for (row, dst) in x[done..].chunks_exact(width).zip(rest.chunks_exact_mut(width)) {
+        normalize_rows::<1>(row, scale, dst);
+    }
+}
+
+#[inline(always)]
+fn normalize_rows<const R: usize>(x: &[f32], scale: &[f32], out: &mut [f32]) {
+    let width = scale.len();
+    let rows: [&[[f32; 8]]; R] = std::array::from_fn(|r| x[r * width..][..width].as_chunks().0);
+    let mut squares = [f32x8::ZERO; R];
+    for i in 0..width / 8 {
+        for (sum, row) in squares.iter_mut().zip(rows) {
+            let v = f32x8::from_array(row[i]);
+            *sum = v.mul_add(v, *sum);
+        }
+    }
+    for ((row, dst), sum) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)).zip(squares) {
+        let factor = (width as f32).sqrt() / sum.reduce_add().sqrt().max(1e-12);
         for ((d, v), gain) in dst.iter_mut().zip(row).zip(scale) {
             *d = v * factor * gain;
         }
@@ -315,7 +352,12 @@ impl Convolution {
                             let (before, rest) = dst.split_at_mut((from - low) * inputs);
                             let (inside, after) = rest.split_at_mut((to - from) * inputs);
                             before.fill(0.);
-                            inside.copy_from_slice(&x[((time - 1) * bins + from - self.pad) * inputs..][..inside.len()]);
+                            let source = &x[((time - 1) * bins + from - self.pad) * inputs..][..inside.len()];
+                            // The first kernel reads eight numbers at a time, far fewer than a call to memcpy is worth.
+                            match (inside.first_chunk_mut::<8>(), source.first_chunk::<8>()) {
+                                (Some(to), Some(from)) if source.len() == 8 => *to = *from,
+                                _ => inside.copy_from_slice(source),
+                            }
                             after.fill(0.);
                         } else {
                             dst.fill(0.);
@@ -347,7 +389,7 @@ impl Attention {
     }
 
     /// Add the attention within each run of `length` rows.
-    fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)], scratch: &mut Vec<f32>) {
+    fn apply(&self, x: &mut [f32], length: usize, rotation: &[Turn], scratch: &mut Vec<f32>) {
         let channels = self.norm.len();
         let heads = channels / HEAD;
         let (mut qkv, mut output) = (self.qkv.unpack(), self.output.unpack());
@@ -379,7 +421,7 @@ impl Attention {
                     let at = head * HEAD;
                     for (t, row) in all[run * stride..][..stride].chunks_exact(3 * channels).enumerate() {
                         let to = t * HEAD..(t + 1) * HEAD;
-                        let turn = &rotation[t * HEAD / 2..][..HEAD / 2];
+                        let turn = &rotation[t];
                         rotate(&mut query[to.clone()], &row[at..at + HEAD], turn);
                         rotate(&mut key[to.clone()], &row[channels + at..][..HEAD], turn);
                         value[to].copy_from_slice(&row[2 * channels + at..][..HEAD]);
@@ -405,9 +447,25 @@ impl Attention {
     }
 }
 
-fn rotate(dst: &mut [f32], src: &[f32], rotation: &[(f32, f32)]) {
-    for ((to, v), &(sin, cos)) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0).zip(rotation) {
-        *to = [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos];
+/// The turn of one position, four pairs of channels at a time: the cosine for both of a pair, then the
+/// sine that each takes of the other.
+type Turn = [[f32x8; 2]; HEAD / 8];
+
+fn turn(position: usize) -> Turn {
+    let angle = |pair: usize| position as f32 * 10_000f32.powf(-2. * pair as f32 / HEAD as f32);
+    std::array::from_fn(|i| {
+        let pairs: [_; 4] = std::array::from_fn(|k| angle(4 * i + k).sin_cos());
+        let cos = std::array::from_fn(|k| pairs[k / 2].1);
+        let sin = std::array::from_fn(|k| if k % 2 == 0 { -pairs[k / 2].0 } else { pairs[k / 2].0 });
+        [f32x8::from_array(cos), f32x8::from_array(sin)]
+    })
+}
+
+#[inline]
+fn rotate(dst: &mut [f32], src: &[f32], turn: &Turn) {
+    for ((to, v), [cos, sin]) in dst.as_chunks_mut::<8>().0.iter_mut().zip(src.as_chunks::<8>().0).zip(turn) {
+        let swapped = f32x8::from_array([v[1], v[0], v[3], v[2], v[5], v[4], v[7], v[6]]);
+        *to = (f32x8::from_array(*v) * *cos + swapped * *sin).to_array();
     }
 }
 
@@ -449,7 +507,7 @@ impl Stage {
         Self { frequency: layer(), time: layer() }
     }
 
-    fn apply(&self, mut x: Vec<f32>, bins: usize, rotation: &[(f32, f32)]) -> Vec<f32> {
+    fn apply(&self, mut x: Vec<f32>, bins: usize, rotation: &[Turn]) -> Vec<f32> {
         let channels = self.frequency.0.norm.len();
         // Reuse the layer workspace for both transposes.
         let mut scratch = vec![0.; x.len()];
@@ -498,43 +556,47 @@ impl Local {
         }
         let (kernel, half) = (self.kernel.expand(), self.kernel.inputs() / 2);
         let (y, change) = opened.split_at_mut(x.len());
-        y.fill(0.);
+        const GROUP: usize = WIDTH / 8;
+        const LANES: usize = GROUP / 8;
+        let count = (y.len() / 8) as f64;
+        // Each lane adds up its own share of a group in double precision.
+        let mut sums = [[0.; 8]; 8];
+        let mut squares = [[0.; 8]; 8];
         for (t, dst) in y.as_chunks_mut::<WIDTH>().0.iter_mut().enumerate() {
             let skip = half.saturating_sub(t);
             let rows = &gated.as_chunks::<WIDTH>().0[t + skip - half..];
-            for (weights, row) in kernel.as_chunks::<WIDTH>().0.iter().skip(skip).zip(rows) {
-                for ((d, v), w) in dst.iter_mut().zip(row).zip(weights) {
-                    *d += v * w;
+            let kernel = &kernel.as_chunks::<WIDTH>().0[skip..];
+            for (g, dst) in dst.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
+                // Hold one group in registers over all the taps.
+                let mut total = [f32x8::ZERO; LANES];
+                for (weights, row) in kernel.iter().zip(rows) {
+                    let (weights, row) = (&weights.as_chunks::<GROUP>().0[g], &row.as_chunks::<GROUP>().0[g]);
+                    for ((sum, w), v) in total.iter_mut().zip(weights.as_chunks::<8>().0).zip(row.as_chunks::<8>().0) {
+                        *sum += f32x8::from_array(*v) * f32x8::from_array(*w);
+                    }
+                }
+                for (dst, total) in dst.as_chunks_mut::<8>().0.iter_mut().zip(total) {
+                    *dst = total.to_array();
+                    for ((v, sum), square) in dst.iter().zip(&mut sums[g]).zip(&mut squares[g]) {
+                        let v = f64::from(*v);
+                        *sum += v;
+                        *square += v * v;
+                    }
                 }
             }
         }
-        const GROUP: usize = WIDTH / 8;
-        let count = (y.len() / 8) as f64;
-        // Accumulate independent groups together without changing the order within a group.
-        let mut sums = [0.; 8];
-        let mut squares = [0.; 8];
-        for row in y.as_chunks::<WIDTH>().0 {
-            for i in 0..GROUP {
-                for g in 0..8 {
-                    let v = f64::from(row[g * GROUP + i]);
-                    sums[g] += v;
-                    squares[g] += v * v;
-                }
+        let levels: [_; 8] = std::array::from_fn(|g| {
+            let mean = sums[g].iter().sum::<f64>() / count;
+            let scale = (1. / (squares[g].iter().sum::<f64>() / count - mean * mean + 1e-5).sqrt()) as f32;
+            (f32x8::splat(mean as f32), f32x8::splat(scale))
+        });
+        let (gains, biases) = (self.gain.as_chunks::<8>().0, self.bias.as_chunks::<8>().0);
+        for row in y.as_chunks_mut::<WIDTH>().0 {
+            for (i, block) in row.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                let (mean, scale) = levels[i / LANES];
+                let v = (f32x8::from_array(*block) - mean) * scale * f32x8::from_array(gains[i]) + f32x8::from_array(biases[i]);
+                *block = (v * sigmoid(v)).to_array();
             }
-        }
-        for (g, (sum, squares)) in sums.into_iter().zip(squares).enumerate() {
-            let at = g * GROUP;
-            let mean = sum / count;
-            let scale = (1. / (squares / count - mean * mean + 1e-5).sqrt()) as f32;
-            for row in y.as_chunks_mut::<WIDTH>().0 {
-                for ((v, gain), bias) in row[at..at + GROUP].iter_mut().zip(&self.gain[at..]).zip(&self.bias[at..]) {
-                    *v = (*v - mean as f32) * scale * gain + bias;
-                }
-            }
-        }
-        for block in y.as_chunks_mut::<8>().0 {
-            let v = f32x8::from_array(*block);
-            *block = (v * sigmoid(v)).to_array();
         }
         self.close.apply_into(&mut self.close.weights.unpack(), y, change);
         add(x, change);
@@ -542,7 +604,7 @@ impl Local {
 }
 
 pub(super) struct Network {
-    rotation: Vec<(f32, f32)>,
+    rotation: Vec<Turn>,
     gain: Vec<f32>,
     bias: Vec<f32>,
     stem: [Convolution; 2],
@@ -565,8 +627,8 @@ impl Network {
     pub(super) fn load() -> Self {
         let mut weights = Weights::new(&nori_beat_model::ENDS);
         let w = &mut weights;
-        let frequencies: [f32; HEAD / 2] = std::array::from_fn(|i| 10_000f32.powf(-2. * i as f32 / HEAD as f32));
-        let rotation = (0..WINDOW).flat_map(|t| frequencies.map(|f| (t as f32 * f).sin_cos())).collect();
+        // Attention over time only sees every second frame.
+        let rotation = (0..WINDOW.div_ceil(2)).map(turn).collect();
         let (gain, bias) = (w.floats(MELS), w.floats(MELS));
         let stem = [Convolution::load(w, [2, 32], 4, 4, 0, 1), Convolution::load(w, [32, 32], 3, 1, 1, 1)];
         let detail = Convolution::load(w, [32, 16], 4, 4, 0, 1);

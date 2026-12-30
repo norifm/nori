@@ -281,7 +281,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
 /** The words of a setting's values that are names: by setting, in the options' order. */
 private val NAMED: Map<String, IntArray> = mapOf(
     "autoFill" to intArrayOf(R.string.settings_auto_fill_stop, R.string.settings_auto_fill_songs, R.string.settings_auto_fill_albums),
-    "autoMix" to intArrayOf(R.string.settings_off, R.string.settings_automix_smooth, R.string.settings_automix_dj),
+    "autoMix" to intArrayOf(R.string.settings_off, R.string.settings_automix_dj),
     "autoFillBasis" to intArrayOf(R.string.settings_auto_fill_basis_similar, R.string.settings_auto_fill_basis_artist, R.string.settings_auto_fill_basis_genre, R.string.settings_auto_fill_basis_era),
     "headphoneSound" to intArrayOf(R.string.settings_off, R.string.settings_headphone_natural, R.string.settings_headphone_wide),
     "compressor" to intArrayOf(R.string.settings_off, R.string.settings_compressor_light, R.string.settings_compressor_car, R.string.settings_compressor_night),

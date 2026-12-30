@@ -285,7 +285,7 @@ struct SetupPages: View {
     }
 }
 
-/// The covers played as the answer picked plays songs: apart, blended, or drawn close and blended longer over a beat.
+/// AutoMix blends the covers over a beat. Otherwise they stay apart.
 private struct MixPreview: View {
     let answer: String?
     let playhead: CGFloat
@@ -294,7 +294,7 @@ private struct MixPreview: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let count = Int(nori_ios_setup_covers()), (step, fade): (CGFloat, CGFloat) = answer == "AutoMix" ? (0.72, 0.28) : answer == "AutoMixDj" ? (0.5, 0.5) : (1.12, 0)
+        let count = Int(nori_ios_setup_covers()), (step, fade): (CGFloat, CGFloat) = answer == "AutoMix" ? (0.5, 0.5) : (1.12, 0)
         let gaps = CGFloat(max(1, count) - 1), side = width / (1 + 1.12 * gaps), span = side * (1 + step * gaps), left = (width - span) / 2
         ZStack(alignment: .topLeading) {
             Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -306,7 +306,7 @@ private struct MixPreview: View {
                     .offset(x: left + CGFloat(i) * step * side)
             }
             HStack(spacing: 0) { ForEach(0..<17, id: \.self) { i in Rectangle().fill(look.text.opacity(0.32)).frame(width: 1.5, height: 8); if i < 16 { Spacer(minLength: 0) } } }
-                .frame(width: span).offset(x: left, y: side + 12).opacity(answer == "AutoMixDj" ? 1 : 0)
+                .frame(width: span).offset(x: left, y: side + 12).opacity(answer == "AutoMix" ? 1 : 0)
             Rectangle().fill(look.lit).frame(width: 2, height: side + 12).offset(x: left + span * playhead - 1, y: -6).opacity(playhead > 0 ? 1 : 0)
         }
         .frame(height: side + 24)

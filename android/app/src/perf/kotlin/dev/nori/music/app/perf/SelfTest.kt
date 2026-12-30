@@ -557,7 +557,7 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             val i = pair() ?: return skip(s, "no two songs of different albums, a minute long or more, follow each other in the test queue")
             if (!at(i, 15_000)) return fail(s, "could not play queue place $i")
             val wall = System.currentTimeMillis()
-            set { it.copy(autoMix = dev.nori.music.ffi.settings.AutoMixMode.SMOOTH) }
+            set { it.copy(autoMix = dev.nori.music.ffi.settings.AutoMixMode.DJ) }
             try {
                 val ids = listOf(queue[i].id, queue[i + 1].id)
                 // Measured ahead: the song playing and the next, as soon as they are whole on the phone.
@@ -761,7 +761,7 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             val key = sources.downloadKey(id) ?: return@withContext skip(s, "no profile is open")
             if (!sources.isDownloadWhole(key)) return@withContext fail(s, "the download of $id is not whole on the phone")
             val t = SystemClock.elapsedRealtime()
-            val (source, length) = sources.openResolved(sources.downloadUrl(id) ?: return@withContext fail(s, "no address for $id"), key, 0)
+            val (source, length) = sources.openResolved(sources.downloadRequest(id)?.first ?: return@withContext fail(s, "no address for $id"), key, 0)
             val buf = ByteArray(64 * 1024)
             var got = 0
             try {

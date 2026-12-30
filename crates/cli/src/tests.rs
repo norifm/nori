@@ -1342,7 +1342,7 @@ fn settings_page() {
     down_to_setting(&mut a, &lines, at);
     a.cmds.clear();
     key(&mut a, KeyCode::Right);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("autoMix".into(), "SMOOTH".into())));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("autoMix".into(), "DJ".into())));
     // A switch further down: enter asks the core to change it by its own name.
     let (at, name) = lines
         .iter()
@@ -1525,10 +1525,10 @@ fn queue_offers_automix_and_autofill() {
     assert!(s.contains("y Autoplay   e AutoMix") && s.contains("Shuffle   Repeat"), "{s}");
     key(&mut a, KeyCode::Char('e'));
     let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
-    assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SMOOTH", "DJ"]);
+    assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "DJ"]);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::QueueSetting("autoMix".into(), "SMOOTH".into())));
+    assert_eq!(a.cmds.last(), Some(&Cmd::QueueSetting("autoMix".into(), "DJ".into())));
     key(&mut a, KeyCode::Char('y'));
     let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
     assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SONGS", "ALBUMS"]);
@@ -1539,6 +1539,12 @@ fn queue_offers_automix_and_autofill() {
     a.devices.active = Some(("phone".into(), "Phone".into()));
     a.devices.modes = Some(nori_core::settings_model::QueueModes { auto_mix: "DJ".into(), auto_fill: "OFF".into() });
     assert_eq!(on(&a), [true, false]);
+    key(&mut a, KeyCode::Char('e'));
+    let Some(Overlay::Picker { options, sel, .. }) = &a.overlay else { panic!("no choices") };
+    assert_eq!(options[sel.at].0, "DJ");
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::QueueSetting("autoMix".into(), "OFF".into())));
     a.devices.modes = None;
     assert!(a.queue_settings().is_empty(), "a device that doesn't tell them");
     a.devices.active = None;
@@ -6540,15 +6546,14 @@ fn the_first_question_previews_how_songs_follow() {
         a.setup_start();
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-listening-{name}"), &s);
-        for words in ["Between songs", "No mixing", "Songs play whole, one after another", "AutoMix", "DJ", "Loops, tempo bends and drops, like a DJ", "Skip", "━━ •", "Continue"] {
+        for words in ["Between songs", "No mixing", "Songs play whole, one after another", "AutoMix", "Loops, tempo bends and drops, like a DJ", "Skip", "━━ •", "Continue"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("‹ Back") && !s.contains('✓'), "nothing before it, nothing answered:\n{s}");
         assert!(s.contains("The Miseducation … │ 1992 Deluxe │ channel ORANGE │ CASIOPEA"), "apart before an answer:\n{s}");
         for (down, answer, value, shown, file) in [
             (0, "No mixing", "OFF", "The Miseducation … │ 1992 Deluxe", "no-mixing"),
-            (1, "AutoMix", "SMOOTH", "The Miseducation …░▒▓1992 Deluxe░▒▓", "automix"),
-            (1, "DJ", "DJ", "The Miseducation …▒▓1992 Deluxe▒▓", "automix-dj"),
+            (1, "AutoMix", "DJ", "The Miseducation …▒▓1992 Deluxe▒▓", "automix"),
         ] {
             for _ in 0..down {
                 key(&mut a, KeyCode::Down);
@@ -6559,14 +6564,14 @@ fn the_first_question_previews_how_songs_follow() {
             let s = draw(&mut a, 90, 30);
             dump(&format!("setup-listening-{file}-{name}"), &s);
             assert!(s.contains(shown), "{answer:?}:\n{s}");
-            assert_eq!(s.contains("╵ ╵ ╵"), answer == "DJ", "the beat under the DJ alone:\n{s}");
+            assert_eq!(s.contains("╵ ╵ ╵"), value == "DJ", "the beat only with AutoMix:\n{s}");
             assert!(s.lines().find(|l| l.contains('✓')).is_some_and(|l| l.contains(&format!("│ {answer} "))), "checked:\n{s}");
         }
     }
     let mut a = app();
     a.setup_start();
     key(&mut a, KeyCode::Char('c'));
-    for _ in 0..3 {
+    for _ in 0..2 {
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);
@@ -6574,7 +6579,7 @@ fn the_first_question_previews_how_songs_follow() {
     draw(&mut a, 90, 30);
     let r = hit_rect(&a, Hit::Row(crate::app::ListRef::Setup, 1));
     click(&mut a, r.x + 4, r.y);
-    assert_eq!(a.cmds, [Cmd::Setting("autoMix".into(), "SMOOTH".into())], "a click picks");
+    assert_eq!(a.cmds, [Cmd::Setting("autoMix".into(), "DJ".into())], "a click picks");
     a.cmds.clear();
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Online), "Continue goes on");

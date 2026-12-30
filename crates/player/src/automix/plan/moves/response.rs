@@ -471,6 +471,7 @@ pub(in crate::automix::plan) fn answer_ending(old: &TransitionPlan, p: &Pair, b:
     m.in_fade_start_ms = m.in_delay_ms;
     m.fade_curve = FadeCurve::SineSquared;
     m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    if !make_room(&mut m, a, b) { return None; }
     m.takeover_ms = bridge::takeover(&m, a, b);
     Some(m)
 }

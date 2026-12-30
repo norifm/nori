@@ -133,7 +133,7 @@ fn together(apart: &[(f64, bool)]) -> bool {
 
 /// The outgoing beats on attacks heard over `p`'s incoming loop, each against the nearest looped incoming beat on an
 /// attack: how far apart they are, ms; None when they do not sound [`together`].
-fn under_loop(p: &TransitionPlan, a: &[Beat], b: &[Beat]) -> Option<usize> {
+pub(super) fn under_loop(p: &TransitionPlan, a: &[Beat], b: &[Beat]) -> Option<usize> {
     let Some(l) = p.in_loop else { return Some(0) };
     let (delay, len) = (p.in_delay_ms.max(0) as f64, l.ms.max(1) as f64);
     let end = delay + len * (l.repeats.max(0) + 1) as f64;
@@ -731,22 +731,41 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, max_ch
     q.tempo_ramp_ms = p.bend.map_or(p.tempo_ramp_ms, |x| (x.end_ms - x.start_ms).max(0));
     let wanted: Vec<Pair> = late.iter().map(|x| Pair { song: p.in_song_ms(x.at) + x.song * p.in_ratio_at(x.at), ..*x }).collect();
     let start = p.in_start_ms as f64 + wanted[0].song - p.tempo_ratio * (wanted[0].at - p.in_delay_ms as f64).max(0.0);
-    if start < 0.0 {
-        q.in_delay_ms = p.in_delay_ms + (-start / p.tempo_ratio).round() as i64;
-    }
-    q.in_start_ms = start.max(0.0).round() as i64;
-    let shift = (q.in_start_ms - p.in_start_ms) as f64;
+    let cue = start.max(0.0).round() as i64;
+    let delay = p.in_delay_ms + (-start.min(0.0) / p.tempo_ratio).round() as i64;
+    let shift = (cue - p.in_start_ms) as f64;
     let wanted: Vec<Pair> = wanted.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
     let beat = beat_between(&b.intro_beats)?;
     let last = late[late.len() - 1].at;
     let back = last + EASED_BEATS * beat;
     let mut kept = None;
     for tube in &CALM_MS[1..] {
-        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, max_change, FOLLOW_STEP);
+        let path = calm(&wanted, *tube);
+        let mut knots = rates(&path, p.tempo_ratio, beat, max_change, FOLLOW_STEP);
         knots.retain(|k| k.at_ms <= last);
         knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
         knots.extend(own.iter().copied().filter(|k| k.at_ms > back));
         q.in_rates = knots;
+        (q.in_start_ms, q.in_delay_ms) = (cue, delay);
+        // When splitting a bend, smoothing can put the first soft mark
+        // before the cue, so rates skips its knot. Only for sustained drift
+        // on steady grids, anchor it to the ramp the deck actually plays.
+        let first = path[0];
+        let target = cue as f64 + first.song;
+        if p.bend.is_some() && !first.sure && wanted[0].song > 0.0 && first.song <= 0.0 && target >= 0.0
+            && a.outro_stability >= MIN_STABILITY && b.intro_stability >= MIN_STABILITY
+            && a.outro_bpm_confidence >= MIN_BPM_CONFIDENCE && b.intro_bpm_confidence >= MIN_BPM_CONFIDENCE
+            && bar_beats(a) == bar_beats(b)
+            && late.windows(2).all(|w| ((w[1].at - w[0].at) * p.tempo_ratio / beat - 1.0).abs() <= PAIR_SLACK)
+            && apart_s(p, a, b) > APART_FREE_S
+        {
+            q.in_delay_ms = p.in_delay_ms;
+            let start = target - q.in_song_ms(first.at);
+            q.in_start_ms = start.max(0.0).round() as i64;
+            if start < 0.0 {
+                q.in_delay_ms = q.wall_of_in_song(-start).round() as i64;
+            }
+        }
         let strays = q.in_rates.iter().any(|r| (r.speed / p.in_ratio_at(r.at_ms) - 1.0).abs() > FOLLOWS_BY);
         let now = drift(&lateness(&q, a, b));
         if strays || now.len() * 4 < late.len() * 3 || mean(&now) >= 0.8 * mean(&late) {
@@ -844,6 +863,49 @@ pub(super) fn sway_pct(p: &TransitionPlan) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoothing_a_pickup_past_the_cue_keeps_the_rest_of_the_beats_in_time() {
+        // The soft pickup is six milliseconds into the mix. After five beats
+        // the band's beat interval changes from 502 to 498 ms.
+        let mut p = blank(TransitionKind::BeatMatched, 10_000, 1000, 23_000, String::new());
+        p.out_fade_start_ms = 20_000;
+        p.tempo_ratio = 0.98;
+        p.bend = Some(crate::types::Bend { start_ms: 12_000, end_ms: 20_000 });
+        let beats = |incoming: bool| (0..40).map(|i: i64| {
+            let drift = 2 * i.min(5) - 2 * (i - 5).max(0) - if i < 3 { 15 } else { 0 };
+            let at_ms = if incoming { 1006 + 490 * i } else { 10_006 + 500 * i + drift };
+            Beat { at_ms, downbeat: i % 4 == 0, sure: i > 0 }
+        }).collect();
+        let mut a = TrackAnalysis { outro_beats: beats(false), outro_bpm_confidence: 1.0, outro_stability: 0.9, ..Default::default() };
+        let mut b = TrackAnalysis { intro_beats: beats(true), intro_bpm_confidence: 1.0, intro_stability: 0.9, ..Default::default() };
+        // The narrow path moves the first soft mark back by 9 ms. The
+        // actual deck clock should land there to the nearest millisecond.
+        let check = |p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis| {
+            let first = drift(&lateness(p, a, b))[0];
+            let target = b.intro_beats[0].at_ms as f64 + first.song * p.tempo_ratio - 9.0;
+            let followed = follow_drift(p, a, b, 0.1).unwrap();
+            let played = followed.in_start_ms as f64 + followed.in_song_ms(first.at);
+            assert!((played - target).abs() <= 0.5, "played {played} instead of {target}");
+            assert!(lateness(&followed, a, b).len() >= 39);
+            followed
+        };
+        check(&p, &a, &b);
+        let mut settled = p.clone();
+        settle(&mut settled, &a, &b, 0.1);
+        assert!(apart_s(&p, &a, &b) > APART_FREE_S);
+        assert_eq!(apart_s(&settled, &a, &b), 0.0);
+
+        // Only six milliseconds before the beat. Move the old band 15 ms
+        // later as well, so the correction needs delay instead of a seek.
+        p.in_start_ms = 0;
+        p.in_delay_ms = 1500;
+        for x in &mut a.outro_beats { x.at_ms += 1515; }
+        for x in &mut b.intro_beats { x.at_ms -= 1000; }
+        let followed = check(&p, &a, &b);
+        assert_eq!(followed.in_start_ms, 0);
+        assert!(followed.in_delay_ms > p.in_delay_ms);
+    }
 
     /// A mix of forty bars holds with a drummer's loose hits in it, but not while one song runs ahead of the other.
     #[test]

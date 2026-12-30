@@ -36,7 +36,6 @@
     <string name="settings_held_by_dac">位元完美模式下關閉。</string>
     <string name="settings_crossfade">淡入淡出</string>
     <string name="settings_automix">AutoMix</string>
-    <string name="settings_automix_smooth">平滑</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">分析歌曲時較耗電</string>
     <string name="settings_keep_albums">專輯無縫播放</string>
@@ -371,7 +370,7 @@
     <string name="settings_alt_bitrate_none">不限</string>
     <string name="settings_hint_crossfade">一首歌淡入下一首</string>
     <string name="settings_hint_keep_albums">同一專輯的歌曲之間不混音</string>
-    <string name="settings_hint_automix">依節拍銜接歌曲：平滑，或帶循環、變速、Riser 和雙 Drop 的 DJ 混音</string>
+    <string name="settings_hint_automix">循環、變速和 Drop，像 DJ 一樣</string>
     <string name="settings_hint_skip_explicit">伺服器標記為露骨的歌曲</string>
     <string name="settings_hint_auto_fill">繼續播放、自動填入、歌曲、專輯、更多音樂</string>
     <string name="settings_hint_auto_fill_basis">相似音樂，同一藝人、曲風或年代</string>

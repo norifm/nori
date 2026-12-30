@@ -327,8 +327,7 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
     use nori_core::setup::SetupAnswer as A;
     match answer {
         A::NoMixing => (tr("No mixing"), tr("Songs play whole, one after another")),
-        A::AutoMix => ("AutoMix", tr("Blends each song into the next, on the beat")),
-        A::AutoMixDj => ("DJ", tr("Loops, tempo bends and drops, like a DJ")),
+        A::AutoMix => ("AutoMix", tr("Loops, tempo bends and drops, like a DJ")),
         A::Original => (tr("Original quality"), tr("Files as they are on your server")),
         A::High => (tr("High quality"), tr("192 kbps, about 1.4 MB a minute")),
         A::SaveData => (tr("Save data"), tr("128 kbps, about 1 MB a minute")),

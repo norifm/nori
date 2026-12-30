@@ -727,7 +727,6 @@ class Say(private val r: Resources) {
     fun setupAnswer(answer: dev.nori.music.ffi.settings.SetupAnswer): Pair<String, String> = when (answer) {
         dev.nori.music.ffi.settings.SetupAnswer.NO_MIXING -> r.getString(R.string.setup_no_mixing) to r.getString(R.string.setup_no_mixing_detail)
         dev.nori.music.ffi.settings.SetupAnswer.AUTO_MIX -> r.getString(R.string.setup_automix) to r.getString(R.string.setup_automix_detail)
-        dev.nori.music.ffi.settings.SetupAnswer.AUTO_MIX_DJ -> r.getString(R.string.setup_automix_dj) to r.getString(R.string.setup_automix_dj_detail)
         dev.nori.music.ffi.settings.SetupAnswer.ORIGINAL -> r.getString(R.string.setup_original) to r.getString(R.string.setup_original_detail)
         dev.nori.music.ffi.settings.SetupAnswer.HIGH -> r.getString(R.string.setup_high) to r.getString(R.string.setup_high_detail)
         dev.nori.music.ffi.settings.SetupAnswer.SAVE_DATA -> r.getString(R.string.setup_save) to r.getString(R.string.setup_save_detail)

@@ -499,7 +499,7 @@ WIDGET
   no_web_cookies() { [ "$("$app" webcookies)" = "cookies 0" ]; }
   check "and leaves the WebView no cookies" wait_until 10 no_web_cookies
   remember_settings autoMix autoFill lyricsOnline
-  "$app" set autoMix smooth >/dev/null
+  "$app" set autoMix dj >/dev/null
   "$app" set autoFill off >/dev/null
   "$app" set lyricsOnline true >/dev/null
   watch_from_now
@@ -2553,9 +2553,9 @@ remote_checks() {
     tmux send-keys -t "$peer" Q
     check "the peer's queue is this phone's" wait_until 10 peer_shows 'e AutoMix' && check "and it plays there" wait_until 10 peer_shows 'Playing on'
     tmux send-keys -t "$peer" e
-    check "the peer offers its AutoMix" wait_until 5 peer_shows '│ Smooth'
+    check "the peer offers its AutoMix" wait_until 5 peer_shows '│ DJ'
     tmux send-keys -t "$peer" Down; sleep 0.3; tmux send-keys -t "$peer" Enter
-    check "AutoMix picked on the peer is this phone's" wait_for autoMix SMOOTH 10
+    check "AutoMix picked on the peer is this phone's" wait_for autoMix DJ 10
     "$app" set autoMix "$own" >/dev/null
     tmux send-keys -t "$peer" Escape
     check "the media session is this phone's again" wait_until 10 bash -c "adb shell dumpsys media_session | awk -v p='package=$pkg' '\$1 == p { on = 1 } on && /volumeType=/ { print; exit }' | grep -q volumeType=LOCAL"

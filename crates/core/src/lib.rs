@@ -140,6 +140,7 @@ fn queue_of(mut q: PlayQueue, kept: Vec<bool>) -> PlayQueue {
         q.position_ms = 0;
     }
     q.index = plays.iter().cycle().skip(from).take(plays.len()).find_map(|&i| moved(i)).unwrap_or(0);
+    q.arranged = q.order.as_ref().zip(q.arranged).and_then(|(o, last)| queue::settled_to(o, last, moved));
     q.order = q.order.map(|o| o.into_iter().filter_map(moved).collect());
     q.queued = q.queued.into_iter().filter_map(moved).collect();
     q.auto = q.auto.into_iter().filter_map(moved).collect();
@@ -550,6 +551,7 @@ impl Core {
             repeat: queue.repeat,
             queued: queue.queued,
             auto: queue.auto,
+            arranged: queue.arranged,
             ..Default::default()
         };
         self.write_queue(list, &songs, None).map(drop)
@@ -566,9 +568,10 @@ impl Core {
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
         let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
-        let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
+        let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto, arranged: q.arranged };
         let q = queue_without(saved, |song| !self.restores_song(song));
         self.session.register(q.songs.clone());
+        self.session.queue_read(&q);
         // Set again, the queue follows its songs list as before it was saved.
         if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
             self.session.songs_listed(list);

@@ -1172,6 +1172,14 @@ pub(in crate::automix::plan) fn across_tempos(a: &TrackAnalysis, b: &TrackAnalys
         m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db });
     }
     layer(&mut m, shape, hand, (beat, pulse), humming, sings_before(b, hit));
+    // A hum is thinned and repeated on purpose. Part of a line is not an accent.
+    if let Some(echo) = m.echo.filter(|_| !humming) {
+        m.echo = echo.send.and_then(|send| answer::whole(&m, a, send)).map(|send| Echo { send: Some(send), ..echo });
+        if m.echo.is_none() {
+            if s.previous == Some(TransitionKind::FilterOut) { return None; }
+            m.kind = TransitionKind::FilterOut;
+        }
+    }
     Some(m)
 }
 

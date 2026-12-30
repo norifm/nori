@@ -170,6 +170,12 @@ fn windows_measure_tone() {
     let drums = analyse("t", &Synth::new(128.0).render(), 44100).track;
     assert!((chords.outro_centroid / drums.outro_centroid).log2().abs() > 0.5, "{} vs {}", chords.outro_centroid, drums.outro_centroid);
     assert!(chords.intro_centroid > 0.0 && drums.intro_centroid > 0.0);
+    for bars in [&chords.intro_bars, &chords.outro_bars] {
+        let heard: Vec<_> = bars.iter().map(|b| b.chord).collect();
+        assert!(heard.contains(&1) && heard.contains(&6), "{heard:?}");
+        assert!(heard.iter().all(|c| matches!(c, 0 | 1 | 6)), "{heard:?}");
+    }
+    assert!(drums.intro_bars.iter().chain(&drums.outro_bars).all(|b| b.chord == 0));
     let silent = analyse("s", &vec![0f32; 44100 * 20], 44100).track;
     assert_eq!((silent.outro_centroid, silent.intro_centroid, silent.vocal_end_ms), (0.0, 0.0, 0));
 }
@@ -699,4 +705,51 @@ fn bars_repeat_as_their_music_comes_round() {
     };
     let (fours, fives) = (mean(4), mean(5));
     assert!(fours > 0.95 && fives < 0.7, "four chords come round {fours:.2}, five do not {fives:.2}");
+}
+
+/// Onsets with an attack of its size at each time, drawn a few frames wide.
+fn attacks(hits: &[(f64, f32)], fps: f64) -> Vec<f32> {
+    let mut onset = vec![0.01f32; (20.0 * fps) as usize];
+    for &(t, size) in hits {
+        let c = t * fps;
+        let from = c as usize - 3;
+        for (j, v) in (from..).zip(&mut onset[from..from + 8]) {
+            *v += size * (-0.5 * ((j as f64 - c) / 0.6).powi(2)).exp() as f32;
+        }
+    }
+    onset
+}
+
+/// A beat with a second attack near it stays on the stronger one and stays sure, a flam and a near tie alike: one beat fewer
+/// to be sure of can lose a sparse coda or move a mix past the drop.
+#[test]
+fn a_second_attack_near_a_beat_leaves_it_sure() {
+    let fps = 22_050.0 / 256.0;
+    // Attacks on whole frames, so that how a frame falls on one does not change its height.
+    let beats: Vec<f64> = (1..38).map(|k| (43 * k) as f64 / fps).collect();
+    for (second, side) in [(0.5, 1.0), (0.5, -1.0), (0.85, 1.0), (0.85, -1.0)] {
+        let mut played = beats.clone();
+        played[20] -= side * 2.0 / fps;
+        let mut hits: Vec<(f64, f32)> = played.iter().map(|&t| (t, 1.0)).collect();
+        hits.push((beats[20] + side * 2.0 / fps, second));
+        let found = super::refine(&beats, &attacks(&hits, fps), fps, 0.0);
+        assert!(found.iter().zip(&played).all(|(r, t)| r.1 && (r.0 - t).abs() < 0.002), "{second} {side}: {:?}", found[20]);
+    }
+}
+
+/// Swung beats, a late first downbeat, a stop and a jump in tempo keep every attack where it was played.
+#[test]
+fn clear_attacks_are_kept_through_swing_stops_and_tempo_jumps() {
+    let fps = 22_050.0 / 256.0;
+    let mut played = vec![1.031];
+    for k in 1..34 {
+        let t: f64 = played[played.len() - 1];
+        played.push(t + match k { 12 => 1.9, 13..=22 => 0.41, _ => 0.52 });
+    }
+    // The off-beat eighths, swung to two thirds and as loud as the beats.
+    let mut hits: Vec<(f64, f32)> = played.iter().map(|&t| (t, 1.0)).collect();
+    hits.extend(played.windows(2).map(|w| (w[0] + (w[1] - w[0]) * 0.66, 1.0)));
+    let heard: Vec<f64> = played.iter().enumerate().map(|(i, t)| t + [0.012, -0.015, 0.006][i % 3]).collect();
+    let found = super::refine(&heard, &attacks(&hits, fps), fps, 0.0);
+    assert!(found.iter().zip(&played).all(|(r, t)| r.1 && (r.0 - t).abs() < 0.002), "{found:?}");
 }

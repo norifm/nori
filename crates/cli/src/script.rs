@@ -34,7 +34,7 @@ use nori_output_cpal::CpalOutput;
 use crate::backend::{block_on, Audio};
 use crate::text::clock;
 
-const HELP: &str = "play, pause, next, prev, seek <s>, crossfade <s>|off, automix off|smooth|dj, gain off|track|album|auto, pos, positions on|off, set <name> <value>, tuning on|off, band <i> <dB>, search <q>, queue, quit";
+const HELP: &str = "play, pause, next, prev, seek <s>, crossfade <s>|off, automix off|dj, gain off|track|album|auto, pos, positions on|off, set <name> <value>, tuning on|off, band <i> <dB>, search <q>, queue, quit";
 
 struct Args {
     /// The kind of profile: a server's unless another is named.
@@ -72,7 +72,7 @@ struct Args {
 fn usage() -> ! {
     eprintln!(
         "usage: nori-cli --script [--provider KIND] --url URL --user USER --password PASSWORD [--search|--play QUERY] [--songs N] [--start SECONDS]\n\
-         \x20               [--crossfade SECONDS] [--automix smooth|dj] [--mix-albums] [--replay-gain off|track|album|auto] [--hi-res]\n\
+         \x20               [--crossfade SECONDS] [--automix off|dj] [--mix-albums] [--replay-gain off|track|album|auto] [--hi-res]\n\
          \x20               [--download] [--offline] [--mpris]\n\
          \x20               [--wav OUT.wav [--pace X]] [--device NAME] [--devices]\n\
          \x20      nori-cli --script --provider KIND [the same, without the server] [--sign-in FILE] [--home]\n\
@@ -88,7 +88,18 @@ fn usage() -> ! {
 }
 
 fn auto_mix_mode(v: &str) -> Option<AutoMixMode> {
-    [("off", AutoMixMode::Off), ("smooth", AutoMixMode::Smooth), ("dj", AutoMixMode::Dj)].into_iter().find(|(n, _)| *n == v).map(|(_, m)| m)
+    match v {
+        "off" => Some(AutoMixMode::Off),
+        "dj" | "smooth" => Some(AutoMixMode::Dj), // Keep older scripts working.
+        _ => None,
+    }
+}
+
+fn auto_mix_name(mode: AutoMixMode) -> &'static str {
+    match mode {
+        AutoMixMode::Off => "off",
+        AutoMixMode::Dj => "dj",
+    }
 }
 
 fn gain_mode(v: &str) -> Option<GainMode> {
@@ -386,7 +397,7 @@ pub fn main(argv: Vec<String>) {
     let mut cli = Cli { core, client, prefs, engine: Arc::new(engine), songs: Arc::default(), downloader };
     let how = if a.offline { "offline" } else { "logged in" };
     let to = if a.url.is_empty() { crate::text::provider_of(&kinds, &a.kind).name } else { format!("{} as {}", a.url, a.user) };
-    println!("{how} to {to}; crossfade {} s, AutoMix {}", cli.prefs.crossfade_sec, format!("{:?}", cli.prefs.auto_mix).to_lowercase());
+    println!("{how} to {to}; crossfade {} s, AutoMix {}", cli.prefs.crossfade_sec, auto_mix_name(cli.prefs.auto_mix));
 
     let found = match (&a.search, a.offline) {
         (_, true) => Ok(cli.core.downloads(true).unwrap_or_default()),
@@ -506,9 +517,9 @@ pub fn main(argv: Vec<String>) {
             "automix" => match auto_mix_mode(rest) {
                 Some(m) => {
                     cli.put(StoredPrefs { auto_mix: m, ..cli.kept() });
-                    println!("AutoMix {rest}");
+                    println!("AutoMix {}", auto_mix_name(cli.prefs.auto_mix));
                 }
-                None => println!("automix off|smooth|dj"),
+                None => println!("automix off|dj"),
             },
             "pos" => {
                 let s = cli.engine.status();
@@ -567,6 +578,14 @@ pub fn main(argv: Vec<String>) {
         }
     }
     cli.engine.stop();
+}
+
+#[test]
+fn script_automix_accepts_the_old_name_as_dj() {
+    assert_eq!(auto_mix_mode("off"), Some(AutoMixMode::Off));
+    assert_eq!(auto_mix_mode("dj"), Some(AutoMixMode::Dj));
+    assert_eq!(auto_mix_mode("smooth"), Some(AutoMixMode::Dj));
+    assert_eq!(auto_mix_mode("unknown"), None);
 }
 
 #[test]

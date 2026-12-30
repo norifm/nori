@@ -569,12 +569,13 @@ impl Meter {
     }
 }
 
-/// How loud each song is by itself above the bass, on its way into the faders: two of them at full level are held to one
+/// How loud each song is by itself, above the bass where that changes hands, on its way into the faders: two of them at full level are held to one
 /// song's power, but one under a song hardly heard yet has nothing to give way to. Up with a hit at once, down slowly,
 /// so that nothing pumps in time with the music.
 #[derive(Clone, Copy)]
 struct Balance {
-    high: Coef,
+    /// A high-pass at the bass swap's cut. A pad has none: the lows of both decks are held with the rest.
+    high: Option<Coef>,
     pickup: bool,
     state: [[[f64; 2]; MAX_CHANNELS]; 2],
     /// Over a twentieth of a second, and held.
@@ -585,9 +586,9 @@ struct Balance {
 }
 
 impl Balance {
-    fn new(rate: f64, cut: f64, pickup: bool) -> Self {
+    fn new(rate: f64, cut: Option<f64>, pickup: bool) -> Self {
         let step = |s: f64| 1.0 - (-1.0 / (s * rate)).exp();
-        Balance { high: Coef::pass(rate, cut, false), pickup, state: [[[0.0; 2]; MAX_CHANNELS]; 2], power: [0.0; 2], held: [0.0; 2], k: step(BALANCE_S), falls: step(BALANCE_FALLS_S) }
+        Balance { high: cut.map(|hz| Coef::pass(rate, hz, false)), pickup, state: [[[0.0; 2]; MAX_CHANNELS]; 2], power: [0.0; 2], held: [0.0; 2], k: step(BALANCE_S), falls: step(BALANCE_FALLS_S) }
     }
 
     /// Feeds one frame of deck `d`.
@@ -595,7 +596,7 @@ impl Balance {
     fn feed(&mut self, d: usize, x: &[f64]) {
         let mut energy = 0.0;
         for (&x, state) in x.iter().zip(&mut self.state[d]) {
-            energy += self.high.run(state, x).powi(2);
+            energy += self.high.as_ref().map_or(x, |c| c.run(state, x)).powi(2);
         }
         self.power[d] += self.k * (energy - self.power[d]);
         self.held[d] = if self.power[d] > self.held[d] { self.power[d] } else { self.held[d] + self.falls * (self.power[d] - self.held[d]) };
@@ -604,11 +605,22 @@ impl Balance {
     /// Each song's power against the louder one's, (outgoing, incoming), both turned by `trims` dB as they are heard;
     /// alike while there is nothing to tell by.
     fn shares(&self, trims: (f64, f64)) -> (f64, f64) {
-        let (out, inc) = (self.held[0] * db_to_gain(trims.0).powi(2), self.held[1] * db_to_gain(trims.1).powi(2));
-        let most = out.max(inc);
-        if most <= 0.0 || !most.is_finite() { return (1.0, 1.0); }
-        if self.pickup { (1.0, pickup_share(out, inc)) } else { (out / most, inc / most) }
+        loud_shares(self.held[0] * db_to_gain(trims.0).powi(2), self.held[1] * db_to_gain(trims.1).powi(2), self.pickup)
     }
+}
+
+/// What [`Balance`] makes of the two powers. The planner asks the same of its own estimates.
+pub(super) fn loud_shares(out: f64, inc: f64, pickup: bool) -> (f64, f64) {
+    let most = out.max(inc);
+    if most <= 0.0 || !most.is_finite() { return (1.0, 1.0); }
+    if pickup { (1.0, pickup_share(out, inc)) } else { (out / most, inc / most) }
+}
+
+/// The power both decks ask for, in songs: each one's fader squared, counted by its share. They are held down by it. At
+/// least one, so nothing is turned up, and never more than the faders alone say.
+#[inline]
+pub(super) fn songs_up((out, share_out): (f64, f64), (inc, share_in): (f64, f64)) -> f64 {
+    (out * share_out + inc * share_in).max(1.0)
 }
 
 const BALANCE_S: f64 = 0.05;
@@ -617,6 +629,12 @@ const BALANCE_FALLS_S: f64 = 2.0;
 pub(super) fn balance_pickup(p: &TransitionPlan) -> bool {
     p.kind == crate::types::TransitionKind::ReverbWash && p.fade_curve == FadeCurve::SineSquared && p.bass_swap.is_some()
         && p.in_fade_end_ms <= p.out_fade_end_ms && p.out_fade_start_ms.saturating_sub(p.in_delay_ms) >= 300
+}
+
+/// The next song's drumless opening comes up under an ending still at its own level. With no beat and no change of bass
+/// between them, both faders stay open for a phrase, so the louder song alone says how loud that is.
+pub(super) fn balance_pad(p: &TransitionPlan) -> bool {
+    p.kind == crate::types::TransitionKind::BeatlessBlend && p.bass_swap.is_none() && p.in_fade_end_ms <= p.out_fade_start_ms
 }
 
 /// A quiet pickup needn't cost the band 3 dB. Allow the pickup 6 dB
@@ -1416,7 +1434,7 @@ struct Holding {
 
 /// How far the incoming singer is turned down. One who should wait and was not taken out of the song before it came here
 /// ([`crate::apart`]) is turned down like any second voice.
-fn duck(p: &TransitionPlan) -> Option<(i64, VocalDuck)> {
+pub(super) fn duck(p: &TransitionPlan) -> Option<(i64, VocalDuck)> {
     if let Some(d) = p.vocal_duck {
         return Some((0, d));
     }
@@ -1767,7 +1785,8 @@ impl Mixer {
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
         self.bass = self.swap.filter(|_| p.kind.beat_matched()).map(|swap| BassCorrelation::new(rate, cut, swap));
         let pickup = balance_pickup(p);
-        self.balance = (p.kind.beat_matched() || pickup).then(|| Balance::new(rate, cut, pickup));
+        let pad = balance_pad(p);
+        self.balance = (p.kind.beat_matched() || pickup || pad).then(|| Balance::new(rate, (!pad).then_some(cut), pickup));
         let closed = if self.bass.is_some() { db_to_gain(SWAP_KILL_DB).sqrt().cbrt() } else { 0.5 };
         (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut * closed), Shelf::at(rate, cut));
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
@@ -2296,7 +2315,7 @@ impl Mixer {
         let base = trims(self.gap_db, self.trim_span.progress(p));
         let (trim_out, trim_in) = self.ride.map_or(base, |r| r.trims(base, |span| span.progress(p)));
         let (loud_out, loud_in) = self.balance.as_ref().map_or((1.0, 1.0), |b| b.shares((trim_out, trim_in)));
-        let held = 1.0 / (out * out * heard_out * loud_out + inc * inc * heard_in * loud_in).sqrt().max(1.0);
+        let held = 1.0 / songs_up((out * out * heard_out, loud_out), (inc * inc * heard_in, loud_in)).sqrt();
         // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
             let correlation = self.bass.as_ref().map_or(0.0, BassCorrelation::correlation);
@@ -2677,6 +2696,7 @@ mod tests {
             out_loop: None,
             vocal_duck: None,
             in_loop: None,
+            loop_pickup: None,
             bend: None,
             in_low_pass: None,
             in_high_pass: None,
@@ -4026,6 +4046,177 @@ mod tests {
         check(&next);
     }
 
+    /// The next song's drumless opening comes up in the first second under an ending still at its own level, which is let
+    /// go over 3 to 3.6 s.
+    fn pad() -> TransitionPlan {
+        let mut p = plan();
+        p.kind = TransitionKind::BeatlessBlend;
+        p.duration_ms = 4000;
+        (p.in_fade_end_ms, p.out_fade_start_ms, p.out_fade_end_ms) = (1000, 3000, 3600);
+        p
+    }
+
+    /// The same fades with nothing measured.
+    fn by_faders(p: &TransitionPlan) -> TransitionPlan {
+        TransitionPlan { kind: TransitionKind::EqualPowerFade, ..p.clone() }
+    }
+
+    fn scaled(x: &[f32], db: f64) -> Vec<f32> {
+        x.iter().map(|v| (f64::from(*v) * db_to_gain(db)) as f32).collect()
+    }
+
+    /// `x` against `y` from `from` to `to` ms, dB.
+    fn against(x: &[f32], y: &[f32], from: usize, to: usize) -> f64 {
+        20.0 * (rms(&x[from * 48..to * 48]) / rms(&y[from * 48..to * 48])).log10()
+    }
+
+    /// Two open faders used to take 3 dB off an ending, however quiet the opening under it.
+    #[test]
+    fn a_quiet_pad_leaves_the_ending_at_its_own_level() {
+        let old = scaled(&sine(1000.0, 192_000), -8.0);
+        for under in [6.0, 10.0, 20.0, 40.0] {
+            let pad = scaled(&sine(1400.0, old.len()), -8.0 - under);
+            let db = against(&mix(&pad_plan_with_filter(), &old, &pad), &old, 1100, 2900);
+            assert!(db.abs() < 0.3, "a pad {under} dB under the ending moved it by {db:.2} dB");
+        }
+        // Its bass counts too: nothing hands the lows over here.
+        let drone = sine(60.0, old.len());
+        let db = against(&mix(&pad(), &drone, &drone.iter().map(|x| -x).collect::<Vec<_>>()), &drone, 1100, 2900);
+        assert!(db < -60.0, "two equal drones are weighed alike, {db:.1} dB");
+        let db = against(&mix(&pad(), &drone, &sine(90.0, old.len())), &drone, 1100, 2900);
+        assert!(db.abs() < 0.3, "two drones play as loud as one, not {db:.2} dB over it");
+    }
+
+    /// As the planner writes it, with the ending's lows rising away as it goes.
+    fn pad_plan_with_filter() -> TransitionPlan {
+        TransitionPlan { high_pass: Some(Sweep { start_ms: 3000, end_ms: 3600, from_hz: 24.0, to_hz: 500.0 }), ..pad() }
+    }
+
+    /// Whichever is louder, the two play as loud as it would alone. Alike, they are held as far as the faders say.
+    #[test]
+    fn an_equal_or_louder_pad_plays_as_loud_as_the_louder_song() {
+        let old = scaled(&sine(1000.0, 192_000), -12.0);
+        for over in [0.0, 3.0, 6.0, 12.0] {
+            let pad_song = scaled(&sine(1400.0, old.len()), -12.0 + over);
+            let db = against(&mix(&pad(), &old, &pad_song), &pad_song, 1100, 2900);
+            assert!(db.abs() < 0.3, "a pad {over} dB over the ending is heard {db:.2} dB off its own level");
+        }
+        let alike = scaled(&sine(1400.0, old.len()), -12.0);
+        let (now, faders) = (mix(&pad(), &old, &alike), mix(&by_faders(&pad()), &old, &alike));
+        assert!(against(&now, &faders, 1100, 2900).abs() < 0.1, "two songs as loud as each other keep the headroom they had");
+    }
+
+    /// Silence on either deck costs the other nothing, and nothing divides by it.
+    #[test]
+    fn a_silent_deck_leaves_the_other_song_alone() {
+        let (song, none) = (sine(1000.0, 192_000), vec![0f32; 192_000]);
+        assert!(against(&mix(&pad(), &song, &none), &song, 100, 2900).abs() < 0.01);
+        assert!(against(&mix(&pad(), &none, &song), &song, 1100, 3900).abs() < 0.01);
+        assert!(mix(&pad(), &none, &none).iter().all(|&x| x == 0.0));
+        // A few samples of either, down to the least a float holds.
+        for (a, b) in [(1e-30f32, 1.0f32), (1.0, 1e-30), (1e-30, 1e-30), (f32::MIN_POSITIVE, f32::MIN_POSITIVE)] {
+            let mix = mix(&pad(), &vec![a; 192_000], &vec![b; 192_000]);
+            assert!(mix.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{a:e} and {b:e}");
+        }
+    }
+
+    /// The headroom taken from a steady 1 kHz `old` song every millisecond, dB, under `pad`.
+    fn headroom(p: &TransitionPlan, old: &[f32], pad: &[f32]) -> Vec<f64> {
+        let mut m = Mixer::new(RATE as u32, 1);
+        m.configure(p);
+        let mut y = old.to_vec();
+        y.chunks_mut(48).zip(pad.chunks(48)).map(|(o, i)| {
+            m.process(o, i);
+            20.0 * m.fades.to.held.log10()
+        }).collect()
+    }
+
+    /// A rest in either song is not the end of it: the hold lets go slowly, comes back without a step, and is
+    /// never more than the faders' own nor a boost.
+    #[test]
+    fn rests_and_edges_move_the_headroom_smoothly() {
+        let song = scaled(&sine(1000.0, 192_000), -10.0);
+        let quiet = scaled(&song, -10.0);
+        let rest = |x: &[f32], from: usize, to: usize| {
+            let mut x = x.to_vec();
+            x[from * 48..to * 48].fill(0.0);
+            x
+        };
+        for (old, inc) in [
+            (song.clone(), quiet.clone()), (quiet.clone(), song.clone()), (song.clone(), song.clone()),
+            (rest(&song, 1500, 1900), quiet.clone()), (song.clone(), rest(&quiet, 1500, 1900)), (rest(&song, 1500, 1900), song.clone()),
+            (rest(&song, 0, 2000), song.clone()), (song.clone(), rest(&song, 0, 2000)),
+        ] {
+            let (now, faders) = (headroom(&pad(), &old, &inc), headroom(&by_faders(&pad()), &old, &inc));
+            assert!(now.iter().zip(&faders).all(|(x, least)| *x <= 0.0 && *x >= least - 1e-9), "between the faders' hold and none");
+            let step = now.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+            assert!(step < 0.12, "{step:.3} dB in a millisecond");
+            assert_eq!((now[0].abs() < 0.05, *now.last().unwrap()), (true, 0.0), "whole at both ends");
+        }
+        // 400 ms of rest in a steady ending gives back less than half a dB of what an equally loud pad takes.
+        let held = headroom(&pad(), &rest(&song, 1500, 1900), &song);
+        assert!((held[1890] - held[1490]).abs() < 0.6, "{:.2} dB", held[1890] - held[1490]);
+        // While a steady pad comes up, the hold only grows.
+        let held = headroom(&pad(), &song, &quiet);
+        assert!(held[100..1000].windows(2).all(|w| w[1] <= w[0] + 1e-3), "it does not waver as the pad comes up");
+    }
+
+    /// Less headroom must not clip: full-scale hits in both songs at once stay under full scale, in shape.
+    #[test]
+    fn a_pad_under_full_scale_hits_does_not_clip() {
+        let hits = |every: usize, tone: f64| -> Vec<f32> {
+            (0..192_000).map(|i| (((i % every) as f64 / -2400.0).exp() * (2.0 * PI * tone * i as f64 / RATE).cos()) as f32).collect()
+        };
+        let old = hits(24_000, 100.0);
+        for under in [0.0, 6.0, 10.0] {
+            let pad_song = scaled(&hits(24_000, 100.0), -under);
+            let heard = mix(&pad(), &old, &pad_song);
+            assert!(heard.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "under full scale with the pad {under} dB down");
+            assert!(heard.windows(3).filter(|w| w[0] == w[1] && w[1] == w[2] && w[1].abs() > 0.9).count() == 0, "no flat top");
+        }
+    }
+
+    /// Entered in the middle, a short overlap and one with a deck that opens at once end on the next song as it is.
+    #[test]
+    fn a_short_or_late_pad_is_finite_and_ends_on_the_next_song() {
+        let old = sine(1000.0, 192_000);
+        let pad_song = scaled(&sine(1400.0, old.len()), -10.0);
+        for (duration, fade_in, from, to) in [(4000, 1000, 3000, 3600), (600, 0, 300, 500), (12, 2, 4, 8), (1, 0, 0, 0), (0, 0, 0, 0)] {
+            let mut p = pad();
+            p.duration_ms = duration;
+            (p.in_fade_end_ms, p.out_fade_start_ms, p.out_fade_end_ms) = (fade_in, from, to);
+            for enter in [0, duration as u64 * 24, duration as u64 * 47] {
+                let mut m = Mixer::new(RATE as u32, 1);
+                m.configure(&p);
+                m.enter(enter);
+                let mut y = old.clone();
+                m.process(&mut y, &pad_song);
+                let end = (duration as u64 * 48).saturating_sub(enter) as usize;
+                assert!(y.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+                assert_eq!(y[end..], pad_song[end..], "{duration} ms entered at {enter}");
+            }
+        }
+    }
+
+    /// Only a drumless opening under an ending still at full level is weighed. Every other mix keeps its headroom to the bit.
+    #[test]
+    fn other_fades_keep_their_headroom() {
+        let old = sine(1000.0, 192_000);
+        let quiet = scaled(&sine(1400.0, old.len()), -10.0);
+        let swap = Some(BassSwap { at_ms: 2000, len_ms: 200, cut_hz: 180.0 });
+        let crossing = |kind| TransitionPlan { kind, in_fade_end_ms: 2400, out_fade_start_ms: 1600, ..pad() };
+        for (p, like) in [
+            (TransitionPlan { kind: TransitionKind::MixRampFade, ..pad() }, by_faders(&pad())),
+            (TransitionPlan { kind: TransitionKind::FilterRide, ..pad() }, by_faders(&pad())),
+            (TransitionPlan { bass_swap: swap, ..pad() }, TransitionPlan { bass_swap: swap, ..by_faders(&pad()) }),
+            (crossing(TransitionKind::BeatlessBlend), crossing(TransitionKind::EqualPowerFade)),
+        ] {
+            assert!(!balance_pad(&p));
+            assert_eq!(mix(&p, &old, &quiet), mix(&like, &old, &quiet), "{:?}", p.kind);
+        }
+        assert!(balance_pad(&pad()));
+    }
+
     /// A deck too quiet to measure counts in full in either sample format: an incoming deck of a couple of 16-bit steps,
     /// low-passed, holds the outgoing song down as far in 16-bit samples as in float ones.
     #[test]
@@ -4943,16 +5134,11 @@ mod tests {
         assert!((hi_res / cd - 1.0).abs() < 0.1, "8 kHz falls 60 dB in {cd:.2} s at 44.1 kHz, {hi_res:.2} s at 96 kHz");
     }
 
-    /// Mixing time of a 12 s stereo transition of each kind (`cargo test --release -p nori-player --lib
-    /// mixer::tests::mixing_perf -- --ignored --nocapture`); `NORI_DUMP=dir` writes each mix, to compare
-    /// two builds' output.
-    #[test]
-    #[ignore]
-    fn mixing_perf() {
+    fn perf_plans() -> [(&'static str, TransitionPlan); 11] {
         let mut base = plan();
         (base.duration_ms, base.out_fade_end_ms, base.in_fade_end_ms) = (12_000, 12_000, 12_000);
         let trimmed = TransitionPlan { in_gain_db: -4.5, ..base.clone() };
-        let kinds = [
+        [
             ("fade", base.clone()),
             ("fade, trimmed", trimmed.clone()),
             ("bass swap, trimmed", TransitionPlan { bass_swap: Some(BassSwap { at_ms: 4_000, len_ms: 2_000, cut_hz: 180.0 }), ..trimmed.clone() }),
@@ -4964,12 +5150,61 @@ mod tests {
             ("mid dip", TransitionPlan { mid_dip: Some(MidDip { window: Window { start_ms: 0, end_ms: 12_000 }, db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }), ..trimmed.clone() }),
             ("echo, band, duck, swap", TransitionPlan { echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck: Some(Duck { at_ms: 8_000, len_ms: 500, db: -12.0 }) }), bass_swap: Some(BassSwap { at_ms: 4_000, len_ms: 2_000, cut_hz: 180.0 }), ..trimmed.clone() }),
             ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),
-        ];
+        ]
+    }
+
+    /// Time individual 5 ms stereo calls, separating the first block after configure from the rest.
+    /// This measures the mixer alone, without decoding, device I/O or pacing between blocks.
+    #[test]
+    #[ignore]
+    fn mixing_block_perf() {
+        const FRAMES: usize = 240;
+        let budget = std::time::Duration::from_secs_f64(FRAMES as f64 / RATE);
+        let stereo = |f| -> Vec<f32> { sine(f, RATE as usize * 12).into_iter().flat_map(|v| [v, -v]).collect() };
+        let (a, b) = (stereo(220.0), stereo(331.0));
+        println!("stereo f32, {RATE} Hz, {FRAMES} frames, {} us budget", budget.as_micros());
+        for (name, p) in perf_plans() {
+            let mut mixer = Mixer::new(RATE as u32, 2);
+            let mut first = Vec::new();
+            let mut steady = Vec::new();
+            for _ in 0..10 {
+                mixer.configure(&p);
+                let mut y = a.clone();
+                let outgoing = y.as_chunks_mut::<{ 2 * FRAMES }>().0;
+                let incoming = b.as_chunks::<{ 2 * FRAMES }>().0;
+                for (index, (out, inc)) in outgoing.iter_mut().zip(incoming).enumerate() {
+                    let start = std::time::Instant::now();
+                    mixer.process(out, inc);
+                    let elapsed = start.elapsed();
+                    if index == 0 {
+                        first.push(elapsed);
+                    } else {
+                        steady.push(elapsed);
+                    }
+                }
+                std::hint::black_box(y);
+            }
+            for (phase, mut times) in [("first", first), ("steady", steady)] {
+                times.sort_unstable();
+                let n = times.len();
+                let us = |percent: usize| times[(n * percent).div_ceil(100) - 1].as_secs_f64() * 1e6;
+                let over = times.iter().filter(|&&t| t > budget).count();
+                println!("{name:22} {phase:6} us p50={:.2} p95={:.2} p99={:.2} worst={:.2} over={over}/{n}", us(50), us(95), us(99), us(100));
+            }
+        }
+    }
+
+    /// Mixing time of a 12 s stereo transition of each kind (`cargo test --release -p nori-player --lib
+    /// mixer::tests::mixing_perf -- --ignored --nocapture`); `NORI_DUMP=dir` writes each mix, to compare
+    /// two builds' output.
+    #[test]
+    #[ignore]
+    fn mixing_perf() {
         let frames = 44_100 * 12;
         let stereo = |f: f64| -> Vec<f32> { sine(f, frames).iter().flat_map(|v| [*v, -*v]).collect() };
         let (a, b) = (stereo(220.0), stereo(331.0));
         let mut m = Mixer::new(44_100, 2);
-        for (name, p) in kinds {
+        for (name, p) in perf_plans() {
             let mut y = Vec::new();
             let t = std::time::Instant::now();
             for _ in 0..10 {

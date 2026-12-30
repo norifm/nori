@@ -40,6 +40,8 @@ pub mod pcm;
 #[cfg(feature = "std")]
 pub mod pipeline;
 #[cfg(feature = "std")]
+pub mod played;
+#[cfg(feature = "std")]
 pub mod playlist;
 pub mod policy;
 #[cfg(feature = "std")]

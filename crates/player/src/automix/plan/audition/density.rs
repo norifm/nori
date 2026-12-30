@@ -194,10 +194,12 @@ pub(in super::super) fn compare(
     }
     if let Some(retry) = super::verse::retry(m, alternatives, s, trial.as_ref()) { return Some(retry); }
     let (mut next, None) = trial? else { return None };
-    if solos.is_some_and(|r| keeps_lines(m, &next, a, b)
+    // Two songs apart in tempo should not play side by side for long.
+    let brief = next.out_fade_end_ms - next.in_delay_ms <= m.out_fade_end_ms - m.in_delay_ms - 5_000;
+    if solos.is_some_and(|r| brief && keeps_lines(m, &next, a, b)
         && next.in_fade_end_ms - next.in_delay_ms >= 500 && two_leads(&next, &r) == Some(false)) {
         next.reason = "trading instrumental phrases at the recorded tempos".into();
-    } else if forced && keeps_lines(m, &next, a, b) {
+    } else if forced && keeps_lines(m, &next, a, b) && (brief || bends_for_nothing(m, &next, a, b, s.match_loudness)) {
         next.reason = "trading phrases at the recorded tempos to avoid a forced beat match".into();
     } else if held && trades_lines(m, &next, a, b) && super::verse::leaves_room(&next, a, b, s.match_loudness) {
         next.reason = "trading vocal phrases at the recorded tempos".into();
@@ -234,6 +236,10 @@ fn preserves_phrases(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysi
         .take(2).count() == 2
 }
 
+pub(in super::super) fn steep_bend(m: &TransitionPlan) -> bool {
+    m.kind == TransitionKind::BeatMatched && m.out_glide.is_some() && (m.tempo_ratio - 1.0).abs() + 1e-9 >= 0.08
+}
+
 /// When a forced match needs a large tempo change on both decks,
 /// compare it with a shorter phrase at the recorded tempos. Keep the
 /// match if the alternative skips music or lands on a hard cut.
@@ -242,9 +248,21 @@ fn bends_both(m: &TransitionPlan) -> bool {
     // has already cleared the first verse. Preserve that answer.
     if m.out_eq.and_then(|eq| eq.mid).is_some_and(|mid| mid.db <= -6.0)
         && m.fader_ride.is_some_and(|r| !r.outgoing && r.db > 0.0) { return false; }
-    m.kind == TransitionKind::BeatMatched && m.out_glide.is_some() && (m.tempo_ratio - 1.0).abs() + 1e-9 >= 0.08
-        && m.out_unsung_from_ms.is_none() && m.in_loop.is_none() && m.out_loop.is_none()
+    steep_bend(m) && m.out_unsung_from_ms.is_none() && m.in_loop.is_none() && m.out_loop.is_none()
         && m.out_fade_end_ms - m.in_delay_ms >= 7_500
+}
+
+/// A bend is the price of one groove running on from song to song. Where the new song brings hardly any drums and bass, nothing
+/// is bought: the match changes the tempo and skips the opening, and `next` plays both as recorded and sounds as clean.
+fn bends_for_nothing(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, glide: bool) -> bool {
+    let Some(intro) = Levels::intro(b) else { return false };
+    let enters = |p: &TransitionPlan| p.in_start_ms + p.in_song_ms(p.in_heard_ms() as f64).round() as i64;
+    let opening = (enters(next)..enters(m)).step_by(STEP as usize)
+        .filter(|&t| intro.db(t, 1).is_some_and(|db| db >= b.lufs - 10.0)).count() as i64 * STEP;
+    if opening < 4_000 { return false; }
+    let Some(ear) = super::ear::Ear::of(a, b) else { return false };
+    let [was, is] = [m, next].map(|p| ear.for_shuffle(p, !glide));
+    was.drive < 0.1 && is.cost() <= was.cost()
 }
 
 fn keeps_lines(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
@@ -256,7 +274,7 @@ fn keeps_lines(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b: 
         && !next.reverb.is_some_and(|room| room.fill_break)
         && next.in_start_ms <= m.in_start_ms + STEP
         && next.in_start_ms <= b.vocal_start_ms.max(b.silence_start_ms) + STEP
-        && (2_500..=overlap(m) - 5_000).contains(&overlap(next))
+        && (2_500..=overlap(m)).contains(&overlap(next))
         && end + STEP >= a.vocal_end_ms
         && super::verse::keeps_ending(a, m, next)
         && !a.vocals.iter().any(|v| v.end_ms > end)
@@ -268,6 +286,21 @@ mod tests {
     use super::*;
     use crate::types::{BassSwap, Edge};
     use crate::automix::plan::blank;
+
+    #[test]
+    fn a_shorter_overlap_still_bends_both_decks() {
+        use crate::types::{Glide, Window};
+        let mut m = blank(TransitionKind::BeatMatched, 20_000, 0, 8_464, String::new());
+        m.out_fade_end_ms = 5_772;
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 8_464 }, to: 0.956 });
+        for ratio in [1.08, 0.92] {
+            m.tempo_ratio = ratio;
+            assert!(steep_bend(&m));
+            assert!(!bends_both(&m), "the long-overlap repair has its own trigger");
+        }
+        m.tempo_ratio = 1.01;
+        assert!(!steep_bend(&m));
+    }
 
     #[test]
     fn a_late_vocal_mark_must_have_audible_words_beyond_the_cut() {
@@ -332,7 +365,7 @@ mod tests {
         assert_eq!(both(&short, &b), Some(false));
         let settings = AutoMixSettings { max_transition_s: 20.0, ..Default::default() };
         let room = Room::new(Some(&a), Some(&b), 60_000, 60_000, &settings);
-        let mut shortlist = Alternatives { a: &a, b: &b, room, search: Search::Shuffle };
+        let mut shortlist = Alternatives::new(&a, &b, room, Search::Shuffle);
         assert!(compare(&m, &mut shortlist, &settings, false).is_none());
         assert!(matches!(shortlist.search, Search::Shuffle), "save the retry for a scored alternative");
         m.in_gain_db = -12.0;

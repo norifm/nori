@@ -15862,7 +15862,7 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
             ElementHandle::find_by_element_type_name(&ui, "SettingLine").flat_map(|line| line.query_descendants().match_type_name("Chooser").find_all()).count()
         };
-        show(["Off", "Smooth", "DJ"]);
+        show(["Low", "Normal", "High"]);
         assert_eq!(pickers(520.0), 0, "short values fit a narrow page");
         show(["Cicho (−23 LUFS)", "Normalnie (−18 LUFS)", "Głośno (−14 LUFS)"]);
         assert_eq!(pickers(1280.0), 0, "long values fit a wide page");
@@ -18625,9 +18625,9 @@ pub(crate) mod tests {
             assert!((center("Add to playlist") - center("Repeat")).abs() < 1., "right actions share a center");
             for mode in modes.iter() {
                 let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
-                choose_option(&ui, &label, 2);
+                choose_option(&ui, &label, mode.options.row_count() - 1);
             }
-            assert_eq!(&*choices.borrow(), &[("autoMix".into(), 2), ("autoFill".into(), 2)]);
+            assert_eq!(&*choices.borrow(), &[("autoMix".into(), 1), ("autoFill".into(), 2)]);
             choices.borrow_mut().clear();
         }
     }

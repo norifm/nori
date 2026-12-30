@@ -89,6 +89,11 @@ pub struct BarProfile {
     pub repeat1: Option<f32>,
     pub repeat4: Option<f32>,
     pub repeat8: Option<f32>,
+    /// Stable local harmony. 0 unknown, 1..12 major, 13..24 minor,
+    /// 25..36 dominant seventh, each in chromatic order from C.
+    pub chord: u8,
+    /// A distinctive four-bar phrase here also occurs elsewhere in the song.
+    pub reprise: bool,
 }
 
 /// The first or last 200 ms of a recording. Level in dBFS, eight bands in dB from 30 Hz
@@ -147,7 +152,7 @@ pub struct VocalSpan {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackAnalysis {
     pub song_id: String,
-    /// Rows older than `automix::ANALYSIS_VERSION` are redone.
+    /// Measurement format. Older compatible rows can lack optional features.
     pub analysis_version: i32,
     /// Analysed length; a different length means a different file under the same id.
     pub duration_ms: i64,
@@ -255,13 +260,15 @@ impl TrackAnalysis {
     pub const OVERVIEW_BINS: usize = 1024;
 }
 
-/// How AutoMix mixes.
+/// Internal planning constraints. Only DJ can choose and sequence songs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MixStyle {
-    /// Short blends on the beat that keep each song nearly whole.
+    /// A restrained candidate for a crowded exit, also used with effects
+    /// disabled for plain crossfades. Never offered as an AutoMix mode.
     #[default]
-    Smooth,
+    #[cfg_attr(feature = "serde", serde(alias = "Smooth"))]
+    ShortBlend,
     /// Phrase-long mixes: longer run-ups, looped intros and outros, the tempo gliding between the songs,
     /// and drops landing together.
     Dj,
@@ -271,7 +278,7 @@ impl MixStyle {
     /// The longest transition, seconds.
     pub fn longest_s(self) -> i32 {
         match self {
-            MixStyle::Smooth => 12,
+            MixStyle::ShortBlend => 12,
             // Sixteen bars at 96 BPM, the length the end grids are measured over.
             MixStyle::Dj => 40,
         }
@@ -280,7 +287,7 @@ impl MixStyle {
     /// The preset's starting tempo limit, percent.
     pub fn tempo_pct(self) -> f32 {
         match self {
-            MixStyle::Smooth => 6.0,
+            MixStyle::ShortBlend => 6.0,
             MixStyle::Dj => 10.0,
         }
     }
@@ -329,7 +336,7 @@ impl Default for AutoMixSettings {
             match_loudness: false,
             out_tag_bpm: 0.0,
             in_tag_bpm: 0.0,
-            style: MixStyle::Smooth,
+            style: MixStyle::ShortBlend,
             previous: None,
             part_singers: false,
         }
@@ -458,6 +465,26 @@ pub struct Echo {
     /// Relative. The repeats held down as the incoming song lands.
     #[cfg_attr(feature = "serde", serde(default))]
     pub duck: Option<Duck>,
+}
+
+impl Echo {
+    /// The same repeats under an incoming song that enters `by` ms sooner than planned, at `entry`. It plays over repeats
+    /// that had less time to die away, so they are held down by what that comes to: by its first word where they were
+    /// planned under its opening, by its first hit where that was to come after one of them had played.
+    fn answered_sooner(mut self, by: i64, entry: i64) -> Echo {
+        if by <= 0 {
+            return self;
+        }
+        let delay = self.delay_ms.max(1);
+        let louder = 20.0 * self.feedback.clamp(0.001, 1.0).log10() * by as f32 / delay as f32;
+        let first = Duck { at_ms: entry - delay / 2, len_ms: delay / 2, db: 0.0 };
+        let mut duck = self.duck.map_or(first, |d| Duck { at_ms: d.at_ms - by, ..d });
+        if self.send.is_some_and(|w| w.end_ms + delay <= entry + by) {
+            duck.at_ms = duck.at_ms.min(entry - duck.len_ms);
+        }
+        self.duck = Some(Duck { at_ms: duck.at_ms.max(0), db: (duck.db + louder).max(-48.0), ..duck });
+        self
+    }
 }
 
 /// Relative. A stretch of a transition, ms.
@@ -677,6 +704,16 @@ pub struct InLoop {
     pub repeats: i32,
 }
 
+/// A verified four-bar slice. Keep its original pickup for the last pass.
+/// Bind the decision to the cue, length and speed that were checked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LoopPickup {
+    pub cue_ms: i64,
+    pub slice_ms: i64,
+    pub tempo_ratio: f64,
+}
+
 /// The outgoing song's loop, in its own song time past the transition's start: it plays on to `at_ms`, then the `ms`
 /// from there round, `rounds` more times before it goes on from the slice's end (None: round until the mix ends).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -859,6 +896,9 @@ pub struct TransitionPlan {
     pub vocal_duck: Option<VocalDuck>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub in_loop: Option<InLoop>,
+    /// Borrow the last half beat from one bar earlier on wraps only.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub loop_pickup: Option<LoopPickup>,
     /// With a bend there is no ramp after the overlap (`tempo_ramp_ms` is 0).
     #[cfg_attr(feature = "serde", serde(default))]
     pub bend: Option<Bend>,
@@ -933,36 +973,49 @@ impl TransitionPlan {
             self.takeover_ms = None;
         }
         let k = duration_ms as f64 / self.duration_ms.max(1) as f64;
-        let at = |ms: &mut i64| *ms = (*ms as f64 * k).round() as i64;
+        let at = |ms: i64| (ms as f64 * k).round() as i64;
         self.duration_ms = duration_ms;
-        for ms in [&mut self.out_fade_start_ms, &mut self.out_fade_end_ms, &mut self.in_fade_start_ms, &mut self.in_fade_end_ms] {
-            at(ms);
+        for ms in [&mut self.out_fade_start_ms, &mut self.out_fade_end_ms, &mut self.in_fade_start_ms, &mut self.in_fade_end_ms, &mut self.in_delay_ms] {
+            *ms = at(*ms);
         }
+        self.retime(at, |_, ms| at(ms));
+        if let Some(g) = self.out_glide.as_mut() {
+            (g.window.start_ms, g.window.end_ms) = (at(g.window.start_ms), at(g.window.end_ms));
+        }
+        // Its beat no longer falls where the music's does.
+        self.roll = None;
+        self.unbend();
+        self.in_loop = None;
+        self.loop_pickup = None;
+        // Beat-locked rates hold only at the planned length.
+        self.in_rates.clear();
+        self.out_rates.clear();
+    }
+
+    /// Moves the effects: `at` gives the new place of a moment, `span` the new length of what starts at one and lasts so
+    /// long. The faders, the clocks and what goes by the beat are the caller's.
+    fn retime(&mut self, at: impl Fn(i64) -> i64, span: impl Fn(i64, i64) -> i64) {
+        let from = |start: &mut i64, len: &mut i64| (*start, *len) = (at(*start), span(*start, *len));
         if let Some(tail) = self.out_tail.as_mut() {
-            at(&mut tail.end_ms);
+            tail.end_ms = at(tail.end_ms);
         }
         if let Some(r) = self.reverb.as_mut() {
-            at(&mut r.freeze_ms);
+            r.freeze_ms = span(r.send.end_ms, r.freeze_ms);
         }
         if let Some(s) = self.bass_swap.as_mut() {
-            at(&mut s.at_ms);
-            at(&mut s.len_ms);
+            from(&mut s.at_ms, &mut s.len_ms);
         }
         if let Some(h) = self.highs_in.as_mut() {
-            at(&mut h.at_ms);
-            at(&mut h.len_ms);
+            from(&mut h.at_ms, &mut h.len_ms);
         }
         if let Some(d) = self.held_back.as_mut() {
-            at(&mut d.from_ms);
-            at(&mut d.at_ms);
+            (d.from_ms, d.at_ms) = (at(d.from_ms), at(d.at_ms));
         }
         for s in [self.low_pass.as_mut(), self.high_pass.as_mut(), self.in_low_pass.as_mut(), self.in_high_pass.as_mut()].into_iter().flatten() {
-            at(&mut s.start_ms);
-            at(&mut s.end_ms);
+            (s.start_ms, s.end_ms) = (at(s.start_ms), at(s.end_ms));
         }
         if let Some(d) = self.vocal_duck.as_mut() {
-            at(&mut d.until_ms);
-            at(&mut d.release_ms);
+            (d.until_ms, d.release_ms) = (at(d.until_ms), span(d.until_ms - d.release_ms, d.release_ms));
         }
         let (ride, approach) = self.fader_ride.as_mut().map_or((None, None), |g| (Some(&mut g.window), g.approach.as_mut()));
         let windows = [
@@ -975,29 +1028,159 @@ impl TransitionPlan {
         ];
         let bands = [self.out_eq.as_mut(), self.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut);
         for w in windows.into_iter().flatten().chain(bands) {
-            at(&mut w.start_ms);
-            at(&mut w.end_ms);
+            (w.start_ms, w.end_ms) = (at(w.start_ms), at(w.end_ms));
         }
         if let Some(d) = self.echo.as_mut().and_then(|e| e.duck.as_mut()) {
-            at(&mut d.at_ms);
-            at(&mut d.len_ms);
-        }
-        at(&mut self.in_delay_ms);
-        if let Some(g) = self.out_glide.as_mut() {
-            at(&mut g.window.start_ms);
-            at(&mut g.window.end_ms);
+            from(&mut d.at_ms, &mut d.len_ms);
         }
         if let Some(b) = self.brake.as_mut() {
-            at(&mut b.start_ms);
-            at(&mut b.len_ms);
+            from(&mut b.start_ms, &mut b.len_ms);
         }
-        // Its beat no longer falls where the music's does.
-        self.roll = None;
-        self.unbend();
-        self.in_loop = None;
-        // Beat-locked rates hold only at the planned length.
-        self.in_rates.clear();
-        self.out_rates.clear();
+    }
+
+    /// The transition once the outgoing song's file turns out to end `ended_ms` into it, before the mix stops hearing it.
+    /// Unlike [`TransitionPlan::squeeze`] it leaves both songs' clocks alone: the speeds, the bend, the ride and the
+    /// incoming song's entry keep their times, so what is left of the overlap stays on the beat. Only faders and effects
+    /// are drawn in, over the last of it. Allocates nothing.
+    ///
+    /// An echo is no such effect: its send picks a sound of the outgoing song and its duck a place in the incoming one, so
+    /// each stays with its song, and the mix is as long as planned for the repeats to ring in. One whose sound the file no
+    /// longer has is left out; nothing else is repeated for it.
+    ///
+    /// An incoming song due once the outgoing one is gone still keeps its beat if that adds at most a short rest; else it
+    /// comes in as the outgoing one ends, from the same place in it. Either way it is there from its first hit.
+    ///
+    /// A roll or a brake plays on after the audio it has taken: a roll whose beat the file still had goes round to its drop
+    /// as planned. `from_ms` is where the mix is come into: a roll begun by then is not played.
+    pub(crate) fn cut_short(&mut self, ended_ms: f64, from_ms: f64) {
+        /// The most silence added to keep an entry on the beat: about half of one.
+        const REST_MS: i64 = 250;
+        /// How long the faders and effects of an entry with nothing left to mix over take.
+        const ALONE_MS: i64 = 500;
+        /// The shortest fade over music that stops short, against a click.
+        const FADE_MS: i64 = 20;
+        /// The longest fade of an entry with nothing left to mix over, against a click.
+        const ALONE_FADE_MS: i64 = 5;
+        let (len, end) = (self.duration_ms.max(0), ended_ms.max(0.0).ceil() as i64);
+        let heard = self.out_heard_until_ms().ceil() as i64;
+        if end >= heard || self.rolled_out_ms(from_ms).is_some_and(|t| t <= ended_ms) {
+            return;
+        }
+        self.echo = self.echo.filter(|e| e.send.is_none_or(|w| w.start_ms < end));
+        let delay = self.in_delay_ms.clamp(0, len);
+        let overlaps = delay < end;
+        // The planned moment that is now the outgoing song's end, when the incoming one comes in, and the mix's end.
+        let (gone, entry, to) = if overlaps {
+            (heard, delay, if self.echo.is_some() { len } else { len - (heard - end) })
+        } else {
+            let rest = (delay - heard).max(0);
+            let entry = if delay - end - rest <= REST_MS { delay } else { end + rest };
+            // Planned to come in alone, it does so as planned. Repeats need their time too.
+            let alone = if delay >= heard || self.echo.is_some() { len - delay } else { (len - delay).min(ALONE_MS) };
+            (heard.min(delay), entry, entry + alone)
+        };
+        let line = |t: i64, (x0, y0): (i64, i64), (x1, y1): (i64, i64)| y0 + ((t - x0) as f64 * (y1 - y0) as f64 / (x1 - x0).max(1) as f64).round() as i64;
+        // Up to here nothing moves: twice the missing time before the end where there is room for it.
+        let knee = (end - 2 * (gone - end)).max(if overlaps { delay } else { 0 });
+        // The beat the bass changes hands on, and when it does now. It stays there if the outgoing song does: drawn in with
+        // the faders, the handoff would come before it. Missed by a little it comes only a little sooner, leaving the
+        // outgoing song as long to fade as is missing up to the beat. One in the middle of a plain crossfade is on no beat.
+        let landing = self.bass_swap.map(|s| s.at_ms + s.len_ms).filter(|&t| {
+            overlaps && (delay..gone).contains(&t) && (self.kind.beat_matched() || self.out_fade_start_ms >= t)
+        });
+        let landing = landing.map(|t| (t, if t <= end { t } else { (2 * end - t).max(line(t, (knee, knee), (gone, end))) }));
+        let knee = landing.map_or(knee, |(t, lands)| knee.max(lands - 2 * (t - lands)));
+        let bend = landing.unwrap_or((knee, knee));
+        let at = |t: i64| match t {
+            t if t <= knee => t,
+            t if t < bend.0 => line(t, (knee, knee), bend),
+            t if t < gone => line(t, bend.max((knee, knee)), (gone, end)),
+            t if t >= len => t - (len - to),
+            t if overlaps => line(t, (gone, end), (len, to)),
+            t if t < delay => line(t, (gone, end), (delay, entry)),
+            t => line(t, (delay, entry), (len, to)),
+        };
+        let whole = |a: i64, b: i64| if a < 0 || b < a { (0, len) } else { (a.min(len), b.min(len)) };
+        let fade = |a: i64, b: i64, last: i64, first: i64| {
+            let until = at(b).min(last);
+            let from = if until == b { a } else { at(a).min((until - FADE_MS).max(first)) };
+            (from, until)
+        };
+        let (a, b) = whole(self.out_fade_start_ms, self.out_fade_end_ms);
+        let planned_out = (a, b);
+        (self.out_fade_start_ms, self.out_fade_end_ms) = fade(a, b, end, 0);
+        // A handoff during its fade comes at the level it was planned at: under a lower one the bass would pass sooner.
+        if let Some((t, lands)) = landing.filter(|(t, _)| (a + 1..b).contains(t)) {
+            let (until, share) = (self.out_fade_end_ms as f64, (t - a) as f64 / (b - a) as f64);
+            let from = ((lands as f64 - share * until) / (1.0 - share)).round() as i64;
+            self.out_fade_start_ms = self.out_fade_start_ms.max(from.min(self.out_fade_end_ms - FADE_MS));
+        }
+        // What is sent is sent as loud as planned, as far as the file goes.
+        if let Some(sent) = self.echo.and_then(|e| e.send) {
+            self.out_fade_start_ms = self.out_fade_start_ms.max(a.min(sent.end_ms).min(self.out_fade_end_ms - FADE_MS));
+        }
+        let (a, b) = whole(self.in_fade_start_ms, self.in_fade_end_ms);
+        (self.in_fade_start_ms, self.in_fade_end_ms) = fade(a, b, to, if a < delay { 0 } else { entry });
+        // Nothing is left to come up under: a slow fade would only take its first hit away.
+        if !overlaps && delay < heard && self.in_fade_start_ms >= entry {
+            (self.in_fade_start_ms, self.in_fade_end_ms) = (entry, self.in_fade_end_ms.min(entry + ALONE_FADE_MS));
+        }
+        self.opening = self.opening.filter(|o| {
+            b <= knee
+                && match o {
+                    Opening::Ramp { .. } => true,
+                    Opening::Pickup { end_ms, .. } => *end_ms <= knee,
+                    Opening::Lead { window, .. } => window.end_ms <= knee,
+                }
+        });
+        self.takeover_ms = self.takeover_ms.filter(|&t| t <= knee);
+        // The handoff no longer lands at the measured rest.
+        self.room_tail_ms = 0;
+        // Its beat goes round to a drop that has to stay where it was. One of the incoming song's own has all its audio and
+        // its drop: it only needs the outgoing song there until then.
+        self.roll = self.roll.filter(|r| r.end_ms <= if r.incoming && overlaps { end } else { knee });
+        let echo = self.echo;
+        // A room that has some of its sound rings as long as planned over an incoming song that comes in alone, too.
+        let ring = self.reverb.filter(|r| !overlaps && !r.fill_break && r.send.start_ms < end).map(|r| r.freeze_ms);
+        self.retime(at, |start, len| at(start + len) - at(start));
+        self.echo = echo.map(|e| e.answered_sooner(delay - entry, entry));
+        if let (Some(r), Some(freeze_ms)) = (self.reverb.as_mut(), ring) {
+            r.freeze_ms = freeze_ms;
+        }
+        if let Some(t) = self.out_tail.as_mut() {
+            t.end_ms = t.end_ms.min(end);
+        }
+        if let Some(b) = self.brake.as_mut().filter(|b| b.len_ms > 0) {
+            b.len_ms = b.len_ms.min(((end - b.start_ms - 1).max(0) as f64 * BRAKE_POWER) as i64);
+            // It slows down for longer than it reads: heard to its stop, not to the file's end.
+            (self.out_fade_start_ms, self.out_fade_end_ms) = fade(planned_out.0, planned_out.1, b.start_ms + b.len_ms, 0);
+        }
+        // Whole rounds, so the song goes on from its slice on the beat. Speeds that follow its beats from there on come as
+        // much sooner as it does. Under a bend, or with speeds of the outgoing song's own, they go by the mix's clock.
+        if let Some(l) = self.in_loop {
+            let repeats = (((to - entry) / l.ms.max(1)) as i32 - 1).clamp(0, l.repeats.max(0));
+            let (over, sooner) = ((entry + l.ms * (repeats as i64 + 1)) as f64, (l.ms * (l.repeats.max(0) - repeats) as i64) as f64);
+            if self.out_rates.is_empty() {
+                for k in self.in_rates.iter_mut().filter(|k| k.at_ms > over) {
+                    k.at_ms = (k.at_ms - sooner).max(over);
+                }
+            }
+            if repeats == 0 { self.loop_pickup = None; }
+            self.in_loop = (repeats > 0).then_some(InLoop { repeats, ..l });
+        }
+        (self.in_delay_ms, self.duration_ms) = (entry, if ring.is_some() { entry + len - delay } else { to });
+    }
+
+    /// When the outgoing song has nothing left to give to a mix come into at `from_ms`: a roll of it plays the one beat it
+    /// takes first, up to a drop the song is gone by. None without such a roll, or where the mixer does not play it.
+    fn rolled_out_ms(&self, from_ms: f64) -> Option<f64> {
+        /// A mix come into late can start this much past where it was told to, for its stretcher to cross in.
+        const LANDED_MS: f64 = 20.0;
+        let r = self.roll.filter(|r| !r.incoming && r.end_ms == self.out_fade_start_ms && self.out_tail.is_none())?;
+        let (start, span) = (r.start_ms as f64, (r.end_ms - r.start_ms) as f64);
+        let played = (1.0..=2_000.0).contains(&r.beat_ms) && r.start_ms >= 0 && r.end_ms <= self.duration_ms && span >= 2.0 * r.beat_ms;
+        // Whole beats fill it, and a millisecond is rounded up in the sample rate.
+        (played && (from_ms <= 0.0 || from_ms + LANDED_MS <= start)).then(|| start + span / (span / r.beat_ms).round() + 1.0)
     }
 
     /// The transition run on to `to_ms`, each deck at the speed it had at the old end through the added time: the
@@ -1051,6 +1234,7 @@ impl TransitionPlan {
             out_loop,
             vocal_duck,
             in_loop,
+            loop_pickup,
             bend,
             in_low_pass,
             in_high_pass,
@@ -1075,6 +1259,7 @@ impl TransitionPlan {
             && *opening == o.opening
             && *fader_ride == o.fader_ride && *room_tail_ms == o.room_tail_ms
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
+            && *loop_pickup == o.loop_pickup
             && (*in_loop, *bend, *highs_in, *held_back) == (o.in_loop, o.bend, o.highs_in, o.held_back)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
@@ -1138,6 +1323,30 @@ impl TransitionPlan {
         played(&self.in_rates, t_ms)
     }
 
+    /// Only a plan carrying a pickup must describe the checked four-bar
+    /// arrangement. Other loops can be shorter, longer or repeat more often.
+    #[cfg(feature = "std")]
+    pub(crate) fn valid_pickup(&self) -> bool {
+        if self.loop_pickup.is_none() { return true; }
+        let Some(l) = self.in_loop else { return false };
+        self.pickup_bar_ms().is_some() && (1..=60_000).contains(&self.duration_ms)
+            && (0..=self.duration_ms).contains(&self.in_delay_ms) && (0..=360_000_000).contains(&self.in_start_ms)
+            && self.in_delay_ms + l.ms * (1 + i64::from(l.repeats)) <= self.duration_ms + 4
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn pickup_bar_ms(&self) -> Option<i64> {
+        let pickup = self.loop_pickup?;
+        let l = self.in_loop?;
+        if pickup.cue_ms != self.in_start_ms || pickup.slice_ms != l.ms || pickup.tempo_ratio != self.tempo_ratio
+            || !(1_600..=16_000).contains(&l.ms) || !(1..=3).contains(&l.repeats)
+            || !(0.5..=2.0).contains(&self.tempo_ratio) || !self.kind.beat_matched()
+            || self.out_loop.is_some() || self.roll.is_some() || self.bend.is_some() || !self.in_rates.is_empty() {
+            return None;
+        }
+        Some((l.ms + 2) / 4)
+    }
+
     /// The loop's repeats, wall-clock ms.
     pub fn repeats_ms(&self) -> i64 {
         self.in_loop.map_or(0, |l| l.ms.max(0) * l.repeats.max(0) as i64)
@@ -1173,6 +1382,11 @@ impl TransitionPlan {
         let Some(l) = self.in_loop else { return self.in_played_ms(t_ms) };
         let delay = self.in_delay_ms.max(0) as f64;
         let (elapsed, span) = (t_ms - delay, l.ms as f64);
+        // Follow the donor in the last half beat, leaving song and display clocks continuous.
+        if let Some(bar) = self.pickup_bar_ms().filter(|_| elapsed >= 0.0 && elapsed < self.repeats_ms() as f64) {
+            let at = elapsed % span;
+            if at >= span - (bar / 8) as f64 { return self.in_played_ms(delay + at - bar as f64); }
+        }
         if span > 0.0 && elapsed >= span && elapsed < span * (l.repeats as f64 + 1.0) {
             return self.in_played_ms(delay + elapsed % span);
         }
@@ -1353,7 +1567,13 @@ fn time_played(rates: &[Rate], song_ms: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{MixMarks, MixSpan};
+    use super::{BassSwap, Bend, InLoop, MixMarks, MixSpan, Rate, Roll, Sweep, TransitionPlan};
+
+    fn overlap() -> TransitionPlan {
+        let mut p = crate::automix::plan::plan(None, None, 60_000, 60_000, &Default::default());
+        (p.duration_ms, p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (8_000, 4_000, 8_000, 1_000, 3_000);
+        p
+    }
 
     #[test]
     fn mixes_on_the_seek_bar() {
@@ -1370,6 +1590,80 @@ mod tests {
         ];
         for (mix_in, mix_out, duration_ms, (into, out)) in cases {
             assert_eq!(MixMarks::of(mix_in, mix_out, duration_ms), MixMarks { into, out }, "{mix_in:?} {mix_out:?} of {duration_ms}");
+        }
+    }
+
+    /// A file a little short moves only the end of the mix: what goes by the beat before that stays where it was, and
+    /// nothing outlasts the song.
+    #[test]
+    fn a_mix_cut_short_draws_in_only_its_end() {
+        let mut p = overlap();
+        p.bass_swap = Some(BassSwap { at_ms: 4_000, len_ms: 500, cut_hz: 200.0 });
+        p.low_pass = Some(Sweep { start_ms: 7_000, end_ms: 8_000, from_hz: 20_000.0, to_hz: 300.0 });
+        // The song plays on after it.
+        p.roll = Some(Roll { start_ms: 3_000, end_ms: 3_900, beat_ms: 450.0, incoming: false, solo_finish: false });
+        p.in_loop = Some(InLoop { ms: 1_900, repeats: 2 });
+        p.bend = Some(Bend { start_ms: 2_000, end_ms: 8_000 });
+        p.out_rates = vec![Rate { at_ms: 0.0, speed: 1.0 }, Rate { at_ms: 8_000.0, speed: 1.02 }];
+        let mut q = p.clone();
+        q.cut_short(7_899.5, 0.0);
+        assert_eq!((q.duration_ms, q.out_fade_start_ms, q.out_fade_end_ms, q.in_fade_start_ms, q.in_fade_end_ms), (7_900, 4_000, 7_900, 1_000, 3_000));
+        assert_eq!((q.bass_swap, q.roll, q.in_loop, q.bend, &q.out_rates), (p.bass_swap, p.roll, p.in_loop, p.bend, &p.out_rates));
+        assert_eq!(q.low_pass.map(|s| (s.start_ms, s.end_ms)), Some((7_000, 7_900)));
+        // The bass changes hands on its beat for as long as the song is there, and before the song's end if it is not: a
+        // little sooner for a little missing, and never sooner than the faders are drawn in.
+        let short = |end: i64| {
+            let mut q = TransitionPlan { kind: super::TransitionKind::BeatMatched, ..p.clone() };
+            q.cut_short(end as f64, 0.0);
+            (q.bass_swap.map(|s| s.at_ms + s.len_ms).unwrap(), q.out_fade_start_ms)
+        };
+        for (end, at) in [(6_000, 4_500), (4_500, 4_500), (4_400, 4_300), (2_600, 1_463)] {
+            assert_eq!(short(end).0, at, "over at {end}");
+        }
+        // No millisecond of the file makes another mix of it.
+        for end in 100..8_000 {
+            let (a, b) = (short(end), short(end + 1));
+            assert!((a.0 - b.0).abs() <= 3 && (a.1 - b.1).abs() <= 3, "over at {end}: {a:?}, then {b:?}");
+        }
+        // Three seconds short, there is one round left and no time to roll into the drop.
+        p.cut_short(5_000.0, 0.0);
+        assert_eq!((p.duration_ms, p.out_fade_end_ms, p.roll, p.in_loop), (5_000, 5_000, None, Some(InLoop { ms: 1_900, repeats: 1 })));
+        assert_eq!(p.bend, Some(Bend { start_ms: 2_000, end_ms: 8_000 }));
+    }
+
+    /// However early the song ends and whenever the next is due, the faders and the entry are inside the mix, in order,
+    /// and the mix is no longer than planned.
+    #[test]
+    fn a_mix_cut_short_anywhere_holds_together() {
+        for delay in (0..=8_000).step_by(400) {
+            for (fade_end, tail, sent) in [(8_000, None, None), (5_000, None, None), (5_000, Some(7_000), None), (300, None, None), (5_000, None, Some(4_000))] {
+                for end in (0..8_000).step_by(137) {
+                    let mut p = overlap();
+                    let send = sent.map(|end_ms| super::Window { start_ms: end_ms - 500, end_ms });
+                    p.echo = sent.map(|_| super::Echo { delay_ms: 500, feedback: 0.45, wet_db: -5.0, band: None, duck: None, send });
+                    (p.in_delay_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (delay, delay, (delay + 2_000).min(8_000));
+                    (p.out_fade_start_ms, p.out_fade_end_ms) = (fade_end / 2, fade_end);
+                    p.out_tail = tail.map(|end_ms| super::Tail { db: -12.0, end_ms });
+                    let room = super::Window { start_ms: 3_000, end_ms: 5_000 };
+                    p.reverb = Some(super::Reverb { send: room, decay_s: 3.0, wet_db: -6.0, low_cut_hz: 250.0, freeze_ms: 500, fill_break: false, phrase_db: None, landing_db: None });
+                    p.kind = super::TransitionKind::BeatMatched;
+                    p.bass_swap = Some(BassSwap { at_ms: 3_500, len_ms: 500, cut_hz: 200.0 });
+                    let heard = p.out_heard_until_ms() as i64;
+                    p.cut_short(end as f64, 0.0);
+                    let what = format!("due at {delay}, heard until {heard}, over at {end}: {p:?}");
+                    assert!((0..=8_000).contains(&p.duration_ms) && p.duration_ms >= end.min(heard), "{what}");
+                    assert_eq!(p.out_heard_until_ms() as i64, end.min(heard), "{what}");
+                    assert!(0 <= p.out_fade_start_ms && p.out_fade_start_ms <= p.out_fade_end_ms, "{what}");
+                    assert!(p.in_delay_ms <= p.in_fade_start_ms && p.in_fade_start_ms <= p.in_fade_end_ms && p.in_fade_end_ms <= p.duration_ms, "{what}");
+                    assert!(p.in_delay_ms == delay || (delay > end && p.in_delay_ms >= end), "{what}");
+                    assert!(p.in_delay_ms - end.min(heard) <= (delay - heard).max(0) + 250, "{what}");
+                    let lands = p.bass_swap.map(|s| s.at_ms + s.len_ms).unwrap();
+                    assert!(if (delay..heard).contains(&4_000) && end >= 4_000 { lands == 4_000 } else { lands <= p.duration_ms.max(4_000) }, "{what}");
+                    // What is sent never moves. It is left out once the file has none of it, and rings as long as planned.
+                    assert_eq!(p.echo.map(|e| e.send), send.filter(|w| w.start_ms < end).map(Some), "{what}");
+                    assert!(p.echo.is_none() || p.duration_ms - p.in_delay_ms == 8_000 - delay, "{what}");
+                }
+            }
         }
     }
 }

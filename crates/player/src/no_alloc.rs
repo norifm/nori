@@ -193,6 +193,41 @@ fn transition_effects_are_prepared_with_the_plan() {
     }
 }
 
+/// A song jumped to while the output is at another rate has its next mix prepared with its first buffer, once the output
+/// has its format: from then on nothing more is allocated, up to the bent mix's first blocks, than for the first song.
+#[test]
+fn a_bend_is_prepared_as_the_output_changes_rate() {
+    let f48 = Format { rate: 48_000, ..FMT };
+    for keep_pitch in [false, true] {
+        let bend = Some(crate::types::Bend { start_ms: 500, end_ms: 4_000 });
+        let mixer = TransitionPlan { keep_pitch, tempo_ratio: 1.03, bend, ..short_plan() };
+        let run = |jumped: bool| {
+            let (mut e, mut d) = (TransitionEngine::new(), Sink { bytes: 0 });
+            let mut h = App { plan: None, analyse: false };
+            e.follow_rate = true;
+            if jumped {
+                e.configure(&mut d, &mut h, stream("a", FMT));
+                feed(&mut e, &mut d, &mut h, &tone(1.0, 440.0), 0, 0);
+                e.flush(&mut h);
+                d.bytes = 0;
+            }
+            h.plan = Some(Plan { incoming_id: crate::key::ItemKey::own("c"), mixer: mixer.clone(), awaits_analysis: false, parted: None });
+            e.configure(&mut d, &mut h, stream("b", f48));
+            e.replan(&mut h, 0);
+            let before_mix = allocating(&mut e, &mut d, &mut h, &tone_at(48_000, 10.2, 440.0), f48, 0, 1).iter().map(|&(_, a)| a).sum::<u64>();
+            assert!(e.holding(), "jumped {jumped}: {}", e.words());
+            let switch = allocations(|| {
+                e.configure(&mut d, &mut h, stream("c", f48));
+                e.handle_discontinuity(&mut d, &mut h);
+            });
+            let mixed = allocating(&mut e, &mut d, &mut h, &tone_at(48_000, 1.0, 330.0), f48, 10_200_000, 0).iter().map(|&(_, a)| a).sum::<u64>();
+            [before_mix, switch, mixed]
+        };
+        let (first, jumped) = (run(false), run(true));
+        assert!(jumped.iter().zip(&first).all(|(j, f)| j <= f), "keep_pitch {keep_pitch}: {jumped:?} allocations before, at and in the mix, not {first:?}");
+    }
+}
+
 #[test]
 fn releasing_a_high_rate_hold_uses_prepared_buffers() {
     // Input blocks until the drums have been read far enough ahead; the singer is out of the song before it comes.
@@ -263,6 +298,33 @@ fn holding_and_mixing() {
         let end = (t.duration_ms as usize * RATE as usize / 1000 * FMT.frame_bytes()) / CHUNK;
         assert!(mixed.iter().all(|&(i, a)| i.abs_diff(end) <= 1 && a <= 8), "allocating buffers {mixed:?}, the mix ends in {end}");
     }
+}
+
+#[test]
+fn repeated_pickup_uses_only_the_prepared_loop_and_blocks() {
+    let mut m = short_plan();
+    m.kind = crate::types::TransitionKind::BeatMatched;
+    m.in_loop = Some(crate::types::InLoop { ms: 1_800, repeats: 2 });
+    let plain = hold_and_mix(&m, 1.0, 1.0, 0);
+    m.loop_pickup = Some(crate::types::LoopPickup { cue_ms: m.in_start_ms, slice_ms: 1_800, tempo_ratio: 1.0 });
+    let protected = hold_and_mix(&m, 1.0, 1.0, 0);
+    assert_eq!(protected, plain);
+    let end = FMT.bytes(2_400_000) / CHUNK;
+    assert!(protected.2.iter().all(|&(i, _)| i.abs_diff(end) <= 1), "{protected:?}");
+
+    // A short read also goes through the pool, including the first
+    // partial pass that must be returned before the reader wakes.
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: m, awaits_analysis: false, parted: None };
+    let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+    e.configure(&mut d, &mut h, stream("a", FMT));
+    feed(&mut e, &mut d, &mut h, &tone(10.0, 440.0), 0, 0);
+    e.configure(&mut d, &mut h, stream("b", FMT));
+    e.handle_discontinuity(&mut d, &mut h);
+    feed(&mut e, &mut d, &mut h, &tone(1.81, 330.0), 10_000_000, 0);
+    assert!(e.pickup_pending());
+    assert_eq!(allocations(|| assert!(e.finish_pickup(&mut d, &mut h, crate::played::PickupFallback::ReaderPending))), 0);
+    // The usual peak guard holds the final partial decoder buffer.
+    assert_eq!(d.bytes, FMT.bytes(4_000_000) + FMT.bytes(1_800_000) / CHUNK * CHUNK);
 }
 
 /// Every transition effect at once: once the plan is prepared, configuring and mixing it allocate nothing.

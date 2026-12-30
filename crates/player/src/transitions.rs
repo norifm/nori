@@ -4,6 +4,7 @@
 use crate::automix::plan;
 use crate::engine::Plan;
 use crate::key::ItemKey;
+use crate::played::Offers;
 use crate::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionKind, TransitionPlan};
 
 /// A song in the planner's window.
@@ -170,7 +171,19 @@ pub enum Parting {
 /// The plan between two songs, and the one to take instead once the old song's ending is at hand without its singer, where
 /// that one is better.
 pub fn plans(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_ms: i64, in_ms: i64, s: &AutoMixSettings, parting: Parting) -> (TransitionPlan, Option<Box<TransitionPlan>>) {
-    let plan = |part_singers| plan::plan(a, b, out_ms, in_ms, &AutoMixSettings { part_singers, ..s.clone() });
+    plans_telling(a, b, out_ms, in_ms, s, parting, None)
+}
+
+/// [`plans`], telling what the first of the two was chosen from.
+pub fn plans_telling(
+    a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_ms: i64, in_ms: i64, s: &AutoMixSettings, parting: Parting, mut told: Option<&mut Offers>,
+) -> (TransitionPlan, Option<Box<TransitionPlan>>) {
+    let mut plan = |part_singers| {
+        if let Some(told) = &mut told {
+            **told = Offers::default();
+        }
+        plan::plan_telling(a, b, out_ms, in_ms, &AutoMixSettings { part_singers, ..s.clone() }, told.as_deref_mut())
+    };
     if parting == Parting::Refused {
         return (plan(false), None);
     }
@@ -183,7 +196,7 @@ pub fn plans(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_ms: i64, 
 
 /// The engine plan for a planner answer; `None` for gapless.
 pub fn engine_plan(p: &TransitionPlan, incoming_id: &ItemKey) -> Option<Plan> {
-    if p.kind == TransitionKind::Gapless {
+    if p.kind == TransitionKind::Gapless || !p.valid_pickup() {
         return None;
     }
     Some(Plan { incoming_id: incoming_id.clone(), mixer: p.clone(), awaits_analysis: false, parted: None })
@@ -214,7 +227,7 @@ mod tests {
             keep_pitch: true,
             keep_albums: true,
             replay_gain: false,
-            style: MixStyle::Smooth,
+            style: MixStyle::ShortBlend,
         }
     }
 

@@ -35,7 +35,7 @@ impl Core {
     }
 
     fn queue_taken_at(&self, stored: Option<QueueAt>, heard: Option<(usize, u64)>, position_ms: u64) -> (QueueTaken, u64) {
-        self.session.playing_from(|p, origin, list| {
+        self.session.playing_from(|p, origin, list, arranged| {
             let at = QueueAt::of(p);
             let current = p.current().unwrap_or(0);
             let (index, position) = match heard {
@@ -50,6 +50,7 @@ impl Core {
                 hands: (0..p.len()).map(|i| p.hand(i)).collect(),
                 origin: origin.cloned(),
                 list: list.cloned(),
+                arranged: arranged(),
             });
             (QueueTaken { at, index: index as u32, whole }, position)
         })
@@ -92,6 +93,7 @@ impl Core {
             repeat: queue.at.repeat,
             queued: marked(Hand::by_user),
             auto: marked(|h| h == Hand::Auto),
+            arranged: whole.order.as_ref().zip(whole.arranged).and_then(|(o, last)| settled_to(o, last, |i| s.kept_at(i))),
             ..Default::default()
         };
         let (stamp, rows) = self.write_queue(list, &songs, saved.as_ref())?;
@@ -219,6 +221,13 @@ impl Core {
     }
 }
 
+/// Where songs of a queue are left out: the kept song its play `order`, settled up to list index `last`, is settled up to
+/// then. `kept`: a list index among the songs kept.
+pub(crate) fn settled_to(order: &[u32], last: u32, kept: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let last = order.iter().position(|&i| i == last)?;
+    order[..=last].iter().rev().find_map(|&i| kept(i))
+}
+
 fn stored_song(value: rusqlite::types::ValueRef<'_>) -> Option<Song> {
     value.as_str().ok().and_then(|json| serde_json::from_str(json).ok())
 }
@@ -274,6 +283,8 @@ struct QueueWhole {
     origin: Option<crate::PageOrigin>,
     /// The songs list it follows once shuffled.
     list: Option<crate::follow::SongList>,
+    /// The list index its shuffled order is settled up to.
+    arranged: Option<u32>,
 }
 
 /// The songs list a queue follows once shuffled, as it was asked for.
@@ -312,6 +323,8 @@ pub(crate) struct QueueList<'a> {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) arranged: Option<u32>,
     pub(crate) stamp: String,
 }
 
@@ -332,6 +345,8 @@ pub(crate) struct StoredQueue {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    #[serde(deserialize_with = "nori_model::model::index_or_none")]
+    pub(crate) arranged: Option<u32>,
     /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
     /// apps over one database never pair one's place with the other's songs.
     stamp: Option<String>,

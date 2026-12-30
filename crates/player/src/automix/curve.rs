@@ -166,12 +166,23 @@ impl Curve {
     pub fn held_runs(&self, first: bool, meter: usize) -> impl Iterator<Item = Curve> + '_ {
         let whole = self.holds(meter);
         let runs = if whole { Vec::new() } else { self.runs(meter) };
-        let run = move |(from, to): (usize, usize)| {
-            let mut points = self.points[from..=to].to_vec();
-            smooth(&mut points, LAMBDA_POWERS.0);
-            Some(Curve { points }).filter(|c| c.holds(meter))
-        };
         let long = move |r: &(usize, usize)| r.1 - r.0 >= RUN_MIN_BARS[usize::from(first)] * meter;
+        let run = move |(from, to): (usize, usize)| {
+            let drawn = |points: &[Point]| {
+                let mut points = points.to_vec();
+                smooth(&mut points, LAMBDA_POWERS.0);
+                Curve { points }
+            };
+            let mut run = drawn(&self.points[from..=to]);
+            // Cut to the limit on the whole curve, a run drawn anew can land just over it. It is cut again, not lost: every
+            // cut leaves fewer beats, and what is left meets the same limit.
+            while !run.steady(meter) {
+                let all = run.points.len() - 1;
+                let (from, to) = run.runs(meter).into_iter().filter(|r| long(r) && r.1 - r.0 < all).max_by_key(|r| r.1 - r.0)?;
+                run = drawn(&run.points[from..=to]);
+            }
+            Some(run).filter(|c| c.holds(meter))
+        };
         whole.then(|| self.clone()).into_iter().chain(runs.into_iter().filter(long).filter_map(run))
     }
 
@@ -620,6 +631,30 @@ mod tests {
         })))
         .expect("a curve");
         assert!(wandering.held(false, 4).is_none());
+    }
+
+    /// Steady bars after an opening that eases into them stay on offer however the beats fall by a few ms, and none offered
+    /// changes tempo by more than the limit. A real change of tempo still parts the two.
+    #[test]
+    fn a_run_on_the_edge_of_one_tempo_is_not_lost() {
+        let easing = |seed: usize| {
+            let mut t = 0.0;
+            beats((0..110).map(move |k| {
+                t += 460.0 * (1.0 + 0.09 * (1.0 - (k as f64 - 24.0).max(0.0) / 20.0).clamp(0.0, 1.0));
+                t + 9.0 * ((((k + 131 * seed) as f64) * 12.9898).sin() * 43_758.545_3).fract()
+            }))
+        };
+        for seed in 0..200 {
+            let c = Curve::of(&easing(seed)).expect("a curve");
+            let runs: Vec<Curve> = c.held_runs(true, 4).collect();
+            let last = runs.last().unwrap_or_else(|| panic!("no run for {seed}"));
+            assert!(last.points.len() >= 60 && (last.period(false, 16) - 460.0).abs() < 4.0, "{seed}: {} beats", last.points.len());
+            assert!(runs.iter().all(|r| r.steady(4) && r.holds(4)));
+        }
+        let mut t = 0.0;
+        let step = beats((0..120).map(|k| { t += if k < 60 { 500.0 } else { 440.0 }; t }));
+        let runs: Vec<f64> = Curve::of(&step).expect("a curve").held_runs(true, 4).map(|r| r.period(true, 80)).collect();
+        assert!(runs.len() == 2 && (runs[0] - 500.0).abs() < 2.0 && (runs[1] - 440.0).abs() < 2.0, "{runs:?}");
     }
 
     /// An ending slowing over its last bars is found where it starts slowing; a steady one is not.

@@ -69,10 +69,11 @@ impl Setup {
         let cards: Vec<SetupCard> = answers.iter().map(|&a| words::setup_answer(a)).map(|(name, line)| SetupCard { name: name.into(), line: line.into() }).collect();
         ui.set_setup_answers(ModelRc::new(VecModel::from(cards)));
         ui.set_setup_chosen(chosen.and_then(|c| answers.iter().position(|&a| a == c)).map_or(-1, |i| i as i32));
-        let (step_share, fade) = spacing(chosen);
-        ui.set_setup_spacing(step_share);
-        ui.set_setup_fade(fade);
-        ui.set_setup_beat(chosen == Some(SetupAnswer::AutoMixDj));
+        // AutoMix overlaps half of each cover. Otherwise leave a gap between covers.
+        let mixing = chosen == Some(SetupAnswer::AutoMix);
+        ui.set_setup_spacing(if mixing { 0.5 } else { 1.12 });
+        ui.set_setup_fade(if mixing { 0.5 } else { 0.0 });
+        ui.set_setup_beat(mixing);
         // Plates until the covers are decoded.
         let covers = if step != SetupStep::Listening {
             Vec::new()
@@ -82,17 +83,6 @@ impl Setup {
             self.covers.clone()
         };
         ui.set_setup_covers(ModelRc::new(VecModel::from(covers)));
-    }
-}
-
-/// How the preview plays `style`'s songs: where each cover starts after the one before, as a share of a cover's
-/// side, and how much of it fades in over that one. Without mixing apart with a cut between them (also before
-/// any pick), AutoMix overlapping and blended, its DJ drawn close and blended longer.
-fn spacing(style: Option<SetupAnswer>) -> (f32, f32) {
-    match style {
-        Some(SetupAnswer::AutoMix) => (0.72, 0.28),
-        Some(SetupAnswer::AutoMixDj) => (0.5, 0.5),
-        _ => (1.12, 0.0),
     }
 }
 
@@ -110,7 +100,7 @@ mod tests {
     #[test]
     fn going_back_shows_the_answer_given() {
         let mut s = Setup::new(vec![SetupStep::Listening, SetupStep::Look]);
-        assert_eq!(s.answer(2), Some(SetupAnswer::AutoMixDj));
+        assert_eq!(s.answer(0), Some(SetupAnswer::NoMixing));
         assert_eq!(s.answer(1), Some(SetupAnswer::AutoMix), "another pick replaces it");
         assert!(s.next());
         assert_eq!((s.step(), s.answer(0)), (SetupStep::Look, None), "the last page offers no answer");

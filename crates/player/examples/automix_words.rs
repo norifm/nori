@@ -61,31 +61,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("expected at least two annotated songs on stdin".into());
     }
     println!("style\tout\tin\tkind\tlate_ms\tearly_ms\tshift_ms\tcompeting_ms");
-    for style in [MixStyle::Dj, MixStyle::Smooth] {
-        // The unanalyzed fade is identical in both styles. Score each pair once.
-        if crossfade && style == MixStyle::Smooth {
-            break;
-        }
-        let max_transition_s = if crossfade { 8.0 } else { style.longest_s() as f32 };
-        let settings = AutoMixSettings { style, max_transition_s, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
-        let label = if crossfade { "Crossfade".to_owned() } else { format!("{style:?}") };
-        for (i, a) in songs.iter().enumerate() {
-            for (j, b) in songs.iter().enumerate().filter(|(j, _)| *j != i) {
-                let tracks = if crossfade { (None, None) } else { (Some(&a.track), Some(&b.track)) };
-                let p = plan(tracks.0, tracks.1, a.track.duration_ms, b.track.duration_ms, &settings);
-                let late = (p.in_start_ms - b.first).max(0);
-                let early = (a.last - p.out_start_ms - p.out_held_ms().round() as i64).max(0);
-                let (clash, _) = vocal_overlap(&p, |t| {
-                    let x = p.out_start_ms + p.out_heard_ms(t * 1000.0) as i64;
-                    let y = p.in_start_ms + p.in_song_ms(t * 1000.0) as i64;
-                    a.singing(x) && b.singing(y)
-                });
-                let shift = p.in_key.map_or(0, |k| {
-                    let end = p.in_song_ms((p.duration_ms + k.ramp_ms) as f64);
-                    (p.in_start_ms + end.round() as i64 - b.first).max(0)
-                });
-                println!("{label}\t{i}\t{j}\t{:?}\t{late}\t{early}\t{shift}\t{}", p.kind, (clash * 1000.0).round() as i64);
-            }
+    let style = if crossfade { MixStyle::ShortBlend } else { MixStyle::Dj };
+    let max_transition_s = if crossfade { 8.0 } else { style.longest_s() as f32 };
+    let settings = AutoMixSettings {
+        style, max_transition_s, max_tempo_change_pct: style.tempo_pct(),
+        beat_match: !crossfade, filter_effects: !crossfade, bass_swap: !crossfade, ..Default::default()
+    };
+    let label = if crossfade { "Crossfade".to_owned() } else { format!("{style:?}") };
+    for (i, a) in songs.iter().enumerate() {
+        for (j, b) in songs.iter().enumerate().filter(|(j, _)| *j != i) {
+            let tracks = if crossfade { (None, None) } else { (Some(&a.track), Some(&b.track)) };
+            let p = plan(tracks.0, tracks.1, a.track.duration_ms, b.track.duration_ms, &settings);
+            let late = (p.in_start_ms - b.first).max(0);
+            let early = (a.last - p.out_start_ms - p.out_held_ms().round() as i64).max(0);
+            let (clash, _) = vocal_overlap(&p, |t| {
+                let x = p.out_start_ms + p.out_heard_ms(t * 1000.0) as i64;
+                let y = p.in_start_ms + p.in_song_ms(t * 1000.0) as i64;
+                a.singing(x) && b.singing(y)
+            });
+            let shift = p.in_key.map_or(0, |k| {
+                let end = p.in_song_ms((p.duration_ms + k.ramp_ms) as f64);
+                (p.in_start_ms + end.round() as i64 - b.first).max(0)
+            });
+            println!("{label}\t{i}\t{j}\t{:?}\t{late}\t{early}\t{shift}\t{}", p.kind, (clash * 1000.0).round() as i64);
         }
     }
     Ok(())

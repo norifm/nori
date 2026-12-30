@@ -113,7 +113,7 @@ impl Rig {
     /// `measures`: songs on the device are measured and listened to, too. Not so on the web.
     fn made(name: &str, ids: &[&str], measures: bool) -> Rig {
         let dir = nori_testdir::TempDir::new(name);
-        let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+        let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
         let prefs = core.session.settings.current().unwrap();
         // Its fetching ahead on a clock that never moves: only the player taking a song over calls its
         // request off.
@@ -254,7 +254,7 @@ fn a_reader_elsewhere_is_handed_the_ends() {
 fn a_late_beat_read_cannot_complete_a_new_request_for_the_same_id() {
     use nori_core::automix::beats::{EndRead, MixEnd};
     let dir = nori_testdir::TempDir::new("reader-replaced");
-    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let analyses = Analyses::of(client);
     let (send, requests) = std::sync::mpsc::channel();
     analyses.read_ends_by(Box::new(move |_, request, ends| send.send((request, ends.len())).unwrap()));

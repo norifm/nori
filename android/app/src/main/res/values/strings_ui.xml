@@ -419,9 +419,7 @@
     <string name="setup_no_mixing">No mixing</string>
     <string name="setup_no_mixing_detail">Songs play whole, one after another</string>
     <string name="setup_automix">AutoMix</string>
-    <string name="setup_automix_detail">Blends each song into the next, on the beat</string>
-    <string name="setup_automix_dj">DJ</string>
-    <string name="setup_automix_dj_detail">Loops, tempo bends and drops, like a DJ</string>
+    <string name="setup_automix_detail">Loops, tempo bends and drops, like a DJ</string>
     <string name="setup_data">On mobile data</string>
     <string name="setup_online">Online extras</string>
     <string name="setup_original">Original quality</string>

@@ -127,6 +127,19 @@ await settle();
 await shot("web-welcome");
 await page.click("#welcome-continue");
 await until(() => window.nori.page === "home" || document.querySelector("#setup-skip, #setup-start"), 60000);
+if (await page.$("#setup-preview")) {
+  const options = await page.$$eval("#setup [data-answer]", (rows) => rows.map((r) => r.dataset.answer));
+  expect(options.join() === "NoMixing,AutoMix", "one AutoMix choice at first run");
+  await page.click('[data-answer="AutoMix"]');
+  await until(async () => document.querySelector("#setup-preview .beat") && JSON.parse(await window.ask("settings", "autoMix")).autoMix === "DJ");
+  await shot("web-setup-automix");
+  await page.click("#setup-continue");
+  await until(() => document.querySelector("#setup-back"));
+  await page.click("#setup-back");
+  await until(() => document.querySelector('[data-answer="AutoMix"][aria-pressed="true"]'));
+  await page.click('[data-answer="NoMixing"]');
+  await until(async () => !document.querySelector("#setup-preview .beat") && JSON.parse(await window.ask("settings", "autoMix")).autoMix === "OFF");
+}
 while (await page.$("#setup-skip")) await page.click("#setup-skip");
 if (await page.$("#setup-start")) await page.click("#setup-start");
 const profiles = JSON.parse(await ask("profiles"));

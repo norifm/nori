@@ -58,10 +58,12 @@ fn a_mix_plays_on_without_it() {
 #[test]
 fn no_mix_asks_for_nothing() {
     let mut p = player(Some(true));
+    p.app.alternate_opening = true;
     p.set_prefs(prefs_off());
     p.play_from(0);
     p.seek(150_000);
     assert!(p.run_to_end(120_000));
+    assert!(p.app.openings.is_empty());
     assert!(p.tracks.asked_apart.is_empty(), "transitions are off");
     let mut p = player(Some(true));
     p.app.held_back = None;
@@ -95,6 +97,7 @@ fn nobody_works_on_for_a_player_let_go_of() {
 #[test]
 fn another_copy_of_the_song_is_another_try() {
     let mut p = player(Some(true));
+    p.app.alternate_opening = true;
     p.tracks.broken.push("b".into());
     p.play_from(0);
     p.seek(150_000);
@@ -104,6 +107,7 @@ fn another_copy_of_the_song_is_another_try() {
     p.tracks.copy = Some("downloaded".into());
     assert!(p.run_until(60_000, |p| p.mixing()));
     assert_eq!(p.tracks.asked_apart, ["b", "b"]);
+    assert!(p.app.openings.is_empty());
     assert!(p.app.logged(WITHOUT), "{:?}", p.app.log);
 }
 
@@ -241,6 +245,7 @@ fn a_song_stage_leaves_the_singers_in() {
     let stage = || vec![StageSpec { maker: std::sync::Arc::new(crate::stages::MakesTremolo), slot: Slot::Song, rows: vec![0.5] }];
     for at_hand in [false, true] {
         let mut p = parting(Some(true));
+        p.app.alternate_opening = true;
         p.play_from(0);
         p.seek(30_000);
         if at_hand {
@@ -252,6 +257,7 @@ fn a_song_stage_leaves_the_singers_in() {
         assert_eq!(p.mix_out(0).map(|m| m.start_ms), Some(174_000));
         assert_eq!(p.app.partings.last().unwrap().1, Parting::Refused);
         assert!(p.run_until(160_000, |p| p.mixing()));
+        assert!(p.app.openings.is_empty());
         assert!(!p.app.logged(PARTED) && !p.app.logged(WITHOUT), "{:?}", p.app.log);
     }
 }
@@ -351,4 +357,88 @@ fn an_ending_made_without_its_singer_stays_as_it_is() {
     p.replan_ending();
     assert!(!p.app.logged("is made again"), "{:?}", p.app.log);
     assert_eq!(p.mix_out(0).map(|m| m.start_ms), Some(160_000));
+}
+
+/// A missing opening is dealt with exactly once, with the source that will
+/// actually play. Without an alternative the voice-band filter stays active.
+#[test]
+fn the_opening_is_decided_with_the_next_reader() {
+    let mut heard = [0.0; 3];
+    for (i, (waits, other)) in [(true, true), (true, false), (false, false)].into_iter().enumerate() {
+        let mut p = Player::with_prefs(vec![track("a", &sine(3_000.0, 0.02, 60.0)), track("b", &sine(1_000.0, 0.2, 30.0))], crossfade(12));
+        p.tracks.apart = Some(false);
+        p.app.held_back = waits.then_some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 11_000, db: -60.0 });
+        p.app.alternate_opening = other;
+        p.replan();
+        p.play_from(0);
+        p.seek(40_000);
+        assert!(p.run_until(20_000, |p| p.mixing()));
+        p.run_for(8_000);
+        assert_eq!(p.app.openings.len(), usize::from(waits), "{:?}", p.app.log);
+        assert_eq!(p.app.logged(DOWN), waits && !other, "{:?}", p.app.log);
+        let x = left(&p.sink.heard_samples());
+        heard[i] = level_at(&x[x.len() - RATE as usize..], 1_000.0, RATE.into());
+    }
+    let down = db(heard[1] / heard[2]);
+    assert!((-7.5..-6.0).contains(&down), "turned down by {down:.1} dB");
+    assert!((heard[0] / heard[2] - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn a_late_or_inexact_seek_or_prepared_singer_keeps_the_mix() {
+    for (done, start, coarse) in [(true, 150_000, false), (false, 175_000, false), (false, 150_000, true)] {
+        let mut p = player(Some(done));
+        p.tracks.coarse = coarse;
+        p.app.alternate_opening = true;
+        p.play_from(0);
+        p.seek(start);
+        assert!(p.run_until(40_000, |p| p.mixing()));
+        assert!(p.app.openings.is_empty(), "{:?}", p.app.log);
+        assert_eq!(p.app.logged(WITHOUT), done);
+        assert_eq!(p.app.logged(DOWN), !done);
+    }
+}
+
+#[test]
+fn a_new_copy_of_the_same_song_uses_the_new_queue_entry() {
+    let mut p = player(None);
+    p.app.alternate_opening = true;
+    p.play_from(0);
+    p.seek(150_000);
+    p.run_for(1_000);
+    let old = p.queue.live.seqs()[1];
+    p.queue.live.add(vec![ItemKey::own("b")], Hand::Next);
+    p.queue_changed();
+    let pair = (p.queue.live.seqs()[0], p.queue.live.seqs()[1]);
+    assert_ne!(pair.1, old);
+    assert!(p.run_until(40_000, |p| p.mixing()));
+    assert_eq!(p.app.openings, [pair]);
+}
+
+/// A lead-in followed by a loop starts on the same timeline as the loop.
+/// Otherwise starting to read the first round jumps the bar backwards by all the repeats.
+#[test]
+fn the_silent_lead_and_repeated_opening_share_a_clock() {
+    let mut p = Player::with_prefs(vec![track("a", &sine(330.0, 0.1, 100.0)), track("b", &sine(440.0, 0.1, 100.0))], crossfade(12));
+    p.app.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 24_000, db: -60.0 });
+    p.app.in_loop = Some(nori_player::types::InLoop { ms: 4_360, repeats: 2 });
+    p.app.alternate_opening = true;
+    p.play_from(0);
+    p.seek(55_000);
+    let mut last = None;
+    let mut switched = false;
+    assert!(p.run_until(60_000, |p| {
+        let bar = p.bar();
+        let now = (bar.index.or(p.current()), bar.ms);
+        if let Some((index, ms)) = last {
+            if index == now.0 {
+                assert!((-2..=30).contains(&(now.1 - ms)), "{last:?} to {now:?}");
+            } else if index == Some(0) && now.0 == Some(1) {
+                switched = true;
+            }
+        }
+        last = Some(now);
+        switched && !p.mixing()
+    }));
+    assert_eq!(p.app.openings.len(), 1);
 }
