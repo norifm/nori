@@ -19637,8 +19637,9 @@ export component AppWindow inherits Window {
         }
 
         // A note for a few seconds, over the page's top, the welcome's and the sign-in's too; under the
-        // standing note while it shows.
+        // standing note while it shows, and over a dialog, which may be what it is about.
         Glass {
+            z: 1;
             x: (parent.width - self.width) / 2;
             y: root.note != "" ? Chrome.top-room + (root.standing-note != "" ? standing.height + 8px : 0px) : -50px;
             animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
