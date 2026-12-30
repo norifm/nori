@@ -466,7 +466,7 @@ struct Row {
     /// A plugin row's icon and the letter drawn without one, or a profile row's circle.
     icon: slint::Image,
     letter: String,
-    /// The glyph the tile holds instead: nori's own provider's server, or a profile's face.
+    /// The glyph the tile holds instead: a built-in source or a profile's face.
     glyph: MarkGlyph,
     /// A profile row's account picture.
     picture: slint::Image,
@@ -2215,7 +2215,7 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
     let mark = mark.number();
     match source {
         WelcomeSource::Kind { kind: ServerKind::Subsonic } => crate::SourceRow {
-            title: "Navidrome".into(), detail: tr("Or another OpenSubsonic server").into(), glyph: MarkGlyph::Server, mark, ..Default::default()
+            title: "Navidrome".into(), detail: tr("Or another OpenSubsonic server").into(), glyph: MarkGlyph::Subsonic, mark, ..Default::default()
         },
         WelcomeSource::Kind { kind: kind @ ServerKind::Jellyfin } => {
             let title = words::provider_of(kinds, kind).name.into();
@@ -2235,8 +2235,8 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
 /// Use the same local tile before and after the catalog replies.
 pub fn featured_source(service: WelcomeService, mark: SourceMark) -> crate::SourceRow {
     let (name, glyph) = match service {
-        WelcomeService::YouTubeMusic => ("YouTube Music", MarkGlyph::Music),
-        WelcomeService::SoundCloud => ("SoundCloud", MarkGlyph::Cloud),
+        WelcomeService::YouTubeMusic => ("YouTube Music", MarkGlyph::YouTubeMusic),
+        WelcomeService::SoundCloud => ("SoundCloud", MarkGlyph::SoundCloud),
     };
     crate::SourceRow { title: name.into(), glyph, mark: mark.number(), ..Default::default() }
 }
@@ -2257,7 +2257,7 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
         let name = crate::words::provider_of(kinds, &i.kind).name;
         let act = PluginAct::Choose(i.kind.clone()).name();
         match &i.kind {
-            ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, enabled: true, ..Default::default() },
+            ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Subsonic, enabled: true, ..Default::default() },
             ServerKind::Jellyfin => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music on your Jellyfin server").into(), glyph: MarkGlyph::Jellyfin, enabled: true, ..Default::default() },
             ServerKind::Local => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, enabled: true, ..Default::default() },
             ServerKind::Plugin { id } => Row { name: act, ..plugin_line(p, id, &name, None, String::new()) },
@@ -2290,7 +2290,7 @@ fn plugin_line(p: &Plugged, id: &str, name: &str, about: Option<&str>, line: Str
 }
 
 /// A profile's mark, as its icon says: the letter of who signs in (of `label` without a user), its plugin's
-/// tile (the server glyph for nori's own provider), or a face.
+/// tile, a built-in source's glyph or a face.
 pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
     let glyph = match sv.icon {
         // The letter until its picture is decoded.
@@ -2303,7 +2303,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
                 let (icon, letter) = p.tile(id, label);
                 return Mark { icon, letter: letter.into(), ..Default::default() };
             }
-            ServerKind::Subsonic => MarkGlyph::Server,
+            ServerKind::Subsonic => MarkGlyph::Subsonic,
             ServerKind::Jellyfin => MarkGlyph::Jellyfin,
             ServerKind::Local => MarkGlyph::Files,
             ServerKind::Group => MarkGlyph::Group,
@@ -3753,7 +3753,7 @@ mod tests {
         assert_eq!(acts, [Some(PluginAct::Sheet), Some(PluginAct::Sheet), Some(PluginAct::Sheet)], "with every plugin off, all three quiet, leading to the switch");
         assert!(off[2..].iter().all(|r| !r.enabled));
         let got: Vec<(&str, bool, MarkGlyph)> = rows.iter().map(|r| (r.title.as_str(), r.enabled, r.glyph)).collect();
-        assert_eq!(got, [("OpenSubsonic", true, MarkGlyph::Server), ("Jellyfin", true, MarkGlyph::Jellyfin), ("a.new", false, MarkGlyph::None), ("b.off", false, MarkGlyph::None)], "only providers not on");
+        assert_eq!(got, [("OpenSubsonic", true, MarkGlyph::Subsonic), ("Jellyfin", true, MarkGlyph::Jellyfin), ("a.new", false, MarkGlyph::None), ("b.off", false, MarkGlyph::None)], "only providers not on");
         let acts: Vec<_> = rows.iter().map(|r| PluginAct::of(&r.name)).collect();
         assert_eq!(acts, [Some(PluginAct::Choose(ServerKind::Subsonic)), Some(PluginAct::Choose(ServerKind::Jellyfin)), Some(PluginAct::OfferPage("a.new".into())), Some(PluginAct::TurnOn("b.off".into()))]);
     }
@@ -3768,7 +3768,7 @@ mod tests {
         let offered = |id: &str| WelcomeSource::Offered { plugin: id.into() };
         assert_eq!(sources, [WelcomeSource::Kind { kind: ServerKind::Subsonic }, WelcomeSource::Kind { kind: ServerKind::Jellyfin }, offered("a.new"), offered("b.off")], "no sound plugin");
         let rows: Vec<(String, MarkGlyph, i32)> = sources.iter().zip([SourceMark::Pick(true), SourceMark::Pick(false), SourceMark::Installing, SourceMark::Pick(false)]).map(|(s, m)| source_row(&plugged, &Kinds::builtin(), s, m)).map(|r| (r.title.to_string(), r.glyph, r.mark)).collect();
-        assert_eq!(rows, [("Navidrome".into(), MarkGlyph::Server, 1), ("Jellyfin".into(), MarkGlyph::Jellyfin, 0), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
+        assert_eq!(rows, [("Navidrome".into(), MarkGlyph::Subsonic, 1), ("Jellyfin".into(), MarkGlyph::Jellyfin, 0), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
     }
 
     /// An active plugin's provider is chosen as its kind, in ink.
@@ -3809,8 +3809,8 @@ mod tests {
         }
     }
 
-    /// A profile's mark is who signs in, else its name; a plugin's tile, or the server glyph for nori's own
-    /// provider, when its icon is its provider's; else its face.
+    /// A profile's mark is who signs in, else its name; a plugin's tile or a built-in source's glyph
+    /// when its icon is its provider's; else its face.
     #[test]
     fn a_profile_mark_is_its_user_its_plugin_or_its_face() {
         let mut p = Plugged::default();
@@ -3828,7 +3828,7 @@ mod tests {
             plugin(ProfileIcon::Think),
         ];
         let marks: Vec<(String, MarkGlyph)> = profiles.iter().map(|sv| profile_mark(&p, sv, "home")).map(|m| (m.letter.into(), m.glyph)).collect();
-        let want = [("A", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Server), ("", MarkGlyph::Jellyfin), ("", MarkGlyph::Sing), ("Z", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Think)];
+        let want = [("A", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Subsonic), ("", MarkGlyph::Jellyfin), ("", MarkGlyph::Sing), ("Z", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Think)];
         assert_eq!(marks, want.map(|(l, g)| (l.to_string(), g)), "the plugin's tile has its own letter without an icon");
     }
 
@@ -3854,7 +3854,7 @@ mod tests {
         assert_eq!(names, ["Letter", "OpenSubsonic", "Singing", "Surprised", "Talking", "Looking up", "Smiling", "Thinking"]);
         let glyphs: Vec<MarkGlyph> = choices.iter().map(|c| c.mark.glyph).collect();
         let faces = [MarkGlyph::Sing, MarkGlyph::Surprise, MarkGlyph::Talking, MarkGlyph::LookUp, MarkGlyph::Satisfied, MarkGlyph::Think];
-        assert_eq!(glyphs, [[MarkGlyph::None, MarkGlyph::Server].as_slice(), &faces].concat());
+        assert_eq!(glyphs, [[MarkGlyph::None, MarkGlyph::Subsonic].as_slice(), &faces].concat());
         assert_eq!((choices[0].mark.letter.as_str(), picker.chosen), ("Z", 6));
     }
 

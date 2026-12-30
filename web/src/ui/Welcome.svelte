@@ -3,7 +3,7 @@
 
   /** A source's glyph and words, by its kind's id. */
   export const sourceWords: Record<string, { icon: string; readonly name: string; readonly about: string }> = {
-    subsonic: { icon: "server", get name() { return W.subsonic; }, get about() { return W.subsonicAbout; } },
+    subsonic: { icon: "subsonic", get name() { return W.subsonic; }, get about() { return W.subsonicAbout; } },
     jellyfin: { icon: "jellyfin", get name() { return W.jellyfin; }, get about() { return W.jellyfinAbout; } },
     local: { icon: "folder", get name() { return W.local; }, get about() { return W.localAbout; } },
   };

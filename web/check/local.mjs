@@ -98,7 +98,9 @@ await page.goto(url, { waitUntil: "load" });
 await until(() => document.querySelector("#welcome"));
 // A server can be chosen and left without adding a profile. No credentials from
 // the default server form should be suggested to a different provider.
-expect(await page.$eval("#welcome [data-kind=jellyfin] use", (icon) => icon.getAttribute("href") === "#i-jellyfin" && icon.getBBox().width > 0), "Jellyfin has its own visible source icon");
+for (const kind of ["subsonic", "jellyfin"]) {
+  expect(await page.$eval(`#welcome [data-kind=${kind}] use`, (icon, id) => icon.getAttribute("href") === `#i-${id}` && icon.getBBox().width > 0, kind), `${kind} has its own visible source icon`);
+}
 await page.click("#welcome [data-kind=jellyfin]");
 await until(() => document.querySelector("#welcome-continue:enabled"));
 await page.click("#welcome-continue");

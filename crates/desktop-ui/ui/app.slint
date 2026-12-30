@@ -36,8 +36,8 @@ export enum PageLayout { album, artist, list }
 // artist, the rest; a bare glyph beside the title; the song's format at the start of the line under the head
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
-// The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, jellyfin, files, music, cloud, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
+// The glyph a tile draws in place of an icon or letter: a built-in source or a profile's face.
+export enum MarkGlyph { none, subsonic, jellyfin, files, you-tube-music, sound-cloud, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
 // The state of an expandable settings link.
 export enum Fold { loose, open, shut }
@@ -2327,7 +2327,7 @@ component PluginTile inherits Rectangle {
     in property <length> side: 44px;
     in property <image> icon;
     in property <string> letter;
-    // nori's own provider has no plugin behind it, so the server glyph stands for one; a profile may show a face.
+    // Built-in sources and profile faces have their own glyphs.
     in property <MarkGlyph> glyph;
     // A profile's mark is a circle.
     in property <bool> round;
@@ -2360,9 +2360,9 @@ component PluginTile inherits Rectangle {
         colorize: Theme.text;
     }
     if root.glyph != MarkGlyph.none: Icon {
-        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.music ? Icons.music-double-note :
-            root.glyph == MarkGlyph.cloud ? { lines: "M6,19a4.5,4.5 0,0 1,-0.6 -8.96A6.5,6.5 0,0 1,18.3 11a4,4 0,0 1,-0.3 8Z M10,10.5v5L14,13Z" } :
-            root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
+        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.you-tube-music ? Icons.you-tube-music :
+            root.glyph == MarkGlyph.sound-cloud ? Icons.sound-cloud :
+            root.glyph == MarkGlyph.subsonic ? Icons.subsonic : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : root.glyph == MarkGlyph.jellyfin ? Icons.jellyfin : Icons.server;
         colour: Theme.text;
         width: root.side * 0.6;
         height: root.side * 0.6;

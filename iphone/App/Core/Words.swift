@@ -122,7 +122,8 @@ extension Say {
         switch kind {
         case "jellyfin": Iconoir.jellyfin
         case "local": Iconoir.folder
-        case "subsonic", "group": Iconoir.server
+        case "subsonic": Iconoir.subsonic
+        case "group": Iconoir.server
         default: Iconoir.musicNote
         }
     }

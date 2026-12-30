@@ -79,7 +79,7 @@
       <h2>{signIn ? W.serverSignIn : W.providerChoose}</h2>
       <div class="group">
         <button class="group-row" data-kind="subsonic" onclick={() => (kind = "subsonic")}>
-          <Icon name="server" /><span class="words"><span>{W.subsonic}</span><span class="sub">{W.subsonicAbout}</span></span><Icon name="nav-arrow-right" />
+          <Icon name="subsonic" /><span class="words"><span>{W.subsonic}</span><span class="sub">{W.subsonicAbout}</span></span><Icon name="nav-arrow-right" />
         </button>
         <button class="group-row" data-kind="jellyfin" onclick={() => (kind = "jellyfin")}>
           <Icon name="jellyfin" /><span class="words"><span>{W.jellyfin}</span><span class="sub">{W.jellyfinAbout}</span></span><Icon name="nav-arrow-right" />

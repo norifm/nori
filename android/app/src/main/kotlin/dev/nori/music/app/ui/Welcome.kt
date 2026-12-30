@@ -53,8 +53,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.LaunchRoute
-import dev.nori.music.app.R
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.vm.SyncViewModel
@@ -175,8 +172,8 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
                 val hasMore = choices.more.isNotEmpty()
                 choices.featured.forEachIndexed { i, pin ->
                     val (glyph, name) = when (pin.service) {
-                        WelcomeService.YOU_TUBE_MUSIC -> Iconoir.MusicDoubleNote to say.welcomeYouTube
-                        WelcomeService.SOUND_CLOUD -> ImageVector.vectorResource(R.drawable.welcome_cloud) to say.welcomeSoundCloud
+                        WelcomeService.YOU_TUBE_MUSIC -> Iconoir.YouTubeMusic to say.welcomeYouTube
+                        WelcomeService.SOUND_CLOUD -> Iconoir.SoundCloud to say.welcomeSoundCloud
                     }
                     val source = pin.source
                     val tag = when (source) {
@@ -303,7 +300,7 @@ private fun SourceLine(
             val tag = Modifier.testTag("source-${kindTag(source.kind)}")
             when (val kind = source.kind) {
                 is dev.nori.music.ffi.settings.ServerKind.Plugin -> ProviderLine(plugins, kind.id, offers.firstOrNull { it.id == kind.id }, words.name, null, divider, tag, trailing, onClick)
-                dev.nori.music.ffi.settings.ServerKind.Subsonic -> ProviderLine(Iconoir.Server, say.welcomeNavidrome, say.welcomeNavidromeAbout, divider, tag, trailing, onClick)
+                dev.nori.music.ffi.settings.ServerKind.Subsonic -> ProviderLine(Iconoir.Subsonic, say.welcomeNavidrome, say.welcomeNavidromeAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Jellyfin -> ProviderLine(Iconoir.Jellyfin, words.name, say.providerJellyfinAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag, trailing, onClick)
                 dev.nori.music.ffi.settings.ServerKind.Group -> {}
