@@ -1297,6 +1297,7 @@
     <string name="sync_reset">Desvincular este dispositivo</string>
     <string name="sync_reset_title">¿Desvincular este dispositivo?</string>
     <string name="sync_reset_text">Deja de sincronizarse. No se borra nada.</string>
+    <string name="sync_rename_note">Se ve en todos tus dispositivos. Déjalo vacío para usar su propio nombre.</string>
     <string name="sync_remove_title">¿Desvincular %1$s?</string>
     <string name="sync_remove_note">Conserva tus sesiones. Si se perdió, cambia tus contraseñas.</string>
     <string name="sync_remove_note_auth_key">Conserva tus sesiones. Si se perdió, cambia la clave de acceso y luego tus contraseñas.</string>

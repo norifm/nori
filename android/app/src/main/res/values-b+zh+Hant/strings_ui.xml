@@ -1274,6 +1274,7 @@
     <string name="sync_reset">取消配對此裝置</string>
     <string name="sync_reset_title">取消配對此裝置？</string>
     <string name="sync_reset_text">它將停止同步，不會刪除任何內容。</string>
+    <string name="sync_rename_note">顯示在你的所有裝置上。留空則使用裝置自己的名稱。</string>
     <string name="sync_remove_title">要取消與 %1$s 的配對嗎？</string>
     <string name="sync_remove_note">它會保留你的登入資訊。如果裝置遺失，請更改密碼。</string>
     <string name="sync_remove_note_auth_key">它會保留你的登入資訊。如果裝置遺失，請先更換存取金鑰，再更改密碼。</string>

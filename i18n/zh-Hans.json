@@ -3295,6 +3295,7 @@
     "Choose a subfolder of Music or Download on this device or an SD card.": "请选择此设备或 SD 卡上 Music 或 Download 下的子文件夹。",
     "Could not open the folder picker.": "无法打开文件夹选择器。",
     "Other apps can see these files. nori manages them and deletes them when you remove the downloads.": "其他应用可以看到这些文件。nori 会管理这些文件，并在你移除下载时将其删除。",
-    "Use folder": "使用此文件夹"
+    "Use folder": "使用此文件夹",
+    "Shown on all your devices. Leave empty to use the device’s own name.": "显示在你的所有设备上。留空则使用设备自己的名称。"
   }
 }

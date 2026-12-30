@@ -1120,6 +1120,7 @@
 "Show source badges" = "Pokaż ikony źródeł";
 "Show to people nearby" = "Pokaż osobom w pobliżu";
 "Show translations" = "Pokazuj tłumaczenia";
+"Shown on all your devices. Leave empty to use the device’s own name." = "Widoczna na wszystkich Twoich urządzeniach. Zostaw puste, aby użyć własnej nazwy urządzenia.";
 "Shuffle" = "Losowo";
 "Shuffle albums" = "Losuj albumy";
 "Shuffle songs" = "Losuj utwory";
