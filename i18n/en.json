@@ -915,6 +915,7 @@
     "Couldn’t load your account’s listening history.": "Couldn’t load your account’s listening history.",
     "Couldn’t make the link": "Couldn’t make the link",
     "Couldn’t open the browser. Copy the link to open it yourself.": "Couldn’t open the browser. Copy the link to open it yourself.",
+    "Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.": "Couldn’t open the file picker: nori-gtk is missing or didn’t start. Reinstall nori.",
     "Couldn’t play this track.": "Couldn’t play this track.",
     "Couldn’t reach %1$@. Nothing changed.": "Couldn’t reach %1$@. Nothing changed.",
     "Couldn’t reach %1$s. Nothing changed.": "Couldn’t reach %1$s. Nothing changed.",

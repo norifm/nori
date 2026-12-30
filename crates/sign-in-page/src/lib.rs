@@ -12,15 +12,12 @@ use std::io::Write;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use nori_core::proxy::{proxy_host, SavedProxy};
+use nori_sign_in_window::READY;
 use tao::window::WindowBuilder;
 use wry::{NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, WebViewBuilder};
 
-pub(crate) const READY: &str = "ready";
-/// Written instead of [`READY`] where the web view has no TLS: every https page would be its error.
-pub(crate) const NO_TLS: &str = "no-tls";
-
 /// Runs the window for `title`, starting at `start`, through `proxy`, until it is closed or the app ends it.
-pub(crate) fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! {
+pub fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! {
     // WebKitGTK gets TLS from GIO's glib-networking module; without it (not installed, or GIO_MODULE_DIR
     // pointing elsewhere) a page shows only "TLS support is not available".
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -28,7 +25,7 @@ pub(crate) fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! 
         use gio::prelude::TlsBackendExt;
         if !gio::TlsBackend::default().supports_tls() {
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{NO_TLS}").and_then(|_| out.flush());
+            let _ = writeln!(out, "{}", nori_sign_in_window::NO_TLS).and_then(|_| out.flush());
             fail("no TLS backend");
         }
     }

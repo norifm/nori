@@ -7,12 +7,13 @@ use std::process::Command;
 use nori_settings::credits::{credited_crates, CreditClient};
 
 /// Each client's package, the target its tree is read for, and the features its builds turn on: Android's
-/// beat model (android/core/build.gradle.kts). The web's are two modules (web/build.sh).
+/// beat model (android/core/build.gradle.kts). The web's are two modules (web/build.sh), and on Linux the desktop and the
+/// terminal are installed with nori-gtk.
 const BUILDS: [(CreditClient, &str, &str, &str); 5] = [
     (CreditClient::Android, "nori-android", "aarch64-linux-android", "neural-beats"),
     (CreditClient::Web, "nori-web nori-web-codecs", "wasm32-unknown-unknown", ""),
-    (CreditClient::Desktop, "nori-desktop", "x86_64-unknown-linux-gnu", ""),
-    (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", ""),
+    (CreditClient::Desktop, "nori-desktop nori-gtk", "x86_64-unknown-linux-gnu", ""),
+    (CreditClient::Terminal, "nori-cli nori-gtk", "x86_64-unknown-linux-gnu", ""),
     (CreditClient::Iphone, "nori-ios", "aarch64-apple-ios", ""),
 ];
 

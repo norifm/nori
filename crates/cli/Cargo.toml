@@ -13,9 +13,10 @@ path = "src/main.rs"
 default = ["sign-in-window"]
 # A simulated USB device for trying a plugin (nori-host). Never in a release.
 fake-usb = ["nori-host/fake-usb"]
-# The provider's sign-in page in a window (the system's web view: WebKitGTK on Linux), from this program.
+# The provider's sign-in page in a window (the system's web view), from this program; on Linux from nori-gtk
+# (crates/gtk), installed beside it.
 # Off for a machine without a desktop: signing in then takes pasted cookies.
-sign-in-window = ["dep:nori-sign-in-window"]
+sign-in-window = ["dep:nori-sign-in-window", "dep:nori-sign-in-page"]
 
 [dependencies]
 # The providers this client offers: a Subsonic server's and its plugins'.
@@ -43,6 +44,10 @@ image = { version = "0.25", default-features = false }
 # Text cut to the columns it has (already in the tree through ratatui). MIT or Apache-2.0.
 unicode-width = "0.2"
 # A pairing link copied through the terminal (OSC 52), base64 (already in the tree). MIT or Apache-2.0.
+
+# On Linux the page is nori-gtk's.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+nori-sign-in-page = { path = "../sign-in-page", optional = true }
 
 # stderr sent to the log while the screen is ours (term.rs).
 [target.'cfg(unix)'.dependencies]

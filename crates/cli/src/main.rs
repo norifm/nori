@@ -74,8 +74,8 @@ fn usage() -> ! {
 
 fn main() {
     // The sign-in window, started by the terminal as a process of its own (runner.rs `SignInWindow`).
-    #[cfg(feature = "sign-in-window")]
-    nori_sign_in_window::serve_if_asked();
+    #[cfg(all(feature = "sign-in-window", not(target_os = "linux")))]
+    nori_sign_in_window::serve_if_asked(nori_sign_in_page::run);
     // Headphones' Bluetooth needs the main thread's run loop.
     #[cfg(target_os = "macos")]
     nori_host::beside_main_run_loop(run);

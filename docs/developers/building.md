@@ -258,6 +258,7 @@ cargo run --release -p nori-desktop
 
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
+Then `cargo build --release -p nori-gtk` puts the sign-in window and the file pickers beside it.
 
 For layout and styling edits, build a live preview and run it with a separate data folder.
 
@@ -325,6 +326,8 @@ For Windows crash reports, see
 ```sh
 cargo run --release -p nori-cli
 ```
+
+On Linux, `cargo build --release -p nori-gtk` puts the sign-in window beside it.
 
 On a machine without a desktop, build it with `--no-default-features`. That leaves out the
 `sign-in-window` feature, so signing in to a provider takes pasted cookies.

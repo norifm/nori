@@ -4,7 +4,7 @@
 //! user and a password the form shows plainly), every other option a line of a group, those the kind
 //! folds away under Advanced settings in the core's parts (`form_sections`), each under its group's name.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use nori_core::providers::{FieldSpec, FirstStep, FormField, Platform, ProviderInfo};
@@ -300,15 +300,11 @@ fn folder_place(folder: &str) -> String {
     Path::new(folder).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Reports the chosen folder or cancellation on the picker's thread.
-pub fn pick_folder(picked: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+/// Reports the chosen folder, cancellation or a picker that did not open on the picker's thread.
+pub fn pick_folder(picked: impl FnOnce(crate::picker::Picked) + Send + 'static) {
     let start = nori_core::local::music_folder();
     nori_host::spawn("nori-pick-folder", move || {
-        let mut dialog = rfd::AsyncFileDialog::new();
-        if let Some(dir) = start {
-            dialog = dialog.set_directory(dir);
-        }
-        picked(pollster::block_on(dialog.pick_folder()).map(|folder| folder.path().to_path_buf()));
+        picked(crate::picker::folder(None, start.as_deref().map(Path::new)));
     });
 }
 
