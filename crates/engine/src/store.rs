@@ -298,7 +298,8 @@ fn stage_move(mut from: File, temp: &Path) -> io::Result<()> {
             if to.metadata()?.len() != source.len() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            return to.sync_all();
+            // The destination directory gets a full sync before removing the source.
+            return visible::order_write(&to);
         }
     }
     let mut to = File::create_new(temp)?;

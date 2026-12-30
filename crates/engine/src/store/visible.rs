@@ -14,7 +14,7 @@ pub(super) fn index(dir: &Path, folder: &Path) -> PathBuf {
     use std::fmt::Write;
     let mut path = dir.join("download-paths");
     for chunk in folder.as_os_str().as_encoded_bytes().chunks(100) {
-        let mut part = String::new();
+        let mut part = String::with_capacity(chunk.len() * 2);
         for byte in chunk {
             write!(part, "{byte:02x}").unwrap();
         }
@@ -175,6 +175,23 @@ fn stable_inodes(source: &File) -> bool {
     }
 }
 
+// F_BARRIERFSYNC orders earlier writes ahead of later writes on this
+// volume without draining the drive. Moves still do a full sync before
+// removing the source. Never treat a real I/O error as lack of support.
+#[cfg(target_os = "macos")]
+pub(super) fn order_write(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the file stays open and F_BARRIERFSYNC takes no argument.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EINVAL | libc::EOPNOTSUPP) => file.sync_all(),
+        _ => Err(error),
+    }
+}
+
 pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
     let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if folder.parent() == Some(dir) {
@@ -221,17 +238,35 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
     };
     let [artist, album, title] = parts.as_slice() else { return Err(io::ErrorKind::InvalidInput.into()) };
     let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
+    let metadata = source.metadata()?;
+    // The ordering guarantee ends at the volume boundary. Keep full
+    // syncs when the private index and the chosen folder are on different drives.
+    #[cfg(target_os = "macos")]
+    let same_volume = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.dev() == records.metadata()?.dev()
+    };
+    let sync_step = |file: &File| {
+        #[cfg(target_os = "macos")]
+        if same_volume {
+            return order_write(file);
+        }
+        file.sync_all()
+    };
     let artist_dir = root(folder)?.join(artist);
     if directory(&artist_dir, true)? {
         #[cfg(unix)]
-        File::open(root(folder)?)?.sync_all()?;
+        sync_step(&File::open(root(folder)?)?)?;
     }
     let album_dir = artist_dir.join(album);
     if directory(&album_dir, true)? {
         #[cfg(unix)]
-        File::open(&artist_dir)?.sync_all()?;
+        sync_step(&File::open(&artist_dir)?)?;
     }
-    let before = match stamp(&source.metadata()?, part) {
+    // A directory sync alone does not write the audio data to the device.
+    #[cfg(unix)]
+    sync_step(&source)?;
+    let before = match stamp(&metadata, part) {
         Ok(identity) => identity,
         // A filesystem without usable file IDs cannot safely own visible files.
         #[cfg(windows)]
@@ -249,8 +284,12 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
         }
         let stage = |identity: &str| -> io::Result<()> {
             let mut out = File::create(&temp)?;
-            write!(out, "{identity}\n{artist}\n{album}\n{name}")?;
-            out.sync_all()
+            out.write_all(format!("{identity}\n{artist}\n{album}\n{name}").as_bytes())?;
+            sync_step(&out)?;
+            // Recovery needs the pending directory entry as well as its contents.
+            #[cfg(unix)]
+            sync_step(&File::open(&records)?)?;
+            Ok(())
         };
         stage(&before)?;
         let linked = match rename_exclusive(part, &path) {
@@ -273,7 +312,7 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
                 stage(&after)?;
             }
             #[cfg(unix)]
-            File::open(&album_dir)?.sync_all()?;
+            sync_step(&File::open(&album_dir)?)?;
             fs::rename(&temp, &record)
         };
         if let Err(e) = save() {
@@ -289,7 +328,7 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
             return Err(e);
         }
         #[cfg(unix)]
-        File::open(&records)?.sync_all()?;
+        sync_step(&File::open(&records)?)?;
         if linked {
             fs::remove_file(part)?;
         }
