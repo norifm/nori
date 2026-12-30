@@ -132,7 +132,6 @@ struct SyncUpgrade: View {
 struct YourDevicesPage: View {
     @State private var draft = ServerDraft()
     @State private var renaming: Renaming?
-    @State private var typed = ""
     @Environment(\.push) private var push
     @Environment(\.look) private var look
 
@@ -160,23 +159,14 @@ struct YourDevicesPage: View {
             GroupLabel(text: Say.syncSectionServer)
             SyncServer(state: s, draft: draft)
         }
-        .alert(renaming?.name ?? "", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { r in
-            TextField(r.own, text: $typed)
-            Button(Say.cancel, role: .cancel) {}
-            if r.other { Button(Say.syncResetConfirm, role: .destructive) { unpair(r) } }
-            // The default, so Return saves.
-            Button(Say.save) { _ = nori_ios_sync_rename_device(r.device, typed); nori.settingsChanged() }.keyboardShortcut(.defaultAction)
-        } message: { _ in Text(Say.syncRenameNote) }
-        // Counted as the core does, which would cut the rest without a word.
-        .onChange(of: typed) { if typed.unicodeScalars.count > 64 { typed = String(String.UnicodeScalarView(typed.unicodeScalars.prefix(64))) } }
+        .modifier(RenameAlert(renaming: $renaming, unpair: unpair))
     }
 
     /// A device's row, which renames it; `d` nil leaves it to be read only.
     private func row(_ name: String, detail: String, glyph: [GlyphPart], _ d: [String: Any]?, other: Bool) -> some View {
         GroupRow(title: name, detail: detail, glyph: glyph, action: d.map { d in {
             let own = d["ownName"] as? String ?? name
-            typed = d["chosenName"] as? String ?? own
-            renaming = Renaming(device: d["device"] as? String ?? "", name: name, own: own, other: other)
+            renaming = Renaming(device: d["device"] as? String ?? "", name: name, own: own, now: d["chosenName"] as? String ?? own, other: other)
         } }) {
             if d != nil { Glyph(Iconoir.editPencil, 20).foregroundStyle(look.soft).accessibilityElement().accessibilityLabel(Say.rename) }
         }
@@ -191,12 +181,36 @@ struct YourDevicesPage: View {
     }
 }
 
-/// The device being renamed: its id, the name listed, the one it calls itself, and whether it is another than this iPhone.
+/// The device being renamed: its id, the name listed, the one it calls itself, the one the field starts from, and
+/// whether it is another than this iPhone.
 private struct Renaming {
     let device: String
     let name: String
     let own: String
+    let now: String
     let other: Bool
+}
+
+/// Asks for a device's name. It keeps what is typed itself: the page reads where sync stands each time it is drawn,
+/// which is not to happen with every letter.
+private struct RenameAlert: ViewModifier {
+    @Binding var renaming: Renaming?
+    let unpair: (Renaming) -> Void
+    @State private var typed = ""
+
+    func body(content: Content) -> some View {
+        content
+            .alert(renaming?.name ?? "", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { r in
+                TextField(r.own, text: $typed)
+                Button(Say.cancel, role: .cancel) {}
+                if r.other { Button(Say.syncResetConfirm, role: .destructive) { unpair(r) } }
+                // The default, so Return saves.
+                Button(Say.save) { _ = nori_ios_sync_rename_device(r.device, typed); Nori.shared.settingsChanged() }.keyboardShortcut(.defaultAction)
+            } message: { _ in Text(Say.syncRenameNote) }
+            .onChange(of: renaming?.device) { if let r = renaming { typed = r.now } }
+            // Counted as the core does, which would cut the rest without a word.
+            .onChange(of: typed) { if typed.unicodeScalars.count > 64 { typed = String(String.UnicodeScalarView(typed.unicodeScalars.prefix(64))) } }
+    }
 }
 
 /// Plugins the profiles sync brought play from and this phone lacks, with one Install for them all; one installed from
