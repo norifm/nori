@@ -593,7 +593,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     }
     var asking by remember(p.activeServerId) { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
-    val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
+    val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { vm.set("playOnBluetooth", "true"); vm.readOutputNames() } }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
     // A backup's file, picked first; its password is asked next (`restore`: a backup to open).
@@ -908,7 +908,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     } else if (sound && section.id == SectionId.OUTPUT) {
         val devices by vm.deviceRows.collectAsStateWithLifecycle()
         val current = devices.firstOrNull { it.current }
-        GroupLabel(current?.let { say.outputDescription(it.port, it.reportedName) } ?: section.title)
+        GroupLabel(current?.let { say.outputDescription(it.port, it.givenName) } ?: section.title)
     } else if ((rows.first() as? SettingRow.Link)?.title != section.title) GroupLabel(section.title)
     else if (section.id == SectionId.EQUALIZER) Spacer(Modifier.height(10.dp))
     GroupCard { Controls() }

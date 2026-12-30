@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.MutableTransitionState
@@ -33,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.DeviceRow
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.ffi.devices.OutputGlyph
+import dev.nori.music.ffi.devices.OutputPort
 import dev.nori.music.ffi.devices.outputLook
 import dev.nori.music.playback.DeviceSound
 
@@ -60,6 +63,14 @@ fun DevicesSection(vm: SettingsViewModel) {
         GroupLabel(if (current != null) say.otherDevices else say.devices)
         GroupCard {
             AnimatedRows(others, { it.output }) { d -> DeviceItem(d, divider = d != others.last()) { pick(d) } }
+        }
+    }
+    // Android keeps the names given in its settings behind the Bluetooth permission: asked for only from here.
+    var named by remember { mutableStateOf(vm.outputNamesAllowed()) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> named = granted; if (granted) vm.readOutputNames() }
+    AnimatedVisibility(!named && rows.any { it.port == OutputPort.BLUETOOTH }, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+        GroupCard(Modifier.padding(top = 10.dp)) {
+            GroupRow(say.bluetoothNames, { ask.launch(android.Manifest.permission.BLUETOOTH_CONNECT) }, icon = Iconoir.Bluetooth, chevron = true, divider = false)
         }
     }
     AnimatedVisibility(!p.profilePerOutput, enter = AppMotion.grow(), exit = AppMotion.shrink()) {

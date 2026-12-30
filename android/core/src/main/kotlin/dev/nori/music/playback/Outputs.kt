@@ -1,16 +1,37 @@
 package dev.nori.music.playback
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
+import androidx.core.content.ContextCompat
 import dev.nori.music.SafeHandler
+import dev.nori.music.caught
+import dev.nori.music.ffi.devices.OutputLook
+import dev.nori.music.ffi.devices.PairedDevice
+import dev.nori.music.ffi.devices.outputLook
 import dev.nori.music.ffi.devices.outputsForget
 import dev.nori.music.ffi.devices.outputsKnown
+import dev.nori.music.ffi.devices.outputsLabels
 import dev.nori.music.ffi.devices.outputsRefresh
+import dev.nori.music.ffi.devices.outputsRelabel
+import dev.nori.music.logged
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Which output the music is going to, as a stable key a sound profile can be bound to: the speaker,
@@ -20,7 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
  * nothing while music plays.
  */
 class Outputs(
-    context: Context,
+    private val context: Context,
     private val settings: dev.nori.music.ffi.settings.Settings,
     /** An output device connected or went, by its name; told only what a plugin hears ([hears]). */
     private val heard: (String, Boolean) -> Unit = { _, _ -> },
@@ -36,9 +57,54 @@ class Outputs(
     private val _known by lazy { MutableStateFlow(outputsKnown(settings)) }
     val known: StateFlow<List<String>> get() = _known
 
+    private val _labels by lazy { MutableStateFlow(outputsLabels(settings)) }
+    /** What the user renamed Bluetooth outputs to in Android's settings, by output key. Only to be shown: see [look]. */
+    val labels: StateFlow<Map<String, String>> get() = _labels
+
+    /** Reads names one at a time: each asks the Bluetooth service, which the main thread never waits for. */
+    private val naming = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1) + caught)
+
+    /** Whether Android tells the names the user gave Bluetooth devices. */
+    fun namesAllowed(): Boolean = Build.VERSION.SDK_INT < 31 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    /** Brings [labels] up to date; called when a name may have changed, or the permission to read it came. */
+    fun readNames() {
+        naming.launch {
+            logged("bluetooth names") {
+                outputsRelabel(settings, _labels.value, _known.value, paired())?.let { _labels.value = it }
+            }
+        }
+    }
+
+    /**
+     * The paired devices with both their names; none before Android 11, which has no way to ask, with
+     * Bluetooth off or without the permission. An output carries the name the device gives itself, so an
+     * attached one is matched by address and the rest by that name.
+     */
+    @SuppressLint("MissingPermission")
+    private fun paired(): List<PairedDevice> {
+        if (Build.VERSION.SDK_INT < 30 || !namesAllowed()) return emptyList()
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return emptyList()
+        val attached = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in BLUETOOTH }
+        // Refused when the permission is taken back meanwhile.
+        return try {
+            adapter.bondedDevices.orEmpty().mapNotNull { d ->
+                val output = attached.firstOrNull { it.address.equals(d.address, ignoreCase = true) }
+                PairedDevice(output?.productName?.toString() ?: d.name.orEmpty(), d.alias ?: return@mapNotNull null, output != null)
+            }
+        } catch (e: SecurityException) {
+            emptyList()
+        }
+    }
+
+    private val renamed = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = readNames()
+    }
+
     /** Drops a device from [known]; it comes back by itself the next time it is connected. */
     fun forget(output: String) {
-        outputsForget(settings, _known.value, _current.value, output)?.let { _known.value = it }
+        outputsForget(settings, _known.value, _current.value, output)?.let { _known.value = it; readNames() }
     }
 
     /**
@@ -50,7 +116,7 @@ class Outputs(
     val usb: StateFlow<Boolean> = _usb
 
     private val callback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { tell(added, true); refresh() }
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { tell(added, true); refresh(); if (started && added.any { it.type in BLUETOOTH }) readNames() }
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { tell(removed, false); refresh() }
     }
 
@@ -72,6 +138,10 @@ class Outputs(
         // in, and whatever follows the output would switch the sound away and straight back.
         refresh()
         SafeHandler().post { started = true }
+        // Exported: it comes from the Bluetooth stack's own process, and only it can send it.
+        ContextCompat.registerReceiver(context, renamed, IntentFilter(BluetoothDevice.ACTION_ALIAS_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        // What was renamed while nothing listened.
+        readNames()
     }
 
     /**
@@ -99,7 +169,10 @@ class Outputs(
         routed = null
     }
 
-    fun stop() = audio.unregisterAudioDeviceCallback(callback)
+    fun stop() {
+        audio.unregisterAudioDeviceCallback(callback)
+        runCatching { context.unregisterReceiver(renamed) }
+    }
 
     /** Hands the core every output the audio system lists (type and product name) and keeps what it says. */
     private fun refresh() {
@@ -112,6 +185,13 @@ class Outputs(
         _usb.value = seen.usb
     }
 
-    /** The name nori_player::outputs::SPEAKER gives the phone's own speaker, read once. */
-    companion object { val SPEAKER: String by lazy { dev.nori.music.ffi.devices.outputsSpeaker() } }
+    companion object {
+        /** The name nori_player::outputs::SPEAKER gives the phone's own speaker, read once. */
+        val SPEAKER: String by lazy { dev.nori.music.ffi.devices.outputsSpeaker() }
+
+        private val BLUETOOTH = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
+
+        /** How [output] is shown: under the name the user gave it in [labels], else its own. */
+        fun look(output: String, labels: Map<String, String>): OutputLook = outputLook(output).let { it.copy(name = labels[output] ?: it.name) }
+    }
 }

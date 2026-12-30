@@ -520,6 +520,7 @@ class Say(private val r: Resources) {
     val devices: String = r.getString(R.string.devices)
     val playingOn: String = r.getString(R.string.devices_title)
     val otherDevices: String = r.getString(R.string.other_devices)
+    val bluetoothNames: String = r.getString(R.string.devices_bluetooth_names)
     val devicesNote: String = r.getString(R.string.devices_note)
     val flat: String = r.getString(R.string.flat)
     val flatDetail: String = r.getString(R.string.flat_detail)

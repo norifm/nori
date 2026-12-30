@@ -9,6 +9,7 @@ use nori_player::dac;
 use crate::profiles::OutputPort;
 use nori_player::outputs::{self, OutputKind};
 use nori_settings::settings_store::Settings;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 // Public: the uniffi scaffolding in crates/android names them by path.
@@ -164,6 +165,53 @@ pub fn outputs_forget(settings: Arc<Settings>, known: Vec<String>, current: Stri
     next
 }
 
+/// `app_kv` key: what the user renamed Bluetooth outputs to, as a JSON map from output key to that name.
+const LABELS: &str = "outputLabels";
+
+/// A paired Bluetooth device as the system has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PairedDevice {
+    /// The name its output is keyed by.
+    pub name: String,
+    /// The name the system shows for it: the user's, or its own when it was never renamed.
+    pub alias: String,
+    /// Its output is attached.
+    pub attached: bool,
+}
+
+/// The names the user gave Bluetooth outputs, by output key, as stored in the app's `settings`. Only for
+/// showing: sound profiles, AutoEQ and plugins go by the key, which a rename doesn't change.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn outputs_labels(settings: Arc<Settings>) -> HashMap<String, String> {
+    settings.app_value(LABELS).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+/// `labels` brought up to date with the `paired` devices and stored in the app's `settings`; None when
+/// unchanged. A known output that isn't among them keeps its label, a forgotten one loses it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn outputs_relabel(settings: Arc<Settings>, labels: HashMap<String, String>, known: Vec<String>, paired: Vec<PairedDevice>) -> Option<HashMap<String, String>> {
+    let mut next = HashMap::new();
+    for output in known {
+        let same: Vec<&PairedDevice> = paired.iter().filter(|d| outputs::key(OutputKind::Bluetooth, &d.name) == output).collect();
+        let stored = labels.get(&output);
+        // Two devices of one name share a key: the attached one names it, else the one that did last.
+        let device = same.iter().find(|d| d.attached).or_else(|| same.iter().find(|d| Some(d.alias.trim()) == stored.map(String::as_str))).or(same.first());
+        let label = match device {
+            Some(d) => Some(d.alias.trim()).filter(|a| !a.is_empty() && *a != d.name.trim()),
+            None => stored.map(String::as_str),
+        };
+        if let Some(label) = label {
+            next.insert(output, label.to_string());
+        }
+    }
+    if next == labels {
+        return None;
+    }
+    settings.keep_app_value(LABELS, serde_json::to_string(&next).unwrap_or_default());
+    Some(next)
+}
+
 /// Android advertises parallel lists of rates and encodings. Only the mode accepted on this port is applied.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 #[allow(clippy::too_many_arguments)]
@@ -265,6 +313,46 @@ mod tests {
         assert_eq!(l("HDMI"), OutputGlyph::Cast);
         let buds = output_look("Bluetooth: buds".into());
         assert_eq!((buds.port, buds.name.as_deref()), (OutputPort::Bluetooth, Some("buds")));
+    }
+
+    fn paired(name: &str, alias: &str, attached: bool) -> PairedDevice {
+        PairedDevice { name: name.into(), alias: alias.into(), attached }
+    }
+
+    #[test]
+    fn a_renamed_device_keeps_its_key() {
+        let known = || vec!["Bluetooth: Buds".to_string(), "Phone speaker".into(), "USB: K3".into()];
+        let relabel = |labels: &HashMap<String, String>, paired| outputs_relabel(Settings::new(), labels.clone(), known(), paired);
+        let none = HashMap::new();
+        let named = |name: &str| HashMap::from([("Bluetooth: Buds".to_string(), name.to_string())]);
+
+        assert_eq!(relabel(&none, vec![paired("Buds", "Buds", true), paired("K3", "Desk", false), paired("Mouse", "My mouse", false)]), None);
+        assert_eq!(relabel(&none, vec![paired(" Buds ", " Gym ", true)]), Some(named("Gym")));
+        assert_eq!(relabel(&named("Gym"), vec![paired("Buds", "Office", false)]), Some(named("Office")), "renamed while away");
+        assert_eq!(relabel(&named("Gym"), vec![]), None, "kept with Bluetooth off");
+        assert_eq!(relabel(&named("Gym"), vec![paired("Buds", "Buds", true)]), Some(none.clone()), "the rename undone");
+        assert_eq!(outputs_relabel(Settings::new(), named("Gym"), vec!["Phone speaker".into()], vec![paired("Buds", "Gym", false)]), Some(none), "forgotten");
+
+        let two = |first, second| vec![paired("Buds", "Gym", first), paired("Buds", "Office", second)];
+        assert_eq!(relabel(&named("Gym"), two(false, true)), Some(named("Office")), "the attached one names it");
+        assert_eq!(relabel(&named("Office"), two(false, false)), None, "and still does once it left");
+    }
+
+    #[test]
+    fn labels_persist() {
+        let dir = nori_testdir::TempDir::new("output-labels");
+        let path = dir.join("nori.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        assert_eq!(outputs_labels(settings.clone()), HashMap::new());
+        let labels = outputs_relabel(settings.clone(), HashMap::new(), vec!["Bluetooth: Buds".into()], vec![paired("Buds", "Gym", true)]).unwrap();
+        settings.writer.flush();
+        let again = Settings::new();
+        again.open(&path).unwrap();
+        assert_eq!(outputs_labels(again), labels);
+        settings.keep_app_value(LABELS, "{broken".into());
+        settings.writer.flush();
+        assert_eq!(outputs_labels(settings), HashMap::new());
     }
 
     #[test]

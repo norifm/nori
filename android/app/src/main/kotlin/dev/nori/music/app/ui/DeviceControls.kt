@@ -63,6 +63,15 @@ fun ControlledDevicePage(vm: PluginsViewModel, d: ControlledDevice) {
     PluginRows(vm, d.card, null) { it.onDevicePage() }
 }
 
+/** The output the music goes to, under the name the user gave it. */
+@Composable
+internal fun outputShown(): dev.nori.music.ffi.devices.OutputLook {
+    val settings: SettingsViewModel = appViewModel()
+    val output by settings.currentOutput.collectAsStateWithLifecycle()
+    val labels by settings.outputLabels.collectAsStateWithLifecycle()
+    return remember(output, labels) { dev.nori.music.playback.Outputs.look(output, labels) }
+}
+
 /** The headphones the music plays on, when a plugin controls them. */
 @Composable
 internal fun outputHeadphones(): ControlledDevice? {

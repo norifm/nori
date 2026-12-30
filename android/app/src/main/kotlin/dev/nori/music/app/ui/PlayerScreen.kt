@@ -911,8 +911,7 @@ internal fun OutputButton(
     modifier: Modifier = Modifier,
 ) {
     val settings: SettingsViewModel = appViewModel()
-    val output by settings.currentOutput.collectAsStateWithLifecycle()
-    val o = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
+    val o = outputShown()
     // Where a plugin casts is where the music plays, whatever this phone's own output is.
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val playingOn = otherName ?: cast?.device
@@ -936,7 +935,7 @@ internal fun OutputButton(
     }
 }
 
-internal fun openOutputPicker(context: android.content.Context, output: String, tell: (String) -> Unit) {
+internal fun openOutputPicker(context: android.content.Context, output: dev.nori.music.ffi.devices.OutputLook, tell: (String) -> Unit) {
     // Android 14 and later have a public call for exactly this, and it is the one that works on a
     // current phone: the same output switcher the media controls open, listing Bluetooth, wired, USB
     // and any Cast target the system knows about.
@@ -965,7 +964,7 @@ internal fun openOutputPicker(context: android.content.Context, output: String, 
             )
         }.isSuccess
     ) return
-    tell(dev.nori.music.ffi.devices.outputLook(output).let { say.playingThrough(say.outputLabel(it.port, it.name)) })
+    tell(say.playingThrough(say.outputLabel(output.port, output.name)))
 }
 
 /**

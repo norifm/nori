@@ -371,6 +371,7 @@
     <string name="autoeq_credit_graphic">曲线来自 AutoEQ 项目（jaakkopasanen/AutoEq）。轻点一条会让图形均衡器的滑块贴合它。</string>
     <string name="devices">设备</string>
     <string name="other_devices">其他设备</string>
+    <string name="devices_bluetooth_names">使用蓝牙设置中的名称</string>
     <string name="devices_note">在声音中开启“为每台设备单独设置”以记住这些选择。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此设备关闭均衡器</string>

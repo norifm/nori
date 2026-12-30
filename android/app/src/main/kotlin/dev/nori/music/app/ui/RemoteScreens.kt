@@ -144,6 +144,8 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         val output by sound.currentOutput.collectAsStateWithLifecycle()
         // The headphones playing now, when a plugin controls them; their page while it is open.
         val here = remember(controlled, output) { dev.nori.music.ffi.plugins.controlledOnOutput(controlled, output) }
+        val route = outputShown()
+        val called = { d: dev.nori.music.ffi.plugins.ControlledDevice -> route.name?.takeIf { d.id == here?.id } ?: d.name }
         val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
         val account by sync.view.collectAsStateWithLifecycle()
         val cards by plugins.cards.collectAsStateWithLifecycle()
@@ -197,7 +199,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                     RoomPage.Jam -> jamName(seen[0])
                     RoomPage.Join -> words(R.string.jam_join_title)
                     RoomPage.Start -> words(R.string.jam_start)
-                    is RoomPage.Device -> shownDevice?.name.orEmpty()
+                    is RoomPage.Device -> shownDevice?.let(called).orEmpty()
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (p != first) GlyphButton(Iconoir.ArrowLeft, say.setupBack, Modifier.padding(start = SHEET_SIDE), onClick = back)
@@ -248,14 +250,13 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                                 PlaceKind.HERE -> OutputRow(
                                     row.key, words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE),
                                     detail = if (row.active && here == null) {
-                                        val route = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
                                         if (route.glyph != dev.nori.music.ffi.devices.OutputGlyph.PHONE) say.outputName(route.port, route.name) else null
                                     } else null,
                                     local = true, opens = if (row.active) words(R.string.devices_output) else null,
                                 ) { if (row.active) pickOutput() else pick(null) }
                                 PlaceKind.HEADPHONES -> {
                                     val d = here ?: return@mapNotNull null
-                                    OutputRow(row.key, d.level?.let { say.withLevel(d.name, it) } ?: d.name, Iconoir.Headset, opens = d.name) {
+                                    OutputRow(row.key, d.level?.let { say.withLevel(called(d), it) } ?: called(d), Iconoir.Headset, opens = called(d)) {
                                         page = RoomPage.Device(d.id)
                                     }
                                 }
@@ -478,7 +479,7 @@ private val SHEET_ROOM = 48.dp
 fun DevicesHost(open: Boolean, onJam: Boolean, onDismiss: () -> Unit) {
     val settings: dev.nori.music.app.vm.SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
-    val output by settings.currentOutput.collectAsStateWithLifecycle()
+    val output = outputShown()
     val context = LocalContext.current
     val tell = LocalMessages.current
     val remote = prefs.remoteControl && LocalRules.current.remote
