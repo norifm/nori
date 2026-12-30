@@ -135,10 +135,8 @@ impl Placement {
     // winit on macOS creates a fullscreen window with the screen's frame, discarding
     // the requested bounds. Enter after creation so the green button restores them.
     #[cfg(target_os = "macos")]
-    pub fn enter_fullscreen(&self, window: &Window) {
-        if self.mode == Mode::Fullscreen {
-            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
+    pub fn initial_fullscreen(&self) -> Option<Fullscreen> {
+        (self.mode == Mode::Fullscreen).then_some(Fullscreen::Borderless(None))
     }
 
     fn fit(&self, screen: Option<&Screen>) -> Bounds {
