@@ -1,0 +1,16 @@
+[package]
+name = "nori-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "nori's GTK windows on Linux, a program of their own: the sign-in page, the file pickers and the start's error"
+
+[[bin]]
+name = "nori-gtk"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nori-sign-in-window = { path = "../sign-in-window" }
+nori-sign-in-page = { path = "../sign-in-page" }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+libc = "0.2"

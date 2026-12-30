@@ -304,11 +304,7 @@ fn folder_place(folder: &str) -> String {
 pub fn pick_folder(picked: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let start = nori_core::local::music_folder();
     nori_host::spawn("nori-pick-folder", move || {
-        let mut dialog = rfd::AsyncFileDialog::new();
-        if let Some(dir) = start {
-            dialog = dialog.set_directory(dir);
-        }
-        picked(pollster::block_on(dialog.pick_folder()).map(|folder| folder.path().to_path_buf()));
+        picked(crate::picker::folder(start.as_deref().map(Path::new)));
     });
 }
 

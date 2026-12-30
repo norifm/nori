@@ -420,7 +420,7 @@ jobs:
           mkdir -p build/compiled
           export NORI_CARGO_CONFIG='target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
           python3 release-tooling/tools/host-release/build.py --native --no-test --workspace "$PWD" --platform linux-x86_64 --compile-into "$PWD/build/compiled"
-          for bin in build/compiled/nori-desktop build/compiled/nori-cli; do
+          for bin in build/compiled/nori-desktop build/compiled/nori-cli build/compiled/nori-gtk; do
             max_glibc=$(x86_64-linux-gnu-objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
             echo "$bin highest glibc: $max_glibc ($(stat -c%s "$bin") bytes)"
             printf '%s\nGLIBC_2.35\n' "$max_glibc" | sort -VC || { echo "::error::$bin requires $max_glibc > GLIBC_2.35"; exit 1; }
@@ -468,7 +468,7 @@ jobs:
           fp_prep=$!
           release-tooling/.github/actions/wait-artifacts.sh build/compiled 'linux-x86_64-compile$' unsigned-linux-x86_64
           wait "$fp_prep"
-          chmod +x build/compiled/nori-desktop build/compiled/nori-cli
+          chmod +x build/compiled/nori-desktop build/compiled/nori-cli build/compiled/nori-gtk
           python3 release-tooling/tools/host-release/build.py --native --no-test --package-only --workspace "$PWD" --platform linux-x86_64 --binaries "$PWD/build/compiled" --output build/host-release
       - uses: actions/upload-artifact@v7
         with:

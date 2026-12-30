@@ -80,6 +80,11 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package"
     client
+  ]
+  # The sign-in window and the file pickers.
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    "--package"
+    "nori-gtk"
   ];
 
   nativeBuildInputs = [

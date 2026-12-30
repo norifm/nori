@@ -63,9 +63,10 @@ modules:
     buildsystem: simple
     build-commands:
       - python3 tools/flatpak.py --vendor-git cargo/git cargo/vendor Cargo.lock
-      - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli
+      - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli -p nori-gtk
       - install -Dm755 target/dist/nori-desktop /app/bin/nori-desktop
       - install -Dm755 target/dist/nori-cli /app/bin/nori-cli
+      - install -Dm755 target/dist/nori-gtk /app/bin/nori-gtk
       - install -Dm644 packaging/linux/fm.nori.nori.desktop /app/share/applications/fm.nori.nori.desktop
       - install -Dm644 packaging/linux/fm.nori.nori.metainfo.xml /app/share/metainfo/fm.nori.nori.metainfo.xml
       - install -Dm644 packaging/linux/fm.nori.nori.png /app/share/icons/hicolor/512x512/apps/fm.nori.nori.png

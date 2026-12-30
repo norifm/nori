@@ -316,7 +316,11 @@ Some crates exist only for one platform:
 
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
   and media controls, with its tray icon.
-- `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
+- `nori-sign-in-window` starts a provider's sign-in page (`nori-sign-in-page`) in the desktop's system
+  web view, as a process of its own.
+- `nori-gtk` is that process on Linux, and shows the file pickers. The clients there link neither GTK nor
+  WebKitGTK: loading them at every start took 7 MB of memory in each. Packages ship it beside the client or in
+  `lib/<client>/`. Without it signing in takes pasted cookies, and no picker opens.
 - `nori-ios` puts `nori-host` behind a C ABI for the [iPhone app](iphone.md), with plugins,
   backups, hosted jams and the shared settings pages.
 - `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an

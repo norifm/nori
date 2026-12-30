@@ -34,6 +34,10 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package"
     client
+  ]
+  ++ lib.optionals (stdenv.hostPlatform.isLinux && withSignInWindow) [
+    "--package"
+    "nori-gtk"
   ];
   buildNoDefaultFeatures = !withSignInWindow;
 

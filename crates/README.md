@@ -37,7 +37,8 @@ for how the crates work together and [where to change things](../docs/developers
 | http, output-cpal, mpris | Desktop transport, audio output, media controls and tray |
 | cli | Terminal app and ratatui screens |
 | desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
-| sign-in-window | Provider sign-in in a separate desktop web view |
+| sign-in-window, sign-in-page | Provider sign-in in a separate desktop web view: the client's side, and the page |
+| gtk | `nori-gtk`, the Linux program with the sign-in page and the file pickers |
 | web | Worker and AudioWorklet for the Svelte client in `web/src/` |
 | web-codecs | Vorbis, ALAC and Opus decoders for the web player, in a module of their own |
 | web-rhythm | Nori's rhythm model as the web's own module, read in a worker of its own |

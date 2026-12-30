@@ -43,6 +43,9 @@ for archive in output.glob("*.tar.gz"):
                 continue
         result = subprocess.run([str(binary), "--help"], capture_output=True, text=True)
         assert f"usage: nori-{client}" in result.stdout + result.stderr, result.stderr
+        if platform.system() == "Linux":
+            result = subprocess.run([str(root / "nori-gtk"), "--help"], capture_output=True, text=True)
+            assert "nori's own windows" in result.stderr, result.stderr
         print(f"Verified {archive.name}")
 
 for archive in output.glob("*.zip"):

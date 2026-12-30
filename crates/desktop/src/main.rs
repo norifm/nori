@@ -30,6 +30,7 @@ mod menu;
 mod mix_view;
 mod motion;
 mod pairing;
+mod picker;
 mod session;
 mod settings;
 mod setup;
@@ -53,8 +54,10 @@ const APP_ID: &str = "fm.nori.nori";
 fn main() -> Result<(), String> {
     // The writer of the app's dump, started by the app as a process of its own (`watch::dump_now`).
     nori_host::desktop::watch::dump_if_asked();
-    // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).
-    nori_sign_in_window::serve_if_asked();
+    // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`); on Linux
+    // that is nori-gtk's.
+    #[cfg(not(target_os = "linux"))]
+    nori_sign_in_window::serve_if_asked(nori_sign_in_page::run);
     // Started again after a crash: by a watcher of the same binary, on macOS in its own process. A test
     // build is ended by its process id, so it runs unwatched.
     #[cfg(all(not(feature = "test-control"), not(target_os = "macos")))]
@@ -75,7 +78,7 @@ fn unopened(why: &str) {
     if cfg!(feature = "test-control") || std::io::stderr().is_terminal() {
         return;
     }
-    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("nori").set_description(why).show();
+    picker::error(why);
 }
 
 /// Runs `body`; on macOS a panic starts the process again in place, elsewhere it unwinds so the
