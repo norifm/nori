@@ -391,7 +391,7 @@ pub(super) struct Draw {
 
 struct Pyramid {
     texture: glow::NativeTexture,
-    levels: Vec<glow::NativeTexture>,
+    levels: u32,
     sizes: [PhysicalSize; 3],
     tint: Vec<glow::NativeTexture>,
     corrected: Cell<Option<Tint>>,
@@ -405,7 +405,7 @@ impl Drop for Pyramid {
         let _ = self.native.surface.with_active_surface(&mut || unsafe {
             let gl = &self.native.gl;
             gl.delete_framebuffer(self.framebuffer);
-            for texture in self.levels.iter().chain(&self.tint) {
+            for texture in &self.tint {
                 gl.delete_texture(*texture);
             }
             gl.delete_texture(self.texture);
@@ -417,7 +417,7 @@ impl Pyramid {
     fn new(native: Rc<Native>, size: PhysicalSize, sizes: [PhysicalSize; 3]) -> Result<Self, String> {
         let count = PYRAMID_LEVELS.min(32 - size.width.max(size.height).leading_zeros());
         let gl = &native.gl;
-        let (texture, framebuffer, levels, tint) = unsafe {
+        let (texture, framebuffer, tint) = unsafe {
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_storage_2d(
@@ -446,14 +446,13 @@ impl Pyramid {
                 sampling(gl);
                 Ok(texture)
             };
-            let levels = (0..count).map(|k| make(size.width >> k, size.height >> k)).collect::<Result<Vec<_>, _>>()?;
             let tint = sizes.map(|s| make(s.width, s.height)).into_iter().collect::<Result<Vec<_>, _>>()?;
-            (texture, gl.create_framebuffer()?, levels, tint)
+            (texture, gl.create_framebuffer()?, tint)
         };
         Ok(Self {
             texture,
             framebuffer,
-            levels,
+            levels: count,
             sizes,
             tint,
             corrected: Cell::new(None),
@@ -977,12 +976,8 @@ impl Draw {
         }
         let pyramid = self.pyramid.as_ref().unwrap();
         pyramid.corrected.set(None);
-        for (level, texture) in pyramid.levels.iter().enumerate() {
-            let source = if level == 0 {
-                page
-            } else {
-                pyramid.levels[level - 1]
-            };
+        for level in 0..pyramid.levels {
+            let source = if level == 0 { page } else { pyramid.texture };
             let (w, h) = ((size.width >> level).max(1), (size.height >> level).max(1));
             let u = uniforms(
                 [0.0, 0.0, w as f32, h as f32],
@@ -993,16 +988,18 @@ impl Draw {
                 [0.0; 4],
             );
             let u = if level == 0 { with_raised(u, raised, scale) } else { u };
+            // Each level is drawn from the one above it in the same texture, the only one the shader can read then.
             unsafe {
-                self.native
-                    .gl
-                    .bind_framebuffer(glow::FRAMEBUFFER, Some(pyramid.framebuffer));
-                self.native.gl.framebuffer_texture_2d(
+                let gl = &self.native.gl;
+                gl.bind_texture(glow::TEXTURE_2D, Some(pyramid.texture));
+                read_levels(gl, level.saturating_sub(1), level.saturating_sub(1));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(pyramid.framebuffer));
+                gl.framebuffer_texture_2d(
                     glow::FRAMEBUFFER,
                     glow::COLOR_ATTACHMENT0,
                     glow::TEXTURE_2D,
-                    Some(*texture),
-                    0,
+                    Some(pyramid.texture),
+                    level as i32,
                 );
             }
             self.pass(
@@ -1014,21 +1011,10 @@ impl Draw {
                 false,
                 false,
             );
-            unsafe {
-                self.native
-                    .gl
-                    .bind_texture(glow::TEXTURE_2D, Some(pyramid.texture));
-                self.native.gl.copy_tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    level as i32,
-                    0,
-                    0,
-                    0,
-                    0,
-                    w as i32,
-                    h as i32,
-                );
-            }
+        }
+        unsafe {
+            self.native.gl.bind_texture(glow::TEXTURE_2D, Some(pyramid.texture));
+            read_levels(&self.native.gl, 0, pyramid.levels - 1);
         }
         self.blurred = Some(raised.to_vec());
         Ok(())
@@ -1111,6 +1097,12 @@ fn program(
         }
         Ok(Program(program))
     }
+}
+
+/// Lets shaders read only levels `first` to `last` of the texture bound.
+unsafe fn read_levels(gl: &glow::Context, first: u32, last: u32) {
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_BASE_LEVEL, first as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, last as i32);
 }
 
 unsafe fn sampling(gl: &glow::Context) {
