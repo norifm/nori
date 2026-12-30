@@ -3010,7 +3010,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(sheet.on_own_typed, h, |a, address, key| a.own_server_typed(address.trim(), &key));
     on!(sheet.on_close, h, |a| a.pair_close());
     let page = ui.global::<crate::YourDevices>();
-    on!(page.on_back, h, |a| a.devices_page(false));
     on!(page.on_upgrade_pair, h, |a| {
         if a.server_kept() {
             a.upgrade_answered();
@@ -17321,8 +17320,7 @@ pub(crate) mod tests {
         assert_eq!(*picked.borrow(), Some(100));
     }
 
-    /// Settings › Plugins opens a plugin's page rows as pages over its page, under the page's name with the
-    /// way back, which returns to the plugin's page.
+    /// Settings › Plugins opens a subpage under its own name. The top bar takes us back to the plugin.
     #[test]
     fn a_plugins_pages_open_over_its_page_in_settings() {
         use i_slint_backend_testing::ElementHandle;
@@ -17349,11 +17347,14 @@ pub(crate) mod tests {
         };
         let (p, redraw) = (plugged.clone(), draw.clone());
         ui.on_setting_action(move |name| {
-            match PluginAct::of(&name) {
-                Some(PluginAct::SubPage(plugin, page)) => p.borrow_mut().stack.push(PluginPage::Sub { plugin, page }),
-                Some(PluginAct::Back) => drop(p.borrow_mut().stack.pop()),
-                _ => return,
+            if let Some(PluginAct::SubPage(plugin, page)) = PluginAct::of(&name) {
+                p.borrow_mut().stack.push(PluginPage::Sub { plugin, page });
+                redraw();
             }
+        });
+        let (p, redraw) = (plugged.clone(), draw.clone());
+        ui.on_back(move || {
+            p.borrow_mut().stack.pop();
             redraw();
         });
         draw();
@@ -17367,8 +17368,9 @@ pub(crate) mod tests {
         assert_eq!((ui.get_plugin_top().title.to_string(), ui.get_plugin_top().back), ("Sound".into(), true));
         assert_eq!(names(), ["plugin-row:dev.sony:ldac", "plugin-subpage:dev.sony:room"]);
         keep_shot(&settled(&ui), "settings-plugin-sound");
-        let back = ElementHandle::find_by_element_type_name(&ui, "PluginHead").next().unwrap().query_descendants().match_inherits("IconButton").find_first().expect("back");
-        click_middle(&ui, &back);
+        let head = ElementHandle::find_by_element_type_name(&ui, "PluginHead").next().unwrap();
+        assert!(head.query_descendants().match_accessible_label("Back").find_first().is_none());
+        top(&ui).unwrap().invoke_back();
         assert_eq!(ui.get_plugin_top().title.to_string(), "Sony", "back on the plugin's page");
     }
 
