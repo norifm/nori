@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.withContext
@@ -128,7 +127,6 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
         // [refusing] catches the install's failure.
         viewModelScope.launch {
             if (refusing { host.installPreview(p) } != null && needsBluetooth(p.card) && !bluetoothAllowed()) _askBluetooth.value = true
-            if (p.card.usb && _refused.value == null) allowUsb(p.card.id)
             _installing.value = null
             loadOffers()
         }
@@ -167,21 +165,6 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
         if (!granted) return
         nori.outputs.readNames()
         viewModelScope.launch { logged("plugins: bluetoothGranted") { host.bluetoothGranted() } }
-    }
-
-    private val _usbWaits = MutableStateFlow<Set<String>>(emptySet())
-    /** The plugins with a USB device attached that Android hasn't allowed yet, as last looked for. */
-    val usbWaits: StateFlow<Set<String>> = _usbWaits
-
-    /** Plugin [id]'s page came in sight: it offers to allow a device that waits. */
-    fun lookForUsb(id: String) = viewModelScope.launch {
-        logged("plugins: usbWaits") { host.usbWaits(id) }?.let { waits -> _usbWaits.update { if (waits) it + id else it - id } }
-    }
-
-    /** Android asks for plugin [id]'s attached devices. */
-    fun allowUsb(id: String) = viewModelScope.launch {
-        logged("plugins: askUsb") { host.askUsb(id) }
-        lookForUsb(id)
     }
 
     /** The plugins whose rows show on the devices sheet too. */

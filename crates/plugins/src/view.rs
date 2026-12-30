@@ -38,10 +38,6 @@ pub struct PluginCard {
     pub any_host: Option<bool>,
     /// It reaches Bluetooth devices (the platform's Bluetooth permission).
     pub bluetooth: bool,
-    /// It speaks to USB devices ([`Plugins::usb_waiting`]).
-    pub usb: bool,
-    /// nori may save to them, once the user confirms each save.
-    pub usb_writes: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
     pub lan: bool,
     /// The pipes of other programs it may open: allowed, or on an install sheet, all it names.
@@ -217,8 +213,6 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         pipes_asked: Vec::new(),
         package_id: None,
         bluetooth: m.reaches_devices(),
-        usb: !m.usb.is_empty(),
-        usb_writes: m.saves_usb() || m.usb.iter().any(|u| !u.controls.is_empty()),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),
         wakes: m.wake.clone(),
@@ -356,21 +350,7 @@ impl Plugins {
             return;
         }
         if let Some(w) = self.worker(&id) {
-            w.post(move |s, p| {
-                // A notification, hook or a row value changing never opens a settings write window.
-                // Keep the grant local to this one action, on one device, outside an EQ session.
-                let host = s.data();
-                let _session = if row == "usb_apply" && host.manifest.rows.iter().any(|r| r.id == row && r.kind == RowKind::Action) && host.manifest.usb.iter().any(|u| !u.controls.is_empty()) {
-                    let session = host.usb.hold(&host.id, true, None, std::sync::Arc::new(|| true));
-                    if let Some(session) = &session {
-                        session.step(crate::usb::Step::Adjust);
-                    }
-                    session
-                } else {
-                    None
-                };
-                p.nori_plugin_lifecycle().call_action(s, &row)
-            });
+            w.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &row));
         }
     }
 
