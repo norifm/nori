@@ -197,15 +197,19 @@ struct Kinds {
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, ownServer, serverFixed, authKey, state, refused?, retryMs?, pairing,
-/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
-/// [{ a, b }], synced: [id], jams: [{ host, link }] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
+/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, name,
+/// me: { device, ownName, chosenName }?, devices: [{ device, name, ownName, chosenName, kind, online, lastMs }], keepsCopy, offers:
+/// [{ a, b }], synced: [id], jams: [{ host, link }] }`. `opens` is the side a pairing screen opens on (`pair_side`); `me` this
+/// browser in its group, null while sync is off or it is not paired; `chosenName` null for a device called by its own name; `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
 /// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
 pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remote::KindWords) -> String {
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
-    let me = nori_core::remote::RemoteMe { name: crate::device_name(), kind: DeviceKind::Browser };
+    let this = sync.this_device();
+    let name = this.as_ref().map_or_else(crate::device_name, |d| d.name.clone());
+    let me = nori_core::remote::RemoteMe { name: name.clone(), kind: DeviceKind::Browser };
     let server = sync.server_in_use();
     let mut v = json!({
         "paired": paired,
@@ -214,10 +218,11 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
         "serverFixed": server.fixed,
         "authKey": sync.auth_key(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
-        "name": crate::device_name(),
+        "name": name,
+        "me": this.map(|d| json!({ "device": d.device, "ownName": d.own_name, "chosenName": d.chosen_name })),
         "devices": nori_core::remote::group_devices(sync.devices(), me, kinds)
             .iter()
-            .map(|d| json!({ "device": d.device, "name": d.name, "kind": format!("{:?}", d.kind), "online": d.online, "lastMs": d.last_ms }))
+            .map(|d| json!({ "device": d.device, "name": d.name, "ownName": d.own_name, "chosenName": d.chosen_name, "kind": format!("{:?}", d.kind), "online": d.online, "lastMs": d.last_ms }))
             .collect::<Vec<_>>(),
         "keepsCopy": sync.keeps_copy(),
         "offers": sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect::<Vec<_>>(),

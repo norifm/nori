@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Asks for a line of text (a playlist's name): the shell's dialog card, its buttons words in ink.
+  // Asks for a line of text (a playlist's name, what to call a device): the shell's dialog card, its buttons
+  // words in ink.
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
 
@@ -22,10 +23,25 @@
     }}
   >
     <h2>{p.title}</h2>
-    <input class="field" bind:this={field} bind:value aria-label={p.title} />
+    <input class="field" bind:this={field} bind:value aria-label={p.naming ? W.rename : p.title} placeholder={p.naming?.own} maxlength={p.naming ? 64 : undefined} />
+    {#if p.naming}<p class="sub">{W.syncRenameNote}</p>{/if}
     <div class="end">
+      {#if p.naming?.unpair}<button type="button" class="text-action unpair" onclick={p.naming.unpair}>{W.syncResetConfirm}</button>{/if}
       <button type="button" class="text-action" onclick={() => p.done(null)}>{W.cancel}</button>
-      <button class="text-action" disabled={!value.trim()}>{W.done}</button>
+      <button class="text-action" disabled={!p.naming && !value.trim()}>{p.naming ? W.save : W.done}</button>
     </div>
   </form>
 </dialog>
+
+<style>
+  /* At the left, its word in line with the text on a phone as the last one is at the right. */
+  .unpair {
+    margin-right: auto;
+    margin-left: -12px;
+  }
+  @media (min-width: 720px) {
+    .unpair {
+      margin-left: 0;
+    }
+  }
+</style>

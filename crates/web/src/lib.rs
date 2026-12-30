@@ -335,6 +335,11 @@ impl Nori {
         self.sync.remove_device(device)
     }
 
+    /// Calls `device`, this browser too, `name` on every device of the group; blank, by its own name again.
+    pub fn sync_rename_device(&self, device: String, name: String) -> bool {
+        self.sync.rename_device(device, name)
+    }
+
     /// Reset pairing: this browser leaves its group for one of its own.
     pub fn sync_reset(&self) {
         self.sync.reset();

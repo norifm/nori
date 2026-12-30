@@ -139,9 +139,10 @@ pub(crate) fn kind_words() -> nori_core::remote::KindWords {
     KINDS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(nori_core::remote::KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into(), browser: "browser".into() })
 }
 
-/// This device as the others list it.
+/// This device as the others list it, by the name chosen for it if any.
 pub(crate) fn me() -> nori_core::remote::RemoteMe {
-    nori_core::remote::RemoteMe { name: crate::session::DEVICE_NAME.into(), kind: nori_core::remote::wire::DeviceKind::Phone }
+    let name = crate::sync::syncing().and_then(|s| s.this_device()).map_or_else(|| crate::session::DEVICE_NAME.into(), |d| d.name);
+    nori_core::remote::RemoteMe { name, kind: nori_core::remote::wire::DeviceKind::Phone }
 }
 
 /// Discovery can change while a row fades out. Never cast by an old index.

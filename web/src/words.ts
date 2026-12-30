@@ -1116,6 +1116,8 @@ export const W = localized({
   /** With an auth key, which a lost device could still get in with. */
   syncRemoveNoteAuthKey: "It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.",
   syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori.",
+  /** Under the field that renames a device. */
+  syncRenameNote: "Shown on all your devices. Leave empty to use the device’s own name.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);

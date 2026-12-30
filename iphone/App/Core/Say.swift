@@ -75,6 +75,8 @@ enum Say {
     static var syncRemoveNoteAuthKey: String { L("It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.") }
     static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection and update nori.") }
     static var syncResetConfirm: String { L("Unpair") }
+    /// Under the field that renames a device.
+    static var syncRenameNote: String { L("Shown on all your devices. Leave empty to use the device’s own name.") }
     static var syncSectionDevices: String { L("Devices") }
     static var syncSectionServer: String { L("Sync server") }
     static var syncOn: String { L("Use a sync server") }

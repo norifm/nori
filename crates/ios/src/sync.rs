@@ -149,7 +149,9 @@ fn state(sync: &Syncing) -> String {
         SyncState::Stopped { refused } => ("Stopped".into(), Some(format!("{refused:?}")), None),
         other => (format!("{other:?}"), None, None),
     };
-    let devices: Vec<_> = nori_core::remote::group_devices(sync.devices(), crate::remote::me(), crate::remote::kind_words()).iter().map(|d| json!({ "device": d.device, "name": d.name, "kind": d.kind as u8, "online": d.online, "lastMs": d.last_ms })).collect();
+    let me = crate::remote::me();
+    let this = sync.this_device().map(|d| json!({ "device": d.device, "ownName": d.own_name, "chosenName": d.chosen_name }));
+    let devices: Vec<_> = nori_core::remote::group_devices(sync.devices(), me.clone(), crate::remote::kind_words()).iter().map(|d| json!({ "device": d.device, "name": d.name, "ownName": d.own_name, "chosenName": d.chosen_name, "kind": d.kind as u8, "online": d.online, "lastMs": d.last_ms })).collect();
     let nearby: Vec<_> = sync.nearby().iter().map(|d| json!({ "name": d.name, "kind": d.kind as u8, "link": d.link })).collect();
     let jams: Vec<_> = sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect();
     let prefs = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default();
@@ -159,7 +161,7 @@ fn state(sync: &Syncing) -> String {
     let offers: Vec<_> = sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect();
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
-        "state": state, "refused": refused, "retryMs": retry_ms, "name": crate::session::DEVICE_NAME, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
+        "state": state, "refused": refused, "retryMs": retry_ms, "name": me.name, "me": this, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
         "ownServer": server.own, "serverFixed": server.fixed, "authKey": sync.auth_key(), "opens": opens, "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
         "needed": sync.needed_plugins().iter().map(|p| json!({ "id": p.id, "file": p.repo.is_none() })).collect::<Vec<_>>(),
     });
@@ -221,9 +223,10 @@ pub extern "C" fn nori_ios_moved_seen() {
     })
 }
 
-/// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
+/// Where sync stands, as JSON: `{ state, refused, retryMs, name, me: { device, ownName, chosenName }, devices: [{ device, name,
+/// ownName, chosenName, kind, online, lastMs }], nearby,
 /// pairing, paired, on, ownServer, serverFixed, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
-/// a pairing screen opens on (`pair_side`), `gives` whether the iPhone has profiles to give.
+/// a pairing screen opens on (`pair_side`), `me` this iPhone in its group (null while not paired), `gives` whether the iPhone has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
@@ -453,6 +456,16 @@ pub extern "C" fn nori_ios_sync_cancel() {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_sync_remove_device(id: *const c_char) -> i32 {
     nori_core::door::door(|| i32::from(SYNC.get().is_some_and(|s| s.remove_device(c_text(id)))))
+}
+
+/// Calls device `id` of the group, this iPhone too, `name` on every device; blank, by its own name again.
+/// 0 when it is not in the group.
+///
+/// # Safety
+/// Both are NUL-terminated UTF-8, or `NULL`.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_rename_device(id: *const c_char, name: *const c_char) -> i32 {
+    nori_core::door::door(|| i32::from(SYNC.get().is_some_and(|s| s.rename_device(c_text(id), c_text(name)))))
 }
 
 /// Reset pairing: this iPhone leaves its group for one of its own.

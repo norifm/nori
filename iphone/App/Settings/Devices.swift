@@ -15,6 +15,8 @@ struct SyncState {
     var shows: Bool { d["opens"] as? String ?? "Show" == "Show" }
     var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? true }
     var synced: [String] { d["synced"] as? [String] ?? [] }
+    /// This iPhone in its group, as `devices` lists the others.
+    var me: [String: Any]? { d["me"] as? [String: Any] }
     var devices: [[String: Any]] { d["devices"] as? [[String: Any]] ?? [] }
     var nearby: [[String: Any]] { d["nearby"] as? [[String: Any]] ?? [] }
     var jams: [[String: Any]] { d["nearbyJams"] as? [[String: Any]] ?? [] }
@@ -129,6 +131,8 @@ struct SyncUpgrade: View {
 
 struct YourDevicesPage: View {
     @State private var draft = ServerDraft()
+    @State private var renaming: Renaming?
+    @State private var typed = ""
     @Environment(\.push) private var push
     @Environment(\.look) private var look
 
@@ -141,18 +145,10 @@ struct YourDevicesPage: View {
                 Pill(title: Say.syncPair, glyph: Iconoir.plus, wide: true) { if draft.keep() { push(.pair("")) } }.disabled(!s.on).padding(.horizontal, 16).padding(.vertical, 12)
             } else {
                 Group(title: Say.syncSectionDevices) {
-                    GroupRow(s.d["name"] as? String ?? "", detail: Say.thisIPhone, glyph: Iconoir.smartphoneDevice)
+                    row(s.d["name"] as? String ?? "", detail: Say.thisIPhone, glyph: Iconoir.smartphoneDevice, s.me, other: false)
                     ForEach(s.devices.indices, id: \.self) { i in
                         let d = s.devices[i], name = d["name"] as? String ?? ""
-                        GroupRow(title: name, detail: Say.syncSeen((d["lastMs"] as? NSNumber)?.int64Value ?? 0, online: d["online"] as? Bool ?? false, now: now), glyph: Glyph.device(d["kind"] as? Int ?? 0)) {
-                            if s.on { Button(Say.syncResetConfirm) {
-                                nori.question = Question(title: Say.syncRemoveTitle(name), text: s.authKey.isEmpty ? Say.syncRemoveNote : Say.syncRemoveNoteAuthKey, yes: Say.syncResetConfirm, no: Say.cancel, destructive: true) {
-                                    if nori_ios_sync_remove_device(d["device"] as? String ?? "") == 0 { nori.say(Say.syncRemoveFailed) }
-                                    nori.settingsChanged()
-                                }
-                            }
-                            .type(14, .medium).foregroundStyle(look.soft).buttonStyle(Pressed()) }
-                        }
+                        row(name, detail: Say.syncSeen((d["lastMs"] as? NSNumber)?.int64Value ?? 0, online: d["online"] as? Bool ?? false, now: now), glyph: Glyph.device(d["kind"] as? Int ?? 0), s.on ? d : nil, other: true)
                     }
                     if s.on { GroupRow(Say.syncPair, glyph: Iconoir.plus) { push(.pair("")) } }
                 }
@@ -164,7 +160,42 @@ struct YourDevicesPage: View {
             GroupLabel(text: Say.syncSectionServer)
             SyncServer(state: s, draft: draft)
         }
+        .alert(renaming?.name ?? "", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { r in
+            TextField(r.own, text: $typed)
+            Button(Say.cancel, role: .cancel) {}
+            if r.other { Button(Say.syncResetConfirm, role: .destructive) { unpair(r) } }
+            // The default, so Return saves.
+            Button(Say.save) { _ = nori_ios_sync_rename_device(r.device, typed); nori.settingsChanged() }.keyboardShortcut(.defaultAction)
+        } message: { _ in Text(Say.syncRenameNote) }
+        .onChange(of: typed) { if typed.count > 64 { typed = String(typed.prefix(64)) } }
     }
+
+    /// A device's row, which renames it; `d` nil leaves it to be read only.
+    private func row(_ name: String, detail: String, glyph: [GlyphPart], _ d: [String: Any]?, other: Bool) -> some View {
+        GroupRow(title: name, detail: detail, glyph: glyph, action: d.map { d in {
+            let own = d["ownName"] as? String ?? name
+            typed = d["chosenName"] as? String ?? own
+            renaming = Renaming(device: d["device"] as? String ?? "", name: name, own: own, other: other)
+        } }) {
+            if d != nil { Glyph(Iconoir.editPencil, 20).foregroundStyle(look.soft).accessibilityElement().accessibilityLabel(Say.rename) }
+        }
+    }
+
+    private func unpair(_ r: Renaming) {
+        let nori = Nori.shared
+        nori.question = Question(title: Say.syncRemoveTitle(r.name), text: SyncState.read().authKey.isEmpty ? Say.syncRemoveNote : Say.syncRemoveNoteAuthKey, yes: Say.syncResetConfirm, no: Say.cancel, destructive: true) {
+            if nori_ios_sync_remove_device(r.device) == 0 { nori.say(Say.syncRemoveFailed) }
+            nori.settingsChanged()
+        }
+    }
+}
+
+/// The device being renamed: its id, the name listed, the one it calls itself, and whether it is another than this iPhone.
+private struct Renaming {
+    let device: String
+    let name: String
+    let own: String
+    let other: Bool
 }
 
 /// Plugins the profiles sync brought play from and this phone lacks, with one Install for them all; one installed from

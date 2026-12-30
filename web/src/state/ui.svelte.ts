@@ -97,7 +97,8 @@ class Ui {
   /** The menu open: on a wide window a popover beside what opened it; on a phone a menu with a head is a
    * sheet from the bottom. */
   open = $state.raw<Menu | null>(null);
-  prompt = $state.raw<{ title: string; value: string; done: (v: string | null) => void } | null>(null);
+  /** Asks for a line of text. One renaming a device (`naming`) may be left blank for its `own` name, and may offer to `unpair` it. */
+  prompt = $state.raw<{ title: string; value: string; naming?: { own: string; unpair?: () => void }; done: (v: string | null) => void } | null>(null);
   /** A question before something that cannot be undone (deleting a playlist). */
   confirming = $state.raw<{ title: string; line: string; action: string; other?: string; done: (answer: boolean | "other") => void } | null>(null);
   /** What of the jam stands over the page: its invite, or who is in it and its settings. */
@@ -233,6 +234,18 @@ class Ui {
           done(v && v.trim() ? v.trim() : null);
         },
       };
+    });
+  }
+
+  /** Asks what to call the device listed as `title`: "" for its own name, null when canceled. `unpair` closes this and runs. */
+  rename(title: string, device: { ownName: string; chosenName: string | null }, unpair?: () => void): Promise<string | null> {
+    return new Promise((done) => {
+      const close = (v: string | null) => {
+        this.prompt = null;
+        done(v && v.trim());
+      };
+      const leave = unpair && (() => (close(null), unpair()));
+      this.prompt = { title, value: device.chosenName ?? device.ownName, naming: { own: device.ownName, unpair: leave }, done: close };
     });
   }
 
