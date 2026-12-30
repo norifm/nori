@@ -221,6 +221,7 @@ fn offers(repo: &Repo, index: Index) -> Vec<Offer> {
     index
         .plugins
         .into_iter()
+        .filter(|l| !l.points.iter().any(|p| p == "onboard-eq") && !l.imports.iter().flatten().any(|i| matches!(i.as_str(), "usb-hid" | "usb-reports")))
         .filter_map(|l| {
             let mut versions: Vec<Version> = l
                 .versions
@@ -293,7 +294,7 @@ impl Plugins {
 
 impl Plugins {
     /// Sets where each of `offers` stands against what is installed now, for offers read before an
-    /// install, update or removal. One installed that can't run here takes any version of its repo's
+    /// install, update or removal. One built for an older API takes any version of its repo's
     /// as its update, as [`Plugins::update`] does.
     pub fn offers_stand(&self, offers: &mut [Offer]) {
         let installed = self.installed();
@@ -303,7 +304,7 @@ impl Plugins {
             o.installed = here.map(|i| i.manifest.version.clone());
             o.state = match here {
                 None => OfferState::New,
-                Some(i) if updates_from(i, &o.repo.url, first) && o.versions.first().is_some_and(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) => OfferState::Update,
+                Some(i) if updates_from(i, &o.repo.url, first) && o.versions.first().is_some_and(|v| i.needs_api_update() || older(&i.manifest.version, &v.version)) => OfferState::Update,
                 Some(_) => OfferState::Installed,
             };
         }
@@ -311,12 +312,12 @@ impl Plugins {
 }
 
 /// Whether installed plugin `i` takes its updates from repo `url`, whose offer of it is the `first` of
-/// any repo's: its own repo. One from a file has none, so while it can't run here it takes the first
+/// any repo's: its own repo. One from a file has none, so while it needs an API update it takes the first
 /// repo that lists it, or it would wait for an update forever.
 fn updates_from(i: &Installed, url: &str, first: bool) -> bool {
     match &i.repo {
         Some(repo) => repo == url,
-        None => first && !i.runs_here(),
+        None => first && i.needs_api_update(),
     }
 }
 
@@ -469,7 +470,7 @@ impl Plugins {
     pub fn updates_due(&self, now_ms: i64) -> bool {
         let since = now_ms - self.checked_ms();
         let looked = now_ms - self.stuck_looked_ms.load(std::sync::atomic::Ordering::Relaxed);
-        !(0..UPDATE_EVERY_MS).contains(&since) || (looked >= STUCK_EVERY_MS && !self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
+        !(0..UPDATE_EVERY_MS).contains(&since) || (looked >= STUCK_EVERY_MS && !self.asks_before_updates() && self.installed().iter().any(|i| i.needs_api_update()))
     }
 
     /// Looks for the newest version of each plugin not held that its own repo offers, and installs
@@ -483,10 +484,10 @@ impl Plugins {
             self.keep_checked(now_ms);
         }
         let mut looked = Looked { updated: Vec::new(), waiting: Vec::new() };
-        for i in self.installed().into_iter().filter(|i| !i.held || !i.runs_here()) {
+        for i in self.installed().into_iter().filter(|i| !i.held || i.needs_api_update()) {
             let first = offers.offers.iter().find(|o| o.id == i.manifest.id);
             let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && updates_from(&i, &o.repo.url, first.is_some_and(|f| std::ptr::eq(f, *o)))).and_then(|o| o.versions.first());
-            let Some(v) = newest.filter(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) else { continue };
+            let Some(v) = newest.filter(|v| i.needs_api_update() || older(&i.manifest.version, &v.version)) else { continue };
             let update = Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() };
             if self.asks_before_updates() {
                 looked.waiting.push(update);
@@ -515,6 +516,8 @@ mod tests {
                 {"version": "0.11.0", "api": 10, "url": "a-0.11.0.noriplugin", "sha256": "DB"},
                 {"version": "2.0.0", "api": 6, "url": "a-2.0.0.noriplugin", "sha256": "ef"}
             ]},
+            {"id": "retired.eq", "name": "EQ", "points": ["onboard-eq"], "versions": [{"version": "1.0.0", "api": 10, "url": "old.noriplugin", "sha256": "00"}]},
+            {"id": "retired.usb", "name": "USB", "imports": ["usb-hid"], "versions": [{"version": "1.0.0", "api": 10, "url": "usb.noriplugin", "sha256": "00"}]},
             {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 99, "url": "c.noriplugin", "sha256": "00"}]}
         ]}"#;
         let o = offers(&repo, nori_plugin_index::parse(text).unwrap());

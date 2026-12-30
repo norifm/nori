@@ -604,7 +604,7 @@ pub fn plugin_is(points: &[String], overrides: bool) -> String {
             "automix" => tr("a mixer"),
             "lyrics" => tr("a lyrics source"),
             "scrobbler" => tr("a scrobbler"),
-            "device-control" | "onboard-eq" => tr("a device control"),
+            "device-control" => tr("a device control"),
             "notification" => tr("a notification control"),
             "hooks" | "deciders" | "slots" | "preparation" => tr("a playback helper"),
             _ => continue,
@@ -655,12 +655,6 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         Some(true) => said.push(tr("Connects to any website.").into()),
         Some(false) => said.push(tr("Asks to connect to any website.").into()),
         None => {}
-    }
-    if c.usb {
-        said.push(tr("Reaches USB audio devices.").into());
-    }
-    if c.usb_writes {
-        said.push(tr("Saves an EQ to them, once you confirm.").into());
     }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
@@ -2964,8 +2958,6 @@ mod tests {
             pipes_asked: Vec::new(),
             package_id: None,
             bluetooth: false,
-            usb: true,
-            usb_writes: false,
             permissions: Vec::new(),
             hooks: vec![nori_plugins::Hook::LyricLine],
             wakes: Vec::new(),
@@ -2975,7 +2967,7 @@ mod tests {
             rows: Vec::new(),
         };
         let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()), digest: String::new() };
-        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Connects to your server. Asks to connect to any website. Reaches USB audio devices. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
+        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Connects to your server. Asks to connect to any website. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
         assert!(preview_note(&p, false, &[]).iter().any(|line| line == "Unsigned"));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();
