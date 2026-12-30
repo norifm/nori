@@ -2009,10 +2009,10 @@ impl Syncing {
         let mut tells = Vec::new();
         let renamed = self.with(|s, inner, _| {
             let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return false };
-            let Some(events) = p.session.rename_device(&p.link, &device, &name) else { return false };
+            let Some((changed, events)) = p.session.rename_device(&p.link, &device, &name) else { return false };
             tells.extend(events.into_iter().map(Tell::Event));
             // A device on this network may be in reach while the server is not.
-            if let Some(a) = &inner.remote {
+            if let Some(a) = inner.remote.as_ref().filter(|_| changed) {
                 s.room_tells().waiting.push_back(Tell::Remote(a.room.clone(), ToRemote::Changed(LanTargets::Everyone)));
             }
             true
@@ -2917,9 +2917,9 @@ impl Syncing {
 }
 
 impl Syncing {
-    /// What the devices the user renamed are called now, by group id.
-    pub fn names_given(&self) -> std::collections::BTreeMap<String, String> {
-        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.names_given()).unwrap_or_default()
+    /// What `device` (a group id) is called now, if the user ever renamed it.
+    pub fn name_given(&self, device: &str) -> Option<String> {
+        self.inner().running.as_ref()?.paired.as_ref()?.session.name_given(device)
     }
 
     /// The name the user chose for this device.

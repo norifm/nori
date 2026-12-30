@@ -996,7 +996,7 @@ fn called(device: &Device) -> Vec<(String, String)> {
 }
 
 fn rename(on: &mut Device, device: &str, name: &str) {
-    let events = on.act(|s, link| s.rename_device(link, device, name)).expect("a device of the group");
+    let events = on.act(|s, link| s.rename_device(link, device, name)).expect("a device of the group").1;
     on.events.extend(events);
 }
 

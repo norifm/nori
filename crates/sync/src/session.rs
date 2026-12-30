@@ -626,20 +626,21 @@ impl Session {
         self.group().chosen(&self.group().device).map(str::to_string)
     }
 
-    /// What the devices the user ever renamed are called, by group id: the name chosen, or its own again once
-    /// that was taken back. What such a device last said of itself may still be the former name.
-    pub(crate) fn names_given(&self) -> BTreeMap<String, String> {
-        self.group().names.keys().map(|device| (device.clone(), self.device_name(device))).filter(|(_, name)| !name.is_empty()).collect()
+    /// What `device` is called, if the user ever renamed it: the name chosen, or its own again once that was
+    /// taken back. What the device last said of itself may still be the former name.
+    pub(crate) fn name_given(&self, device: &str) -> Option<String> {
+        self.group().names.contains_key(device).then(|| self.device_name(device)).filter(|name| !name.is_empty())
     }
 
     /// Calls `device`, this one or another of the group, `name` on every device; blank or its own name, it
-    /// goes by its own again. None for a device not in the group.
-    pub(crate) fn rename_device(&mut self, relay: &dyn Relay, device: &str, name: &str) -> Option<Vec<SyncEvent>> {
+    /// goes by its own again. Whether that changed it, with what to tell the user; None for a device not in
+    /// the group.
+    pub(crate) fn rename_device(&mut self, relay: &dyn Relay, device: &str, name: &str) -> Option<(bool, Vec<SyncEvent>)> {
         let group = self.group();
         let own = if device == group.device { &group.name } else { &group.seen.iter().find(|s| s.device == device)?.name };
         let name = Some(clean_name(name)).filter(|n| n != own).unwrap_or_default();
         if group.chosen(device).unwrap_or_default() == name {
-            return Some(Vec::new());
+            return Some((false, Vec::new()));
         }
         let stamp = self.kept.book.next(&self.kept.group.device);
         let chosen = Chosen { name, stamp };
@@ -651,7 +652,7 @@ impl Session {
         self.say(relay, To::Everyone, &Said::Names { names: Names::from([(device.to_string(), chosen)]), saving });
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
-        Some(events)
+        Some((true, events))
     }
 
     /// Takes the names chosen elsewhere into the group; whether any was news.
@@ -1403,8 +1404,9 @@ impl Session {
                 let names = std::mem::take(&mut card.names);
                 if self.take_names(names.clone()) {
                     if from == DIRECT {
-                        // Only this device reached that one.
-                        self.say(relay, To::Everyone, &Said::Names { names, saving: false });
+                        // Only this device reached that one. It saves them too: the others need not.
+                        let saving = self.keeps_copy() && self.on_server != OnServer::Unreadable;
+                        self.say(relay, To::Everyone, &Said::Names { names, saving });
                     }
                     if self.keeps_copy() {
                         out.events.extend(self.put_copy(relay));
