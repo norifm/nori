@@ -146,6 +146,8 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     assert "usage: nori-cli" in result.stdout + result.stderr, result.stderr
     result = subprocess.run(["flatpak", "run", f"--arch={arch}", APP_ID, "--help"], capture_output=True, text=True)
     assert "usage: nori-desktop" in result.stdout + result.stderr, result.stderr
+    result = subprocess.run(["flatpak", "run", f"--arch={arch}", "--command=nori-gtk", APP_ID, "--help"], capture_output=True, text=True)
+    assert "nori's own windows" in result.stderr, result.stderr
     return artifact
 
 
