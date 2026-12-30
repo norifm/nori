@@ -78,13 +78,21 @@ pub(super) fn directory(path: &Path, create: bool) -> io::Result<bool> {
 
 /// Reject traversal, linked directories, and files replaced by the user.
 pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
+    read_record(folder, record).map(|(path, meta, _)| (path, meta))
+}
+
+fn read_record(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::Metadata, Option<String>)> {
     let mut data = String::new();
     File::open(record)?.take(1024).read_to_string(&mut data)?;
     if data.len() == 1024 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let fields = data.split('\n').collect::<Vec<_>>();
-    let [expected, artist, album, title] = fields.as_slice() else { return Err(io::ErrorKind::InvalidData.into()) };
+    let (expected, artist, album, title, request) = match fields.as_slice() {
+        [expected, artist, album, title] => (expected, artist, album, title, None),
+        [expected, artist, album, title, request] => (expected, artist, album, title, Some(request.to_string())),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
     for part in [artist, album, title] {
         if Path::new(part).file_name() != Some(std::ffi::OsStr::new(part)) || part.contains(['/', '\\', ':']) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -99,7 +107,7 @@ pub(super) fn resolve(folder: &Path, record: &Path) -> io::Result<(PathBuf, fs::
     if !meta.is_file() || stamp(&meta, &path)? != *expected {
         return Err(io::ErrorKind::NotFound.into());
     }
-    Ok((path, meta))
+    Ok((path, meta, request))
 }
 
 pub(super) fn remove(dir: &Path, folder: &Path, file: &str) -> io::Result<()> {
@@ -194,8 +202,27 @@ pub(super) fn order_write(file: &File) -> io::Result<()> {
     }
 }
 
-// Called with the per-song writer lock before allocating space or asking
-// the server for bytes. Only a verified pending publication can resume here.
+// A crash can happen on either side of the index rename. A previous
+// download or another encoding can own the same path without satisfying this request.
+pub(super) fn recover_download(dir: &Path, folder: &Path, file: &str, request: &str) -> io::Result<bool> {
+    let records = index(dir, folder);
+    let promoted = promote_pending(folder, &records, file, None)?;
+    #[cfg(not(unix))]
+    let _ = promoted;
+    match read_record(folder, &records.join(file)) {
+        Ok((_, _, key)) if key == Some(super::file_name(request)) => {
+            #[cfg(unix)]
+            if !promoted {
+                File::open(records)?.sync_all()?;
+            }
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn recover_pending(dir: &Path, folder: &Path, file: &str, original: Option<&Path>) -> io::Result<bool> {
     if folder.parent() == Some(dir) {
         return Ok(false);
@@ -252,6 +279,10 @@ fn verify_copy(original: &Path, copy: &Path) -> io::Result<()> {
 }
 
 pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+    publish(dir, part, file, None, layout)
+}
+
+pub(super) fn publish(dir: &Path, part: &Path, file: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
     let folder = part.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if folder.parent() == Some(dir) {
         return fs::rename(part, folder.join(file));
@@ -263,7 +294,12 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
     let record = records.join(file);
     let temp = records.join(format!(".{file}"));
     // A crash may leave a published track before the download row settles.
-    let published = match resolve(folder, &record) {
+    let published = match read_record(folder, &record) {
+        Ok((_, _, key)) if request.is_some() && key != request.map(super::file_name) => {
+            // The new bytes have arrived. Revalidate ownership before retiring the old copy.
+            remove_record(folder, &record)?;
+            false
+        }
         Ok(_) => {
             #[cfg(unix)]
             File::open(&records)?.sync_all()?;
@@ -337,7 +373,12 @@ pub(super) fn finish(dir: &Path, part: &Path, file: &str, layout: impl FnOnce(Ve
         }
         let stage = |identity: &str| -> io::Result<()> {
             let mut out = File::create(&temp)?;
-            out.write_all(format!("{identity}\n{artist}\n{album}\n{name}").as_bytes())?;
+            let mut data = format!("{identity}\n{artist}\n{album}\n{name}");
+            if let Some(request) = request {
+                data.push('\n');
+                data.push_str(&super::file_name(request));
+            }
+            out.write_all(data.as_bytes())?;
             sync_step(&out)?;
             // Recovery needs the pending directory entry as well as its contents.
             #[cfg(unix)]

@@ -358,10 +358,15 @@ impl Core {
 
     /// Whether song `id`'s row says its download finished, whichever core settled it.
     pub fn download_finished(&self, id: &ItemKey) -> crate::Result<bool> {
+        Ok(self.download_queue_state(id)?.is_some_and(|(done, _)| done))
+    }
+
+    /// The queue timestamp distinguishes a retry from a new request for the same song.
+    pub fn download_queue_state(&self, id: &ItemKey) -> crate::Result<Option<(bool, i64)>> {
         use rusqlite::OptionalExtension;
         let c = self.db.lock();
-        let mut st = c.prepare_cached(concat!("SELECT done FROM downloads WHERE ", crate::db::of_key!()))?;
-        Ok(st.query_row(crate::db::key_params(id), |r| r.get::<_, bool>(0)).optional()?.unwrap_or(false))
+        let mut st = c.prepare_cached(concat!("SELECT done, ts FROM downloads WHERE ", crate::db::of_key!()))?;
+        Ok(st.query_row(crate::db::key_params(id), |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
     /// The song whose download is saved as `name`, as this profile keys it (`Held::of_name`).

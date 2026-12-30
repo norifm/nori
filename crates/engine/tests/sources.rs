@@ -203,10 +203,17 @@ fn a_custom_download_reopens_offline_without_taking_a_matching_music_file() {
     let server = Arc::new(Server { songs: vec![("u", Arc::new(song.clone()))], asked: Mutex::default() });
     let queued = Song { id: "1".into(), artist: "Band".into(), album: "Album".into(), title: "One".into(), track: 1, duration: SECS as u32, suffix: "flac".into(), ..Default::default() };
     core.download_queue(vec![queued]).unwrap();
-    let d = Downloader::new(client.clone(), server, open(), Analyses::of(client.clone()));
-    d.start(1);
-    d.wait();
-    drop(d);
+    // Let publication and the quality probe succeed, then fail settlement.
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch("CREATE TRIGGER interrupt_settlement BEFORE UPDATE OF done ON downloads
+        WHEN new.done=1 BEGIN SELECT raise(ABORT, 'interrupted'); END;").unwrap();
+    let run = |bytes: Arc<dyn ByteSource>| {
+        let d = Downloader::new(client.clone(), bytes, open(), Analyses::of(client.clone()));
+        d.start(1);
+        d.wait();
+    };
+    run(server.clone());
+    assert!(!core.download_finished(&id).unwrap());
     let store = open();
     let name = core.download_name(&id);
     let saved = album.join("01 - One (2).wav");
@@ -214,12 +221,41 @@ fn a_custom_download_reopens_offline_without_taking_a_matching_music_file() {
     assert!(store.saved_downloads().has(&name, true));
     assert_eq!(store.download_bytes_of(std::slice::from_ref(&name)), song.len() as u64);
     let offline = Arc::new(Offline::default());
+    run(offline.clone());
+    assert!(offline.asked.lock().is_empty());
+    assert!(!core.download_finished(&id).unwrap());
+
+    // A changed target must actually replace the previous encoding.
+    let mut prefs = settings.current().unwrap();
+    let original = prefs.clone();
+    prefs.download = nori_core::settings::SavedQuality { bit_rate: if prefs.download.bit_rate == 128 { 192 } else { 128 }, format: "opus".into() };
+    settings.put(prefs);
+    let replacement = tone(880.0);
+    let second = Arc::new(Server { songs: vec![("u", Arc::new(replacement.clone()))], asked: Mutex::default() });
+    run(second.clone());
+    assert_eq!(second.asked.lock().len(), 1);
+    assert!(std::fs::read(&saved).unwrap() == replacement);
+
+    // Replacing a managed file must leave the user's copy alone.
+    std::fs::write(&saved, b"changed").unwrap();
+    run(server.clone());
+    assert_eq!(server.asked.lock().len(), 2);
+    assert_eq!(std::fs::read(&saved).unwrap(), b"changed");
+    let changed = saved;
+    let saved = album.join("01 - One (3).wav");
+    assert_eq!(store.downloaded(&name), Some(saved.clone()));
+    sql.execute_batch("DROP TRIGGER interrupt_settlement").unwrap();
+    run(offline.clone());
+    assert!(core.download_finished(&id).unwrap());
+    settings.put(original);
+    assert!(offline.asked.lock().is_empty());
     let mut library = CoreLibrary { client: client.clone(), bytes: offline.clone(), store: Some(store.clone()), analyses: Analyses::of(client.clone()) };
     assert_eq!(played_from_file(&mut library, &id, "custom folder"), saved);
     assert!(offline.asked.lock().is_empty());
     assert!(std::fs::read(&saved).unwrap() == song);
     store.delete_downloads(&[name]).unwrap();
     assert!(!saved.exists());
+    assert_eq!(std::fs::read(&changed).unwrap(), b"changed");
     assert_eq!(std::fs::read(&other).unwrap(), b"mine");
 }
 

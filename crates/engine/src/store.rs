@@ -431,15 +431,15 @@ impl Store {
     }
 
     #[cfg(feature = "core")]
-    pub(crate) fn recover_download(&self, name: &str, parent: &str) -> io::Result<bool> {
+    pub(crate) fn recover_download(&self, name: &str, parent: &str, request: &str) -> io::Result<bool> {
         let folder = download_folder(&self.dir, Path::new(parent));
-        visible::recover_pending(&self.dir, &folder, &file_name(name), None)
+        visible::recover_download(&self.dir, &folder, &file_name(name), request)
     }
 
     /// A change during a transfer must not rename the file across volumes.
     #[cfg(feature = "core")]
-    pub(crate) fn finish_download(&self, part: &Path, name: &str, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
-        visible::finish(&self.dir, part, &file_name(name), layout)
+    pub(crate) fn finish_download(&self, part: &Path, name: &str, request: Option<&str>, layout: impl FnOnce(Vec<u8>) -> Option<Vec<String>>) -> io::Result<()> {
+        visible::publish(&self.dir, part, &file_name(name), request, layout)
     }
 
     /// The right to write the download saved under `name`, held until the file is dropped: one writer a
@@ -1140,7 +1140,7 @@ mod tests {
         assert_eq!(resume().unwrap_err().kind(), io::ErrorKind::NotFound);
         fs::rename(&away, &card).unwrap();
         assert_eq!(resume().unwrap(), part);
-        s.finish_download(&part, "b", |_| None).unwrap();
+        s.finish_download(&part, "b", Some("request"), |_| None).unwrap();
         let reopened = store();
         assert_eq!(reopened.download_path("c"), original.join("c"));
         assert_eq!(reopened.downloaded("b"), Some(card.join("b")));
@@ -1170,7 +1170,7 @@ mod tests {
         settings.edit_by_name("downloadFolder", card.to_str().unwrap()).unwrap();
         let part = store.download_part("a", "flac");
         fs::write(&part, b"fLaC").unwrap();
-        let finish = || store.finish_download(&part, "a", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()]));
+        let finish = || store.finish_download(&part, "a", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()]));
         link("Band");
         assert!(finish().is_err());
         assert!(!music.join("Album").exists());
@@ -1199,7 +1199,7 @@ mod tests {
         settings.edit_by_name("downloadFolder", d.path().to_str().unwrap()).unwrap();
         let part = folder.join("song.part");
         fs::copy(&original, &part).unwrap();
-        store.finish_download(&part, "song", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
+        store.finish_download(&part, "song", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
         let records = visible::index(&store.dir, &folder);
         fs::rename(records.join("song"), records.join(".song")).unwrap();
         fs::write(&original, b"edit").unwrap();
@@ -1249,7 +1249,7 @@ mod tests {
         let folder = prepare_download_folder(&store.dir, &d).unwrap();
         let part = folder.join("song.part");
         fs::write(&part, b"fLaC").unwrap();
-        store.finish_download(&part, "song", |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
+        store.finish_download(&part, "song", Some("request"), |_| Some(vec!["Band".into(), "Album".into(), "Track.flac".into()])).unwrap();
         settings.edit_by_name("downloadFolder", d.path().to_str().unwrap()).unwrap();
         let path = store.downloaded("song").unwrap();
         let mut external = File::options().write(true).open(&path).unwrap();
