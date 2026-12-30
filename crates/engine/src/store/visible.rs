@@ -484,6 +484,7 @@ pub(super) fn publish(dir: &Path, part: &Path, file: &str, original: Option<File
         if path.try_exists()? {
             continue;
         }
+        #[cfg(unix)]
         let album_dir = path.parent().unwrap();
         let stage = |identity: &str| -> io::Result<()> {
             let mut out = File::create(&temp)?;
