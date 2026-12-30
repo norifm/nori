@@ -532,6 +532,16 @@ fn restore(d: &Desk) {
         std::thread::sleep(Duration::from_millis(20));
     }
     d.s.restore_previous(id);
+    // Loading runs on the host executor. A paused engine can advance through its entire
+    // virtual timeout before that task has had a turn. Wait for it to submit the change.
+    if matches!(d.s.playback(), Playback::Here) {
+        let until = Instant::now() + nori_testdir::STUCK;
+        while d.s.core.previous_id() == Some(id) {
+            assert!(Instant::now() < until, "restore has not finished");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(d.s.plays.lock());
+    }
 }
 
 /// A song tapped by accident replaces a hand-built queue. Restore plays it on from where it was, the
@@ -591,12 +601,14 @@ fn a_replaced_queue_plays_on_where_it_was() {
     assert!(d.time.until(Duration::from_secs(5), || d.s.engine.status().id == Some(ItemKey::own("a"))));
     d.s.halt();
     assert!(d.time.until(Duration::from_secs(5), waits_at_a));
+    // Pause is visible before the last 150 ms of the fade have been heard.
+    d.time.run(Duration::from_secs(1));
     let independent = d.s.engine.status().position_now();
     assert!(independent < at);
     restore(&d);
     assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 3 && waits_at_a() && d.s.engine.status().position_now() == at));
     restore(&d);
-    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 1 && waits_at_a() && d.s.engine.status().position_now() == independent));
+    assert!(d.time.until(Duration::from_secs(5), || queue_of(&d).0.len() == 1 && waits_at_a() && d.s.engine.status().position_now() == independent), "queue {:?} at {} expected {independent}, original {at}", queue_of(&d), d.s.engine.status().position_now());
     d.s.close();
 }
 
