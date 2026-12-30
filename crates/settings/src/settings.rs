@@ -879,8 +879,14 @@ pub struct DownloadFolders {
 }
 
 impl DownloadFolders {
+    // Only Android can resolve a system storage tree. Its storage adapter also checks
+    // the mounted volume and allowed media directories before writing.
+    fn storage_tree(path: &str) -> bool {
+        cfg!(target_os = "android") && path.strip_prefix("content://com.android.externalstorage.documents/tree/").is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    }
+
     fn select(&mut self, path: &str) -> Option<()> {
-        if !path.is_empty() && !std::path::Path::new(path).is_absolute() {
+        if !path.is_empty() && !std::path::Path::new(path).is_absolute() && !Self::storage_tree(path) {
             return None;
         }
         let selected = (!path.is_empty()).then(|| path.to_string());
@@ -901,7 +907,7 @@ const AUTO_DOWNLOAD_LIBRARIES: Custom<Vec<String>> = Custom {
 const DOWNLOAD_FOLDERS: Custom<DownloadFolders> = Custom {
     load: |t, d| {
         let Some((selected, previous)) = t.and_then(|s| serde_json::from_str::<(Option<String>, Vec<String>)>(s).ok()) else { return d };
-        let valid = |path: &String| std::path::Path::new(path).has_root();
+        let valid = |path: &String| std::path::Path::new(path).has_root() || DownloadFolders::storage_tree(path);
         DownloadFolders { selected: selected.filter(valid), previous: previous.into_iter().filter(valid).collect() }
     },
     save: |f| serde_json::json!([f.selected, f.previous]).to_string(),

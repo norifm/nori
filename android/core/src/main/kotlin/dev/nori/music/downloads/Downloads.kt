@@ -315,15 +315,13 @@ class Downloads(
      * What comes from the network is analysed as it downloads (MeasuringSink): AutoMix, the lyrics' sync and
      * the loudness of an untagged song read it later, and a song so measured is not read back from the disk.
      */
-    private fun downloaders(owner: String?, cache: androidx.media3.datasource.cache.Cache): DownloaderFactory {
-        val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.downloadNetwork(owner)) { spec ->
+    private fun downloadNetwork(owner: String?, publicFile: Boolean): androidx.media3.datasource.DataSource.Factory {
+        val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.downloadNetwork(owner, publicFile)) { spec ->
             spec.withUri(Uri.parse(clientOf().resolveStreamUrl(spec.uri.toString(), spec.position.toULong())))
         }
-        val measured = androidx.media3.datasource.DataSource.Factory {
+        return androidx.media3.datasource.DataSource.Factory {
             androidx.media3.datasource.TeeDataSource(resolved.createDataSource(), dev.nori.music.playback.MeasuringSink(analyses()))
         }
-        val upstream = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(measured)
-        return DefaultDownloaderFactory(upstream, Runnable::run)
     }
 
     private val managerReady = CompletableDeferred<Unit>()
@@ -426,6 +424,7 @@ class Downloads(
             }.distinctUntilChanged().collectLatest { watch ->
                 if (watch) sources.cardEvents().collect { removed ->
                     dev.nori.music.logged("refreshing download cards") { sources.refreshCards(removed) }
+                    if (removed == null) dev.nori.music.logged("retrying public download removals") { sources.retryPublicRemovals() }
                     storage.update { it + 1 }
                 }
             }
@@ -433,7 +432,7 @@ class Downloads(
         io.execute {
             // Saved songs are read back from the download cache (their analysis, the beat model), whether or not
             // the playback service runs.
-            val saved = dev.nori.music.playback.MeasureBridge({ id -> sources.downloadKey(id)?.let { dev.nori.music.playback.AutoMixPrefetch.files(sources.downloadCache(it), it) } })
+            val saved = dev.nori.music.playback.MeasureBridge({ id -> sources.downloadKey(id)?.let { sources.downloadFiles(it) } })
             runCatching { dev.nori.music.playback.MeasureJni.processStart(saved, analyses()) }.onFailure { Log.w(TAG, "downloads will not be read back", it) }
             dev.nori.music.logged("opening the profile") { core }
         }
@@ -463,6 +462,7 @@ class Downloads(
         publish()
         resumed = false
         reconcile()
+        if (sources.hasPublicDownloads) watcher.launch { checkPublicDownloads(newProfile = true) }
         main.post {
             if (lazyManager.isInitialized() && manager.isInitialized) {
                 claim(manager)
@@ -732,10 +732,44 @@ class Downloads(
     fun shown() {
         // Songs queued while Android let nothing start from the background still wait.
         resume()
+        if (resumed && sources.hasPublicDownloads) watcher.launch { checkPublicDownloads(newProfile = false) }
         worker?.let { return it.shown() }
         if (processingNow() != null) return hold(foreground = true)
         if (!lazyManager.isInitialized() || manager.isIdle) return
         dev.nori.music.logged("bring the download service back") { DownloadService.start(context, DownloadWorker::class.java) }
+    }
+
+    private fun checkPublicDownloads(newProfile: Boolean) {
+        val opening = DownloadsJni.opening ?: return
+        dev.nori.music.logged("checking shared downloads") {
+            sources.reconcilePublic(newProfile) { keys ->
+                if (opening !== DownloadsJni.opening) return@reconcilePublic emptySet()
+                val removed = keys.mapNotNull { key ->
+                    val name = key.removePrefix("dl:")
+                    val text = DownloadsJni.named(opening.handle, name) ?: return@mapNotNull null
+                    val id = itemKeysOf(listOf(text)).single()
+                    if (DownloadsJni.held(opening.handle, id.source, id.id) != DownloadsJni.DONE) return@mapNotNull null
+                    if (sources.downloadKey(id) != key) return@mapNotNull null
+                    key to id
+                }.toMap()
+                if (removed.isNotEmpty() && opening === DownloadsJni.opening) {
+                    val index = DefaultDownloadIndex(sources.database)
+                    val names = removed.values.mapNotNullTo(mutableSetOf()) { DownloadsJni.name(opening.handle, it.source, it.id) }
+                    val db = sources.database.writableDatabase
+                    db.beginTransactionNonExclusive()
+                    try {
+                        for (name in names) if (index.getDownload(name)?.state == Download.STATE_COMPLETED) index.removeDownload(name)
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                    opening.core.downloadSettle(removed.values.toList(), List(removed.size) { false })
+                    publish()
+                    storage.update { it + 1 }
+                    removed.keys
+                } else emptySet()
+            }
+        }
     }
 
     /**
@@ -860,11 +894,14 @@ class Downloads(
         }
         settings.took(change)
         moving.value = if (files.isEmpty()) null else DownloadMove.Running(0f)
-        if (files.isEmpty()) return
+        if (files.isEmpty()) {
+            storage.update { it + 1 }
+            return
+        }
         watcher.launch {
             val moved = dev.nori.music.logged("move downloads") {
                 if (!settings.core.downloadLocationSaved()) throw java.io.IOException("Could not save download location")
-                sources.moveDownloads(path, files) { processed ->
+                sources.moveDownloads(path, files, core) { processed ->
                     moving.value = DownloadMove.Running(processed.toFloat() / files.size)
                 }
             }
@@ -1313,15 +1350,28 @@ class Downloads(
             val h = DownloadsJni.h
             val id = request.keyIn(h)
             val owner = coreNow()?.takeIf { h == DownloadsJni.h }
+            var folder: String? = null
             val cache = dev.nori.music.logged("opening download storage") {
                 val pending = id != null && DownloadsJni.held(h, id.source, id.id) == DownloadsJni.PENDING
-                sources.downloadTarget(key, if (id != null && pending) core.downloadDestination(id) else null)
-            } ?: return object : Downloader {
-                override fun download(listener: Downloader.ProgressListener?) = throw CacheException("Download storage unavailable")
-                override fun cancel() = Unit
-                override fun remove() = sources.removeDownloads(listOf(key))
+                folder = if (id != null && pending) (owner ?: core).downloadDestination(id) else null
+                sources.downloadTarget(key, folder)
             }
-            val downloader = downloaders(downloadOwner(request.id), cache).createDownloader(request)
+            val tree = folder?.takeIf { it.startsWith("content://") }
+            val network = downloadNetwork(downloadOwner(request.id), cache == null && tree != null)
+            val downloader = when {
+                cache != null -> {
+                    val upstream = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(network)
+                    DefaultDownloaderFactory(upstream, Runnable::run).createDownloader(request)
+                }
+                tree != null && owner != null && id != null -> sources.publicDownloads.downloader(key, tree, request, network) { prefix ->
+                    owner.downloadLayout(id, prefix)
+                }
+                else -> return object : Downloader {
+                    override fun download(listener: Downloader.ProgressListener?) = throw CacheException("Download storage unavailable")
+                    override fun cancel() = Unit
+                    override fun remove() = sources.removeDownloads(listOf(key))
+                }
+            }
             // Another profile's download, not yet stopped for it ([claim]): its requests are refused, and nothing here follows it.
             val flow = id?.let(::progressOf)
             return object : Downloader {
@@ -1329,7 +1379,7 @@ class Downloads(
                     fetch(listener)
                     // Media3 records completion on return, even for requests restored before their profile
                     // opens. The files must reach disk first so the song survives a power loss.
-                    sources.syncToDisk(cache, key)
+                    if (cache != null) sources.syncToDisk(cache, key) else sources.onWhole?.invoke()
                 }
 
                 private fun fetch(listener: Downloader.ProgressListener?) {

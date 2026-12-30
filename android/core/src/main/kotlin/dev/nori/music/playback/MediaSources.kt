@@ -246,6 +246,15 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     private val local = SimpleCache(primary, Arrivals(::added), database)
     private val cards = DownloadCards({ CardCache(it, SimpleCache(it, Arrivals(::added), database)) }, CardCache::release)
     private val moving = Any()
+    internal val publicDownloads by lazy { PublicDownloads(context) }
+
+    // Public storage is opt-in. Never open its index for an app-private library.
+    internal val hasPublicDownloads: Boolean get() {
+        val folders = settings.value.downloadFolders
+        return folders.selected?.startsWith("content://") == true || folders.previous.any { it.startsWith("content://") }
+    }
+
+    private val publicStore: PublicDownloads? get() = if (hasPublicDownloads) publicDownloads else null
 
     init {
         val folders = settings.value.downloadFolders
@@ -292,15 +301,35 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         .filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED && it.canWrite() }
         .associate { it.path to File(it, "downloads") }
 
+    fun publicDestination(tree: Uri): String? = PublicDownloads.destination(context, tree)
+
+    internal fun retryPublicRemovals() = publicStore?.retryRemovals()
+
+    internal fun reconcilePublic(newProfile: Boolean, missing: (Set<String>) -> Set<String>) {
+        publicStore?.reconcile(newProfile) { keys ->
+            synchronized(moving) {
+                val private = caches()
+                missing(keys.filterTo(mutableSetOf()) { key -> private.none { isWhole(it, key) } })
+            }
+        }
+    }
+
     /** Android grants these app folders without permission to browse the rest of the card. */
     fun downloadVolumes(): Map<String, String> {
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
         refreshCards()
-        return cards.mounted.mapValues { (path, _) -> storage?.getStorageVolume(File(path))?.getDescription(context) ?: File(path).parentFile?.name.orEmpty() }
+        val folders = settings.value.downloadFolders
+        return buildMap {
+            for ((path, _) in cards.mounted) put(path, storage?.getStorageVolume(File(path))?.getDescription(context) ?: File(path).parentFile?.name.orEmpty())
+            for (path in listOfNotNull(folders.selected) + folders.previous) {
+                if (path.startsWith("content://")) publicDestination(Uri.parse(path))?.let { put(path, it) }
+            }
+        }
     }
 
     val downloadDir: File? get() {
         val selected = settings.value.downloadFolders.selected ?: return primary
+        if (selected.startsWith("content://")) return PublicDownloads.directory(context, selected)
         return cards.mounted[selected]?.parentFile
     }
 
@@ -323,14 +352,22 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
 
     internal fun downloadCache(key: String): Cache = downloadTarget(key, null) ?: local
 
-    fun isDownloadWhole(key: String): Boolean = isWhole(downloadCache(key), key)
+    /** The analysis bridge expects the key first. The decoder takes just the paths. */
+    internal fun downloadFiles(key: String, tail: Long = TAIL): Array<String>? =
+        publicStore?.file(key)?.let { arrayOf(key, it.path) } ?: AutoMixPrefetch.files(downloadCache(key), key, tail)
 
-    internal fun downloadKeys(): Set<String> = caches().flatMapTo(mutableSetOf()) { it.keys }
+    fun isDownloadWhole(key: String): Boolean = publicStore?.file(key) != null || isWhole(downloadCache(key), key)
+
+    internal fun downloadKeys(): Set<String> = caches().flatMapTo(mutableSetOf()) { it.keys }.apply {
+        publicStore?.let { addAll(it.keys()) }
+    }
 
     /** Also removes songs whose Media3 request was lost. Keep absent cards' keys until they return. */
     internal fun removeDownloads(keys: List<String>) = synchronized(moving) {
         val folders = settings.value.downloadFolders
+        publicStore?.removeAll(keys)
         for (path in listOfNotNull(folders.selected) + folders.previous) {
+            if (path.startsWith("content://")) continue
             val cache = cards[path]
             if (cache == null || runCatching { cache.delete(keys) }.isFailure) {
                 settings.core.deferDownloadRemovals(path, keys)
@@ -358,17 +395,41 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         try { Os.fsync(fd) } finally { Os.close(fd) }
     }
 
-    /** Copy finished songs between Media3 caches without a network request. */
-    internal fun moveDownloads(path: String, names: List<String>, progress: (Int) -> Unit) {
+    /** Copy only local, finished bytes. Leave the source available until the new copy is durable. */
+    internal fun moveDownloads(path: String, names: List<String>, owner: dev.nori.music.ffi.Core, progress: (Int) -> Unit) {
         var missing = false
         for ((index, name) in names.withIndex()) {
             synchronized(moving) {
-                val target = if (path.isEmpty()) local else cards[path] ?: throw IOException("Download storage unavailable")
                 val key = dev.nori.music.ffi.net.downloadKey(name)
                 val source = caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }
+                val publicFile = publicStore?.file(key)
+                val tree = path.startsWith("content://")
+                val target = when {
+                    tree -> null
+                    path.isEmpty() -> local
+                    else -> cards[path] ?: throw IOException("Download storage unavailable")
+                }
                 when {
-                    source == null -> missing = true
-                    source !== target -> moveDownload(key, source, target)
+                    source == null && publicFile == null -> missing = true
+                    target != null && target === source -> {
+                        // A previous move may have committed the destination just before process death.
+                        if (publicFile != null) {
+                            val length = publicFile.length()
+                            if (completeFiles(key, target).sumOf { it.length() } != length) throw IOException("Incomplete copy")
+                            finishCopy(target, key, length)
+                            publicDownloads.remove(key)
+                        }
+                    }
+                    else -> {
+                        val files = if (publicFile != null) listOf(publicFile) else completeFiles(key, checkNotNull(source))
+                        if (target == null) {
+                            publicDownloads.move(key, path, files) { owner.movedDownloadLayout(name, it) }
+                        } else {
+                            moveDownload(key, files, target)
+                            if (publicFile != null) publicDownloads.remove(key)
+                        }
+                        source?.removeResource(key)
+                    }
                 }
             }
             progress(index + 1)
@@ -376,12 +437,20 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         if (missing) throw IOException("Some downloads are unavailable")
     }
 
-    private fun moveDownload(key: String, source: Cache, target: Cache) {
+    private fun completeFiles(key: String, source: Cache): List<File> {
         val spans = source.getCachedSpans(key)
         val length = spans.sumOf { it.length }
         if (length <= 0 || !source.isCached(key, 0, length)) throw IOException("Incomplete download")
         val expected = ContentMetadata.getContentLength(source.getContentMetadata(key))
         if (expected > length) throw IOException("Incomplete download")
+        return spans.map { span ->
+            span.file?.takeIf { it.length() == span.length } ?: throw IOException("Missing download file")
+        }
+    }
+
+    private fun moveDownload(key: String, files: List<File>, target: Cache) {
+        val length = files.sumOf { it.length() }
+        if (length <= 0) throw IOException("Empty download")
         val hole = target.startReadWriteNonBlocking(key, 0, length) ?: throw IOException("Download in use")
         if (hole.isCached || hole.length != length) {
             if (!hole.isCached) target.releaseHoleSpan(hole)
@@ -393,16 +462,11 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
             val temp = File(file.parentFile, file.name + ".moving")
             try {
                 temp.outputStream().use { out ->
-                    for (span in spans) {
-                        val input = span.file ?: throw IOException("Missing download file")
-                        if (input.inputStream().use { it.copyTo(out, 64 * 1024) } != span.length) throw IOException("Short download file")
-                    }
+                    for (input in files) input.inputStream().use { it.copyTo(out, 64 * 1024) }
                 }
                 if (temp.length() != length || !temp.renameTo(file)) throw IOException("Could not save download")
                 target.commitFile(file, length)
-                target.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, length) })
-                if (!target.isCached(key, 0, length)) throw IOException("Incomplete copy")
-                syncToDisk(target, key)
+                finishCopy(target, key, length)
             } catch (e: Exception) {
                 temp.delete()
                 target.removeResource(key)
@@ -411,7 +475,12 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         } finally {
             target.releaseHoleSpan(hole)
         }
-        source.removeResource(key)
+    }
+
+    private fun finishCopy(target: Cache, key: String, length: Long) {
+        if (!target.isCached(key, 0, length)) throw IOException("Incomplete copy")
+        target.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, length) })
+        syncToDisk(target, key)
     }
 
     private val motionDir = File(context.cacheDir, "motion")
@@ -477,15 +546,23 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     val audioNetwork: DataSource.Factory = audioSource(http.streamFactory)
 
     /** The network for a download saved by profile [owner]: its own connections only ([Http.downloadCalls]). */
-    fun downloadNetwork(owner: String?): DataSource.Factory {
+    fun downloadNetwork(owner: String?, publicFile: Boolean = false): DataSource.Factory {
         val network = audioSource(http.downloadCalls(owner))
         return DataSource.Factory {
             val source = network.createDataSource()
             object : DataSource by source {
                 private val response = DownloadResponse()
 
-                override fun open(dataSpec: DataSpec): Long = source.open(dataSpec).also {
-                    response.opened(dataSpec.position, dataSpec.length, source.responseCode, it)
+                override fun open(dataSpec: DataSpec): Long {
+                    val available = source.open(dataSpec)
+                    val remaining = if (publicFile && source.responseCode == 206) {
+                        val range = source.responseHeaders.entries.firstOrNull { header ->
+                            header.key.equals("Content-Range", ignoreCase = true)
+                        }?.value?.singleOrNull()
+                        checkDownloadRange(dataSpec.position, available, range)
+                    } else available
+                    response.opened(dataSpec.position, dataSpec.length, source.responseCode, remaining)
+                    return remaining
                 }
 
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
@@ -701,11 +778,14 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     }
 
     fun streamBytes(): Long = runCatching { streamCache.cacheSpace }.getOrDefault(0L)
-    fun downloadBytes(): Long = caches().sumOf { runCatching { it.cacheSpace }.getOrDefault(0L) }
+    fun downloadBytes(): Long = caches().sumOf { runCatching { it.cacheSpace }.getOrDefault(0L) } + (publicStore?.bytes() ?: 0L)
 
     /** What the downloads saved under [names] (the core's `ProfileDownloads::files`) hold in the download cache. */
-    fun downloadBytes(names: Collection<String>): Long =
-        caches().sumOf { cache -> names.sumOf { runCatching { cache.getCachedBytes(dev.nori.music.ffi.net.downloadKey(it), 0, Long.MAX_VALUE) }.getOrDefault(0L) } }
+    fun downloadBytes(names: Collection<String>): Long {
+        val keys = names.map { dev.nori.music.ffi.net.downloadKey(it) }
+        return caches().sumOf { cache -> keys.sumOf { runCatching { cache.getCachedBytes(it, 0, Long.MAX_VALUE) }.getOrDefault(0L) } } +
+            (publicStore?.bytes(keys) ?: 0L)
+    }
 
     /**
      * Forgets every streamed copy of [id], whatever quality it was fetched at. A finished download is

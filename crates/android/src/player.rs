@@ -101,6 +101,7 @@ struct Java {
     cancel: JMethodID,
     open_live: JMethodID,
     downloaded: JMethodID,
+    open_public: JMethodID,
     streamed: JMethodID,
     cached: JMethodID,
     kept: JMethodID,
@@ -191,6 +192,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         open: env.get_method_id(&bridge, "open", "(Ljava/lang/String;Ljava/lang/String;JJJ)Ldev/nori/music/playback/RustBody;")?,
         cancel: env.get_method_id(&bridge, "cancel", "(J)V")?,
         open_live: env.get_method_id(&bridge, "openLive", "(Ljava/lang/String;J)Ldev/nori/music/playback/RustBody;")?,
+        open_public: env.get_method_id(&bridge, "openPublic", "(Ljava/lang/String;)I")?,
         downloaded: env.get_method_id(&bridge, "downloaded", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         streamed: env.get_method_id(&bridge, "streamed", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         cached: env.get_method_id(&bridge, "cached", "(Ljava/lang/String;)[Ljava/lang/String;")?,
@@ -1183,6 +1185,27 @@ fn cache_files(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Op
     files.ok().flatten()
 }
 
+/// MediaStore can provide a direct descriptor, avoiding shared-storage path
+/// mediation on every read. Kotlin transfers ownership exactly once via detachFd.
+#[cfg(unix)]
+fn public_download(bridge: &Bridge, key: &str) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let (java, mut env) = env()?;
+    let result = env.with_local_frame(2, |env| -> jni::errors::Result<Option<std::fs::File>> {
+        let key = env.new_string(key)?;
+        let fd = call_int(env, bridge.obj(), java.open_public, &[JValue::Object(&key).as_jni()]);
+        // SAFETY: openPublic returns an owned descriptor or -1 on failure.
+        Ok(fd.filter(|&fd| fd >= 0).map(|fd| unsafe { std::fs::File::from_raw_fd(fd) }))
+    });
+    cleared(&mut env);
+    result.ok().flatten()
+}
+
+#[cfg(not(unix))]
+fn public_download(_: &Bridge, _: &str) -> Option<std::fs::File> {
+    None
+}
+
 /// `RustBridge.disk(key)` / `forget(key)`: Kotlin's description of the stream cache entry (and, for
 /// `forget`, removes it). None when Kotlin could not be asked.
 fn cache_words(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Option<String> {
@@ -1310,7 +1333,24 @@ impl AndroidLibrary {
         // A finished download is read from its files, not copied into memory.
         if let Some(files) = download.then(|| cache_files(&self.bridge, &target.key, |j| j.downloaded)).flatten() {
             log(&format!("{id} opens from its download's {} files", files.len()));
-            return Ok(Located { source: Source::File(files), hint: None, duration_ms, estimated: false, from_second: None });
+            // Private Media3 spans always end in .exo. Public tracks have the audio extension.
+            let hint = (files.len() == 1).then(|| files[0].extension()).flatten()
+                .filter(|ext| *ext != "exo").map(|ext| ext.to_string_lossy().into_owned());
+            let source = if hint.is_some() {
+                let bridge = self.bridge.clone();
+                let key = target.key;
+                Source::Download {
+                    path: files[0].clone(),
+                    open: Arc::new(move || {
+                        let file = public_download(&bridge, &key).ok_or(std::io::ErrorKind::NotFound)?;
+                        let len = file.metadata()?.len();
+                        Ok(Box::new(nori_engine::pieces::Pieces::new(vec![(file, len)])))
+                    }),
+                }
+            } else {
+                Source::File(files)
+            };
+            return Ok(Located { source, hint, duration_ms, estimated: false, from_second: None });
         }
         let downloaded = client.core().transfers().held().state(id) == nori_core::transfers::HeldState::Done;
         let hint = if download {

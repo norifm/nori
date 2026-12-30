@@ -164,6 +164,7 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun focus(take: Boolean): Boolean = player.platformFocus(take)
     /** The files that hold every byte of download [key], in order, for the engine to read in place; null while any is missing. */
     fun downloaded(key: String): Array<String>? = player.downloaded(key)
+    fun openPublic(key: String): Int = player.openPublic(key)
     /** The same over the stream cache: asked once a song has arrived whole, to play it from disk, not memory. */
     fun streamed(key: String): Array<String>? = player.streamed(key)
     /** [streamed] for when the network fails: a copy missing only the tags at its end is played as it is. */
@@ -1386,7 +1387,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return RustBody(source, if (length == C.LENGTH_UNSET.toLong()) -1 else length) { tickets.end(ticket); loaded(-1) }
     }
 
-    internal fun downloaded(key: String): Array<String>? = wholeFiles(nori.sources.downloadCache(key), key)
+    internal fun openPublic(key: String): Int = runCatching { nori.sources.publicDownloads.open(key) }.getOrDefault(-1)
+    internal fun downloaded(key: String): Array<String>? =
+        runCatching { nori.sources.downloadFiles(key, 0) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
     internal fun streamed(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key)
     internal fun cached(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key, MediaSources.TAIL)
     private fun wholeFiles(cache: Cache, key: String, tail: Long = 0): Array<String>? =
