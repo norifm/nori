@@ -10227,12 +10227,12 @@ component SettingLine inherits VerticalLayout {
             vertical-alignment: center;
         }
     }
-    if (root.item.kind != 0 && root.item.kind != 6 && root.item.kind != 8 && root.item.kind != 9 && root.item.kind != 13 && root.item.kind < 17) || root.item.kind == 25 || root.item.kind == 26: Plate {
+    if (root.item.kind != 0 && root.item.kind != 6 && root.item.kind != 8 && root.item.kind != 9 && root.item.kind != 13 && root.item.kind < 17) || root.item.kind == 25 || root.item.kind == 26 || root.item.kind == 35: Plate {
         flat: root.flat;
         first: root.item.first;
         last: root.item.last;
         min-height: 54px;
-        if root.item.kind == 11 || root.item.kind == 12 || (root.item.kind == 25 && root.item.enabled) || (root.item.kind == 26 && root.item.name != ""): TouchArea {
+        if root.item.kind == 11 || root.item.kind == 12 || ((root.item.kind == 25 || root.item.kind == 35) && root.item.enabled) || (root.item.kind == 26 && root.item.name != ""): TouchArea {
             accessible-role: button;
             accessible-label: root.item.title;
             accessible-description: root.item.detail;
@@ -10265,7 +10265,7 @@ component SettingLine inherits VerticalLayout {
                     pickable: false;
                 }
                 // A row adding something, one of the user's devices, or the way out of their group: its glyph in ink, as Android's.
-                if (root.item.kind == 12 || root.item.kind == 3 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
+                if (root.item.kind == 12 || root.item.kind == 3 || root.item.kind == 35 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
                     y: (parent.height - self.height) / 2;
                     glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : root.item.glyph == MarkGlyph.browser ? Icons.globe : root.item.glyph == MarkGlyph.log-out ? Icons.log-out : Icons.plus;
                     colour: Theme.text;
@@ -10325,6 +10325,16 @@ component SettingLine inherits VerticalLayout {
                     text: root.item.button;
                     enabled: root.item.enabled;
                     clicked => { root.action(root.item.name); }
+                }
+                if root.item.kind == 35 && root.item.enabled: Icon {
+                    y: (parent.height - self.height) / 2;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Rename");
+                    accessible-action-default => { root.action(root.item.name); }
+                    glyph: Icons.edit-pencil;
+                    colour: Theme.dim;
+                    width: 18px;
+                    height: 18px;
                 }
                 if root.item.kind == 26 && root.item.button != "": Text {
                     text: root.item.button;
@@ -14097,7 +14107,12 @@ export component AppWindow inherits Window {
     // A second answer beside the button, sent as `setting-typed(ask-other-name, "")`; none when empty.
     in property <string> ask-other;
     in property <string> ask-other-name;
+    // That answer takes something away: it stands at the left, in the danger ink.
+    in property <bool> ask-other-apart;
     in property <bool> ask-field;
+    // What the field is for, under it.
+    in property <string> ask-hint;
+    callback ask-edited(string);
     in property <bool> ask-secret;
     in property <string> ask-placeholder;
     in property <bool> ask-stays;
@@ -20997,7 +21012,7 @@ export component AppWindow inherits Window {
         if root.ask-open: Dialog {
             title: root.ask-title;
             // Wide enough for two answers and Cancel on one line.
-            sheet-width: root.ask-other != "" ? 500px : 420px;
+            sheet-width: root.ask-other != "" && !root.ask-other-apart ? 500px : 420px;
             dismissed => { root.ask-open = false; }
             // Scrolls when long: the buttons under it stay in the sheet, and every line can be read first.
             if root.ask-note != "": Flickable {
@@ -21038,10 +21053,16 @@ export component AppWindow inherits Window {
                 placeholder: root.ask-placeholder;
                 text <=> root.ask-text;
                 init => { self.take-focus(); }
+                edited(t) => { root.ask-edited(t); }
                 accepted => {
                     root.ask-open = root.ask-stays;
                     root.setting-typed(root.ask-name, root.ask-text);
                 }
+            }
+            if root.ask-hint != "": Wrapped {
+                text: root.ask-hint;
+                color: Theme.dim;
+                font-size: 12px;
             }
             if root.ask-stays: Text {
                 text: root.ask-status;
@@ -21049,14 +21070,25 @@ export component AppWindow inherits Window {
                 font-size: 12px;
             }
             HorizontalLayout {
-                alignment: end;
                 spacing: 8px;
+                if root.ask-other != "" && root.ask-other-apart: TextButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.ask-other;
+                    ink: Theme.danger;
+                    clicked => {
+                        root.ask-open = false;
+                        root.setting-typed(root.ask-other-name, "");
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
                 SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: L10n.t("Cancel");
                     clicked => { root.ask-open = false; }
                 }
-                if root.ask-other != "": SmallButton {
+                if root.ask-other != "" && !root.ask-other-apart: SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: root.ask-other;
                     clicked => {

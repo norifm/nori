@@ -62,6 +62,8 @@ const MAIN: i32 = 32;
 /// Separate ranks keep a drag inside the account's role.
 const LIBRARY_MEMBER: i32 = 33;
 const PLAYBACK_MEMBER: i32 = 34;
+/// A device of the group: pressed to rename it, its pencil at the end, where `enabled`.
+const GROUP_DEVICE: i32 = 35;
 /// A Home row shown: its switch, dragged to another place.
 pub(crate) const HOME_ROW: i32 = 28;
 
@@ -157,6 +159,8 @@ pub struct SyncFacts {
     pub libraries_elsewhere: Vec<String>,
     /// A backup restored here had a pairing, which it doesn't bring.
     pub not_restored: bool,
+    /// This computer's id in the group, to rename it by; empty while sync doesn't run.
+    pub device: String,
     /// This computer's name in the group.
     pub name: String,
     /// The plugins synced profiles need, by name, each with whether it was installed from a file on the
@@ -170,10 +174,14 @@ pub struct SyncFacts {
 
 impl Default for SyncFacts {
     fn default() -> SyncFacts {
-        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, server: Default::default(), devices: Vec::new(), keeps_copy: true, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0 }
+        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, server: Default::default(), devices: Vec::new(), keeps_copy: true, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, device: String::new(), name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0 }
     }
 }
 
+/// Before a device's id in the group: its row, which asks for its name, and the sheet's answer.
+pub const RENAME_DEVICE: &str = "sync-rename:";
+/// Before a device's id in the group: Unpair on that sheet, which asks first.
+pub const REMOVE_DEVICE: &str = "sync-remove:";
 /// Row name of the output device choice (a desktop setting, not the core's).
 const DEVICE: &str = "!device";
 pub const DOWNLOAD_FOLDER: &str = "downloadFolder";
@@ -305,6 +313,9 @@ pub enum Act {
     PairDevice,
     /// Asks before Reset pairing.
     ResetPairing,
+    /// Asks for a device's name in the group.
+    RenameDevice(String),
+    /// Asks before unpairing a device.
     RemoveDevice(String),
     /// Picks the user's own sync server, or nori's.
     SyncServer { own: bool },
@@ -324,7 +335,10 @@ fn pair_of(text: &str) -> Option<(String, String)> {
 impl Act {
     /// Parses a row name; server rows are `server:<id>`.
     pub fn of(name: &str) -> Option<Act> {
-        if let Some(id) = name.strip_prefix("sync-remove:") {
+        if let Some(id) = name.strip_prefix(RENAME_DEVICE) {
+            return Some(Act::RenameDevice(id.into()));
+        }
+        if let Some(id) = name.strip_prefix(REMOVE_DEVICE) {
             return Some(Act::RemoveDevice(id.into()));
         }
         if let Some(id) = name.strip_prefix("server:") {
@@ -1208,13 +1222,17 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
     let mut devices = Vec::new();
     if s.paired {
         let state = words::sync_state(s.state, s.offset_s);
-        devices.push(Row { glyph: MarkGlyph::Computer, ..info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")) });
+        let me = info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · "));
+        devices.push(if p.sync && !s.device.is_empty() {
+            Row { kind: GROUP_DEVICE, name: format!("{RENAME_DEVICE}{}", s.device), enabled: true, glyph: MarkGlyph::Computer, ..me }
+        } else {
+            Row { glyph: MarkGlyph::Computer, ..me }
+        });
         devices.extend(s.devices.iter().map(|d| Row {
-            kind: ACTION,
-            name: format!("sync-remove:{}", d.device),
+            kind: GROUP_DEVICE,
+            name: format!("{RENAME_DEVICE}{}", d.device),
             title: d.name.clone(),
             detail: words::last_seen(d, s.now_ms),
-            button: words::unpair().into(),
             enabled: p.sync,
             glyph: device_mark(d.kind),
             ..Default::default()
@@ -3173,7 +3191,7 @@ mod tests {
     }
 
     fn seen(name: &str, ago_ms: i64, online: bool) -> nori_core::sync::Seen {
-        nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_ms, online }
+        nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_ms, online, own_name: name.into(), chosen_name: None }
     }
 
     /// 2026-11-24 13:00 UTC.
@@ -3209,6 +3227,7 @@ mod tests {
             devices: vec![seen("Pixel 8", 0, true), seen("iPod", 3 * 3_600_000, false)],
             server: ServerDraft { fixed: true, ..own.clone() },
             keeps_copy: false,
+            device: "desk".into(),
             name: "Desk".into(),
             now_ms: NOW,
             ..Default::default()
@@ -3218,6 +3237,7 @@ mod tests {
         assert_eq!(lines[1..4], [("Desk".into(), "This computer · Connected".into()), ("Pixel 8".into(), "Online".into()), ("iPod".into(), "Seen 3 hours ago".into())]);
         assert_eq!(titles(&paired)[4..], ["Pair a device", "Unpair this device", "SYNC SERVER", "Use a sync server", "Your own server", "Auth key", words::server_fixed(), "Keep an encrypted copy"], "the devices meet there: no other is offered");
         assert_eq!(row(&paired, "Your own server").2, "https://sync.example");
+        assert_eq!(paired[1..4].iter().map(|r| (r.0, r.4)).collect::<Vec<_>>(), [(GROUP_DEVICE, true); 3], "each can be renamed, this one too");
         assert!(!row(&paired, "Keep an encrypted copy").3, "the switch says whether the group keeps one");
         let nori = devices_page(&on, SyncFacts { server: ServerDraft { fixed: true, ..Default::default() }, ..group.clone() });
         assert_eq!(titles(&nori)[7..], ["Use a sync server", "nori’s server", words::server_fixed(), "Keep an encrypted copy"][..]);
@@ -3225,6 +3245,7 @@ mod tests {
         assert_eq!(row(&devices_page(&on, looking), "Use a sync server").2, "Check the sync server’s auth key.", "in no group, the switch says what the key came to");
         let off = devices_page(&StoredPrefs { sync: false, ..Default::default() }, SyncFacts { state: nori_core::sync::SyncState::Idle, ..group });
         assert_eq!(off[1].2, "This computer");
+        assert!(off[1].0 == INFO && !off[2].4, "none is renamed with sync off");
         assert!(!row(&off, "Pair a device").4, "nothing pairs with the sync server off");
         assert_eq!(titles(&off)[6..], ["SYNC SERVER", "Use a sync server"], "nor has it an address or a copy");
     }

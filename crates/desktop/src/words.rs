@@ -2493,6 +2493,11 @@ pub fn unpair() -> &'static str {
     tr("Unpair")
 }
 
+/// Under the field for a device's name.
+pub fn rename_device_note() -> &'static str {
+    tr("Shown on all your devices. Leave empty to use the device’s own name.")
+}
+
 pub fn unpair_device(name: &str) -> String {
     tr("Unpair {name}?").replace("{name}", name)
 }
@@ -3012,7 +3017,7 @@ mod tests {
 
     #[test]
     fn a_device_is_online_or_was_seen_a_while_ago() {
-        let seen = |ago_min: i64, online: bool| last_seen(&nori_core::sync::Seen { device: "d".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_min * 60_000, online }, NOW);
+        let seen = |ago_min: i64, online: bool| last_seen(&nori_core::sync::Seen { device: "d".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_min * 60_000, online, own_name: String::new(), chosen_name: None }, NOW);
         let said: Vec<String> = [(0, true), (0, false), (1, false), (59, false), (61, false), (5 * 60, false), (30 * 60, false), (4 * 24 * 60, false)].map(|(m, o)| seen(m, o)).into();
         assert_eq!(said, ["Online", "Seen just now", "Seen 1 minute ago", "Seen 59 minutes ago", "Seen 1 hour ago", "Seen 5 hours ago", "Seen yesterday", "Seen 4 days ago"]);
     }
@@ -3156,9 +3161,9 @@ mod tests {
         said.extend(refusals.into_iter().flat_map(|refused| [sync_state(S::Refused { refused, retry_ms: 0 }, 0), sync_state(S::Stopped { refused }, 0)]));
         said.extend([S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting].map(|state| sync_state(state, 0)));
         said.extend([0, 1, 5, 60, 300, 1_500, 9_000].map(|minutes| {
-            last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: false }, minutes * 60_000)
+            last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: false, own_name: String::new(), chosen_name: None }, minutes * 60_000)
         }));
-        said.push(last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: true }, 0));
+        said.push(last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: true, own_name: String::new(), chosen_name: None }, 0));
         let id = String::new;
         said.extend([
             E::NewDevice { name: al.clone() }, E::DeviceLeft { name: al.clone() }, E::Unpaired { name: al.clone() }, E::UpdateThis, E::UpdateOther { name: al.clone() }, E::CopyTooLarge,

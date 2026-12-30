@@ -162,8 +162,9 @@ pub enum Act {
     PairDevice,
     /// Asks before Reset pairing.
     ResetPairing,
-    /// Asks before unpairing the group's device `id`; `auth_key`, this one holds its server's.
-    RemoveDevice { id: String, name: String, auth_key: bool },
+    /// Asks for the name of the group's device `id`, listed as `name`: `text` to start from, and `own`, what
+    /// it calls itself.
+    RenameDevice { id: String, name: String, text: String, own: String },
     /// Installs the plugins synced profiles need.
     InstallNeeded,
     /// Makes two profiles one on every device.
@@ -700,6 +701,8 @@ impl SettingsView {
             (_, Some(Row::Flags { .. })) => h::FLAGS_ROW,
             (_, Some(Row::Server { name: Some(_), fold: Fold::Open | Fold::Shut, .. })) => h::GROUP_ROW,
             (_, Some(Row::Server { name: Some(_), .. })) => h::PROFILE_ROW,
+            (_, Some(Row::Action { enabled: true, action: Act::RenameDevice { .. }, .. })) if self.device_here().is_none() => h::THIS_DEVICE_ROW,
+            (_, Some(Row::Action { enabled: true, action: Act::RenameDevice { .. }, .. })) => h::GROUP_DEVICE_ROW,
             (Some((PluginPage::YourDevices, _)), _) => h::YOUR_DEVICES,
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
@@ -730,17 +733,24 @@ impl SettingsView {
         self.selected().cloned().map_or_else(Vec::new, |row| step_row(row, up, &mut self.row))
     }
 
-    /// The selected lyrics service's key, to add or change, or the selected profile's or repo's new name.
+    /// The selected lyrics service's key, to add or change, or the selected profile's, repo's or device's new name.
     pub fn key(&self) -> Option<Overlay> {
         match self.selected()? {
             Row::Server { id, name: Some(name), .. } => Some(Overlay::Input { title: tr("Rename profile").into(), text: name.clone(), secret: false, target: Target::ProfileName(id.clone()) }),
             Row::Repo { url, title, removable: true, .. } => Some(Overlay::Input { title: tr("Rename repo").into(), text: title.clone(), secret: false, target: Target::RepoName(url.clone()) }),
+            Row::Action { enabled: true, action: Act::RenameDevice { id, name, text, own }, .. } => Some(device_name(id, name, text, own)),
             Row::Ranked { id, title, enabled: true, key: KeyAction::Add | KeyAction::Change, .. } => match key_input(id, title) {
                 Opened::Overlay(o) => Some(o),
                 _ => None,
             },
             _ => None,
         }
+    }
+
+    /// The group's other device selected on Your devices, while it can be unpaired.
+    fn device_here(&self) -> Option<&nori_core::sync::Seen> {
+        let Row::Action { enabled: true, action: Act::RenameDevice { id, .. }, .. } = self.selected()? else { return None };
+        self.own.sync.devices.iter().find(|d| d.device == *id)
     }
 
     /// The plugin selected in a list, or whose page shows, if installed.
@@ -779,9 +789,20 @@ impl SettingsView {
 
     /// d on a plugin, a repo the user added, or a profile or a group that may be changed: asks before
     /// removing it. A group's members stay profiles of their own; a profile that syncs goes from every
-    /// paired device.
+    /// paired device. d on another device of the group asks before unpairing it.
     pub fn remove_key(&self) -> Option<Overlay> {
         let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd), other: None };
+        if let Some(d) = self.device_here() {
+            return Some(Overlay::Confirm {
+                scroll: 0,
+                link: None,
+                title: text::unpair_device(&d.name),
+                lines: vec![if self.own.sync.auth_key.is_empty() { text::unpair_note() } else { text::unpair_note_auth_key() }.into()],
+                yes: text::unpair().into(),
+                cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(d.device.clone()))),
+                other: None,
+            });
+        }
         match self.selected() {
             Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
             Some(Row::Server { id, label, name: Some(_), .. }) => {
@@ -1097,14 +1118,18 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
     if s.paired {
         let state = text::sync_state(s.state, s.offset_s);
         let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
-        devices.push(info(&s.name, line));
-        devices.extend(s.devices.iter().map(|d| Row::Action {
+        let renames = |d: &nori_core::sync::Seen, detail: String| Row::Action {
             title: d.name.clone(),
-            detail: text::last_seen(d, s.now_ms),
-            button: text::unpair().into(),
+            detail,
+            button: tr("Rename").into(),
             enabled: p.sync,
-            action: Act::RemoveDevice { id: d.device.clone(), name: d.name.clone(), auth_key: !s.auth_key.is_empty() },
-        }));
+            action: Act::RenameDevice { id: d.device.clone(), name: d.name.clone(), text: d.chosen_name.as_ref().unwrap_or(&d.own_name).clone(), own: d.own_name.clone() },
+        };
+        devices.push(match s.me.as_ref().filter(|_| p.sync) {
+            Some(me) => renames(me, line),
+            None => info(&s.name, line),
+        });
+        devices.extend(s.devices.iter().map(|d| renames(d, text::last_seen(d, s.now_ms))));
     } else {
         devices.push(info(if s.not_restored { text::pairing_not_restored() } else { text::not_paired() }, String::new()));
     }
@@ -1429,6 +1454,11 @@ fn all_off(off: bool) -> Vec<Cmd> {
     vec![Cmd::Setting("pluginsOff".into(), off.to_string()), Cmd::Plugin(PluginCmd::Switched)]
 }
 
+/// Asks for the name of the group's device `id`, listed as `name`.
+fn device_name(id: &str, name: &str, text: &str, own: &str) -> Overlay {
+    Overlay::Input { title: name.into(), text: text.into(), secret: false, target: Target::DeviceName { id: id.into(), own: own.into() } }
+}
+
 /// Enter on `row`, the cursor on its option `across`.
 pub fn open_row(row: Row, across: usize) -> Option<Opened> {
     Some(match row {
@@ -1489,15 +1519,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
             Act::PairDevice => Opened::Pair,
-            Act::RemoveDevice { id, name, auth_key } => Opened::Overlay(Overlay::Confirm {
-                scroll: 0,
-                link: None,
-                title: text::unpair_device(&name),
-                lines: vec![if auth_key { text::unpair_note_auth_key() } else { text::unpair_note() }.into()],
-                yes: text::unpair().into(),
-                cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(id))),
-                other: None,
-            }),
+            Act::RenameDevice { id, name, text, own } => Opened::Overlay(device_name(&id, &name, &text, &own)),
             Act::ResetPairing => Opened::Cmds(vec![Cmd::Sync(SyncCmd::AskReset)]),
             Act::InstallNeeded => Opened::Cmds(vec![Cmd::Sync(SyncCmd::InstallNeeded)]),
             Act::Merge(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Merge(o))]),

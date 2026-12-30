@@ -875,13 +875,15 @@ impl Runner {
         let servers = settings.current().map(|p| p.servers).unwrap_or_default();
         let own = &app.settings.own;
         let now_ms = nori_core::db::now_ms();
+        let me = s.this_device();
+        let name = me.as_ref().map_or_else(nori_host::device_name, |d| d.name.clone());
         let shown = crate::pairing::SyncShown {
             paired,
             state: s.state(),
             server: s.server_in_use(),
             auth_key: s.auth_key(),
             pairing: s.pairing(),
-            devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
+            devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: name.clone(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
             keeps_copy: s.keeps_copy(),
             offers: s.offers(),
             libraries_elsewhere: s.libraries_elsewhere(),
@@ -891,7 +893,8 @@ impl Runner {
             not_restored: self.not_restored && !paired,
             nearby: s.nearby(),
             jams: s.nearby_jams(),
-            name: nori_host::device_name(),
+            me,
+            name,
             now_ms,
             offset_s: nori_core::library::local_offset_s(now_ms / 1000),
         };
@@ -924,6 +927,9 @@ impl Runner {
                 let (title, lines) = crate::text::reset_pairing();
                 app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::unpair().into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
                 return;
+            }
+            C::RenameDevice(id, name) => {
+                s.rename_device(id, name);
             }
             C::RemoveDevice(id) => {
                 if !s.remove_device(id) {
