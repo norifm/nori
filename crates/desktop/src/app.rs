@@ -3575,8 +3575,8 @@ impl App {
     fn download_location_checked(&mut self, parent: Option<PathBuf>, result: std::io::Result<u64>) {
         self.download_location_change = None;
         match result {
-            Ok(0) => self.apply_download_location(parent, false),
-            Ok(_) => {
+            Ok(0) if parent.is_none() => self.apply_download_location(None, false),
+            Ok(count) => {
                 use crate::settings::Tab;
                 use nori_core::settings_pages::SettingsPage;
                 let ui = self.ui();
@@ -3584,6 +3584,8 @@ impl App {
                 if ui.get_view() != View::Settings || crate::settings::tabs(&self.facts.rules.settings).get(tab) != Some(&Tab::Page(SettingsPage::Data)) {
                     return;
                 }
+                ui.set_download_location_folder(parent.as_ref().map(|path| path.to_string_lossy().as_ref().into()).unwrap_or_default());
+                ui.set_download_location_has_downloads(count > 0);
                 self.download_location_change = Some(DownloadLocationChange::Choosing(parent));
                 ui.set_download_location_open(true);
             }
@@ -15468,10 +15470,31 @@ pub(crate) mod tests {
         ui.on_download_location_dismissed(move || seen.set(seen.get() + 1));
         ui.show().unwrap();
 
+        let warning = "Other apps can see these files. nori manages them and deletes them when you remove the downloads.";
+        let detail = "This includes completed downloads from all profiles. Downloads in progress will finish where they started.";
+        ui.set_download_location_folder("/Music/Offline".into());
+        for button in ["Cancel", "Use folder"] {
+            ui.set_download_location_open(true);
+            let shot = settled(&ui);
+            assert!(middle(&ui, warning).is_some());
+            assert!(middle(&ui, detail).is_none());
+            assert!(middle(&ui, "Move downloads").is_none());
+            if button == "Cancel" {
+                keep_shot(&shot, "download-folder-confirmation");
+            }
+            click(&ui, button);
+            assert!(!ui.get_dialog_open());
+        }
+        assert_eq!(dismissed.get(), 1);
+        assert_eq!(*choices.borrow(), [false]);
+
+        ui.set_download_location_has_downloads(true);
         for button in ["Keep in place", "Move downloads"] {
             ui.set_download_location_open(true);
             let shot = settled(&ui);
             assert!(ui.get_dialog_open());
+            assert!(middle(&ui, warning).is_some());
+            assert!(middle(&ui, detail).is_some());
             if button == "Keep in place" {
                 keep_shot(&shot, "download-folder-move-confirmation");
             }
@@ -15486,13 +15509,16 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(!ui.get_dialog_open());
 
+        ui.set_download_location_folder(Default::default());
         ui.set_download_location_open(true);
-        settled(&ui);
+        keep_shot(&settled(&ui), "download-folder-app-storage");
+        assert!(middle(&ui, warning).is_none());
+        assert!(middle(&ui, detail).is_some());
         press(ui.window(), 10.0, 210.0, slint::platform::PointerEventButton::Left);
         settled(&ui);
         assert!(!ui.get_dialog_open());
-        assert_eq!(*choices.borrow(), [false, true]);
-        assert_eq!(dismissed.get(), 2);
+        assert_eq!(*choices.borrow(), [false, false, true]);
+        assert_eq!(dismissed.get(), 3);
 
         ui.set_download_location_moving(true);
         keep_shot(&settled(&ui), "download-folder-moving");

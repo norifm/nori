@@ -1171,11 +1171,23 @@ fn the_download_folder_can_be_chosen_and_reset() {
     let page = draw(&mut a, 132, 32);
     dump("download-folder", &page);
     assert!(page.contains("Download location") && page.contains("App storage"), "{page}");
-    key(&mut a, KeyCode::Enter);
-    chars(&mut a, "/Music");
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.pop(), Some(Cmd::CheckDownloadLocation(Some("/Music".into()))));
-    a.handle(Msg::DownloadLocationChecked(Ok((Some("/Music".into()), 0))));
+    for answer in [KeyCode::Esc, KeyCode::Enter] {
+        key(&mut a, KeyCode::Enter);
+        chars(&mut a, "/Music");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.pop(), Some(Cmd::CheckDownloadLocation(Some("/Music".into()))));
+        let before = a.cmds.len();
+        a.handle(Msg::DownloadLocationChecked(Ok((Some("/Music".into()), 0))));
+        let dialog = draw(&mut a, 80, 24);
+        dump("download-folder-use", &dialog);
+        assert_download_folder_warning(&dialog);
+        assert!(dialog.contains("Use folder") && !dialog.contains("Move downloads") && !dialog.contains("all profiles"), "{dialog}");
+        assert_eq!(a.cmds.len(), before, "wait for confirmation");
+        key(&mut a, answer);
+        if answer == KeyCode::Esc {
+            assert!(a.overlay.is_none() && a.cmds.len() == before);
+        }
+    }
     assert!(a.overlay.is_none());
     assert_eq!(a.cmds.pop(), Some(Cmd::SetDownloadLocation { parent: Some("/Music".into()), move_existing: false }));
     a.handle(Msg::DownloadLocationSet(Ok(())));
@@ -1200,6 +1212,7 @@ fn the_download_folder_can_be_chosen_and_reset() {
         a.handle(Msg::DownloadLocationChecked(Ok((None, 2))));
         let dialog = draw(&mut a, 132, 32);
         dump("download-folder-move", &dialog);
+        assert!(!dialog.contains("Other apps can see"), "{dialog}");
         for words in [
             "Move existing downloads?",
             "This includes completed downloads from all profiles.",
@@ -1234,6 +1247,47 @@ fn the_download_folder_can_be_chosen_and_reset() {
         } else {
             a.handle(Msg::DownloadLocationSet(Ok(())));
         }
+    }
+
+    a.handle(Msg::DownloadLocationChecked(Ok((None, 0))));
+    assert!(a.overlay.is_none());
+    assert_eq!(a.cmds.pop(), Some(Cmd::SetDownloadLocation { parent: None, move_existing: false }));
+}
+
+fn assert_download_folder_warning(dialog: &str) {
+    assert!(dialog.contains("Other apps can see these files. nori manages them and"), "{dialog}");
+    assert!(dialog.contains("deletes them when you remove the downloads."), "{dialog}");
+}
+
+#[test]
+fn the_download_folder_warning_precedes_keep_and_move() {
+    let mut a = app();
+    a.prefs.download_folders.selected = Some("/Music".into());
+    a.go(View::Settings);
+    let parent = Some("/Other".to_string());
+    for answer in [None, Some(false), Some(true)] {
+        let before = a.cmds.len();
+        a.handle(Msg::DownloadLocationChecked(Ok((parent.clone(), 2))));
+        let dialog = draw(&mut a, 80, 24);
+        dump("download-folder-custom-move", &dialog);
+        assert_download_folder_warning(&draw(&mut a, 80, 9));
+        assert_download_folder_warning(&dialog);
+        for words in ["Move existing downloads?", "This includes completed downloads from all profiles.", "where they started.", "Keep in place", "Move downloads"] {
+            assert!(dialog.contains(words), "{dialog}");
+        }
+        assert_eq!(a.cmds.len(), before, "wait for confirmation");
+        if let Some(move_existing) = answer {
+            if move_existing {
+                key(&mut a, KeyCode::Down);
+            }
+            key(&mut a, KeyCode::Enter);
+            assert_eq!(a.cmds.pop(), Some(Cmd::SetDownloadLocation { parent: parent.clone(), move_existing }));
+            a.handle(Msg::DownloadLocationSet(Ok(())));
+        } else {
+            key(&mut a, KeyCode::Esc);
+            assert_eq!(a.cmds.len(), before);
+        }
+        assert!(a.overlay.is_none());
     }
 }
 

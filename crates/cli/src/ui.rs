@@ -3771,7 +3771,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let visible = crate::app::picker_visible_options(options, target);
             let note = match target {
                 Target::Device => Some(output_note()),
-                Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
+                Target::ConfirmDownloadLocation { parent: Some(_), .. } => Some(tr("Other apps can see these files. nori manages them and deletes them when you remove the downloads.")),
                 // The keys a saved profile answers to, where there are any.
                 Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
                 _ => None,
@@ -3793,14 +3793,23 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             // A long note gets a wide sheet; a short one fits on a line of its own.
             let w = match (&*target, note) {
-                (Target::MoveDownloads(_) | Target::Device, _) => w.max(64),
+                (Target::ConfirmDownloadLocation { .. } | Target::Device, _) => w.max(64),
                 (_, Some(note)) => w.max(note.width() as u16 + 4),
                 _ => w,
             }
             .min(area.width);
             let rows = visible.len().max(1) as u16;
-            let max_h = area.height.saturating_sub(4);
-            let note_rows = note.map(|note| wrap(note, w.saturating_sub(4) as usize)).unwrap_or_default();
+            // Let the warning use the outer margins on short terminals.
+            let max_h = if matches!(target, Target::ConfirmDownloadLocation { parent: Some(_), .. }) {
+                area.height
+            } else {
+                area.height.saturating_sub(4)
+            };
+            let note_width = w.saturating_sub(4) as usize;
+            let mut note_rows = note.map(|note| wrap(note, note_width)).unwrap_or_default();
+            if matches!(target, Target::ConfirmDownloadLocation { has_downloads: true, .. }) {
+                note_rows.extend(wrap(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started."), note_width));
+            }
             let shown_rows = (note_rows.len() as u16).min(max_h.saturating_sub(rows + 3));
             let extra = if search_bar.is_some() { 2 } else { shown_rows + u16::from(shown_rows > 0) };
             let h = (rows + 2 + extra).min(max_h);

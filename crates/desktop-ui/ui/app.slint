@@ -14113,6 +14113,8 @@ export component AppWindow inherits Window {
     in property <bool> analysis-heavy;
     callback analyse-downloads();
     in-out property <bool> download-location-open;
+    in property <string> download-location-folder;
+    in property <bool> download-location-has-downloads;
     in property <bool> download-location-moving;
     callback download-location-chosen(bool);
     callback download-location-dismissed();
@@ -21217,13 +21219,25 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.download-location-open: Dialog {
-            title: L10n.t("Move existing downloads?");
+        if root.download-location-open: location-dialog := Dialog {
+            title: root.download-location-has-downloads ? L10n.t("Move existing downloads?") : L10n.t("Download location");
             dismissed => {
                 root.download-location-open = false;
                 root.download-location-dismissed();
             }
-            Text {
+            if root.download-location-folder != "": Text {
+                text: root.download-location-folder;
+                color: Theme.text;
+                font-size: 13px;
+                overflow: elide;
+            }
+            if root.download-location-folder != "": Text {
+                text: L10n.t("Other apps can see these files. nori manages them and deletes them when you remove the downloads.");
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if root.download-location-has-downloads: Text {
                 text: L10n.t("This includes completed downloads from all profiles. Downloads in progress will finish where they started.");
                 color: Theme.dim;
                 font-size: 13px;
@@ -21233,17 +21247,21 @@ export component AppWindow inherits Window {
                 alignment: end;
                 spacing: 8px;
                 SmallButton {
-                    text: L10n.t("Keep in place");
+                    text: root.download-location-has-downloads ? L10n.t("Keep in place") : L10n.t("Cancel");
                     clicked => {
-                        root.download-location-open = false;
-                        root.download-location-chosen(false);
+                        if root.download-location-has-downloads {
+                            root.download-location-open = false;
+                            root.download-location-chosen(false);
+                        } else {
+                            location-dialog.dismissed();
+                        }
                     }
                 }
                 Capsule {
-                    text: L10n.t("Move downloads");
+                    text: root.download-location-has-downloads ? L10n.t("Move downloads") : L10n.t("Use folder");
                     clicked => {
                         root.download-location-open = false;
-                        root.download-location-chosen(true);
+                        root.download-location-chosen(root.download-location-has-downloads);
                     }
                 }
             }
