@@ -373,15 +373,9 @@ fn a_paused_seek_before_crossfade_takeover_skips_from_the_song_shown() {
     s.close();
 }
 
-/// With AutoMix on, a shuffled queue is put in an order that mixes, whether it starts shuffled or shuffle comes on
-/// while it plays; without, the shuffled order stands.
-#[test]
-fn a_shuffled_queue_is_arranged_for_automix() {
-    let dir = nori_testdir::TempDir::new("host-arrange");
-    let url = format!("http://{}", super::patient::nowhere());
-    let (card, clock) = (Card::new(), Virtual::default());
-    let time = Stepper::new(clock.clone(), card.pull.clone());
-    let s = session_of_songs(&dir, &url, &card, clock).0;
+/// Five songs of each of two tempos in turn, analyzed and kept as downloads: each can be read, so none is skipped
+/// before the look at the order.
+fn songs_of_two_tempos(s: &Session) -> Vec<Song> {
     let songs: Vec<Song> = (0..5).flat_map(|i| [("fast", 120.0), ("slow", 90.0)].map(|(kind, bpm)| {
         let song = Song { id: format!("{kind}{i}"), duration: 200, suffix: "wav".into(), ..Default::default() };
         let rows = s.core.session.db.rows(&None).expect("the profile's rows");
@@ -391,8 +385,20 @@ fn a_shuffled_queue_is_arranged_for_automix() {
         }).unwrap();
         song
     })).collect();
-    // Each can be read, so none is skipped before the look at the order.
-    keep_downloads(&s, &songs);
+    keep_downloads(s, &songs);
+    songs
+}
+
+/// With AutoMix on, a shuffled queue is put in an order that mixes, whether it starts shuffled or shuffle comes on
+/// while it plays; without, the shuffled order stands.
+#[test]
+fn a_shuffled_queue_is_arranged_for_automix() {
+    let dir = nori_testdir::TempDir::new("host-arrange");
+    let url = format!("http://{}", super::patient::nowhere());
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let s = session_of_songs(&dir, &url, &card, clock).0;
+    let songs = songs_of_two_tempos(&s);
     let order = || {
         caught_up(&s);
         s.core.session.playlist(|p| p.upcoming().map(|i| p.ids()[i].id.clone()).collect::<Vec<_>>())
@@ -413,13 +419,52 @@ fn a_shuffled_queue_is_arranged_for_automix() {
         let current = s.core.session.playlist(|p| p.current().map(|i| p.ids()[i].clone()));
         assert!(time.until(Duration::from_secs(3), || s.engine.status().id == current), "it plays");
     };
-    s.setting("autoMix", "smooth").expect("a setting");
+    s.setting("autoMix", "DJ").expect("a setting");
     play(true);
     arranged();
     play(false);
     assert_eq!(order(), original, "a list in its own order");
     s.shuffle(true);
     arranged();
+    s.close();
+}
+
+/// The arrangement a shuffle asked for ends after the user moved a song and added another copy of one. Both stay, and
+/// the player goes on into them.
+#[test]
+fn a_song_moved_while_automix_arranges_stays() {
+    let dir = nori_testdir::TempDir::new("host-arrange-moved");
+    let url = format!("http://{}", super::patient::nowhere());
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let s = session_of_songs(&dir, &url, &card, clock).0;
+    let songs = songs_of_two_tempos(&s);
+    s.setting("autoMix", "DJ").expect("a setting");
+    // Each song twice.
+    s.play([songs.clone(), songs.clone()].concat(), 0, false, None);
+    assert!(time.until(Duration::from_secs(3), || s.engine.status().index == Some(0)), "it plays");
+    let entries = || s.core.session.playlist(|p| p.upcoming().map(|i| p.seqs()[i]).collect::<Vec<_>>());
+    let index = |turn: usize| s.core.session.playlist(|p| p.upcoming().nth(turn).unwrap());
+
+    let rows = s.core.session.db.rows(&None).expect("the profile's rows");
+    // Planning waits for the analyses.
+    let held = rows.lock();
+    s.shuffle(true);
+    s.move_song(index(15), index(3));
+    s.enqueue(vec![songs[0].clone()], true);
+    let put = entries();
+    drop(held);
+    caught_up(&s);
+    caught_up(&s);
+    let now = entries();
+    assert_eq!(now[..=4], put[..=4], "the song added, and those up to the one moved");
+    let sorted = |mut v: Vec<u64>| { v.sort_unstable(); v };
+    assert_eq!(sorted(now), sorted(put.clone()), "every entry once");
+    let next = index(1);
+    s.engine.next();
+    assert!(time.until(Duration::from_secs(3), || s.engine.status().index == Some(next)), "the copy added plays next");
+    caught_up(&s);
+    assert_eq!(entries()[..=3], put[1..=4], "played on");
     s.close();
 }
 
@@ -699,6 +744,25 @@ fn a_queue_handed_here_is_saved_at_once() {
     caught_up(&s);
     let kept = s.core.load_queue().unwrap();
     assert_eq!((kept.songs.len(), kept.index, kept.position_ms), (3, 1, 9_000));
+    s.close();
+}
+
+/// How far the user's order reaches comes with a queue handed over, and is there after a restart. Each song ten times.
+#[test]
+fn a_handoff_and_a_restart_keep_how_far_the_order_is_settled() {
+    let dir = nori_testdir::TempDir::new("host-settled");
+    let url = "http://127.0.0.1:1";
+    let (s, songs) = session_of_songs(&dir, url, &Card::new(), Virtual::default());
+    let order: Vec<u32> = (0..40).rev().collect();
+    let last = order[25];
+    let marks = nori_core::QueueMarks { arranged: Some(last), ..Default::default() };
+    s.replace(songs.iter().cycle().take(40).cloned().collect(), order[0] as usize, 0, false, Some(order.clone()), true, 0, Some(marks));
+    let settled = |s: &Session| (s.core.session.marks().arranged, s.core.session.playlist(|p| p.play_order().map(|i| i as u32).collect::<Vec<_>>()));
+    assert_eq!(settled(&s), (Some(last), order.clone()));
+    caught_up(&s);
+    s.close();
+    let (s, _) = session_of_songs(&dir, url, &Card::new(), Virtual::default());
+    assert_eq!(settled(&s), (Some(last), order));
     s.close();
 }
 

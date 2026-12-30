@@ -41,7 +41,7 @@ fn row(r: &mut Rng, dur: i64, how: Rows) -> TrackAnalysis {
         (0..n).map(|k| if how == Rows::Sensible { from + k * step } else { ms(r) }).collect()
     };
     let at = [(0, 2000), (dur - 80_000, 2000), (0, 500), (dur - 20_000, 500), (10_000, 5000)].map(|(from, step)| spots(r, from, step));
-    let bars = |r: &mut Rng, at: &[i64]| at.iter().map(|&start_ms| BarProfile { start_ms, level_db: c(r) * -12.0, low_db: c(r) * -20.0, pulse: c(r), voice: c(r), change: c(r), repeat1: Some(c(r)), repeat4: Some(c(r)), repeat8: None }).collect();
+    let bars = |r: &mut Rng, at: &[i64]| at.iter().map(|&start_ms| BarProfile { start_ms, level_db: c(r) * -12.0, low_db: c(r) * -20.0, pulse: c(r), voice: c(r), change: c(r), repeat1: Some(c(r)), repeat4: Some(c(r)), repeat8: None, chord: (start_ms % 40) as u8, reprise: start_ms % 11 == 0 }).collect();
     let beats = |at: &[i64]| at.iter().enumerate().map(|(k, &at_ms)| Beat { at_ms, downbeat: k % 4 == 0, sure: k % 9 != 0 }).collect();
     let (intro_bars, outro_bars) = (bars(r, &at[0]), bars(r, &at[1]));
     TrackAnalysis {
@@ -114,7 +114,7 @@ fn planned(how: Rows, seed: u64, n: usize) {
         let durations = [240_000i64, 900_000, 60_000, 31_000, 0, 1_200_000];
         let (d1, d2) = (pick(&mut r, &durations), pick(&mut r, &durations));
         let (a, b) = (row(&mut r, d1, how), row(&mut r, d2, how));
-        let s = AutoMixSettings { max_transition_s: pick(&mut r, &[16.0f32, 8.0, 30.0, 1.0]), keep_pitch: pick(&mut r, &[true, false]), beat_match: pick(&mut r, &[true, false]), style: pick(&mut r, &[MixStyle::Smooth, MixStyle::Dj]), ..AutoMixSettings::default() };
+        let s = AutoMixSettings { max_transition_s: pick(&mut r, &[16.0f32, 8.0, 30.0, 1.0]), keep_pitch: pick(&mut r, &[true, false]), beat_match: pick(&mut r, &[true, false]), style: pick(&mut r, &[MixStyle::ShortBlend, MixStyle::Dj]), ..AutoMixSettings::default() };
         let (told1, told2) = (pick(&mut r, &[d1, d1 + 2000, 0]), pick(&mut r, &[d2, d2 - 2000, 0]));
         let made = std::panic::catch_unwind(|| {
             let t = plan(Some(&a), Some(&b), told1, told2, &s);

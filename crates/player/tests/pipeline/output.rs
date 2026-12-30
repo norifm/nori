@@ -4,8 +4,11 @@ use nori_player::key::ItemKey;
 use std::f64::consts::TAU;
 
 use nori_player::burst::{BUFFER_US, LOW_US};
+use nori_player::engine::{Plan, Plans};
+use nori_player::played::{Reached, Trace};
 use nori_player::playlist::Hand;
-use nori_player::sim::{Audio, Player, Track, STEP_MS};
+use nori_player::sim::{prefs_off, Audio, Player, Track, STEP_MS};
+use nori_player::types::{Bend, Glide, Rate, TransitionKind, TransitionPlan, Window};
 
 use crate::common::*;
 
@@ -178,4 +181,135 @@ fn moves_while_the_next_format_waits_play_in_the_songs_format() {
     });
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How "b" comes to play, and at which rate the output was before it.
+#[derive(Debug, Clone, Copy)]
+enum Come {
+    First,
+    Jumped(u32),
+    /// Straight after a song whose own mix, a stretched one, was called off.
+    Gapless(u32),
+}
+
+/// "b" and "c", both at `rate`, mixed as `m` says from 12 s of "b" on: the player at the end, and what was heard from the
+/// start of "b". "b" is a tone, "c" silent but for a click 6 s in.
+fn into_c(come: Come, rate: u32, m: &TransitionPlan, traced: bool) -> (Player, Vec<i16>, i64) {
+    let mut click = vec![0i16; 20 * rate as usize * 2];
+    click[6 * rate as usize * 2..][..2].fill(20_000);
+    let mut tracks = vec![Track::new("b", Audio::pcm(rate, 2, &tone_at(rate, 440.0, 20.0))), Track::new("c", Audio::pcm(rate, 2, &click))];
+    if let Come::Jumped(was) | Come::Gapless(was) = come {
+        tracks.insert(0, Track::new("a", Audio::pcm(was, 2, &tone_at(was, 330.0, 20.0))));
+    }
+    let mut p = Player::with_prefs(tracks, prefs_off());
+    p.app.trace = traced.then(Trace::default);
+    let lead = |p: &mut Player, from: &str, to: &str| {
+        let plan = Plan { incoming_id: ItemKey::own(to), mixer: m.clone(), awaits_analysis: false, parted: None };
+        p.engine.plans = Plans::Led(Some((ItemKey::own(from), Box::new(plan))));
+        p.replan();
+    };
+    if matches!(come, Come::Gapless(_)) {
+        lead(&mut p, "a", "b");
+        p.play_from(0);
+        p.run_for(500);
+    }
+    lead(&mut p, "b", "c");
+    if p.current().is_none() {
+        p.play_from(0);
+    }
+    let b_at = match come {
+        Come::First => 0,
+        Come::Jumped(_) => {
+            p.run_for(2_000);
+            p.play_from(1);
+            p.sink.heard.len() / 4
+        }
+        Come::Gapless(was) => 20 * was as usize,
+    };
+    // The song's place as the click comes out of the card.
+    let wall_ms = 12_000.0 + m.wall_of_in_song(6_000.0);
+    let click_at = b_at as u64 + (wall_ms * rate as f64 / 1000.0) as u64;
+    assert!(p.run_until(60_000, |p| p.sink.heard_frames >= click_at), "{:?}", p.app.log);
+    let place = p.position_ms();
+    assert!(p.run_to_end(60_000), "{:?}", p.app.log);
+    let heard = p.sink.heard_samples().split_off(b_at * 2);
+    (p, heard, place)
+}
+
+/// Regression: jumped to while the output was at another rate, a song had its next mix prepared for the old rate, and the
+/// speeds planned for its ending were dropped. However it comes to play, the card gets the same samples of it and of its
+/// mix as when it is the first song, told of or not, and the planned ones.
+#[test]
+fn a_bend_is_played_after_the_output_changes_rate() {
+    let base = TransitionPlan { out_start_ms: 12_000, kind: TransitionKind::BeatMatched, ..blind_plan(20_000, 20_000, 4.0) };
+    let rates = |to: [f64; 2]| to.into_iter().zip([0.0, 2_000.0]).map(|(speed, at_ms)| Rate { at_ms, speed }).collect::<Vec<_>>();
+    let bend = TransitionPlan { tempo_ratio: 1.03, bend: Some(Bend { start_ms: 0, end_ms: 2_000 }), ..base.clone() };
+    let plans = [
+        ("bend", TransitionPlan { keep_pitch: false, ..bend.clone() }),
+        ("bend in key", TransitionPlan { keep_pitch: true, ..bend }),
+        ("glide", TransitionPlan { keep_pitch: false, out_glide: Some(Glide { window: Window { start_ms: 500, end_ms: 2_000 }, to: 0.97 }), ..base.clone() }),
+        ("rates", TransitionPlan { keep_pitch: false, tempo_ratio: 1.03, out_rates: rates([1.0, 1.0 / 1.03]), in_rates: rates([1.03, 1.0]), ..base.clone() }),
+        ("own speeds", base),
+    ];
+    let cases: Vec<_> = plans.iter().flat_map(|p| [(RATE, 48_000), (48_000, RATE)].map(|r| (p, r))).collect();
+    let wrong: Vec<String> = par_map(&cases, |&((name, m), (was, rate))| {
+        let mut wrong = Vec::new();
+        let (_, first, _) = into_c(Come::First, rate, m, false);
+        for come in [Come::Jumped(was), Come::Jumped(rate), Come::Gapless(was)] {
+            for traced in [false, true] {
+                let mut say = |what: String| wrong.push(format!("{name}, {come:?} to {rate}, traced {traced}: {what}"));
+                let (p, heard, place) = into_c(come, rate, m, traced);
+                if heard != first {
+                    say(format!("{} samples, {} as the first song, differing from {:?}", heard.len(), first.len(), heard.iter().zip(&first).position(|(a, b)| a != b)));
+                }
+                if p.sink.format.map(|f| f.rate) != Some(rate) || !p.sink.gaps.is_empty() {
+                    say(format!("output {:?}, gaps {:?}", p.sink.format, p.sink.gaps));
+                }
+                // The new song's clock: its click where the plan has it, and the player there as it is heard.
+                let after = 13 * rate as usize;
+                let click = after + left(&heard)[after..].iter().enumerate().skip(4 * rate as usize).max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+                let planned = (12.0 + m.wall_of_in_song(6_000.0) / 1000.0) * rate as f64;
+                if (click as f64 - planned).abs() > 0.002 * rate as f64 || (place - 6_000).abs() > 2 * STEP_MS {
+                    say(format!("the click is heard at frame {click}, not {planned:.0}, the player at {place} ms"));
+                }
+                // The old song's speed once it is there, in the last of its fade.
+                let hz = pitch_hz(&left(&heard)[(14.1 * rate as f64) as usize..(15.1 * rate as f64) as usize], rate as f64);
+                let speed = if m.keep_pitch { 1.0 } else { m.out_ratio_at(3_000.0) };
+                if (hz - 440.0 * speed).abs() > 1.0 {
+                    say(format!("the old song plays at {hz:.1} Hz, not {:.1}", 440.0 * speed));
+                }
+                if let Some(trace) = &p.app.trace {
+                    let Some(r) = trace.records().find(|r| r.played.is_some()) else {
+                        say(format!("not mixed: {:?}", p.app.log));
+                        continue;
+                    };
+                    if !r.changes.is_empty() || r.played.as_ref().unwrap().0 != *m || r.reached != Reached::HeardOut {
+                        say(r.to_string());
+                    }
+                }
+            }
+        }
+        wrong
+    }).concat();
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// Bit-perfect output mixes nothing across a change of rate, jumped to or not: every song goes out as it is, at its rate.
+#[test]
+fn bit_perfect_output_plays_a_song_jumped_to_untouched() {
+    let bend = TransitionPlan { out_start_ms: 2_000, tempo_ratio: 1.03, bend: Some(Bend { start_ms: 0, end_ms: 1_000 }), ..blind_plan(5_000, 5_000, 2.0) };
+    for (was, rate) in [(RATE, 48_000), (48_000, RATE)] {
+        let pcm = [(was, 330.0), (rate, 440.0), (was, 660.0)].map(|(r, hz)| tone_at(r, hz, 5.0));
+        let tracks = [("a", was), ("b", rate), ("c", was)].iter().zip(&pcm).map(|(&(id, r), s)| Track::new(id, Audio::pcm(r, 2, s))).collect();
+        let mut p = Player::new(tracks);
+        p.engine.lock_rate = false;
+        p.engine.plans = Plans::Led(Some((ItemKey::own("b"), Box::new(Plan { incoming_id: ItemKey::own("c"), mixer: bend.clone(), awaits_analysis: false, parted: None }))));
+        p.play_from(0);
+        p.run_for(1_000);
+        p.play_from(1);
+        let from = p.sink.heard.len() / 2;
+        assert!(p.run_to_end(20_000));
+        assert!(p.sink.heard_samples()[from..] == pcm[1..].concat(), "{was} to {rate}: {:?}", p.app.log);
+        assert_eq!((p.sink.format.map(|f| f.rate), p.sink.gaps.len()), (Some(was), 0));
+    }
 }

@@ -39,6 +39,8 @@ impl Session {
 
     pub(crate) fn remove_at(&self, from: u32, to: u32, now: i64) -> QueueChange {
         let mut q = self.queue.lock();
+        let q = &mut *q;
+        q.flow.removing(&q.list, from as usize..to as usize);
         q.list.remove_undoably(from as usize, to as usize);
         if q.list.is_empty() {
             q.follows = None;
@@ -53,6 +55,8 @@ impl Session {
         let mut q = self.queue.lock();
         // Clear includes the rest of the page still on its way.
         q.follows = None;
+        let q = &mut *q;
+        q.flow.clearing(&q.list);
         let gone = q.list.clear_upcoming();
         let taken = q.list.undoable().next().is_some();
         q.taken_at = taken.then_some(now);
@@ -66,15 +70,22 @@ impl Session {
                 return Vec::new();
             }
             let ids: Vec<ItemKey> = q.list.undoable().rev().cloned().collect();
-            q.list.restore_all_taken().into_iter().zip(ids).collect()
+            let back = q.list.restore_all_taken().into_iter().zip(ids).collect();
+            let q = &mut *q;
+            q.flow.restored(&q.list);
+            back
         };
         back.into_iter().map(|(at, id)| PutBack { at: at as u32, song: self.song(&id).unwrap_or_else(|| Song::only_key(id)) }).collect()
     }
 
     pub(crate) fn restore_at(&self, id: &ItemKey, now: i64) -> QueueChange {
         let mut q = self.queue.lock();
+        let q = &mut *q;
         let offered = q.taken_at.is_some_and(|t| now - t < UNDO_MS);
         let at = if offered { q.list.restore_taken(id) } else { None };
+        if at.is_some() {
+            q.flow.restored(&q.list);
+        }
         q.change(at)
     }
 }

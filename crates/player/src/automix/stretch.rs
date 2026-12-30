@@ -430,7 +430,9 @@ impl Stretcher {
         let r = self.schedule((self.synth + self.lead + half).saturating_sub(self.drop_total));
         // Back at ratio 1 in its own key the vocoder's phases turn to the input's; from `settled` on everything in
         // flight was made at 1.
-        let done = (self.hold + self.ramp).max(self.key.end());
+        // A late glide replaces its short entry ramp with knots. Unity between two bends is temporary.
+        let tempo_end = self.knots.last().map_or(self.hold + self.ramp, |k| k.0);
+        let done = tempo_end.max(self.key.end());
         let back = r == 1.0 && self.to == 1.0 && self.state == State::Active && self.out_pos >= done;
         let settled = done + (self.latency + BLOCK) as u64;
         let mut relocked = false;
@@ -778,6 +780,24 @@ mod tests {
         assert!(s.bypassed() && y.len() == x.len(), "handed back to the plain song");
     }
 
+    #[test]
+    fn late_cue_shortens_an_active_key_return_without_restarting_it() {
+        let rate = 48_000usize;
+        let x: Vec<_> = (0..rate * 6).flat_map(|i| [0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin(); 2]).collect();
+        let mut s = Stretcher::new(rate as u32, 2, true);
+        s.follow(&[(0, 1.04), (rate as u64 * 3, 1.0)]);
+        s.transpose(-2.0, rate as u64, 10 * rate as u64);
+        let mut y = played(&mut s, &x[..4 * rate]);
+        let at = s.synthesis_frame();
+        let pitch = s.key.at(at);
+        assert!(pitch > -2.0 && pitch < -1.5);
+        s.limit_key_return(4 * rate as u64);
+        assert_eq!(s.key.at(at), pitch);
+        y.extend(played(&mut s, &x[4 * rate..]));
+        assert!(s.bypassed(), "still stretched at the cue");
+        assert!(y.ends_with(&x[11 * rate..]), "the last half second should play at natural pitch");
+    }
+
     fn power(v: &[f32]) -> f64 {
         v.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / v.len() as f64
     }
@@ -1047,6 +1067,28 @@ mod tests {
                     assert!(error <= tolerance, "{rate} Hz, keep_pitch {keep}, late {late}: off by {error} frames");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn late_glide_keeps_following_the_beat_after_a_pause_at_normal_speed() {
+        let rate = 48_000;
+        for keep in [true, false] {
+            let mut s = Stretcher::new(rate as u32, 2, keep);
+            let entry = s.entry_frames();
+            let at = |seconds: usize| (entry + seconds * rate) as u64;
+            // A late start crosses at unity, then replaces the one-frame ramp with the remaining knots.
+            s.glide(1.0, entry as u64, 1);
+            s.warm(&vec![0.0; s.latency_frames() * 2]);
+            s.along(&[(at(0), 1.0), (at(0), 1.04), (at(1), 1.0), (at(2), 1.0), (at(3), 1.06), (at(4), 1.0)]);
+            // The first bend uses 20 ms more song time and the second uses another 60 ms.
+            let beat = entry + 5 * rate;
+            let source = beat + rate * 80 / 1000;
+            let mut x = vec![0.0; 6 * rate * 2];
+            x[source * 2..source * 2 + 2].fill(0.8);
+            let y = played(&mut s, &x);
+            let hit = peaks(&y, y.len() / 2)[0];
+            assert!(hit.abs_diff(beat) <= 6, "keep_pitch {keep}: beat at {hit}, expected {beat}");
         }
     }
 

@@ -8,9 +8,8 @@
 // The guest is a new browser that opens the invite, with no account: signed in to the host's server it would stream
 // with that account and never touch the jam's share. It joins in the middle of a song and starts to listen. mix: the
 // host's song mixes into the next one, the host seeks, and skips to another song. move: the jam and its music go to the
-// host's other browser, and back. Through all of it the guest plays, in step with the host. DJ mixes are the longest
-// ones, so a guest is likelier to join near one. A slow server (--kbps) needs a longer --start-within than the 2.5 s
-// asked for.
+// host's other browser, and back. Through all of it the guest plays, in step with the host.
+// A slow server (--kbps) needs a longer --start-within than the 2.5 s asked for.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 import { parseArgs } from "node:util";
@@ -19,10 +18,10 @@ import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 import { beside, loud, recording, tap } from "./tap.mjs";
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { automix: { type: "string", default: "SMOOTH" }, "start-within": { type: "string", default: "2.5" }, trace: { type: "string" } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { automix: { type: "string", default: "DJ" }, "start-within": { type: "string", default: "2.5" }, trace: { type: "string" } } });
 const [scene, url] = positionals;
-if (!["mix", "move"].includes(scene) || !url) {
-  console.error("usage: node web/check/jam-sync.mjs mix|move URL [--automix SMOOTH|DJ] [--start-within S] [--trace FILE]");
+if (!["mix", "move"].includes(scene) || !url || values.automix !== "DJ") {
+  console.error("usage: node web/check/jam-sync.mjs mix|move URL [--automix DJ] [--start-within S] [--trace FILE]");
   process.exit(2);
 }
 const args = ["--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];

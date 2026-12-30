@@ -146,13 +146,16 @@ impl Parts {
     }
 
     /// The surest reading around `ms`; None where nothing was read.
-    fn at(&self, ms: i64) -> Option<f32> {
+    pub(super) fn at(&self, ms: i64) -> Option<f32> {
         let i = (ms - self.from_ms + Self::STEP_MS / 2).div_euclid(Self::STEP_MS);
         (i - Self::REACH..=i + Self::REACH).filter_map(|i| *self.sure.get(usize::try_from(i).ok()?)?).reduce(f32::max)
     }
 }
 
 impl EndRead {
+    /// Whether there are enough beats here to weigh against the measured ones.
+    pub(super) fn has_beats(&self) -> bool { self.beats.len() >= MIN_MODEL_BEATS }
+
     const SHARE_MS: i64 = 2 * Parts::STEP_MS;
     const SECOND: usize = (1_000 / Self::SHARE_MS) as usize;
 
@@ -205,7 +208,7 @@ impl EndRead {
 
 /// How far a cue moves to a part, and how sure that one has to be: the limit that finds the most parts people marked.
 const CUE_REACH_MS: i64 = 9_000;
-const PART_SURE: f32 = 0.3;
+pub(super) const PART_SURE: f32 = 0.3;
 
 /// The fewest beats of the model's that replace an end's.
 const MIN_MODEL_BEATS: usize = 8;
@@ -357,7 +360,7 @@ pub(super) fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> boo
         MixEnd::Intro => &row.intro_beats,
         MixEnd::Outro => &row.outro_beats,
     };
-    let enough = read.beats.len() >= MIN_MODEL_BEATS;
+    let enough = read.has_beats();
     let miss = partial && enough && misses_phrase(end, before, &read.beats);
     let adopted = read.grid.filter(confident).and_then(|g| settle_bar(row, end, g))
         .filter(|g| !(miss || partial && same_clock(row, end, *g)));

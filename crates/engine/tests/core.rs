@@ -80,7 +80,7 @@ fn beat_wav() -> Vec<u8> {
 #[test]
 fn webm_arrivals_keep_analysis_and_voice() {
     let dir = nori_testdir::TempDir::new("webm-analysis");
-    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let songs: Vec<Song> = ["yt-a", "yt-b"].map(|id| Song { id: id.into(), duration: 40, ..Default::default() }).into();
     core.session.register(songs.clone());
     core.session.set(songs.iter().map(nori_core::Keyed::key).collect(), Some(0), false, None);
@@ -120,7 +120,7 @@ fn webm_arrivals_keep_analysis_and_voice() {
             assert_eq!(core.analysis_neural_missing(vec![id.clone()]).unwrap(), vec![id.clone()]);
             assert_eq!(measurer.decoded(), 0, "no beat decode while off, and none for the song before, whose ends were kept as it came");
             let unchanged = core.session.measure();
-            core.session.settings.edit_by_name("autoMix", "SMOOTH").unwrap();
+            core.session.settings.edit_by_name("autoMix", "DJ").unwrap();
             assert_eq!(core.session.measure(), unchanged);
             measurer.ask(unchanged);
             measurer.wait();
@@ -146,7 +146,7 @@ fn webm_arrivals_keep_analysis_and_voice() {
 fn a_song_measured_as_it_arrives_is_not_measured_again_as_it_plays() {
     use nori_player::engine::Host;
     let dir = nori_testdir::TempDir::new("arrives-once");
-    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let song = Song { id: "a".into(), duration: 5, ..Default::default() };
     core.session.register(vec![song.clone()]);
     core.session.set(vec![ItemKey::own(song.id.clone())], Some(0), false, None);
@@ -215,7 +215,7 @@ fn downloads_and_measuring_over_core() {
 
     // AutoMix on: upcoming songs on disk are measured.
     let mut prefs = settings.current().unwrap();
-    prefs.auto_mix = nori_core::settings::AutoMixMode::Smooth;
+    prefs.auto_mix = nori_core::settings::AutoMixMode::Dj;
     settings.put(prefs);
     let on_disk = Song { id: "m-1".into(), title: "Beat".into(), duration: 40, suffix: "wav".into(), ..Default::default() };
     let elsewhere = Song { id: "m-2".into(), title: "Not here".into(), duration: 40, suffix: "wav".into(), ..Default::default() };
@@ -567,12 +567,12 @@ fn interrupted_beat_read_retries_on_the_same_queue() {
     assert_eq!(measurer.decoded(), 2);
     assert_eq!(wakes.try_iter().count(), 1, "the grids wake the planner");
     let looked = disk.asked.lock().len();
-    for mode in ["DJ", "SMOOTH", "OFF"] {
+    for mode in ["DJ", "OFF", "DJ"] {
         core.session.settings.edit_by_name("autoMix", mode).unwrap();
         measurer.ask(core.session.measure());
         measurer.wait();
     }
-    assert_eq!(disk.asked.lock().len(), looked, "changing style or switching off needs no disk lookups");
+    assert_eq!(disk.asked.lock().len(), looked, "toggling AutoMix with completed grids needs no disk lookups");
 }
 
 /// Songs' lyrics, as a server that times only their lines has them.

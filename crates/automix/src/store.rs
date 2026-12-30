@@ -6,7 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::analysis::Analyzer;
 use super::plan::matches_duration;
-use super::{VocalPhrases, ANALYSIS_VERSION};
+use super::VocalPhrases;
+#[cfg(test)]
+use super::ANALYSIS_VERSION;
 
 /// The `track_analysis` columns in [`TrackAnalysis`] field order; `or` gives what a column that does not read as
 /// its type stands for.
@@ -79,22 +81,30 @@ pub fn get(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalys
 }
 
 /// Bytes per stored bar: its start (ms, i32) and its level, lows, pulse, voice, change and repeats 1, 4 and 8 bars on
-/// (f32 each, NaN for none), as measured; before analysis version 27, without the repeats.
+/// (f32 each, NaN for none). Version 27 added repeats. Version 41 appends
+/// the chord with the phrase return flag in the high bit.
 const BAR_BYTES: usize = 36;
+const CHORDS_FROM_VERSION: i32 = 41;
+const BAR_WITH_CHORD: usize = BAR_BYTES + 1;
 const BAR_BYTES_26: usize = 24;
 const REPEATS_FROM_VERSION: i32 = 27;
 
 /// `bars` as analysis `version` stores them.
 fn encode_bars(bars: &[BarProfile], version: i32) -> Vec<u8> {
-    let size = if version < REPEATS_FROM_VERSION { BAR_BYTES_26 } else { BAR_BYTES };
+    let size = match version {
+        ..REPEATS_FROM_VERSION => BAR_BYTES_26,
+        REPEATS_FROM_VERSION..CHORDS_FROM_VERSION => BAR_BYTES,
+        _ => BAR_WITH_CHORD,
+    };
     bars.iter()
         .flat_map(|b| {
-            let mut x = [0u8; BAR_BYTES];
+            let mut x = [0u8; BAR_WITH_CHORD];
             x[..4].copy_from_slice(&(b.start_ms.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_le_bytes());
             let repeat = |r: Option<f32>| r.unwrap_or(f32::NAN);
             for (i, v) in [b.level_db, b.low_db, b.pulse, b.voice, b.change, repeat(b.repeat1), repeat(b.repeat4), repeat(b.repeat8)].into_iter().enumerate() {
                 x[4 + 4 * i..8 + 4 * i].copy_from_slice(&v.to_le_bytes());
             }
+            x[BAR_BYTES] = if b.chord <= 36 { b.chord | (u8::from(b.reprise) << 7) } else { 0 };
             x.into_iter().take(size)
         })
         .collect()
@@ -108,7 +118,15 @@ fn decode_bars(b: &[u8], version: i32) -> Vec<BarProfile> {
     if version < REPEATS_FROM_VERSION {
         return b.as_chunks::<BAR_BYTES_26>().0.iter().map(|x| bar(x)).collect();
     }
-    b.as_chunks::<BAR_BYTES>().0.iter().map(|x| BarProfile { repeat1: repeat(f(x, 5)), repeat4: repeat(f(x, 6)), repeat8: repeat(f(x, 7)), ..bar(x) }).collect()
+    let size = if version >= CHORDS_FROM_VERSION { BAR_WITH_CHORD } else { BAR_BYTES };
+    b.chunks_exact(size).map(|x| {
+        let marker = x.get(BAR_BYTES).copied().unwrap_or(0);
+        let chord = marker & 0x7f;
+        BarProfile {
+            repeat1: repeat(f(x, 5)), repeat4: repeat(f(x, 6)), repeat8: repeat(f(x, 7)),
+            chord: if chord <= 36 { chord } else { 0 }, reprise: marker & 0x80 != 0 && chord <= 36, ..bar(x)
+        }
+    }).collect()
 }
 
 /// Bytes per stored beat: its time (ms, i32) and flags (bit 0 downbeat, bit 1 sure).
@@ -269,6 +287,9 @@ fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
 /// breakdown and filled the rest from its last second. In that case all four
 /// parts stay exactly the same distance below the mix even as it fades.
 pub const COMPATIBLE_FROM: i32 = 39;
+/// Earlier measurements may contain a copied ending. Optional new
+/// harmonic information never requires downloading a song again.
+const COMPLETE_ENDING: i32 = 40;
 
 fn repeated_ending(levels: &[u8], parts: &[u8], duration: i64, stop: i64) -> bool {
     let n = levels.len();
@@ -289,9 +310,23 @@ pub fn put_measured(c: &Connection, a: TrackAnalysis, expected_ms: i64) -> rusql
     let read = |old: &TrackAnalysis| old.analysis_version >= COMPATIBLE_FROM
         && matches_duration(old.duration_ms, expected_ms)
         && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source)
-        && (old.analysis_version >= ANALYSIS_VERSION || !old.tail.as_ref().is_some_and(|t|
+        && (old.analysis_version >= COMPLETE_ENDING || !old.tail.as_ref().is_some_and(|t|
             repeated_ending(&t.levels, &t.parts, old.duration_ms, old.silence_end_ms)));
     if let Some(mut old) = get(c, &a.song_id)?.filter(|old| read(old) && old.duration_ms.abs_diff(a.duration_ms) <= 1000) {
+        // A new pass over exactly the same bars can supply the missing
+        // harmony without overwriting the model's grid, voices or cues.
+        let aligned = |x: &[BarProfile], y: &[BarProfile]| x.len() == y.len() && x.iter().zip(y).all(|(m, n)|
+            m.start_ms == n.start_ms && m.level_db == n.level_db && m.low_db == n.low_db && m.pulse == n.pulse);
+        let mut filled = false;
+        if old.analysis_version == COMPLETE_ENDING && a.analysis_version == CHORDS_FROM_VERSION
+            && old.duration_ms == a.duration_ms && aligned(&old.intro_bars, &a.intro_bars) && aligned(&old.outro_bars, &a.outro_bars)
+            && a.intro_bars.iter().chain(&a.outro_bars).any(|b| b.chord != 0 || b.reprise) {
+            for (bar, fresh) in old.intro_bars.iter_mut().chain(&mut old.outro_bars).zip(a.intro_bars.iter().chain(&a.outro_bars)) {
+                (bar.chord, bar.reprise) = (fresh.chord, fresh.reprise);
+            }
+            old.analysis_version = CHORDS_FROM_VERSION;
+            filled = true;
+        }
         // An ordinary read can supply the stereo waveform missing from an older
         // analysis. Keep the model's beat grid and only copy time-aligned data.
         if old.duration_ms == a.duration_ms && old.overview.is_empty() && a.overview.len() == TrackAnalysis::OVERVIEW_BINS {
@@ -303,6 +338,9 @@ pub fn put_measured(c: &Connection, a: TrackAnalysis, expected_ms: i64) -> rusql
                     }
                 }
             }
+            filled = true;
+        }
+        if filled {
             put(c, &old)?;
         }
         return Ok(old);
@@ -446,7 +484,7 @@ fn current(r: &rusqlite::Row, expected_ms: i64) -> rusqlite::Result<bool> {
     if version < COMPATIBLE_FROM || !r.get_ref(1)?.as_blob().is_ok_and(VocalCurve::reads) { return Ok(false); }
     let duration_ms = r.get(2)?;
     if !matches_duration(duration_ms, expected_ms) { return Ok(false); }
-    if version >= ANALYSIS_VERSION { return Ok(true); }
+    if version >= COMPLETE_ENDING { return Ok(true); }
     let curves = Curves::read(r.get_ref(4)?.as_blob().unwrap_or_default());
     Ok(!repeated_ending(curves.levels[1], curves.parts[1], duration_ms, r.get(3)?))
 }
@@ -454,7 +492,7 @@ fn current(r: &rusqlite::Row, expected_ms: i64) -> rusqlite::Result<bool> {
 /// Which songs (id, expected ms or 0) lack a current analysis or a readable vocal curve.
 pub fn missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
     let mut st = c.prepare_cached(&format!("{ROWS_AND_CURVES} AND t.song_id=?1"))?;
-    songs.iter().map(|&(id, ms)| Ok(!st.query_row(params![id, ANALYSIS_VERSION], |r| current(r, ms)).optional()?.unwrap_or(false))).collect()
+    songs.iter().map(|&(id, ms)| Ok(!st.query_row(params![id, COMPLETE_ENDING], |r| current(r, ms)).optional()?.unwrap_or(false))).collect()
 }
 
 /// A song measured as it is decoded, fed buffer by buffer.
@@ -506,6 +544,7 @@ mod tests {
             repeat1: (i > 0).then_some(0.3),
             repeat4: (i % 2 == 0).then_some(0.9 - 0.1 * i as f32),
             repeat8: (i == 1).then_some(0.5),
+            chord: (i + 1) as u8, reprise: i == 2,
         };
         let beat = |i: i64| Beat { at_ms: 500 * i - 250, downbeat: i % 4 == 0, sure: i % 3 != 0 };
         let edge = |db: f32| Edge { db, levels: vec![(-db * 2.0) as u8; 300], bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect(), ..Edge::default() };
@@ -579,6 +618,17 @@ mod tests {
                 assert_eq!(edge, Some(expected), "old and truncated rows retain the fingerprint");
             }
         }
+        let older = encode_bars(&a.intro_bars, 40);
+        assert_eq!(older.len(), 4 * 36);
+        let expected: Vec<_> = a.intro_bars.iter().map(|b| BarProfile { chord: 0, reprise: false, ..*b }).collect();
+        assert_eq!(decode_bars(&older, 40), expected);
+        let mut damaged = encode_bars(&a.intro_bars, 41);
+        damaged[36] = 255;
+        damaged.pop();
+        let partial = decode_bars(&damaged, 41);
+        assert_eq!(partial.len(), 3);
+        assert_eq!(partial[0], expected[0]);
+        assert_eq!(partial[2], a.intro_bars[2]);
         // A reader and writer that both change the layout still round-trip. Check the
         // version 26 bytes, before bars kept their repeats, independently of both.
         put(&c, &TrackAnalysis { analysis_version: 26, ..a.clone() }).unwrap();
@@ -592,7 +642,7 @@ mod tests {
         // A tentative downbeat at -250 ms and a sure beat at +250 ms.
         assert_eq!(beats[..10], [0x06, 0xff, 0xff, 0xff, 1, 0xfa, 0, 0, 0, 2]);
         let got = get(&c, "a").unwrap().expect("the row");
-        let unrepeated: Vec<BarProfile> = a.intro_bars.iter().map(|b| BarProfile { repeat1: None, repeat4: None, repeat8: None, ..*b }).collect();
+        let unrepeated: Vec<BarProfile> = a.intro_bars.iter().map(|b| BarProfile { repeat1: None, repeat4: None, repeat8: None, chord: 0, reprise: false, ..*b }).collect();
         assert_eq!(got.intro_bars, unrepeated, "old bars come back as they were measured");
     }
 
@@ -711,6 +761,25 @@ mod tests {
         old.overview.clone_from(&fresh.overview);
         assert_eq!(put_measured(&c, fresh, old.duration_ms).unwrap(), old);
         assert_eq!(get(&c, "s").unwrap().unwrap(), old);
+    }
+
+    #[test]
+    fn matching_bars_gain_harmony_without_losing_the_model_read() {
+        let c = nori_db::open("", "s").unwrap();
+        let old = TrackAnalysis {
+            song_id: "s".into(), analysis_version: 40, duration_ms: 90_000,
+            intro_grid_source: crate::beats::GRID_NEURAL, outro_grid_source: crate::beats::GRID_CHECKED,
+            intro_bars: vec![BarProfile { start_ms: 120, voice: 0.9, change: 0.7, ..Default::default() }], ..Default::default()
+        };
+        put(&c, &old).unwrap();
+        let mut fresh = TrackAnalysis { analysis_version: 41, ..old.clone() };
+        fresh.intro_bars[0] = BarProfile { start_ms: 620, chord: 22, reprise: true, ..Default::default() };
+        assert_eq!(put_measured(&c, fresh.clone(), old.duration_ms).unwrap(), old);
+        fresh.intro_bars[0].start_ms = 120;
+        let stored = put_measured(&c, fresh, old.duration_ms).unwrap();
+        assert_eq!(stored.analysis_version, 41);
+        assert_eq!(stored.intro_bars[0], BarProfile { chord: 22, reprise: true, ..old.intro_bars[0] });
+        assert_eq!(get(&c, "s").unwrap().unwrap(), stored);
     }
 
     #[test]

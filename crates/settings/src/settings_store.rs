@@ -1562,7 +1562,7 @@ mod tests {
             (StoredPrefs { headphone: HeadphoneSound::Natural, ..a.clone() }, APPLY_AUDIO | SOUND),
             (StoredPrefs { level: Level::Loud, ..a.clone() }, APPLY_GAIN),
             (StoredPrefs { crossfade_sec: 6, ..a.clone() }, APPLY_AUDIO | REPLAN),
-            (StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..a.clone() }, APPLY_AUDIO | REPLAN),
+            (StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..a.clone() }, APPLY_AUDIO | REPLAN),
             (StoredPrefs { hi_res: !a.hi_res, ..a.clone() }, PLAYER),
             (StoredPrefs { cache_mb: 4096, ..a.clone() }, CACHE_LIMIT),
         ];
@@ -1732,10 +1732,22 @@ mod tests {
         assert!(!SettingsStore::open(&path, Writer::default()).unwrap().prefs.remote_control);
     }
 
-    /// AutoMix stored as a switch: on is Smooth, off is Off, and the choice is written at once.
+    #[test]
+    fn both_legacy_automix_modes_open_as_dj_and_keep_its_storage_code() {
+        for (old, on) in [(0, false), (1, true), (2, true), (3, false), (-1, false)] {
+            let raw = HashMap::from([("autoMix".into(), PrefValue::Number { v: old })]);
+            let (prefs, saved) = open_old("automix-mode", &raw);
+            assert_eq!(prefs.auto_mix.on(), on, "{old}");
+            if on || old == 0 {
+                assert_eq!(saved["autoMix"], PrefValue::Number { v: if on { 2 } else { 0 } });
+            }
+        }
+    }
+
+    /// AutoMix stored as a switch: on is DJ, off is Off, and the choice is written at once.
     #[test]
     fn auto_mix_switch_becomes_its_mode() {
-        for (on, mode) in [(true, crate::settings::AutoMixMode::Smooth), (false, crate::settings::AutoMixMode::Off)] {
+        for (on, mode) in [(true, crate::settings::AutoMixMode::Dj), (false, crate::settings::AutoMixMode::Off)] {
             let dir = nori_testdir::TempDir::new(&format!("automix-switch-{on}"));
             let path = dir.join("nori.db").display().to_string();
             {
@@ -1745,7 +1757,7 @@ mod tests {
             }
             let migrated = SettingsStore::open(&path, Writer::default()).unwrap();
             assert_eq!(migrated.prefs.auto_mix, mode);
-            assert_eq!(read(&migrated.db.lock()).unwrap().get("autoMix"), Some(&PrefValue::Number { v: mode as i32 }), "written as the mode");
+            assert_eq!(read(&migrated.db.lock()).unwrap().get("autoMix"), Some(&PrefValue::Number { v: if on { 2 } else { 0 } }), "written as the mode");
         }
     }
 

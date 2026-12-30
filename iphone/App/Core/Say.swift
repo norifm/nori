@@ -724,9 +724,8 @@ enum Say {
     /// A first-run answer's name and the line under it, by its name in the core.
     static func setupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {
-        case "NoMixing": return (L("No mixing"), L("Songs play whole, one after another"))
-        case "AutoMix": return (L("AutoMix"), L("Blends each song into the next, on the beat"))
-        default: return (L("DJ"), L("Loops, tempo bends and drops, like a DJ"))
+        case "AutoMix": return (L("AutoMix"), L("Loops, tempo bends and drops, like a DJ"))
+        default: return (L("No mixing"), L("Songs play whole, one after another"))
         }
     }
     static var serverUrl: String { L("Server URL") }

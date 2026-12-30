@@ -8,6 +8,7 @@ use crate::engine::{Heard, Host, Outgoing, Planning, Plans, StreamFormat, Stream
 use crate::heard::{HeardTracker, PlayerNow, Seen, StreamAt};
 use crate::key::ItemKey;
 use crate::pcm::Format;
+use crate::played::PickupFallback;
 use crate::playlist::Playlist;
 use crate::queue::{measure_ahead, ErrorRun, OnError, PlaybackError};
 use crate::stage::{no_facts, Preparing, SongFacts, SongStages, StageSpec, Tap};
@@ -31,7 +32,7 @@ const SETTLED_AHEAD_US: i64 = 30_000_000;
 /// How often a passage is asked for while the song's bytes are still coming.
 const APART_AGAIN_MS: i64 = 1_000;
 /// Most buffers offered per turn.
-const BUFFERS_PER_TURN: usize = 256;
+pub(crate) const BUFFERS_PER_TURN: usize = 256;
 
 /// One song opened for reading, as decoded interleaved buffers (16-bit, or float for high quality).
 pub trait Reading {
@@ -128,6 +129,12 @@ pub trait Songs {
 
 /// The app around the player: planner, analysis store, log.
 pub trait App: Host {
+    /// An already prepared alternative using the same held ending, if the
+    /// next singer is still there when the next stream is opened.
+    fn sung_opening(&mut self, _pair: (u64, u64), _plan: &crate::engine::Plan) -> Option<TransitionPlan> {
+        None
+    }
+
     /// The clock for the next engine calls ([`Host::now_ms`] returns it).
     fn clock(&mut self, now_ms: i64);
     /// AutoMix is on (upcoming songs are measured).
@@ -2022,10 +2029,16 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         }
     }
 
+    fn finish_pickup(&mut self, why: PickupFallback) -> bool {
+        if !self.engine.pickup_pending() { return true; }
+        let why = if self.hungry { PickupFallback::TurnLimit } else { why };
+        self.call(|e, d, a| e.finish_pickup(d, a, why))
+    }
+
     fn render(&mut self) {
         self.hungry = false;
         // What a splice left to run again goes first.
-        if !self.sink.fill() {
+        if !self.sink.fill() || !self.finish_pickup(PickupFallback::OutputFull) {
             return;
         }
         if !self.engine.holding() {
@@ -2049,6 +2062,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 self.hungry = false;
                 return;
             }
+        }
+        // No more ready input or no more buffers in this turn. Never
+        // postpone an incomplete pickup until another decoder wake.
+        if !self.finish_pickup(PickupFallback::ReaderPending) {
+            self.hungry = false;
+            return;
         }
         if self.head.reader().is_some_and(|r| r.ended()) && (self.at_queue_end() || self.head.failed()) && !self.sink.source_ended() {
             if self.call(|e, d, a| e.play_to_end_of_stream(d, a)) {
@@ -2090,6 +2109,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                     if alternate.is_some() && r.seq != self.seqs[r.index] { return false }
                     read.after = After::Failed { index: r.index, kind, why, alternate };
                 }
+            }
+            // Finish a truncated slice before switching to another stream.
+            if self.engine.pickup_pending() {
+                let mut fed = Fed::new(&mut self.sink, &mut self.burst, self.now_ms);
+                if !self.engine.finish_pickup(&mut fed, &mut self.app, PickupFallback::ReaderEnded) { return false; }
             }
             let (i, end) = (read.reader.index, read.reader.offset_us + read.reader.r.duration_us());
             if matches!(read.after, After::Failed { .. }) {
@@ -2157,6 +2181,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let serial = self.new_serial();
             let song = self.tell(n, serial, gain, 0);
             let reader = self.reader(n, end, next, &song, 0);
+            let pair = (self.seqs[i], reader.seq);
+            let original = self.song_stages.is_empty() && reader.r.in_step() && self.head.reader().is_some_and(|r| r.r.in_step());
             let outgoing = std::mem::replace(&mut self.head.read_mut().expect("reading").reader, reader);
             if beside {
                 self.engine.set_deck(Box::new(outgoing), read_us, end_us);
@@ -2165,7 +2191,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let unsung = self.take_apart(&self.id_at(n), key.as_deref());
             self.may_part_again(n);
             self.engine.set_unsung(unsung);
-            let mix_in_ms = self.call(|e, d, a| e.handle_discontinuity(d, a));
+            let mix_in_ms = self.call(|e, d, a| e.begin_stream(d, a, |app, streams, plan| {
+                if !original || streams != pair || app.listened_along() { return None; }
+                app.sung_opening(pair, plan)
+            }));
             self.engine.set_output_stream_offset_us(end);
             self.engine.set_gain(gain);
             self.engine.set_song(song);

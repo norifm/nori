@@ -1314,6 +1314,34 @@ pub struct SourceParts {
 mod tests {
     use super::*;
 
+    /// Older devices neither say nor know how far a handed queue's order is settled.
+    #[test]
+    fn a_handoff_reads_across_versions() {
+        let read = |marks: &str| {
+            let text = format!(r#"{{"op":"replace","songs":[],"index":0,"position_ms":0,"play":true,"marks":{marks}}}"#);
+            let Op::Replace { marks, .. } = serde_json::from_str(&text).unwrap() else { panic!() };
+            marks.unwrap()
+        };
+        let old = QueueMarks { queued: vec![2], auto: vec![3], ..Default::default() };
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"queued":[2],"auto":[3]}"#, "nothing new to say");
+        assert_eq!(read(r#"{"queued":[2],"auto":[3]}"#), old);
+        for odd in ["null", "-1", "1.5", r#""4""#, "[4]", "{}", "4294967296"] {
+            assert_eq!(read(&format!(r#"{{"queued":[2],"auto":[3],"arranged":{odd}}}"#)), old, "{odd}");
+        }
+        let new = QueueMarks { arranged: Some(4), ..old.clone() };
+        let sent = serde_json::to_string(&new).unwrap();
+        assert_eq!(read(&sent), new);
+
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Older {
+            queued: Vec<u32>,
+            auto: Vec<u32>,
+        }
+        let older: Older = serde_json::from_str(&sent).unwrap();
+        assert_eq!((older.queued, older.auto), (old.queued, old.auto));
+    }
+
     #[test]
     fn catalog_messages_omit_only_fields_the_reader_reconstructs() {
         let song = Song {

@@ -194,8 +194,8 @@ if want automix; then section "AutoMix measures the songs coming up on the devic
   "$app" play "album:$album" >/dev/null
   check "the album starts on its first song" wait_for songId "$first" 20
   check "the album plays" sounds 20
-  "$app" set autoMix smooth >/dev/null
-  check "AutoMix is on" wait_for autoMix SMOOTH 10
+  "$app" set autoMix dj >/dev/null
+  check "AutoMix is on" wait_for autoMix DJ 10
   measured() { [ "$("$app" measured "$1")" = true ]; }
   if check "another song is queued" wait_for upNext "!" 10; then
     check "the next song has an analysis" wait_until 120 measured "${WAITED%% *}"

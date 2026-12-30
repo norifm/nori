@@ -40,7 +40,7 @@ impl Core {
     }
 
     pub(crate) fn queue_taken_at(&self, stored: Option<QueueAt>, heard: Option<(usize, u64)>, position_ms: u64) -> (QueueTaken, u64) {
-        self.session.playing_from(|p, origin, list| {
+        self.session.playing_from(|p, origin, list, arranged| {
             let at = QueueAt::of(p);
             let current = p.current().unwrap_or(0);
             let (index, position) = match heard {
@@ -57,6 +57,7 @@ impl Core {
                 given: None,
                 origin: origin.cloned(),
                 list: list.cloned(),
+                arranged: arranged(),
             });
             (QueueTaken { at, index: index as u32, whole, previous: None }, position)
         })
@@ -174,7 +175,7 @@ impl Core {
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
         let list = serde_json::from_value::<Option<ListAsked>>(q.list).ok().flatten();
-        let saved = crate::PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
+        let saved = crate::PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto, arranged: q.arranged };
         self.without_removed(Restorable { queue: saved, list, started: q.started, given: q.given })
     }
 
@@ -207,6 +208,7 @@ impl Core {
         // Set again, the queue follows its songs list as before it was saved.
         let list = r.list.and_then(|l| l.of_queue(&r.queue.songs));
         self.session.queue_kept(&r.queue.songs, r.started, exact, list, r.given.map(|ids| ids.iter().map(|s| crate::ItemKey::from_text(s)).collect()));
+        self.session.queue_read(&r.queue);
         r.queue
     }
 
@@ -293,6 +295,13 @@ impl Core {
     }
 }
 
+/// Where songs of a queue are left out: the kept song its play `order`, settled up to list index `last`, is settled up to
+/// then. `kept`: a list index among the songs kept.
+pub(crate) fn settled_to(order: &[u32], last: u32, kept: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let last = order.iter().position(|&i| i == last)?;
+    order[..=last].iter().rev().find_map(|&i| kept(i))
+}
+
 fn stored_song(value: rusqlite::types::ValueRef<'_>) -> Option<Song> {
     value.as_str().ok().and_then(|json| serde_json::from_str(json).ok())
 }
@@ -366,6 +375,7 @@ impl QueueTaken {
             repeat: list.repeat,
             queued: list.queued,
             auto: list.auto,
+            arranged: list.arranged,
         };
         Some(Restorable { queue, list: list.list, started: list.started, given: list.given.map(<[_]>::to_vec) })
     }
@@ -381,6 +391,8 @@ impl QueueTaken {
     pub(crate) fn play_in(&mut self, order: Option<Vec<u32>>) {
         if let Some(w) = &mut self.whole {
             w.order = order;
+            // How far the other order was arranged says nothing about this one.
+            w.arranged = None;
         }
     }
 
@@ -407,6 +419,8 @@ struct QueueWhole {
     origin: Option<crate::PageOrigin>,
     /// The songs list it follows once shuffled.
     list: Option<crate::follow::SongList>,
+    /// The list index its shuffled order is settled up to.
+    arranged: Option<u32>,
 }
 
 impl QueueWhole {
@@ -422,6 +436,7 @@ impl QueueWhole {
             repeat: kept.at.repeat,
             queued: marked(Hand::by_user),
             auto: marked(|h| h == Hand::Auto),
+            arranged: self.order.as_ref().zip(self.arranged).and_then(|(o, last)| settled_to(o, last, |i| kept.kept_at(i))),
             started: self.started,
             given: self.given.as_deref(),
             ..Default::default()
@@ -473,6 +488,8 @@ pub(crate) struct QueueList<'a> {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) arranged: Option<u32>,
     /// Songs added by hand to an empty queue started it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) started: bool,
@@ -499,6 +516,8 @@ pub(crate) struct StoredQueue {
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
     pub(crate) auto: Vec<u32>,
+    #[serde(deserialize_with = "nori_model::model::index_or_none")]
+    pub(crate) arranged: Option<u32>,
     started: bool,
     given: Option<Vec<String>>,
     /// When a previous queue was replaced, ms since the epoch (previous.rs).

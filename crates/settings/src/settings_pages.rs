@@ -770,8 +770,8 @@ mod tests {
     fn rows_follow_the_settings() {
         let live = |p: &StoredPrefs, name: &str| live(SettingsClient::Phone, p, name);
         let d = StoredPrefs::default();
-        assert!(live(&d, "crossfadeSec") && !live(&StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
-        let mixing = [StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..d.clone() }, StoredPrefs { crossfade_sec: 4, ..d.clone() }];
+        assert!(live(&d, "crossfadeSec") && !live(&StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
+        let mixing = [StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..d.clone() }, StoredPrefs { crossfade_sec: 4, ..d.clone() }];
         assert!(!live(&d, "crossfadeKeepAlbums") && mixing.iter().all(|p| live(p, "crossfadeKeepAlbums")), "only while songs mix");
         assert!(!live(&StoredPrefs { auto_fill: None, ..d.clone() }, "autoFillBasis") && live(&d, "autoFillBasis"));
         assert!(live(&d, "loudnessLevel") && !live(&StoredPrefs { replay_gain: GainMode::Off, ..d.clone() }, "loudnessLevel"));
@@ -861,7 +861,7 @@ mod tests {
     fn a_switch_grays_the_rows_under_it_and_moves_none() {
         let d = StoredPrefs::default();
         let switched = [
-            StoredPrefs { cast_devices: !d.cast_devices, auto_mix: crate::settings::AutoMixMode::Smooth, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
+            StoredPrefs { cast_devices: !d.cast_devices, auto_mix: crate::settings::AutoMixMode::Dj, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
             d.clone(),
         ];
         // Only a row's value and whether it acts may change.
@@ -1041,7 +1041,7 @@ mod tests {
         assert!(!rows.iter().any(|r| matches!(r.item, RowItem::LyricsSource { .. })), "nothing the web has no screen or work for");
         let data = page(SettingsPage::Data, SettingsClient::Web, &d, &state(&d, Output::default()), &facts());
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage]);
-        assert!(!live(SettingsClient::Web, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
+        assert!(!live(SettingsClient::Web, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
     }
 
     #[test]

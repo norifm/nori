@@ -1023,6 +1023,10 @@ pub struct PlayQueue {
     /// Indexes of the songs the queue added itself (autofill).
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub auto: Vec<u32>,
+    /// Under shuffle, the index of the last song in play order that AutoMix or the user put in its place: AutoMix
+    /// leaves the order as it is up to there. None when unknown.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub arranged: Option<u32>,
 }
 
 /// A song's cover, standing for the queue it is in.
@@ -1071,10 +1075,28 @@ pub struct QueueMarks {
     /// Indexes of the songs the queue added itself (autofill).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub auto: Vec<u32>,
+    /// How far the shuffled order is settled ([`PlayQueue::arranged`]); None from an older peer.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "index_or_none")]
+    pub arranged: Option<u32>,
     /// Songs added by hand to an empty queue started it; those carry no mark.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     pub started: bool,
+}
+
+/// An index into a queue; anything else reads as none, so that a damaged one costs nothing around it.
+pub fn index_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Index(u32),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Read::deserialize(d)? {
+        Read::Index(i) => Some(i),
+        Read::Other(_) => None,
+    })
 }
 
 /// A song's download state. `Queued` is shown for a waiting song with no stored mark; the last three are
@@ -1479,6 +1501,11 @@ pub struct BarProfile {
     pub repeat1: Option<f32>,
     pub repeat4: Option<f32>,
     pub repeat8: Option<f32>,
+    /// Stable local harmony. 0 unknown, 1..12 major, 13..24 minor,
+    /// 25..36 dominant seventh, each in chromatic order from C.
+    pub chord: u8,
+    /// A distinctive four-bar phrase here also occurs elsewhere in the song.
+    pub reprise: bool,
 }
 
 #[cfg(feature = "ffi")]
@@ -1520,7 +1547,7 @@ pub enum TransitionKind {
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
 pub enum MixStyle {
-    Smooth,
+    ShortBlend,
     Dj,
 }
 

@@ -331,7 +331,7 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     assert_eq!(mac.s.now().mix_out, None);
 
     // Only the phone enables AutoMix. A change of plan alone must reach the controller.
-    phone.s.setting("autoMix", "SMOOTH").unwrap();
+    phone.s.setting("autoMix", "DJ").unwrap();
     phone.time.clock.settle();
     let span = phone.s.now().mix_out.expect("the phone plans a into b");
     let marks = nori_engine::MixMarks::of(None, Some(span), 30_000);

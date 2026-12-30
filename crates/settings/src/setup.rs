@@ -29,10 +29,8 @@ pub enum SetupStep {
 pub enum SetupAnswer {
     /// AutoMix off: songs play whole, one after another.
     NoMixing,
-    /// AutoMix, smooth.
+    /// AutoMix with DJ transitions.
     AutoMix,
-    /// AutoMix, DJ.
-    AutoMixDj,
     /// Mobile data streams the original file.
     Original,
     /// Mobile data streams 192 kbps Opus.
@@ -66,7 +64,7 @@ pub fn setup_steps(mobile_data: bool, pairs: bool) -> Vec<SetupStep> {
 pub fn setup_answers(step: SetupStep) -> Vec<SetupAnswer> {
     use SetupAnswer::*;
     match step {
-        SetupStep::Listening => vec![NoMixing, AutoMix, AutoMixDj],
+        SetupStep::Listening => vec![NoMixing, AutoMix],
         SetupStep::Data => vec![Original, High, SaveData],
         SetupStep::Online | SetupStep::Look | SetupStep::Pair => Vec::new(),
     }
@@ -100,8 +98,7 @@ pub fn setup_settings(answer: SetupAnswer) -> Vec<SettingPick> {
     let pick = |name: &str, value: &str| vec![SettingPick { name: name.into(), value: value.into() }];
     match answer {
         SetupAnswer::NoMixing => pick("autoMix", AutoMixMode::Off.name()),
-        SetupAnswer::AutoMix => pick("autoMix", AutoMixMode::Smooth.name()),
-        SetupAnswer::AutoMixDj => pick("autoMix", AutoMixMode::Dj.name()),
+        SetupAnswer::AutoMix => pick("autoMix", AutoMixMode::Dj.name()),
         SetupAnswer::Original => pick("mobile", "0:"),
         SetupAnswer::High => pick("mobile", "192:opus"),
         SetupAnswer::SaveData => pick("mobile", "128:opus"),
@@ -135,8 +132,9 @@ mod tests {
     #[test]
     fn answers_set_their_settings() {
         let fresh = StoredPrefs::default();
-        for (answer, mix) in [(SetupAnswer::AutoMixDj, AutoMixMode::Dj), (SetupAnswer::AutoMix, AutoMixMode::Smooth), (SetupAnswer::NoMixing, AutoMixMode::Off)] {
-            let p = answered(&StoredPrefs { auto_mix: AutoMixMode::Dj, ..fresh.clone() }, answer);
+        for (answer, mix) in [(SetupAnswer::AutoMix, AutoMixMode::Dj), (SetupAnswer::NoMixing, AutoMixMode::Off)] {
+            let before = if mix.on() { AutoMixMode::Off } else { AutoMixMode::Dj };
+            let p = answered(&StoredPrefs { auto_mix: before, ..fresh.clone() }, answer);
             assert_eq!(p.auto_mix, mix, "{answer:?}");
         }
         let saving = answered(&fresh, SetupAnswer::SaveData);

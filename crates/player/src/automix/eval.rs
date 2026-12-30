@@ -1885,7 +1885,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
     let (clash_s, both_sung_s) = competing(p);
     let mut bare = p.clone();
     bare.vocal_duck = None;
-    if bare.reason.contains("voices kept apart") && bare.high_pass.is_some_and(|h| h.to_hz == plan::VOCAL_HP_TO_HZ) {
+    if bare.high_pass.is_some_and(|h| h.from_hz == plan::VOCAL_HP_FROM_HZ && h.to_hz == plan::VOCAL_HP_TO_HZ) {
         bare.high_pass = None;
     }
     let (clash_bare_s, _) = if bare != *p { competing(&bare) } else { (clash_s, both_sung_s) };
@@ -1962,10 +1962,10 @@ pub struct MixTotals {
     pub entry_max_lu: f64,
 }
 
-pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
+pub fn mix_totals(scores: &[(MixPair, MixScore)]) -> MixTotals {
     use crate::types::TransitionKind as K;
     let mut t = MixTotals::default();
-    for s in scores {
+    for (_, s) in scores {
         t.pairs += 1;
         t.duration_s += s.duration_s;
         t.double_drops += s.double_drop as usize;
@@ -2008,8 +2008,11 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
     t
 }
 
-/// Plans every pair in `style`, at its length and tempo limits, and scores the plans.
-pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
+/// The names of an outgoing and an incoming song.
+type MixPair = (&'static str, &'static str);
+
+/// Plans every pair in `style`, at its length and tempo limits, and scores the plans, each beside its songs' names.
+pub fn run_mixes(style: crate::types::MixStyle) -> Vec<(MixPair, MixScore)> {
     analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
     let deck = |name: &str| {
         let track = recording(name);
@@ -2017,10 +2020,10 @@ pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
         (&track.result.0, &track.result.1, audio)
     };
     let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() };
-    par_map(&mix_pairs(), |(a, b)| {
+    par_map(&mix_pairs(), |&(a, b)| {
         let ((ta, wa, xa), (tb, wb, xb)) = (deck(a), deck(b));
         let p = plan::plan(Some(&ta.track), Some(&tb.track), ta.track.duration_ms, tb.track.duration_ms, &settings);
-        score_mix(&p, wa, wb, (xa, xb, 44_100.0))
+        ((a, b), score_mix(&p, wa, wb, (xa, xb, 44_100.0)))
     })
 }
 
@@ -2037,7 +2040,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     assert!(t.key_ok >= 14 && t.key_near == t.keys, "{t:?}");
     assert!(t.sung_held == t.sung && t.vocal_false_alarm == 0 && t.cue_ok >= 29, "{t:?}");
 
-    let t = mix_totals(&run_mixes(crate::types::MixStyle::Smooth));
+    let t = mix_totals(&run_mixes(crate::types::MixStyle::ShortBlend));
     assert!(t.drop_hit >= 7 && t.drop_skipped == 0, "{t:?}");
     assert!(t.swaps >= 11 && t.swap_on_bar == t.swaps && t.swap_on_phrase == t.swaps && t.start_on_phrase >= 10, "swaps and starts on the bar and phrase: {t:?}");
     assert!(t.cap_broken == 0 && t.coda_s == 0.0 && t.dead_runup_s == 0.0, "{t:?}");
@@ -2046,19 +2049,48 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     // DJ can use longer instrumental run-ups. Both styles keep the two cold vocal openings intact.
     let mixes = run_mixes(crate::types::MixStyle::Dj);
     // A song too far off in tempo is switched to, and an intro as loud as its drop may play then.
-    let dips: f64 = mixes.iter().filter(|m| m.kind.beat_matched()).map(|m| m.dip_s).sum();
+    let dips: f64 = mixes.iter().filter(|(_, m)| m.kind.beat_matched()).map(|(_, m)| m.dip_s).sum();
     let dj = mix_totals(&mixes);
     assert!(dj.duration_s >= 1.5 * t.duration_s && dj.drop_hit >= 10 && dj.drop_skipped == 0 && dj.double_drops >= 1, "{dj:?}");
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
-    assert!(dj.cuts == 0 && dj.beat_matched >= 15 && dj.skip_in_s <= 40.0 && dips <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
+    assert!(dj.cuts == 0 && dj.skip_in_s <= 40.0 && dips <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
+    // Every pair by name and in order, with whether its songs have to share a beat. A count lets one mix lost pay for
+    // another gained, and the last matches in it were had by leaving a verse early. The three hard ones may do without.
+    // With or without a beat, they finish the singing, keep the voices apart and skip no more than an ordinary mix may.
+    let expected = [
+        (("house-outro-124", "long-intro-124"), true),
+        (("house-outro-124", "build-drop-126"), true),
+        (("house-outro-124", "short-intro-124"), true),
+        (("sung-end-120", "sung-cold-120"), true),
+        (("sung-end-120", "sung-intro-122"), true),
+        (("coda-126", "long-intro-124"), true),
+        (("coda-126", "short-intro-124"), true),
+        (("keys-coda-120", "short-intro-124"), true),
+        (("hidden-128", "short-intro-124"), true),
+        (("hidden-long-128", "short-intro-124"), true),
+        (("tail-silence-128", "lead-silence-128"), true),
+        (("house-124", "techno-detuned-130"), true),
+        (("techno-detuned-130", "dnb-174"), false),
+        (("pop-swing-96", "shuffle-84"), false),
+        (("rock-detuned-140", "halftime-140"), false),
+        (("breakdown-124", "long-intro-124"), true),
+    ];
+    assert_eq!(mixes.iter().map(|m| m.0).collect::<Vec<_>>(), expected.map(|e| e.0), "every pair planned once, in order");
+    for ((pair, m), (_, on_beat)) in mixes.iter().zip(expected) {
+        if on_beat {
+            assert!(m.kind.beat_matched(), "{pair:?} shares no beat: {m:?}");
+        } else {
+            assert!(m.sung_lost_s <= 0.5 && m.clash_s == 0.0 && m.skip_out_s <= plan::MAX_SKIP_MS as f64 / 1000.0, "{pair:?} spoils the singing or the ending: {m:?}");
+        }
+    }
     assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 4 >= dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
     // at once are a little louder than one.
     assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 14.0 && dj.both_sung_s <= 14.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
-    // Two of them have no place for a mix at their end: they are left between two lines, some phrases sooner.
-    assert!(dj.sung_lost_s <= 60.0, "{dj:?}");
+    // None is left in the middle of its singing for the sake of a beat: the limit is that of the short blends.
+    assert!(dj.sung_lost_s <= 18.0, "{dj:?}");
     // The last lines are sung over a looped, unsung opening, for as long as makes a mix of it.
     assert!(dj.sung_under_s <= 135.0, "{dj:?}");
 
@@ -2292,7 +2324,7 @@ fn beats_and_mixes_are_accurate() {
     assert!(level + 4 >= ends.len(), "{level} of {} ends at the true level", ends.len());
     assert!(mean(|e| e.lock20) >= 0.90 && mean(|e| e.lock10) >= 0.70, "Lock@20 {:.3}, Lock@10 {:.3}", mean(|e| e.lock20), mean(|e| e.lock10));
     assert!(mean(|e| e.downbeats) >= 0.98, "bar starts {:.3}", mean(|e| e.downbeats));
-    for style in [crate::types::MixStyle::Smooth, crate::types::MixStyle::Dj] {
+    for style in [crate::types::MixStyle::ShortBlend, crate::types::MixStyle::Dj] {
         let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() };
         // The beats in a breakdown of pads alone are the rhythm model's to hear: their swells peak 30 ms late.
         let pairs: Vec<_> = mix_pairs().into_iter().filter(|(a, _)| *a != "breakdown-124").collect();
@@ -2315,7 +2347,7 @@ fn beats_and_mixes_are_accurate() {
 #[test]
 fn no_lone_band_after_the_bass_goes() {
     analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
-    for style in [crate::types::MixStyle::Smooth, crate::types::MixStyle::Dj] {
+    for style in [crate::types::MixStyle::ShortBlend, crate::types::MixStyle::Dj] {
         for previous in [None, Some(crate::types::TransitionKind::FilterRide), Some(crate::types::TransitionKind::BeatMatched)] {
             let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, previous, ..Default::default() };
             for (a, b) in mix_pairs() {

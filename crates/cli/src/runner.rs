@@ -2455,13 +2455,13 @@ mod tests {
         let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann"), saved("b", "Bob")]);
         dump("settings-change-before", &settings_page(&mut r, &mut app, &rx));
         r.carry(&mut app, Cmd::NewGroup("Mine".into()));
-        r.carry(&mut app, Cmd::Setting("autoMix".into(), "SMOOTH".into()));
+        r.carry(&mut app, Cmd::Setting("autoMix".into(), "DJ".into()));
         r.carry(&mut app, Cmd::RenameProfile("a".into(), "Anna".into()));
         r.carry(&mut app, Cmd::ProfileIcon("a".into(), nori_core::settings::ProfileIcon::Think));
         let s = draw(&mut app, 140, 40);
         dump("settings-change-after", &s);
         assert!(s.contains("Mine  no profiles yet"), "the group made is listed:\n{s}");
-        assert_eq!(app.prefs.auto_mix, nori_core::settings::AutoMixMode::Smooth);
+        assert_eq!(app.prefs.auto_mix, nori_core::settings::AutoMixMode::Dj);
         assert!(s.contains("Anna  ann · in use") && s.lines().next().unwrap().contains("Anna"), "renamed, in the list and on the top line:\n{s}");
         assert_eq!(app.prefs.servers.iter().find(|s| s.id == "a").map(|s| s.icon), Some(nori_core::settings::ProfileIcon::Think));
         r.session.take().unwrap().close();

@@ -66,9 +66,8 @@
   void ask<Uint8Array<ArrayBuffer>[]>("setup_covers").then((covers) => (played = covers.map((c) => URL.createObjectURL(new Blob([c], { type: "image/webp" })))));
 
   /** Where each of `style`'s songs starts after the last, as a share of a cover's side, and how much of each
-   * cover fades in over the one before: albums apart with a cut between; songs that flow overlapping,
-   * blended; nonstop drawn close, blended longer. */
-  const spacing = (style: string | undefined): [number, number] => (style === "AutoMix" ? [0.72, 0.28] : style === "AutoMixDj" ? [0.5, 0.5] : [1.12, 0]);
+   * cover fades in over the one before it. AutoMix blends the covers. Otherwise they stay apart. */
+  const spacing = (style: string | undefined): [number, number] => (style === "AutoMix" ? [0.5, 0.5] : [1.12, 0]);
   const motion = () => ({ duration: still() ? 0 : 320, easing: cubicOut });
   const stepBy = new Tween(spacing(undefined)[0]);
   const fade = new Tween(0);
@@ -78,7 +77,7 @@
     const [s, f] = spacing(chosen);
     void stepBy.set(s, motion());
     void fade.set(f, motion());
-    void beat.set(chosen === "AutoMixDj" ? 1 : 0, motion());
+    void beat.set(chosen === "AutoMix" ? 1 : 0, motion());
   });
 
   /** The preview's width; a cover's side fits the widest arrangement. */

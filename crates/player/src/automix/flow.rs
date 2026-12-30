@@ -5,6 +5,10 @@
 
 mod intro;
 mod passage;
+mod run;
+pub use run::Run;
+pub(super) use run::Shape;
+mod texture;
 
 use intro::Intro;
 use passage::Passage;
@@ -15,9 +19,11 @@ use crate::types::{AutoMixSettings, Edge, MixStyle, TrackAnalysis};
 
 /// The songs looked through for each next one. None is passed over more often than this.
 pub const LOOK: usize = 10;
-/// Audition three songs, or a fourth for a weak DJ shortlist.
+/// Initial shortlist. DJ runs can spend additional auditions on a weak result.
 /// Each can check one alternate arrangement on a musical conflict.
 const TRIED: usize = 3;
+/// How much a reserve has to improve on a shortlisted plan.
+pub(super) const RESERVE_MARGIN: f64 = 0.55;
 /// The shortest steady run a mix is laid over, bars.
 const STEADY_BARS: f64 = 4.0;
 /// Keys this far apart on the Camelot wheel are as bad as any.
@@ -38,6 +44,9 @@ pub struct Ends {
     intro: Option<Intro>,
     opening: Option<Passage>,
     closing: Option<Passage>,
+    treble: Option<f64>,
+    texture: Option<texture::Opening>,
+    cues: super::plan::phrases::Cues,
 }
 
 /// Live drummers can leave the fixed grid early. A run of measured
@@ -58,6 +67,12 @@ fn continues(song: &TrackAnalysis) -> bool {
     false
 }
 
+/// Use the same input as opening nomination for the absolute preference
+/// model. Missing data must not look like a perfect spectral match.
+pub(super) fn texture_fit(out: &TrackAnalysis, inc: &TrackAnalysis) -> Option<f64> {
+    Some(texture::Opening::of(inc)?.fit(texture::treble(out.tail.as_ref()?)?))
+}
+
 impl Ends {
     pub fn of(a: &TrackAnalysis) -> Ends {
         let bare = |x: TrackAnalysis| TrackAnalysis { intro_bars: Vec::new(), outro_bars: Vec::new(), intro_beats: Vec::new(), outro_beats: Vec::new(), ..x };
@@ -71,6 +86,9 @@ impl Ends {
             intro: Intro::of(a),
             opening: Passage::of(a, false),
             closing: Passage::of(a, true),
+            treble: a.tail.as_ref().and_then(texture::treble),
+            texture: texture::Opening::of(a),
+            cues: super::plan::phrases::Cues::of(a),
             start: (steady(&start, start.intro_grid_from_ms, start.intro_grid_to_ms) && start.intro_grid_from_ms - start.silence_start_ms <= MAX_SKIP_MS).then(|| bare(start)),
             end: (steady(&end, end.outro_grid_from_ms, end.outro_grid_to_ms) && (fixed || follows_hits)).then(|| bare(end)),
         }
@@ -134,10 +152,7 @@ impl Ends {
 
     /// How soon `next` is tried after this song, the higher the sooner; None where the two cannot be on one beat.
     fn hopes(&self, next: &Ends, s: &AutoMixSettings) -> Option<f64> {
-        let carries = self.carries(next, s)?;
-        if s.style == MixStyle::Smooth {
-            return Some(carries);
-        }
+        self.carries(next, s)?;
         // Try songs that need a tempo change on only one deck first.
         let gap = (match_ratio(self.end.as_ref()?.bpm, next.start.as_ref()?.bpm) - 1.0).abs();
         Some(if gap <= tempo_limit(s) { 1.0 } else { 0.0 })
@@ -178,16 +193,16 @@ fn continuation(pick: usize, near: &[Waiting], s: &AutoMixSettings) -> f64 {
 /// mix well the one whose mix is worth the most (`worth`, None without a reliable score), else the first in turn. A song
 /// that has waited long enough goes first.
 pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(usize) -> Option<f64>) -> usize {
-    if near.first().is_none_or(|w| w.passed >= LOOK) {
+    if s.style != MixStyle::Dj || near.first().is_none_or(|w| w.passed >= LOOK) {
         return 0;
     }
     let mut fits: Vec<_> = near.iter().enumerate().filter(|(i, w)| *i == 0 || w.free)
         .filter_map(|(i, w)| Some((i, end.hopes(w.ends?, s)?, 0.0_f64))).collect();
-    if s.style == MixStyle::Dj && fits.is_empty() {
+    if fits.is_empty() {
         return end.closing.as_ref().map_or(0, |tail| tail.retry(near, worth));
     }
     fits.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if s.style == MixStyle::Dj && fits.len() > TRIED {
+    if fits.len() > TRIED {
         // Keep the first tempo-compatible song in contention. Within
         // each class, replace queue order only with comparable evidence.
         let rest = &mut fits[1..];
@@ -206,7 +221,7 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
     let shortlist = &fits[..fits.len().min(TRIED)];
     let winner = shortlist.iter().filter_map(|&(i, ..)| {
         let score = worth(i)?;
-        let bonus = if s.style == MixStyle::Dj && score >= 1.2 && shortlist.len() > 1 {
+        let bonus = if score >= 1.2 && shortlist.len() > 1 {
             0.1 * continuation(i, near, s)
         } else { 0.0 };
         Some((i, score, score + bonus))
@@ -215,7 +230,7 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
     // The first song may have a good handoff despite a distant tempo.
     // Before moving it aside for a weak choice, use a vacant audition
     // slot to compare the two finished plans. Keep the same search cap.
-    if s.style == MixStyle::Dj && shortlist.len() < TRIED && near[0].ends.is_some()
+    if shortlist.len() < TRIED && near[0].ends.is_some()
         && !shortlist.iter().any(|r| r.0 == 0) {
         let Some((pick, best)) = winner else { return 0 };
         if best < 1.2 && worth(0).is_some_and(|first| first >= best) { return 0; }
@@ -228,7 +243,7 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
         None if shortlist.iter().any(|r| r.0 == 0) => (0, 0.0),
         None => return 0,
     };
-    if s.style != MixStyle::Dj || best >= 1.2 || fits.len() < TRIED { return pick; }
+    if best >= 1.2 || fits.len() < TRIED { return pick; }
     // Preserve the one-deck reserve for particularly weak shortlists.
     // The two reserve paths share a single extra song.
     if best < 0.85 {
@@ -236,7 +251,7 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
             .filter_map(|&(i, ..)| Some((i, end.opening(near[i].ends?)?)))
             .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
         if let Some((i, _)) = reserve {
-            return if worth(i).is_some_and(|score| score > (best + 0.55).max(1.2)) { i } else { pick };
+            return if worth(i).is_some_and(|score| score > (best + RESERVE_MARGIN).max(1.2)) { i } else { pick };
         }
     }
     // An earlier phrase may work even when the fixed grids do not.
@@ -248,9 +263,236 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
         .filter_map(|(i, w)| Some((i, w.ends?.intro.as_ref()?.chance(tail.outro_bpm)?)))
         .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
     if let Some((i, _)) = reserve {
-        if worth(i).is_some_and(|score| score >= (best + 0.55).max(1.2)) { return i; }
+        if worth(i).is_some_and(|score| score >= (best + RESERVE_MARGIN).max(1.2)) { return i; }
     }
     pick
+}
+
+/// The last check before displacing the current shuffle choice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Audition {
+    /// Compare already measured openings for a recurring pattern.
+    Contrast { current: usize },
+    Pickup,
+    Compare { current: usize, texture_gain: f64 },
+}
+
+/// Choose the next entry of a DJ run. Keep decisive matches cheap. For a
+/// weak opening audition up to three more songs, then compare the way out of
+/// two close choices. A large treble change can nominate two more openings.
+/// One remaining challenger can displace a weak result on the sound of
+/// the actual handoff. All callbacks operate on queue positions in `near`.
+/// The first argument to `following` is the preceding entry on this
+/// route, or None when the route leads straight from the playing song.
+/// `prepared` identifies the winner's exit from the preceding draw.
+/// Its full assessment is available through `worth` at no extra cost.
+pub fn next_in_run(
+    end: &Ends, near: &[Waiting], s: &AutoMixSettings, prepared: Option<usize>,
+    worth: impl Fn(usize) -> Option<f64>, following: impl Fn(Option<usize>, usize, usize) -> Option<f64>,
+    accept: impl Fn(usize, Audition) -> bool,
+) -> usize {
+    if s.style != MixStyle::Dj || !s.keep_pitch || s.max_tempo_change_pct != MixStyle::Dj.tempo_pct()
+        || near.len() < 3 || near.len() > LOOK || near[0].passed >= LOOK || near.iter().any(|w| w.ends.is_none())
+    {
+        return next(end, near, s, worth);
+    }
+    // A second opinion can revisit the same pair. Cache refusals as well
+    // as scores by queue position within this decision.
+    let memo = std::cell::Cell::new([None; LOOK]);
+    let probe = |i: usize| {
+        let mut scores = memo.get();
+        if let Some(value) = scores[i] { return value; }
+        let value = worth(i);
+        scores[i] = Some(value);
+        memo.set(scores);
+        value
+    };
+    let mut first = next(end, near, s, probe);
+    // Compare the exit again at its new position. Leave the first
+    // song in place if its opening was never examined. A continuation
+    // bonus is at most a tenth, so require a larger lead to overrule it.
+    if let Some(i) = prepared.filter(|&i| i < near.len() && (i == 0 || near[i].free) && i != first) {
+        if let Some(Some(current)) = memo.get()[first] {
+            if probe(i).is_some_and(|v| v >= 1.2 && v > current + 0.1) { first = i; }
+        }
+    }
+    let mut scores = memo.get();
+    let pick = expand(end, near, s, probe, first, &mut scores).unwrap_or_else(||
+        choose_route(near, s, first, &scores, following, |i, current| accept(i, Audition::Contrast { current })));
+    let Some(last) = end.treble else { return pick };
+    if let Some(i) = texture::compare(last, near, pick, probe) {
+        return if accept(i, Audition::Pickup) { i } else { pick };
+    }
+    if !s.filter_effects || !s.beat_match || s.gapless { return pick; }
+    let Some((i, texture_gain)) = texture::alternative(last, near, pick) else { return pick };
+    // A failed beat match can be an excellent exchange at the original
+    // speeds. Keep a solid result, including one found by lookahead.
+    if probe(pick).is_some_and(|score| score >= 0.85) { return pick; }
+    if accept(i, Audition::Compare { current: pick, texture_gain }) { i } else { pick }
+}
+
+type Trials = [Option<Option<f64>>; LOOK];
+
+/// Try up to three more openings. A decisive win needs no tie-break.
+fn expand(
+    end: &Ends, near: &[Waiting], s: &AutoMixSettings,
+    worth: impl Fn(usize) -> Option<f64>, pick: usize, scores: &mut Trials,
+) -> Option<usize> {
+    // Reserve one of the three extra auditions for a change of
+    // pulse. A musical bridge may be invisible to the tempo shortlist.
+    let mut budget = 3;
+    if s.filter_effects && s.beat_match && s.bass_swap && !s.gapless && scores[pick].flatten().is_none_or(|v| v < 1.2) {
+        let bridge = near.iter().enumerate().find(|(i, w)| *i != pick && (*i == 0 || w.free)
+            && scores[*i].is_none() && w.ends.is_some_and(|b| end.cues.leads_to(&b.cues, s)));
+        if let Some((i, _)) = bridge {
+            if scores[pick].is_none() { budget -= 1; }
+            let current = *scores[pick].get_or_insert_with(|| worth(pick));
+            let score = worth(i);
+            scores[i] = Some(score);
+            budget -= 1;
+            if score.is_some_and(|v| v >= (current.unwrap_or(0.0) + RESERVE_MARGIN).max(1.2)) { return Some(i); }
+        }
+    }
+    let best = scores[pick].flatten();
+    if let Some(current) = best.filter(|v| *v >= 0.25) {
+        // For a usable opening prefer songs within one deck's reach.
+        // Keep the remaining budget when that class is exhausted.
+        let mut candidates: Vec<_> = near.iter().enumerate()
+            .filter(|(i, w)| (*i == 0 || w.free) && scores[*i].is_none())
+            .filter_map(|(i, w)| {
+                let song = w.ends?;
+                if end.hopes(song, s)? <= 0.0 { return None; }
+                Some((i, end.estimate(song, true)?))
+            }).collect();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (i, _) in candidates.into_iter().take(budget) {
+            let trial = worth(i);
+            budget -= 1;
+            if trial.is_some_and(|v| v >= (current + RESERVE_MARGIN).max(1.2)) { return Some(i); }
+            scores[i] = Some(trial);
+        }
+    }
+
+    // A weak opening can exhaust the tempo shortlist without using
+    // all its probes. Try the closest sounding untested passage. Keep
+    // the wider search for known failures below a quarter grade.
+    if budget == 0 || best.is_some_and(|v| v >= 0.85) || !s.beat_match || !s.filter_effects || s.gapless {
+        return None;
+    }
+    let tail = end.closing.as_ref()?;
+    let mut candidates: Vec<_> = near.iter().enumerate()
+        .filter(|(i, w)| *i != pick && (*i == 0 || w.free) && scores[*i].is_none())
+        .filter_map(|(i, w)| Some((i, tail.distance(w.ends?.opening.as_ref()?))))
+        .collect();
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    // If even the first song has no comparable grade, keep one
+    // challenger. For a known weak grade, stop at the first clear win.
+    if best.is_none() { budget = 1; }
+    for (i, _) in candidates.into_iter().take(budget) {
+        let trial = worth(i);
+        scores[i] = Some(trial);
+        if let Some(current) = best.filter(|v| *v >= 0.25) {
+            if trial.is_some_and(|v| v >= (current + RESERVE_MARGIN).max(1.2)) { return Some(i); }
+        }
+    }
+    // When the grid search abstained, pay for the original opening
+    // only if one of the alternatives could overtake it.
+    if scores[pick].is_none() && scores.iter().flatten().flatten().any(|v| *v >= 1.2) {
+        scores[pick] = Some(worth(pick));
+    }
+    None
+}
+
+fn choose_route(
+    near: &[Waiting], s: &AutoMixSettings, pick: usize, scores: &Trials,
+    following: impl Fn(Option<usize>, usize, usize) -> Option<f64>,
+    contrast: impl Fn(usize, usize) -> bool,
+) -> usize {
+    let Some(original) = scores[pick] else { return pick };
+    let Some(best) = original else {
+        // There is no comparable grade for a clean ending or an unsteady
+        // live take. Only a proven strong opening may replace it.
+        return scores.iter().enumerate().filter_map(|(i, trial)| {
+            let v = (*trial).flatten()?;
+            (v >= 1.2 && (i == 0 || near[i].free)).then_some((i, v))
+        }).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map_or(pick, |x| x.0);
+    };
+
+    // A weak opening can leave a much stronger reserve idle even after
+    // we paid for its full plan. Require the same margin over a neutral
+    // score and over the current pick.
+    let upgrade = if best < 0.25 { best.max(0.0) + RESERVE_MARGIN } else { (best + RESERVE_MARGIN).max(1.2) };
+    let mut ranked: Vec<_> = scores.iter().enumerate().filter_map(|(i, trial)| {
+        let score = (*trial).flatten()?;
+        (i == pick || score >= upgrade || (score <= best && score >= best - 0.1 && score > 0.0))
+            .then_some((i, score))
+    }).collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| (b.0 == pick).cmp(&(a.0 == pick))));
+    let (leader, score) = ranked[0];
+    if s.previous.is_some() && score >= 0.85 && s.filter_effects && !s.gapless && s.beat_match {
+        // Compare both exits on their own route. Beyond a tenth of a
+        // grade the exit must make up the whole difference.
+        // Reuse the two exit probes instead of adding another pass.
+        let alternate = scores.iter().enumerate().filter_map(|(i, trial)| {
+            let rival = (*trial).flatten()?;
+            (i != leader && rival >= 0.85 && rival >= score - 0.2
+                && (i == 0 || near[i].free) && contrast(i, leader)).then_some((i, rival))
+        }).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        if let Some((other, rival)) = alternate {
+            let (Some(to), Some(alt)) = (exit_for(near, s, leader), exit_for(near, s, other)) else { return leader };
+            let Some(exit) = following(None, leader, to) else { return leader };
+            let Some(second) = following(None, other, alt) else { return leader };
+            let tolerance = if rival >= score - 0.1 { 0.1 } else { 0.0 };
+            if second >= 0.85 && second + rival >= exit + score - tolerance { return other; }
+            return leader;
+        }
+    }
+    let Some(&(other, rival)) = ranked.get(1) else { return leader };
+    if rival <= 0.0 || score - rival > 0.1 { return leader; }
+
+    // Keep an outstanding first transition. Only consider taking the
+    // other route when the openings are close and the first exit is weak.
+    let Some(to) = successor(near, s, leader, None) else { return leader };
+    let Some(exit) = following(None, leader, to).filter(|v| *v < 1.2) else { return leader };
+    let Some(alt) = successor(near, s, other, None) else { return leader };
+    let Some(second) = following(None, other, alt) else { return leader };
+    let advantage = second - exit - (score - rival);
+    if second >= 1.2 && advantage > 0.5 { return other; }
+
+    // A comparable second transition can hide a dead end one song later.
+    // Probe at most one more link per branch and require positive evidence
+    // for both. Never trade two worse mixes for a speculative third.
+    if advantage < 0.0 || second < 0.5 || near.len() < 4 { return leader; }
+    let third = |start, next| following(Some(start), next, successor(near, s, next, Some(start))?);
+    if let Some(a) = third(leader, to).filter(|v| *v < 0.75) {
+        if third(other, alt).is_some_and(|b| b >= 1.2 && b - a > 0.75) { return other; }
+    }
+    leader
+}
+
+/// A change of pace can lead off the beat grid. In that case compare
+/// the closest passage, still requiring a full plan for each exit.
+/// A due entry has already won in `successor`.
+fn exit_for(near: &[Waiting], s: &AutoMixSettings, from: usize) -> Option<usize> {
+    if let Some(i) = successor(near, s, from, None) { return Some(i); }
+    let tail = near[from].ends?.closing.as_ref()?;
+    let first = usize::from(from == 0);
+    near.iter().enumerate().filter(|(i, w)| *i != from && (*i == first || w.free))
+        .filter_map(|(i, w)| Some((i, tail.distance(w.ends?.opening.as_ref()?))))
+        .min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+}
+
+/// Project the pass limit by position, even for duplicate recordings.
+/// Both earlier picks displaced each waiting entry that preceded them.
+fn successor(near: &[Waiting], s: &AutoMixSettings, from: usize, earlier: Option<usize>) -> Option<usize> {
+    let end = near[from].ends?;
+    let remaining = |i: usize| i != from && Some(i) != earlier;
+    let first = (0..near.len()).find(|&i| remaining(i))?;
+    let passes = usize::from(first < from) + usize::from(earlier.is_some_and(|i| first < i));
+    if near[first].passed >= LOOK - passes { return Some(first); }
+    near.iter().enumerate().filter(|(i, w)| remaining(*i) && (*i == first || w.free))
+        .filter_map(|(i, w)| Some((i, end.carries(w.ends?, s)?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|x| x.0)
 }
 
 #[cfg(test)]
@@ -268,13 +510,223 @@ mod tests {
     }
 
     #[test]
+    fn dj_rechecks_a_large_treble_jump_without_repeating_probes() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let mut end = song(120., 1);
+        end.treble = Some(-30.);
+        let songs = [104, 60, 62, 64].map(|high| {
+            let mut item = song(120., 1);
+            item.texture = texture::Opening::of(&TrackAnalysis {
+                head: Some(Edge { highs: vec![high; Edge::LEVELS], bass_percent: vec![40; Edge::LEVELS], ..Default::default() }),
+                intro_bars: vec![crate::types::BarProfile { repeat8: Some(0.7), ..Default::default() }],
+                ..Default::default()
+            });
+            item
+        });
+        let mut near = waiting(&songs);
+        near[1].free = false;
+        let decide = |near: &[Waiting], best, clear| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            next_in_run(&end, near, &s, None, |i| {
+                assert_ne!(i, 1);
+                assert!(!tried.borrow().contains(&i));
+                tried.borrow_mut().push(i);
+                [Some(best), Some(1.5), None, Some(0.58)][i]
+            }, |_, _, _| None, |i, check| { assert_eq!(i, 3); assert_eq!(check, Audition::Pickup); clear })
+        };
+        assert_eq!(decide(&near, 0.7, true), 3);
+        assert_eq!(decide(&near, 0.7, false), 0);
+        assert_eq!(decide(&near, 0.9, true), 0);
+        assert_eq!(decide(&near, 1.3, true), 0);
+        let weak = |near: &[Waiting], s: &AutoMixSettings, accept| {
+            let attempts = std::cell::Cell::new([false; 4]);
+            next_in_run(&end, near, s, None, |i| {
+                assert_ne!(i, 1);
+                let mut tried = attempts.get();
+                assert!(!tried[i]);
+                tried[i] = true;
+                attempts.set(tried);
+                None
+            }, |_, _, _| None, |i, check| {
+                assert_eq!(i, 2);
+                assert!(matches!(check, Audition::Compare { current: 0, texture_gain } if texture_gain > 0.25));
+                accept
+            })
+        };
+        assert_eq!(weak(&near, &s, true), 2);
+        assert_eq!(weak(&near, &s, false), 0);
+        assert_eq!(weak(&near, &AutoMixSettings { filter_effects: false, ..s.clone() }, true), 0);
+        assert_eq!(weak(&near, &AutoMixSettings { gapless: true, ..s.clone() }, true), 0);
+        near[0].passed = LOOK;
+        assert_eq!(weak(&near, &s, true), 0);
+        assert_eq!(decide(&near, 0.7, true), 0);
+    }
+
+    #[test]
+    fn dj_checks_both_exits_only_for_a_close_opening() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let songs = [song(120., 1), song(120., 1), song(120., 1)];
+        let mut near = waiting(&songs);
+        let decide = |near: &[Waiting], best, exit| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            let pick = next_in_run(&songs[0], near, &s, None, |i| Some([best, 0.9, 0.3][i]), |prior, i, j| {
+                assert_eq!(prior, None);
+                assert_ne!(i, j);
+                tried.borrow_mut().push((i, j));
+                if i == 0 { exit } else { Some(1.7) }
+            }, |_, _| unreachable!());
+            (pick, tried.into_inner())
+        };
+        assert_eq!(decide(&near, 0.95, Some(0.1)), (1, vec![(0, 1), (1, 0)]));
+        assert_eq!(decide(&near, 0.95, None), (0, vec![(0, 1)]));
+        assert_eq!(decide(&near, 1.4, Some(0.1)), (0, vec![]));
+        near[0].passed = LOOK;
+        assert_eq!(decide(&near, 0.95, Some(0.1)), (0, vec![]));
+    }
+
+    #[test]
+    fn the_previous_exit_competes_again_only_when_still_eligible() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let songs = vec![song(120., 1); 5];
+        let mut near = waiting(&songs);
+        let decide = |near: &[Waiting], prepared, score| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            let pick = next_in_run(&songs[0], near, &s, Some(prepared), |i| {
+                assert!(!tried.borrow().contains(&i));
+                tried.borrow_mut().push(i);
+                Some([1.5, 0.6, 0.7, 0.1, score][i])
+            }, |_, _, _| None, |_, _| false);
+            (pick, tried.into_inner())
+        };
+        assert_eq!(decide(&near, 4, 1.8), (4, vec![0, 1, 2, 4]));
+        assert_eq!(decide(&near, 4, 1.55).0, 0);
+        assert_eq!(decide(&near, 10, 2.), (0, vec![0, 1, 2]));
+        near[4].free = false;
+        assert_eq!(decide(&near, 4, 1.8), (0, vec![0, 1, 2]));
+        near[4].free = true;
+        near[0].passed = LOOK;
+        assert_eq!(decide(&near, 4, 1.8), (0, vec![]));
+    }
+
+    #[test]
+    fn a_change_of_shape_needs_a_close_opening_and_a_good_exit() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, previous: Some(crate::types::TransitionKind::BeatMatched),
+            max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let songs = [song(120., 1), song(120., 1), song(120., 1)];
+        let mut near = waiting(&songs);
+        let decide = |near: &[Waiting], rival, exit| {
+            let probes = std::cell::RefCell::new(Vec::new());
+            let pick = next_in_run(&songs[0], near, &s, None, |i| Some([1.5, rival, 0.3][i]), |prior, i, j| {
+                assert!(prior.is_none());
+                probes.borrow_mut().push((i, j));
+                if i == 0 { Some(1.35) } else { exit }
+            }, |i, check| i == 1 && check == Audition::Contrast { current: 0 });
+            (pick, probes.into_inner())
+        };
+        assert_eq!(decide(&near, 1.45, Some(1.4)), (1, vec![(0, 1), (1, 0)]));
+        assert_eq!(decide(&near, 1.45, Some(0.9)).0, 0);
+        assert_eq!(decide(&near, 1.45, None).0, 0);
+        assert_eq!(decide(&near, 1.35, Some(1.45)).0, 0);
+        assert_eq!(decide(&near, 1.35, Some(1.55)).0, 1);
+        assert_eq!(decide(&near, 1.25, Some(2.0)), (0, vec![]));
+        near[1].free = false;
+        assert_eq!(decide(&near, 1.45, Some(1.4)), (0, vec![]));
+        near[1].free = true;
+        near[0].passed = LOOK;
+        assert_eq!(decide(&near, 1.45, Some(1.4)), (0, vec![]));
+    }
+
+    #[test]
+    fn third_transition_can_break_a_tie_but_missing_evidence_cannot() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let songs = [song(120., 1), song(120., 1), song(120., 1), song(120., 1)];
+        let mut near = waiting(&songs);
+        let decide = |near: &[Waiting], final_score| {
+            next_in_run(&songs[0], near, &s, None, |i| Some([1.3, 1.25, 0.3, 0.2][i]), |prior, i, j| {
+                assert_eq!(prior, (j == 2).then_some(1 - i));
+                match (i, j) {
+                    (0, 1) => Some(0.7),
+                    (1, 0) => Some(0.8),
+                    (1, 2) => Some(0.2),
+                    (0, 2) => final_score,
+                    _ => panic!("unexpected route {i} to {j}"),
+                }
+            }, |_, _| unreachable!())
+        };
+        assert_eq!(decide(&near, Some(1.7)), 1);
+        assert_eq!(decide(&near, None), 0);
+        assert_eq!(decide(&near, Some(0.5)), 0);
+        near[0].passed = LOOK - 2;
+        near[0].ends = None;
+        assert_eq!(successor(&near, &s, 2, Some(1)), Some(0));
+        assert_eq!(successor(&near, &s, 2, None), Some(1));
+    }
+
+    #[test]
+    fn dj_expands_a_poor_shortlist_without_repeating_a_plan_or_bypassing_artist_rules() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let mut out = song(120., 1);
+        let passage = Ends::of(&unsteady(120.));
+        out.opening = passage.opening;
+        out.closing = passage.closing;
+        let songs = vec![out.clone(); LOOK];
+        let mut near = waiting(&songs);
+        near[3].free = false;
+        let tried = std::cell::RefCell::new(Vec::new());
+        let pick = next_in_run(&out, &near, &s, None, |i| {
+            assert_ne!(i, 3);
+            assert!(!tried.borrow().contains(&i));
+            tried.borrow_mut().push(i);
+            Some(if i == 5 { 1.3 } else { 0.1 })
+        }, |_, _, _| unreachable!(), |_, _| unreachable!());
+        assert_eq!(pick, 5);
+        assert!(tried.into_inner().len() <= 7);
+        let pick = |current, reserve| next_in_run(&out, &near, &s, None, |i| {
+            assert_ne!(i, 3);
+            Some(if i == 5 { reserve } else { current })
+        }, |_, _, _| None, |_, _| unreachable!());
+        assert_eq!(pick(0.05, 0.65), 5);
+        assert_eq!(pick(0.15, 0.65), 0);
+        assert_eq!(pick(-0.5, 0.40), 0);
+        near[8].ends = None;
+        assert_eq!(next_in_run(&out, &near, &s, None, |i| { assert!(i < 3); Some(0.1) }, |_, _, _| unreachable!(), |_, _| unreachable!()), 0);
+    }
+
+    #[test]
+    fn dj_stops_after_the_first_clear_upgrade_within_one_decks_reach() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let mut out = song(120., 1);
+        let b = out.start.as_mut().unwrap();
+        b.lufs = -12.0;
+        b.head = Some(Edge { parts: vec![100; 4 * 100], ..Default::default() });
+        let songs = vec![out.clone(); LOOK];
+        let near = waiting(&songs);
+        let tried = std::cell::RefCell::new(Vec::new());
+        let pick = next_in_run(&out, &near, &s, None, |i| {
+            tried.borrow_mut().push(i);
+            Some([0.95, 0.3, 0.3, 1.49, 1.55][i])
+        }, |_, _, _| unreachable!(), |_, _| unreachable!());
+        assert_eq!(pick, 4);
+        assert_eq!(tried.into_inner(), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
     fn the_likeliest_song_that_mixes_goes_first() {
-        let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
+        let (s, out) = (AutoMixSettings { style: MixStyle::Dj, ..Default::default() }, song(124.0, 1));
         let songs = [song(90.0, 1), song(128.0, 1), song(62.0, 1), song(125.0, 1)];
         let near = waiting(&songs);
         assert_eq!(next(&out, &near, &s, |i| (i == 2).then_some(-1.0)), 2, "half the tempo is the same beat");
         assert_eq!(next(&out, &near, &s, |i| Some([9.0, 5.0, 1.0, 4.0][i])), 1, "the best mix; the song out of reach is not asked about");
-        assert_eq!(next(&out, &near, &s, |_| Some(2.0)), 1, "of mixes as good, the song first in turn");
+        assert_eq!(next(&out, &near, &s, |_| Some(2.0)), 2, "a closer next transition breaks a tie between strong mixes");
+        let equal = [songs[0].clone(), songs[1].clone(), songs[1].clone()];
+        assert_eq!(next(&out, &waiting(&equal), &s, |_| Some(2.0)), 1, "equal continuations keep queue order");
         assert_eq!(next(&out, &near, &s, |_| None), 0, "none does: the shuffled order stands");
         assert!(out.carries(&songs[0], &s).is_none(), "90 against 124 is out of reach");
     }
@@ -452,7 +904,7 @@ mod tests {
 
     #[test]
     fn songs_keep_their_turn_without_a_better_one() {
-        let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
+        let (s, out) = (AutoMixSettings { style: MixStyle::Dj, ..Default::default() }, song(124.0, 1));
         let songs = [song(90.0, 1), song(124.0, 1)];
         let mut near = waiting(&songs);
         near[0].passed = LOOK;
@@ -510,14 +962,51 @@ mod tests {
         for settings in [
             AutoMixSettings { keep_pitch: false, ..dj.clone() },
             AutoMixSettings { max_tempo_change_pct: 5., ..dj.clone() },
-            AutoMixSettings::default(),
         ] {
             assert_eq!(check(settings, 1., Some(2.)), (0, vec![0, 1, 2]));
         }
+        assert_eq!(check(AutoMixSettings::default(), 1., Some(2.)), (0, vec![]), "a short blend never rearranges a queue");
         near[5].free = false;
         assert_eq!(next(&out, &near, &dj, |i| { assert!(i < 3); Some(1.) }), 0);
         track.intro_bars[0].repeat1 = Some(f32::NAN);
         assert!(Intro::of(&track).is_none());
+    }
+
+    #[test]
+    fn a_change_of_pulse_can_have_an_ungridded_exit_but_a_due_entry_still_goes_first() {
+        let s = AutoMixSettings { style: MixStyle::Dj, ..Default::default() };
+        let songs = [85., 120., 122., 116.].map(|bpm| Ends::of(&unsteady(bpm)));
+        let mut near = waiting(&songs);
+        assert!(successor(&near, &s, 1, None).is_none());
+        assert_eq!(exit_for(&near, &s, 1), Some(2));
+        near[2].free = false;
+        assert_eq!(exit_for(&near, &s, 1), Some(3));
+        near[0].passed = LOOK - 1;
+        assert_eq!(exit_for(&near, &s, 1), Some(0));
+    }
+
+    #[test]
+    fn stop_at_a_clear_win_when_the_tempo_shortlist_runs_dry() {
+        let style = MixStyle::Dj;
+        let s = AutoMixSettings { style, max_tempo_change_pct: style.tempo_pct(), ..Default::default() };
+        let mut end = song(120., 1);
+        end.closing = Ends::of(&unsteady(120.)).closing;
+        let songs = [song(120., 1), Ends::of(&unsteady(121.)), Ends::of(&unsteady(130.)), Ends::of(&unsteady(135.))];
+        let mut near = waiting(&songs);
+        near[1].free = false;
+        let decide = |first, alternate| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            let pick = next_in_run(&end, &near, &s, None, |i| {
+                tried.borrow_mut().push(i);
+                match i { 0 => first, 2 => Some(alternate), 3 => None, _ => unreachable!() }
+            }, |_, _, _| None, |_, _| false);
+            (pick, tried.into_inner())
+        };
+        assert_eq!(decide(Some(0.6), 1.5), (2, vec![0, 2]));
+        assert_eq!(decide(Some(0.7), 1.21), (0, vec![0, 2, 3]));
+        assert_eq!(decide(Some(1.3), 2.), (0, vec![0]));
+        assert_eq!(decide(None, 1.19), (0, vec![0, 2]));
+        assert_eq!(decide(None, 1.5), (2, vec![0, 2]));
     }
 
     #[test]

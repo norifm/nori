@@ -237,7 +237,8 @@ impl Later {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Play,
-    /// Decoded for measuring: HE-AAC's core alone is enough.
+    /// Decoded for measuring: HE-AAC by its core, where symphonia takes its setup. One announcing SBR first is
+    /// refused: only a platform's decoder plays it, whose delay against the core is not known here.
     Measure,
     /// Undecoded packets for an output that decodes them.
     Packets,
@@ -2168,6 +2169,147 @@ mod tests {
             }
             assert!((last - ms * 1000 - 9 * 46_440).abs() < 47_000, "from {ms} ms, ten packets on at {last} us");
         }
+    }
+
+    /// The access units of `he-aac-32k.aac`, whose core is AAC-LC at 22.05 kHz in stereo.
+    fn he_aac_units() -> Vec<&'static [u8]> {
+        let mut rest = include_bytes!("../testdata/he-aac-32k.aac").as_slice();
+        let mut units = Vec::new();
+        while rest.len() >= 7 && rest[0] == 0xff && rest[1] & 0xf0 == 0xf0 {
+            let len = usize::from(rest[3] & 3) << 11 | usize::from(rest[4]) << 3 | usize::from(rest[5] >> 5);
+            let header = if rest[1] & 1 == 1 { 7 } else { 9 };
+            let Some(unit) = rest.get(header..len) else { break };
+            units.push(unit);
+            rest = &rest[len..];
+        }
+        assert!(units.len() > 100);
+        units
+    }
+
+    /// An MP4 of `units` with codec setup `config`, stating `rate` (its timescale too) and `ticks` a unit, and
+    /// an edit of (media time in ticks, length in ms).
+    fn mp4_of(units: &[&[u8]], config: &[u8], rate: u32, ticks: u32, edit: Option<(u32, u32)>) -> Vec<u8> {
+        fn atom(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+            let body = parts.concat();
+            [&(body.len() as u32 + 8).to_be_bytes()[..], kind, &body].concat()
+        }
+        fn words(w: &[u32]) -> Vec<u8> {
+            w.iter().flat_map(|w| w.to_be_bytes()).collect()
+        }
+        fn tag(tag: u8, body: &[u8]) -> Vec<u8> {
+            [&[tag, body.len() as u8][..], body].concat()
+        }
+        let n = units.len() as u32;
+        let ms = (u64::from(n * ticks) * 1000 / u64::from(rate)) as u32;
+        let unity = words(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+        let ftyp = atom(b"ftyp", &[b"M4A \0\0\0\0M4A "]);
+        let decoder = [&[0x40, 0x15, 0, 0, 0][..], &[0; 8], &tag(5, config)].concat();
+        let esds = atom(b"esds", &[&[0; 4], &tag(3, &[&[0, 1, 0][..], &tag(4, &decoder), &tag(6, &[2])].concat())]);
+        let entry = atom(b"mp4a", &[&[0, 0, 0, 0, 0, 0, 0, 1], &[0; 8], &[0, 2, 0, 16, 0, 0, 0, 0], &(rate << 16).to_be_bytes(), &esds]);
+        let sizes = words(&units.iter().map(|u| u.len() as u32).collect::<Vec<_>>());
+        let moov = |at: u32| {
+            let stbl = atom(
+                b"stbl",
+                &[
+                    &atom(b"stsd", &[&words(&[0, 1]), &entry]),
+                    &atom(b"stts", &[&words(&[0, 1, n, ticks])]),
+                    &atom(b"stsc", &[&words(&[0, 1, 1, n, 1])]),
+                    &atom(b"stsz", &[&words(&[0, 0, n]), &sizes]),
+                    &atom(b"stco", &[&words(&[0, 1, at])]),
+                ],
+            );
+            let dinf = atom(b"dinf", &[&atom(b"dref", &[&words(&[0, 1]), &atom(b"url ", &[&words(&[1])])])]);
+            let minf = atom(b"minf", &[&atom(b"smhd", &[&[0; 8]]), &dinf, &stbl]);
+            let mdhd = atom(b"mdhd", &[&words(&[0, 0, 0, rate, n * ticks, 0x55c4_0000])]);
+            let hdlr = atom(b"hdlr", &[&[0; 8], b"soun", &[0; 13]]);
+            let tkhd = atom(b"tkhd", &[&words(&[7, 0, 0, 1, 0, ms, 0, 0, 0, 0x0100_0000]), &unity, &[0; 8]]);
+            let edts = edit.map_or(Vec::new(), |(from, len)| atom(b"edts", &[&atom(b"elst", &[&words(&[0, 1, len, from, 0x10000])])]));
+            let mvhd = atom(b"mvhd", &[&words(&[0, 0, 0, 1000, ms, 0x10000, 0x0100_0000, 0, 0]), &unity, &[0; 24], &words(&[2])]);
+            atom(b"moov", &[&mvhd, &atom(b"trak", &[&tkhd, &edts, &atom(b"mdia", &[&mdhd, &hdlr, &minf])])])
+        };
+        let at = ftyp.len() + moov(0).len() + 8;
+        [ftyp, moov(at as u32), atom(b"mdat", &[&units.concat()])].concat()
+    }
+
+    /// Everything measuring hears of `song`: its one shape, and the samples.
+    fn measured(song: &[u8]) -> ((u32, usize), Vec<f32>) {
+        let (mut shape, mut out) = (None, Vec::new());
+        let whole = decode_whole(Box::new(io::Cursor::new(song.to_vec())), Some("m4a"), |rate, channels, samples| {
+            assert_eq!(*shape.get_or_insert((rate, channels)), (rate, channels));
+            out.extend_from_slice(samples);
+            true
+        });
+        assert_eq!(whole, Ok(true));
+        (shape.expect("something was heard"), out)
+    }
+
+    /// AAC-LC at 22.05 kHz in stereo under SBR at 44.1 kHz, SBR announced first; symphonia refuses it.
+    const SBR_FIRST: [u8; 4] = [0x2b, 0x92, 0x08, 0x00];
+    /// The same core, SBR not announced, or after it.
+    const SBR_LATER: [&[u8]; 2] = [&[0x13, 0x90], &[0x13, 0x90, 0x56, 0xe5, 0x98]];
+
+    /// The core is measured at its own rate and length, less the delay and up to the length the container states
+    /// at either rate. Announced first, nothing of it is measured, on any system.
+    #[test]
+    fn he_aac_core_is_measured_only_where_it_opens() {
+        let units = he_aac_units();
+        let mut core = Decoder::new(Codec::Aac, 22_050, 2, None, false).unwrap();
+        let expected: Vec<f32> = units.iter().flat_map(|u| core.decode_lent(u).unwrap().samples.to_vec()).collect();
+        assert_eq!(expected.len(), units.len() * 1024 * 2);
+        assert!(expected.iter().any(|s| s.abs() > 0.05), "music");
+        for (rate, ticks) in [(44_100, 2048), (22_050, 1024)] {
+            let cut = Some((2_112 * rate / 44_100, 2_000));
+            for config in SBR_LATER {
+                let (shape, heard) = measured(&mp4_of(&units, config, rate, ticks, None));
+                assert!(shape == (22_050, 2) && heard == expected, "stated as {rate} Hz");
+                let (shape, heard) = measured(&mp4_of(&units, config, rate, ticks, cut));
+                assert_eq!((shape, heard.len()), ((22_050, 2), 44_100 * 2), "two seconds, stated at {rate} Hz");
+                assert!(heard == expected[1_056 * 2..][..44_100 * 2], "without its delay, stated at {rate} Hz");
+            }
+            for edit in [None, cut] {
+                let song = mp4_of(&units, &SBR_FIRST, rate, ticks, edit);
+                assert!(decode_whole(Box::new(io::Cursor::new(song)), Some("m4a"), |_, _, _| panic!("a core measured")).is_err());
+            }
+        }
+    }
+
+    /// Playing a song that announces SBR first goes to the platform's decoder, with the file's own setup, at its
+    /// full rate, from the start and part way. Refused there, it does not play by its core instead.
+    #[test]
+    fn he_aac_announced_first_plays_whole_on_the_platform() {
+        struct Full;
+        impl nori_player::decode::PlatformDecoder for Full {
+            fn decode(&mut self, _: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), nori_player::decode::Fault> {
+                out.resize(out.len() + 2048 * 2, 0.1);
+                Ok((2, 44_100))
+            }
+
+            fn drain(&mut self, _: &mut Vec<f32>) -> Result<(usize, u32), nori_player::decode::Fault> {
+                Ok((2, 44_100))
+            }
+
+            fn reset(&mut self) {}
+        }
+        let aac: nori_player::decode::PlatformAac = |s| (s.config == Some(&SBR_FIRST) && (s.rate, s.channels) == (44_100, 2)).then(|| Box::new(Full) as Box<dyn nori_player::decode::PlatformDecoder>);
+        let units = he_aac_units();
+        let song = mp4_of(&units, &SBR_FIRST, 44_100, 2048, None);
+        for ms in [0, 2_000] {
+            let mut d = Demuxed::open(Box::new(io::Cursor::new(song.clone())), Some("m4a"), ms, None, Encoding::Pcm16, Platform { aac: Some(aac), later: None }).unwrap();
+            assert_eq!((d.compression(), d.format().rate, d.format().channels), (Some("HE-AAC"), 44_100, 2));
+            assert!(d.fill());
+            assert_eq!(d.at_us(), ms * 1_000);
+            let mut frames = d.buffer().len() / 4;
+            while d.fill() {
+                frames += d.buffer().len() / 4;
+            }
+            assert_eq!(frames, units.len() * 2048 - ms as usize * 441 / 10);
+        }
+        let refusing: nori_player::decode::PlatformAac = |_| None;
+        for aac in [Some(refusing), None] {
+            assert!(Demuxed::open(Box::new(io::Cursor::new(song.clone())), Some("m4a"), 0, None, Encoding::Pcm16, Platform { aac, later: None }).is_err());
+        }
+        // Packets for an offloaded output are not promised as AAC-LC either.
+        assert!(Demuxed::open_packets(Box::new(io::Cursor::new(song)), Some("m4a"), 0, None).unwrap().coded().is_none());
     }
 
     /// Seeking into the pre-roll or the last packet must keep the requested audio too.

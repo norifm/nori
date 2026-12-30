@@ -312,29 +312,40 @@ impl Attention {
         unsafe {
             let blocks = self.values.len() / 8;
             let weights = &mut self.weights;
-            let mut gains = [half(&[0.; 8]); R];
+            let mut gains = [0.; 8];
             for (scores, out) in scores.chunks(R * count).zip(out.chunks_mut(R * Self::WIDTH)) {
                 let rows = scores.chunks_exact(count).zip(weights.chunks_exact_mut(blocks));
                 rows.zip(&mut gains).for_each(|((scores, weights), gain)| *gain = weigh(scores, weights));
-                if out.len() == R * Self::WIDTH {
-                    Self::blend::<R>(&self.values, weights, gains, out);
-                } else {
-                    for ((weights, gain), out) in weights.chunks_exact(blocks).zip(gains).zip(out.as_chunks_mut::<{ Self::WIDTH }>().0) {
-                        Self::blend::<1>(&self.values, weights, [gain], out);
-                    }
+                let (values, gains) = (&self.values, half(&gains));
+                // Runs of 4, 8 and 16 leave rows over, which are also faster side by side.
+                match out.len() / Self::WIDTH {
+                    5 => Self::blend::<5>(values, weights, gains, out),
+                    4 => Self::blend::<4>(values, weights, gains, out),
+                    3 => Self::blend::<3>(values, weights, gains, out),
+                    2 => Self::blend::<2>(values, weights, gains, out),
+                    _ => Self::blend::<1>(values, weights, gains, out),
                 }
             }
         }
     }
 
+    /// Lane `r` of `gains` belongs to row `r`. One register for all of them leaves room for the totals.
     #[target_feature(enable = "neon,fp16")]
     #[inline]
-    fn blend<const R: usize>(values: &[[float16x8_t; 4]], weights: &[float16x8_t], gains: [float16x8_t; R], out: &mut [f32]) {
+    fn blend<const R: usize>(values: &[[float16x8_t; 4]], weights: &[float16x8_t], gains: float16x8_t, out: &mut [f32]) {
+        const { assert!(R <= 5) };
         let blocks = values.as_chunks::<8>().0;
-        assert_eq!(weights.len(), R * blocks.len());
+        // Slices of the same length as `blocks` need no bounds checks in the loop.
+        let rows: [&[float16x8_t]; R] = std::array::from_fn(|r| &weights[r * blocks.len()..][..blocks.len()]);
         let mut total = [[half(&[0.; 8]); 4]; R];
         for (at, values) in blocks.iter().enumerate() {
-            let share: [float16x8_t; R] = std::array::from_fn(|r| vmulq_f16(weights[r * blocks.len() + at], gains[r]));
+            let share: [float16x8_t; R] = std::array::from_fn(|r| match r {
+                0 => vmulq_laneq_f16::<0>(rows[0][at], gains),
+                1 => vmulq_laneq_f16::<1>(rows[1][at], gains),
+                2 => vmulq_laneq_f16::<2>(rows[2][at], gains),
+                3 => vmulq_laneq_f16::<3>(rows[3][at], gains),
+                _ => vmulq_laneq_f16::<4>(rows[4][at], gains),
+            });
             macro_rules! lanes {
                 ($($lane:literal)*) => {$(
                     for r in 0..R {
@@ -363,7 +374,7 @@ impl Attention {
 #[cfg(any(test, feature = "neural-beats"))]
 #[target_feature(enable = "neon,fp16")]
 #[inline]
-fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
+fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> f32 {
     const FLOOR: f32 = -11.7;
     let all = |v: f32| {
         let four = vcvt_f16_f32(vdupq_n_f32(v));
@@ -412,7 +423,7 @@ fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
         weights[blocks.len()] = weight;
         total = vaddq_f32(total, vaddq_f32(vcvt_f32_f16(vget_low_f16(weight)), vcvt_high_f32_f16(weight)));
     }
-    all(1. / vaddvq_f32(total))
+    1. / vaddvq_f32(total)
 }
 
 #[cfg(any(test, feature = "neural-beats"))]
@@ -484,6 +495,27 @@ mod tests {
             attention.mix(&scores, &mut found);
             for (a, b) in found.iter().zip(product(&shares, &values, count)) {
                 assert!((a - b).abs() < 6e-3, "{rows}x{count}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_mix_the_same_together_and_alone() {
+        if !available() {
+            return;
+        }
+        for count in [1, 4, 7, 8, 16, 97] {
+            let values = noise(count * 32, 5);
+            let mut attention = Attention::new(count).unwrap();
+            attention.load(&values, &values, 1.);
+            for rows in 1..=11 {
+                let scores: Vec<f32> = noise(rows * count, 3).iter().map(|v| v * 9.).collect();
+                let (mut together, mut alone) = (vec![0.; rows * 32], vec![0.; rows * 32]);
+                attention.mix(&scores, &mut together);
+                for (scores, out) in scores.chunks_exact(count).zip(alone.as_chunks_mut::<32>().0) {
+                    attention.mix(scores, out);
+                }
+                assert!(together.iter().zip(&alone).all(|(a, b)| a.to_bits() == b.to_bits()), "{rows}x{count}");
             }
         }
     }

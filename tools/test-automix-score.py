@@ -17,6 +17,90 @@ score = runpy.run_path(str(Path(__file__).with_name("automix-score.py")))
 RATE = score["RATE"]
 
 
+class WholeTransition(unittest.TestCase):
+    def test_require_the_whole_mix_even_when_the_handoff_is_centered(self):
+        check = score["check_span"]
+        check(dict(entry_s="2", exit_s="21"), 23 * RATE)
+        for start, end in [("-3", "20"), ("2", "28"), ("12", "11"), ("", "21"), ("nan", "21"), ("3", "inf")]:
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                check(dict(entry_s=start, exit_s=end), 23 * RATE)
+        with self.assertRaisesRegex(ValueError, "exit_s"):
+            check(dict(entry_s="3"), 23 * RATE)
+
+    def test_compare_from_the_same_outgoing_instant_even_when_the_handoff_moves(self):
+        # The same hit appears a second later in the second file. An
+        # independent scan would miss it entirely with the shorter fade.
+        x = np.full(20 * RATE, .2)
+        x[5 * RATE:] *= 4
+        clips = {"a": x, "b": np.pad(x, (RATE, 0), mode="edge")}
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / "aligned.tsv"
+            manifest.write_text("outgoing\tincoming\tclip\tentry_s\texit_s\tsync_s\thandoff_s\n"
+                                "1\t2\ta\t7\t12\t8\t10\n1\t2\tb\t5\t12\t9\t9\n")
+            with (patch("sys.argv", ["score", str(manifest), "--variants"]),
+                  patch.dict(score["main"].__globals__, decode=lambda p: clips[p.name],
+                             measure=lambda *_: {"score": 1, "risk": 1}),
+                  patch("sys.stderr", new_callable=io.StringIO),
+                  patch("sys.stdout", new_callable=io.StringIO) as output):
+                score["main"]()
+            a, b = csv.DictReader(io.StringIO(output.getvalue()), delimiter="\t")
+            self.assertEqual((a["entry_s"], b["exit_s"]), ("7", "12"))
+            self.assertAlmostEqual(float(a["span_rise_db"]), 12.0412, places=4)
+            self.assertEqual(a["span_rise_db"], b["span_rise_db"])
+            self.assertAlmostEqual(float(b["span_rise_s"]) - float(a["span_rise_s"]), 1)
+
+    def test_aligned_comparisons_reject_missing_context_and_bad_times(self):
+        a = dict(outgoing="1", incoming="2", entry_s="3", exit_s="8", sync_s="3")
+        b = dict(a, sync_s="5")
+        span = score["aligned_span"](a, score["shared_spans"]([a, b]))
+        with self.assertRaisesRegex(ValueError, "two seconds"):
+            score["check_span"](span, 15 * RATE)
+        for invalid in [dict(sync_s="nan"), dict(sync_s=""), dict(exit_s="2"), dict(entry_s="inf")]:
+            with self.assertRaises(ValueError):
+                score["shared_spans"]([a, dict(b, **invalid)])
+
+    def test_find_off_center_steps_on_the_clip_clock(self):
+        audio = np.full(49 * RATE, .2)
+        audio[:3 * RATE] = .005  # unrelated change before the overlap
+        audio[8 * RATE:37 * RATE] *= 4
+        span = dict(entry_s="7.5", exit_s="40.3")
+        for gain in (1, .001):
+            steps = score["span_steps"](audio * gain, span)
+            for direction, at in (("rise", 8), ("fall", 37)):
+                self.assertAlmostEqual(steps[f"span_{direction}_db"], 12.0412, places=4)
+                self.assertLessEqual(abs(steps[f"span_{direction}_s"] - at), .21)
+        audio[8 * RATE:37 * RATE] = .2
+        audio[9 * RATE:9 * RATE + RATE // 5] = .9
+        self.assertEqual(score["span_steps"](audio, span),
+                         dict(span_rise_db=0, span_rise_s="", span_fall_db=0, span_fall_s=""))
+
+
+class SequenceReplay(unittest.TestCase):
+    def report(self, *rows):
+        header = "group queue step shared_out shared candidate_out candidate before after"
+        with tempfile.TemporaryDirectory() as folder:
+            panel = Path(folder) / "runs.tsv"
+            panel.write_text("".join(line.replace(" ", "\t") + "\n" for line in (header, *rows)))
+            return score["run_report"](panel, 2, 0)
+
+    def test_following_transition_can_erase_a_gain_on_the_first(self):
+        report = self.report("rock 1 2 b c d c G B", "rock 1 1 a b a d G F",
+                             "rock 2 1 a d a d G G", "rock 2 2 d c d c G G")
+        self.assertIn("2 runs of 2, 1 starting songs", report)
+        self.assertIn("All GOOD or FIRE 2 to 1, -50.00 pp", report)
+        self.assertIn("Any BAD 0 to 1, +50.00 pp", report)
+        self.assertIn("Step 1 FIRE/GOOD/OK/BAD 0/2/0/0 to 1/1/0/0", report)
+        self.assertIn("Step 2 FIRE/GOOD/OK/BAD 0/2/0/0 to 0/1/0/1", report)
+
+    def test_broken_and_incomplete_sequences_never_enter_the_denominator(self):
+        first = "rock 1 1 a b a d G F"
+        for rows in [(first,), (first, first), (first, "rock 1 2 b c x c G B"),
+                     ("rock 1 1 a b x d G F", "rock 1 2 b c d c G B"),
+                     (first, "rock 1 2 b c d c BAD missing")]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.report(*rows)
+
+
 class WinnerReplay(unittest.TestCase):
     header = "group\tqueue\toutgoing\tshared\tcandidate"
     grades = header + "\tbefore\tafter\tpreferred_new\n"
@@ -38,6 +122,40 @@ class WinnerReplay(unittest.TestCase):
                 return err.getvalue()
             score["main"]()
             return out.getvalue()
+
+    def test_genre_report_exposes_opposite_results_and_counts_unchanged_draws(self):
+        manifest = (self.header + "\toutgoing_genre\n"
+                    "all\t1\ta\tb\tc\tRock\nall\t2\ta\tb\tb\tRock\n"
+                    "all\t3\td\te\tf\tClub\nall\t4\tg\th\th\tJazz\n")
+        self.replay.write_text(manifest)
+        self.panel.write_text(self.grades + "all\t1\ta\tb\tc\tF\tB\t0\nall\t3\td\te\tf\tB\tF\t1\n")
+        result = self.run_report()
+        self.assertIn("Rock — 1/2 changed, FIRE 1 to 0, BAD 0 to 1", result)
+        self.assertIn("Club — 1/1 changed, FIRE 0 to 1, BAD 1 to 0", result)
+        self.assertIn("Jazz — 0/1 changed", result)
+        self.replay.write_text(manifest.replace("Rock", "Pop", 1))
+        self.assertIn("inconsistent outgoing_genre", self.run_report(error=True))
+
+    def test_unseen_replay_checks_every_waiting_song_even_when_the_winner_is_unchanged(self):
+        training = self.panel.with_name("training.tsv")
+        training.write_text("outgoing\tincoming\nx\ty\n")
+        self.panel.write_text(self.grades + "rock\t1\ta\tb\tc\tG\tF\t1\n")
+        manifest = self.header + '\twindow\nrock\t1\ta\tb\tc\t["b","c"]\n'
+        self.replay.write_text(manifest)
+        args = ["score", str(self.replay), "--winner-grades", str(self.panel), "--unseen-from", str(training)]
+        with patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as out:
+            score["main"]()
+            self.assertIn("FIRE vs GOOD head-to-head, new 1, prior 0", out.getvalue())
+        for row in ['x\tb\tb\t["b"]', 'a\tb\tb\t["b","y"]', 'a\tb\tb\t["x","b"]']:
+            self.replay.write_text(manifest + "rock\t2\t" + row + "\n")
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "reuses a training song"):
+                score["winner_report"](self.replay, self.panel, 0, {"x", "y"})
+
+    def test_unseen_replay_requires_a_complete_window(self):
+        row = dict(outgoing="a", shared="b", candidate="c")
+        for window in ["", "[]", "1", '["b"]', '["b","c",1]', '["b","c",""]']:
+            with self.subTest(window=window), self.assertRaises(ValueError):
+                score["check_window"]("1", dict(row, window=window), {"x"})
 
     def test_grade_only_changes_but_measure_deltas_across_all_queues(self):
         self.replay.write_text(self.header + "\n"
@@ -102,6 +220,43 @@ class WinnerReplay(unittest.TestCase):
 
 
 class ListeningQueue(unittest.TestCase):
+    def test_band_holes_require_a_sustained_loss_below_both_sides(self):
+        measure = score["band_holes"]
+        profile = np.ones((12, 8))
+        def report():
+            return measure(np.repeat(profile, RATE // 240, axis=0))
+        profile[6:, 6:] *= .1
+        self.assertEqual(report()["treble_hole_db"], 0)
+        profile[6, 6:] *= .01
+        self.assertEqual(report()["treble_hole_db"], 0)
+        profile[7, 6:] *= .01
+        result = report()
+        self.assertGreater(result["treble_hole_db"], 19)
+        self.assertEqual(result["treble_hole_ms"], 0)
+        self.assertEqual(result["bass_hole_db"], 0)
+        profile *= .04
+        self.assertAlmostEqual(report()["treble_hole_db"], result["treble_hole_db"])
+        profile[6:8] = 0
+        self.assertEqual(report()["treble_hole_db"], 0)
+        profile[:] = 1
+        profile[4:6, :2] = .01
+        self.assertEqual(report()["bass_hole_ms"], -1000)
+        self.assertGreater(report()["bass_hole_db"], 18)
+        profile[0] = 0
+        self.assertEqual(report()["bass_hole_db"], 0)
+
+    def test_short_attack_is_relative_to_the_surrounding_accents(self):
+        audio = np.full(12 * RATE, 0.1)
+        i = 6 * RATE + RATE // 4
+        audio[i:i + RATE // 20] = 0.8
+        rise, at = score["exposed_attack"](audio)
+        self.assertAlmostEqual(rise, 20 * np.log10(8))
+        self.assertEqual(at, 250)
+        self.assertAlmostEqual(score["exposed_attack"](audio * 0.2)[0], rise)
+        for t in range(RATE // 4, len(audio), RATE // 2):
+            audio[t:t + RATE // 20] = 0.8
+        self.assertEqual(score["exposed_attack"](audio), (0., 0))
+
     def test_texture_rank_is_finite_gain_invariant_and_optional(self):
         t = np.arange(16 * RATE) / RATE
         samples = np.sin(2 * np.pi * 330 * t) * (1 + np.cos(2 * np.pi * 2 * t))
@@ -114,6 +269,29 @@ class ListeningQueue(unittest.TestCase):
         self.assertAlmostEqual(rank, score["measure"](samples * .2, 8, texture=True)["candidate_score"], places=5)
         samples[:6 * RATE] = 0
         self.assertTrue(np.isfinite(score["measure"](samples, 6, texture=True)["candidate_score"]))
+
+    def test_texture_probability_does_not_replace_an_external_ranking(self):
+        estimate = score["texture_fire_estimate"]
+        self.assertAlmostEqual(estimate(.17837128, -.08751901), .1913, places=3)
+        self.assertLess(estimate(.2, .1), estimate(.2, -.1))
+        self.assertLess(estimate(.1, -.1), estimate(.2, -.1))
+        self.assertEqual(estimate(1e6, 1e6), estimate(10, 10))
+        with tempfile.TemporaryDirectory() as d:
+            manifest = Path(d) / "panel.tsv"
+            manifest.write_text("outgoing\tincoming\tclip\tcandidate_score\na\tb\tb.wav\t42\na\tc\tc.wav\t2\n")
+            samples = np.random.default_rng(42).normal(size=14 * RATE)
+            with (patch("sys.argv", ["score", str(manifest), "--compare", "--fire-model", "texture-risk"]),
+                  patch.dict(score["main"].__globals__, decode=lambda _: samples),
+                  patch("sys.stdout", new_callable=io.StringIO) as out,
+                  patch("sys.stderr", new_callable=io.StringIO)):
+                score["main"]()
+            rows = list(csv.DictReader(io.StringIO(out.getvalue()), delimiter="\t"))
+            self.assertEqual({float(r["candidate_score"]) for r in rows}, {2., 42.})
+            metrics = score["measure"](samples, texture=True)
+            for row in rows:
+                self.assertEqual(float(row["score"]), metrics["score"])
+                self.assertAlmostEqual(float(row["fire_estimate"]),
+                                       estimate(metrics["candidate_score"], metrics["risk"]))
 
     def test_texture_comparison_keeps_both_ranks_and_refuses_to_replace_predictions(self):
         with tempfile.TemporaryDirectory() as d:

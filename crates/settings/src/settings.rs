@@ -430,12 +430,11 @@ pub enum SwipeAction {
     Download,
 }
 
-/// AutoMix: off, short blends, or phrase-long DJ mixes.
+/// AutoMix uses the DJ planner whenever it is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum AutoMixMode {
     Off,
-    Smooth,
     Dj,
 }
 
@@ -444,12 +443,41 @@ impl AutoMixMode {
         self != AutoMixMode::Off
     }
 
-    /// How it mixes; Smooth's limits while off, for a crossfade's beat matching.
+    /// Plain crossfades keep their own beat-matching limits.
     pub fn style(self) -> nori_player::types::MixStyle {
         match self {
-            AutoMixMode::Off | AutoMixMode::Smooth => nori_player::types::MixStyle::Smooth,
+            AutoMixMode::Off => nori_player::types::MixStyle::ShortBlend,
             AutoMixMode::Dj => nori_player::types::MixStyle::Dj,
         }
+    }
+}
+
+// DJ has always been 2 on disk. Keep that value for backups and older clients,
+// independently of the two remaining positions in the picker.
+struct AutoMixPick;
+
+impl crate::codec::Codec<AutoMixMode> for AutoMixPick {
+    fn load(&self, raw: &Raw, key: &str, default: AutoMixMode) -> AutoMixMode {
+        match raw.get::<i32>(key) {
+            Some(0) => AutoMixMode::Off,
+            Some(1 | 2) => AutoMixMode::Dj,
+            _ => default,
+        }
+    }
+
+    fn save(&self, mode: &AutoMixMode, key: &str, out: &mut crate::codec::Put) {
+        out.insert(key.into(), PrefValue::Number { v: if mode.on() { 2 } else { 0 } });
+    }
+
+    fn set(&self, value: &str, old: &AutoMixMode) -> Option<AutoMixMode> {
+        if value.eq_ignore_ascii_case("smooth") || value.trim() == "2" {
+            return Some(AutoMixMode::Dj);
+        }
+        crate::codec::Codec::set(&PICK, value, old)
+    }
+
+    fn show(&self, mode: &AutoMixMode) -> String {
+        mode.name().to_owned()
     }
 }
 
@@ -929,9 +957,9 @@ pub struct StoredPrefs {
     /// Seconds; 0 is off. Equal power.
     #[setting("crossfadeSec", clamped(0, 12), default = 0, show = K::Choice(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]), effect = APPLY_AUDIO | REPLAN)]
     pub crossfade_sec: i32,
-    /// Beat-matched transitions with every part of them on, in a style ([`StoredPrefs::transition_prefs`]).
-    /// Stored as a switch before the styles: on reads as Smooth ([`load`]).
-    #[setting("autoMix", PICK, default = AutoMixMode::Off, show = K::Choice(AutoMixMode::NAMES), effect = APPLY_AUDIO | REPLAN)]
+    /// Beat-matched DJ transitions ([`StoredPrefs::transition_prefs`]).
+    /// The old on/off switch and both enabled choices load as DJ.
+    #[setting("autoMix", AutoMixPick, default = AutoMixMode::Off, show = K::Choice(AutoMixMode::NAMES), effect = APPLY_AUDIO | REPLAN)]
     pub auto_mix: AutoMixMode,
     /// Songs of one album that follow each other in order play gapless, with AutoMix or a crossfade.
     #[setting("crossfadeKeepAlbums", FLAG, default = true, show = K::Switch, effect = REPLAN)]
@@ -1970,7 +1998,7 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     }
     // AutoMix, the compressor and autofill were each a switch, the last two with a pick of their own.
     if let Some(PrefValue::Flag { v }) = raw.get("autoMix") {
-        p.auto_mix = if *v { AutoMixMode::Smooth } else { AutoMixMode::Off };
+        p.auto_mix = if *v { AutoMixMode::Dj } else { AutoMixMode::Off };
     }
     if let Some(PrefValue::Flag { v }) = raw.get("compressor") {
         p.compressor = v.then(|| r.get::<i32>("compressorPreset").and_then(CompressorPreset::nth).unwrap_or(CompressorPreset::Light));
@@ -2021,9 +2049,10 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     p
 }
 
-/// Whether AutoMix, the compressor or autofill is stored as the switch it was before its choice.
+/// Old switches and the retired AutoMix choice need rewriting on open.
 pub(crate) fn switched(raw: &HashMap<String, PrefValue>) -> bool {
-    ["autoMix", "compressor", "autoFill"].iter().any(|k| matches!(raw.get(*k), Some(PrefValue::Flag { .. })))
+    matches!(raw.get("autoMix"), Some(PrefValue::Number { v: 1 }))
+        || ["autoMix", "compressor", "autoFill"].iter().any(|k| matches!(raw.get(*k), Some(PrefValue::Flag { .. })))
 }
 
 pub(crate) fn old_screen_defaults(raw: &HashMap<String, PrefValue>) -> bool {
