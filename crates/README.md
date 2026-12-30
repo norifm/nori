@@ -34,7 +34,7 @@ for how the crates work together and [where to change things](../docs/developers
 | tasks, time | Executors and the shared clock |
 | android | UniFFI, JNI and AudioTrack for the Kotlin client in `android/` |
 | uniffi-jni-runtime, uniffi-bindgen | JNI runtime and Kotlin binding generator |
-| http, output-cpal, mpris | Desktop transport, audio output, media controls and tray |
+| http, output-cpal, mpris | Desktop transport, audio output, media controls, tray and Linux color scheme |
 | cli | Terminal app and ratatui screens |
 | desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
 | sign-in-window, sign-in-page | Provider sign-in in a separate desktop web view: the client's side, and the page |

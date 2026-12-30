@@ -53,6 +53,9 @@ pub trait Window: Send + Sync + 'static {
     /// Hides the window if it is in front, else shows it as [`Window::show`] does.
     fn toggle(&self, activation: Option<String>);
     fn quit(&self);
+    /// The desktop's preference, or None when it leaves the choice to the app.
+    #[cfg(target_os = "linux")]
+    fn color_scheme(&self, _dark: Option<bool>) {}
 }
 
 /// The tray menu's words, in the client's language.
@@ -532,8 +535,45 @@ mod bus {
         }
     }
 
+    /// Watch on the existing bus thread. Only the windowed client needs the desktop's preference.
+    #[cfg(target_os = "linux")]
+    async fn watch_scheme(conn: Connection, window: Arc<dyn Window>) {
+        use futures_lite::StreamExt;
+        use zbus::zvariant::OwnedValue;
+
+        const GROUP: &str = "org.freedesktop.appearance";
+        const KEY: &str = "color-scheme";
+        let Ok(settings) = zbus::Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").await else { return };
+        // Subscribe first so a change during the initial read cannot be lost.
+        let changes = settings.receive_signal_with_args("SettingChanged", &[(0, GROUP), (1, KEY)]).await;
+        let update = |value: OwnedValue| {
+            // The older Read wraps the value in one more variant than ReadOne and SettingChanged.
+            window.color_scheme(match value.downcast_ref::<u32>() {
+                Ok(1) => Some(true),
+                Ok(2) => Some(false),
+                _ => None,
+            });
+        };
+        let initial = match settings.call("ReadOne", &(GROUP, KEY)).await {
+            Err(zbus::Error::MethodError(name, ..)) if name == "org.freedesktop.DBus.Error.UnknownMethod" => settings.call("Read", &(GROUP, KEY)).await,
+            result => result,
+        };
+        if let Ok(value) = initial {
+            update(value);
+        }
+        let Ok(mut changes) = changes else { return };
+        while let Some(message) = changes.next().await {
+            if let Ok((GROUP, KEY, value)) = message.body().deserialize::<(&str, &str, OwnedValue)>() {
+                update(value);
+            }
+        }
+        window.color_scheme(None);
+    }
+
     /// The objects on a connection whose executor runs on the "nori-mpris" thread, where the controls are called.
     pub struct Served {
+        // Cancel the watch before dropping the connection it borrows through its proxy.
+        _scheme: Option<zbus::Task<()>>,
         conn: Connection,
         controls: Arc<dyn Controls>,
     }
@@ -541,8 +581,11 @@ mod bus {
     impl Served {
         #[cfg(target_os = "linux")]
         pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> Result<Served, String> {
-            let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls, window)?;
+            let mut served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls, window.clone())?;
             block_on(served.conn.request_name(bus_name(desktop_entry))).map_err(|e| e.to_string())?;
+            if let Some(window) = window {
+                served._scheme = Some(served.conn.executor().spawn(watch_scheme(served.conn.clone(), window), "nori-color-scheme"));
+            }
             Ok(served)
         }
 
@@ -552,7 +595,7 @@ mod bus {
                 .serve_at(OBJECT, Root { desktop_entry: desktop_entry.to_string(), window })
                 .and_then(|b| b.serve_at(OBJECT, Player(controls.clone())))
                 .map_err(|e| e.to_string())?;
-            Ok(Served { conn: running(builder, "nori-mpris")?, controls })
+            Ok(Served { _scheme: None, conn: running(builder, "nori-mpris")?, controls })
         }
 
         pub fn changed(&self) {

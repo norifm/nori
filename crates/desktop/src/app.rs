@@ -2025,6 +2025,10 @@ impl nori_mpris::Window for crate::compositor::Remote {
     fn toggle(&self, activation: Option<String>) {
         crate::compositor::Remote::toggle(self, activation);
     }
+    #[cfg(target_os = "linux")]
+    fn color_scheme(&self, dark: Option<bool>) {
+        self.set_system_dark(dark);
+    }
     fn quit(&self) {
         let _ = slint::quit_event_loop();
     }
