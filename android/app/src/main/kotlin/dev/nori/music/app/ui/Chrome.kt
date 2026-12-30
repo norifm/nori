@@ -175,6 +175,13 @@ private fun Modifier.laidOnSide(left: Boolean): Modifier = layout { measurable, 
  */
 val LocalGlyphTurn = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
 
+/** Whether there is a song or a station: all the outline asks, so the player's other changes leave it and the tabs alone. */
+@Composable
+private fun playsAnything(player: PlayerViewModel): Boolean {
+    val state = player.state.collectAsStateWithLifecycle()
+    return remember(state) { derivedStateOf { state.value.current != null } }.value
+}
+
 /** The mini player over the tabs, or the tabs alone while nothing plays. */
 @Composable
 private fun ChromePill(
@@ -182,8 +189,7 @@ private fun ChromePill(
     route: String?, tabs: List<Tab>, onTab: (String) -> Unit, look: Look,
 ) {
     val chrome = ChromeColours(look)
-    val state by player.state.collectAsStateWithLifecycle()
-    if (state.current == null) {
+    if (!playsAnything(player)) {
         Pill(PillShape, chrome, Modifier.fillMaxWidth()) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
@@ -208,9 +214,8 @@ private fun ChromeDock(
     route: String?, tabs: List<Tab>, onTab: (String) -> Unit, look: Look,
 ) {
     val chrome = ChromeColours(look)
-    val state by player.state.collectAsStateWithLifecycle()
     val tabsWidth = DOCK_TAB * tabs.size
-    if (state.current == null) {
+    if (!playsAnything(player)) {
         Pill(PillShape, chrome, Modifier.width(tabsWidth)) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }

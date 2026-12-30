@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The splash, about the paper the page is on. Its night one is in values-night. -->
+    <color name="splash_paper">#F3F1EF</color>
+</resources>

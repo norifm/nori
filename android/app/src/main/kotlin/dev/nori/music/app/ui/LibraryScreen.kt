@@ -232,7 +232,7 @@ internal fun OrderBar(orders: List<String>, chosen: Int, direction: SortDirectio
  */
 @Composable
 private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     val sorted = say.sortByOrder(orders[chosen])
     Box {
         BarPill(true, { open = true }, Modifier.semantics { contentDescription = sorted }) {
@@ -262,7 +262,7 @@ private fun FilterSheet(
     favorites: Boolean?,
     onFavorites: (Boolean) -> Unit,
 ) {
-    var picking by remember(open) { mutableStateOf<FilterField?>(null) }
+    var picking by rememberKept<FilterField?>(open) { null }
     val scheme = MaterialTheme.colorScheme
     NoriSheet(open && (facets != null || favorites != null), onDismiss) {
         val f = facets ?: emptyLibraryFacets()
@@ -337,7 +337,7 @@ private fun FilterSheet(
                 )
                 FilterField.FAVORITES -> emptyList()
             }
-            var query by remember(open, field) { mutableStateOf("") }
+            var query by rememberKept(open, field) { "" }
             val searchable = dev.nori.music.ffi.library.filterSearchOffered(choices.size.toUInt())
             val shown = remember(choices, query, searchable) {
                 if (!searchable || query.isBlank()) choices
@@ -418,7 +418,7 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val facets by vm.facets.collectAsStateWithLifecycle()
-    var filterOpen by remember { mutableStateOf(false) }
+    var filterOpen by rememberKept { false }
     val sorts = remember { dev.nori.music.ffi.library.albumSorts() }
     val names = remember(say) { sorts.map(say::albumSort) }
     val rules = LocalRules.current
@@ -862,7 +862,7 @@ fun SongsScreen(actions: ActionsViewModel, shuffles: Boolean = false, vm: SongsV
     val starred by vm.starredOnly.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val facets by vm.facets.collectAsStateWithLifecycle()
-    var filterOpen by remember { mutableStateOf(false) }
+    var filterOpen by rememberKept { false }
     val rows = rememberSongListState(actions)
     val list = rememberLazyListState()
     // Ask for the next page a screenful before the end, from a snapshot observer rather than from inside item composition.
@@ -1032,15 +1032,15 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    var creating by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    var linking by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf("") }
+    var creating by rememberKept { false }
+    var importing by rememberKept { false }
+    var linking by rememberKept { false }
+    var link by rememberKept { "" }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
     val sortNames = remember(say) { sorts.map(say::playlistSort) }
     var find by rememberSaveable { mutableStateOf("") }
     // A file holding several playlists (a Spotify data export) asks which one first.
-    var fileLists by remember { mutableStateOf<List<dev.nori.music.ffi.library.ImportList>?>(null) }
+    var fileLists by rememberKept<List<dev.nori.music.ffi.library.ImportList>?> { null }
     val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) actions.readImportFile(uri) { lists ->
             if (lists.size == 1) nav.playlistImport(dev.nori.music.data.ImportSource.Of(lists[0])) else fileLists = lists
@@ -1207,10 +1207,10 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
 private fun Radio(actions: ActionsViewModel, vm: RadioViewModel = viewModel()) {
     val load by vm.stations.collectAsStateWithLifecycle()
     val playing by vm.playing.collectAsStateWithLifecycle()
-    var adding by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.RadioStation?>(null) }
+    var adding by rememberKept { false }
+    var name by rememberKept { "" }
+    var url by rememberKept { "" }
+    var deleting by rememberKept<dev.nori.music.ffi.model.RadioStation?> { null }
     DeleteQuestion(deleting, { it.name }, { actions.deleteStation(it, vm::reread) }, { deleting = null })
     NoriDialog(adding, { adding = false }) {
         AlertCard(
@@ -1350,7 +1350,7 @@ private fun Downloads(actions: ActionsViewModel) {
 /** A new playlist's name asked, [name] in the field to start with; [onCreate] takes it trimmed. */
 @Composable
 internal fun NewPlaylistDialog(name: String, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
-    var text by remember { mutableStateOf(name) }
+    var text by rememberKept { name }
     val create = { if (text.isNotBlank()) onCreate(text.trim()) }
     AlertCard(
         title = { Text(say.newPlaylist) },

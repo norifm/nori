@@ -269,7 +269,7 @@ private fun Choice(
     row: SettingRow.Choice, divider: Boolean,
     onChange: (SettingOption) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     GroupRow(
         row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled || row.subtitle != null) 1f else DIMMED),
         value = row.shown, subtitle = row.subtitle, chevron = row.subtitle == null, divider = divider, wrapTitle = true,
@@ -313,7 +313,7 @@ private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice
     val move by vm.downloadMove.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
-    var change by remember { mutableStateOf<DownloadLocationChange?>(null) }
+    var change by rememberKept<DownloadLocationChange?> { null }
     val status = move
     val canChoose = row.enabled && !checking && status !is DownloadMove.Running
     fun choose(path: String, label: String?) {
@@ -503,7 +503,7 @@ private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: 
 @Composable
 fun SettingsScreen(vm: SettingsViewModel) {
     val nav = LocalNav.current
-    var query by remember { mutableStateOf("") }
+    var query by rememberKept { "" }
     val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
     // The parts the profile's rules open, which grow as a group's members open.
@@ -575,7 +575,7 @@ private fun WebSupportRow() {
     val context = LocalContext.current
     val tell = LocalMessages.current
     val site = remember { android.net.Uri.parse("https://support.nori.fm/") }
-    var failed by remember { mutableStateOf(false) }
+    var failed by rememberKept { false }
     GroupRow(say.supportTitle, {
         failed = !context.openScreen(Intent(Intent.ACTION_VIEW, site))
         if (failed) tell(say.word(R.string.sign_in_browser_failed))
@@ -631,8 +631,8 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
 /** The password a new backup is locked with ([restore] false), or the one a backup to restore was. */
 @Composable
 internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDone: (String, Boolean) -> Unit) {
-    var restorePlugins by remember { mutableStateOf(!BuildConfig.STORE) }
-    var text by remember { mutableStateOf("") }
+    var restorePlugins by rememberKept { !BuildConfig.STORE }
+    var text by rememberKept(secret = true) { "" }
     AlertCard(
         title = { Text(if (restore) say.backupPassword else say.backupPasswordNew) },
         text = {
@@ -661,7 +661,7 @@ internal fun RenameDialog(
     name: String, shown: String, onDismiss: () -> Unit, title: String = say.rename, note: String? = null, most: Int = Int.MAX_VALUE,
     startButton: (@Composable () -> Unit)? = null, onSave: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf(name) }
+    var text by rememberKept { name }
     AlertCard(
         title = { Text(title) },
         text = {
@@ -680,7 +680,7 @@ internal fun RenameDialog(
  *  service that needs it; cancelled, nothing changes. */
 @Composable
 private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var text by remember(row.id) { mutableStateOf("") }
+    var text by rememberKept(row.id, secret = true) { "" }
     AlertCard(
         title = { Text(say.serviceKey(row.title)) },
         text = {
@@ -709,13 +709,13 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         if (group != null && p.servers.none { it.id == group }) LaunchedEffect(group) { group = null }
         GroupProfiles(vm, group, editing == null, { group = null }, if (profileOptions) ::edit else null)
     }
-    var asking by remember(p.activeServerId) { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
+    var asking by rememberKept<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(p.activeServerId) { null }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { vm.set("playOnBluetooth", "true"); vm.readOutputNames() } }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
     // A backup's file, picked first; its password is asked next (`restore`: a backup to open).
-    var backupFile by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
+    var backupFile by rememberKept<Pair<android.net.Uri, Boolean>?> { null }
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) backupFile = uri to false }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) backupFile = uri to true }
     NoriDialog(backupFile, { backupFile = null }) { (uri, restore) ->
@@ -762,11 +762,11 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // while a finger is on it cancels the gesture, and the rest of the drag then scrolled the page instead.
     var drag by remember { mutableStateOf<RankDrag?>(null) }
     // A profile dropped on another in no group: the two, and the new group's name asked.
-    var grouping by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var grouping by rememberKept<Pair<String, String>?> { null }
     NoriDialog(grouping, { grouping = null }) { (onto, id) ->
         RenameDialog("", say.newGroup, { grouping = null }, title = say.newGroup) { name -> grouping = null; if (name.isNotBlank()) vm.groupProfiles(onto, id, name) }
     }
-    var placing by remember { mutableStateOf<ProfileMove?>(null) }
+    var placing by rememberKept<ProfileMove?> { null }
     ProfileMoveAsk(vm, placing) { placing = it }
     /** Profile [id] dropped on [onto]: it joins the group, or the two make a new one. */
     fun dropped(id: String, onto: String) = when (vm.profileDrop(id, onto)) {
@@ -784,8 +784,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // Once the page shows the core's answer to the drop, the drag is over: the order shown, or another
     // the core placed it in (the rows then glide there).
     drag?.let { d -> if (!d.active && (d.shown == order || order != d.from)) androidx.compose.runtime.SideEffect { drag = null } }
-    var showDetails by remember(section.title) { mutableStateOf(false) }
-    var keying by remember { mutableStateOf<SettingRow.Ranked?>(null) }
+    var showDetails by rememberKept(section.title) { false }
+    var keying by rememberKept<SettingRow.Ranked?> { null }
     NoriDialog(keying, { keying = null }) { row -> KeyDialog(row, { keying = null }) { v -> vm.set(row.keyName, v); keying = null } }
     // Each row is drawn at its place in the order shown, gliding there, while it is laid out in the core's:
     // the neighbours make way as the held row passes them, and when it is let go it settles into its place
@@ -944,7 +944,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.CompressionMeter -> CompressionMeter(row.enabled, divider)
                 is SettingRow.Seasons -> SeasonPicker(row) { v -> vm.set(row.name, v) }
                 is SettingRow.Server -> p.servers.firstOrNull { it.id == row.id }?.let { profile ->
-                    var picking by remember(row.id) { mutableStateOf(false) }
+                    var picking by rememberKept(row.id) { false }
                     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
                     Placing(row, movable = profileOptions) { pickUp ->
                         ProfileLine(

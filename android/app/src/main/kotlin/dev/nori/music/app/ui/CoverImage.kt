@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import dev.nori.music.data.CoverLoader
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * One cover as a view draws it: the picture kept in memory at once when there is one, otherwise the one
@@ -30,7 +31,7 @@ import kotlin.math.roundToInt
  * [state]; nothing here runs per frame.
  */
 @Stable
-class CoverImage internal constructor(val url: String?, loader: CoverLoader?, standIns: List<String?> = emptyList()) {
+class CoverImage internal constructor(val url: String?, private val loader: CoverLoader?, standIns: List<String?> = emptyList(), private val frame: FirstFrame? = null) {
     private val kept = url?.let { loader?.kept(it) }
 
     /**
@@ -46,7 +47,8 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
         private set
 
     /** In memory when the view was composed: drawn at once, not faded in. */
-    val fromMemory: Boolean = image != null
+    var fromMemory: Boolean = image != null
+        private set
 
     var state by mutableStateOf(if (url == null) MISSING else if (kept != null) READY else LOADING)
         private set
@@ -69,11 +71,32 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
     /**
      * Asks for the picture a view [width] x [height] pixels draws, unless what is kept will do; a load
      * that fails is asked again once, a moment later (see [CoverFetch]). Main thread.
+     *
+     * On a screen that was let go of and is back, its first frame has its covers ([FirstFrame]): the frame
+     * waits while the device alone is asked, and the picture is then simply there, as one from memory is.
      */
-    internal fun want(width: Int, height: Int) = fetch.want(width, height)
+    internal fun want(width: Int, height: Int) {
+        looking?.cancel()
+        val from = url
+        if (from == null || loader == null || image != null || frame?.holding != true) return fetch.want(width, height)
+        val looked = frame.waitFor()
+        looking = scope.launch {
+            try {
+                loader.keepFromDevice(listOf(from), maxOf(width, height))
+                fetch.want(width, height)
+                if (image != null) fromMemory = true
+            } finally {
+                looked()
+            }
+        }
+    }
+    private var looking: kotlinx.coroutines.Job? = null
 
     /** The view has gone, or wants another size: whatever is on its way is let go. */
-    internal fun stop() = fetch.stop()
+    internal fun stop() {
+        looking?.cancel()
+        fetch.stop()
+    }
 
     /** The app's loader, as a [CoverFetch] asks it. */
     private class Loads(private val loader: CoverLoader, private val standIns: List<String>) : CoverFetch.Source<Bitmap> {
@@ -112,6 +135,8 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
 
     companion object {
         private val main = SafeHandler()
+        /** Only the look on the device before a first frame ([want]) runs here. */
+        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate + dev.nori.music.caught)
 
         const val LOADING = 0
         const val READY = 1
@@ -128,7 +153,8 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
 @Composable
 fun rememberCover(url: String?, width: Int, height: Int = width, standIns: List<String?> = emptyList()): CoverImage {
     val context = LocalContext.current
-    val cover = remember(url) { CoverImage(url, url?.let { CoverLoader.get(context) }, standIns) }
+    val frame = LocalFirstFrame.current
+    val cover = remember(url) { CoverImage(url, url?.let { CoverLoader.get(context) }, standIns, frame) }
     DisposableEffect(cover, width, height) {
         if (width > 0 && height > 0) cover.want(width, height)
         onDispose { cover.stop() }

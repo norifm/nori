@@ -88,8 +88,8 @@ fun EqualizerScreen(vm: SettingsViewModel) {
     val device by vm.onboard.view.collectAsStateWithLifecycle()
     // Opened, it reads again what the playing device holds.
     LifecycleStartEffect(vm) { vm.onboard.refresh(); vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, false) } }
-    var headphones by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
+    var headphones by rememberKept { false }
+    var importing by rememberKept { false }
 
     NoriSheet(headphones, { headphones = false }) { HeadphonePresets(vm) }
     NoriDialog(importing, { importing = false }) { ImportDialog(vm) { importing = false } }
@@ -98,7 +98,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         LargeTitle(say.equalizer, Modifier.padding(end = Space.gutter - Space.tight)) {
             if (!device.onDevice) NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
         }
-        var showProfiles by remember { mutableStateOf(false) }
+        var showProfiles by rememberKept { false }
         GroupCard {
             GroupRow(say.profiles, { showProfiles = true }, icon = Iconoir.MusicNote, chevron = true, divider = false)
         }
@@ -144,7 +144,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                 }
             }
             val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
-            var open by remember { mutableStateOf(false) }
+            var open by rememberKept { false }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -224,7 +224,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                 SheetTitle(say.profiles)
                 val profiles by vm.profiles.collectAsStateWithLifecycle()
                 val rows by vm.deviceRows.collectAsStateWithLifecycle()
-                var deleting by remember { mutableStateOf<SoundProfile?>(null) }
+                var deleting by rememberKept<SoundProfile?> { null }
                 NoriDialog(deleting, { deleting = null }) { profile ->
                     val used = remember(profile, rows) { usedBy(profile, rows) }
                     AlertCard(
@@ -234,7 +234,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                         dismissButton = { TextAction(say.cancel, { deleting = null }) },
                     )
                 }
-                var naming by remember { mutableStateOf(false) }
+                var naming by rememberKept { false }
                 SaveProfileDialog(vm, naming, profiles, rows) { naming = false }
                 GroupCard {
                     if (profiles.isEmpty()) GroupRow(say.noSavedProfiles)
@@ -261,7 +261,7 @@ private fun ResetAction(vm: SettingsViewModel, p: StoredPrefs) {
     val graphic = p.eqMode == EqMode.GRAPHIC
     val shaped = p.eqPreampDb != null ||
         if (graphic) p.eqGraphic.any { it != 0f } || p.eqGraphicTarget.isNotEmpty() else p.eqBands.isNotEmpty()
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberKept { false }
     TextAction(say.reset, { if (shaped) asking = true else vm.resetBands() })
     NoriDialog(asking, { asking = false }) {
         AlertCard(
@@ -284,13 +284,13 @@ private fun usedBy(profile: SoundProfile, rows: List<dev.nori.music.app.vm.Devic
  */
 @Composable
 private fun SaveProfileDialog(vm: SettingsViewModel, open: Boolean, profiles: List<SoundProfile>, rows: List<dev.nori.music.app.vm.DeviceRow>, onDone: () -> Unit) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberKept { "" }
     // The saved profile being asked about; it stays as it was while the dialog leaves.
-    var replacing by remember { mutableStateOf<SoundProfile?>(null) }
+    var replacing by rememberKept<SoundProfile?> { null }
     var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<String?>(null) }
+    var failed by rememberKept<String?> { null }
     // Each save starts with an empty field, from its first frame; while closing it keeps what it showed.
-    var started by remember { mutableStateOf(false) }
+    var started by rememberKept { false }
     if (open && !started) { name = ""; replacing = null; busy = false; failed = null }
     if (open != started) started = open
     val trimmed = name.trim()
@@ -516,7 +516,7 @@ private fun BandEditor(band: SoundBand, at: Int, count: Int, onGo: (Int) -> Unit
 /** Each choice gets a full row so translated channel names never squeeze the filter name. */
 @Composable
 private fun <T> BandChoice(title: String, choices: List<T>, value: T, label: (T) -> String, onPick: (T) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberKept { false }
     androidx.compose.foundation.layout.Box {
         GroupRow(title, { open = true }, value = label(value), chevron = true, wrapTitle = true)
         NoriPopover(open, { open = false }) {
@@ -535,8 +535,8 @@ private fun <T> BandChoice(title: String, choices: List<T>, value: T, label: (T)
 @Composable
 private fun ValueField(name: String, shown: String, unit: String, enabled: Boolean, onTyped: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    var editing by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue()) }
+    var editing by rememberKept { false }
+    var text by rememberKept { androidx.compose.ui.text.input.TextFieldValue() }
     var focused by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     val done = {
@@ -789,8 +789,8 @@ private fun LimiterReduction() {
 
 @Composable
 private fun ImportDialog(vm: SettingsViewModel, onDone: () -> Unit) {
-    var text by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf(false) }
+    var text by rememberKept { "" }
+    var error by rememberKept { false }
     AlertCard(
         title = { Text(say.importPreset) },
         text = {

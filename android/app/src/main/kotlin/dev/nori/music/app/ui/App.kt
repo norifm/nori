@@ -108,6 +108,18 @@ internal val PageSources = androidx.compose.runtime.saveable.listSaver<LinkedHas
     restore = { kept -> kept.chunked(2).associateTo(LinkedHashMap()) { (route, source) -> route to source } },
 )
 
+/** What the row that opened a page already knew of it ([Nav]), kept with the pages. */
+class NavHints {
+    internal val albums = lastFew<dev.nori.music.ffi.model.Album>()
+    internal val artists = lastFew<dev.nori.music.ffi.model.Artist>()
+    internal val playlists = lastFew<dev.nori.music.ffi.model.Playlist>()
+    internal var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
+
+    private fun <T> lastFew() = object : LinkedHashMap<String, T>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?) = size > 8
+    }
+}
+
 /**
  * Navigation as the screens see it; they never touch the NavController. Going anywhere puts the player
  * away first, the way an artist tapped on Apple's player drops it and opens the artist underneath.
@@ -118,6 +130,7 @@ class Nav(
     /** The profile's source each open page came from, by its route (`ON_DEVICE` for a playlist of nori's own);
      * saved with the pages, which Android restores after a change of theme or font, or once it ended the app. */
     private val sources: LinkedHashMap<String, String> = LinkedHashMap(),
+    private val hints: NavHints = NavHints(),
 ) {
     // Switching tabs pops the detail pages. Keep the library's own choices with the tab controller.
     var libraryTab by section
@@ -132,15 +145,9 @@ class Nav(
      * later; with it the header is there from the first frame and only the songs arrive. The last few
      * are kept, so going back and forward between albums does not lose them.
      */
-    private val albums = object : LinkedHashMap<String, dev.nori.music.ffi.model.Album>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, dev.nori.music.ffi.model.Album>?) = size > 8
-    }
-    private val artists = object : LinkedHashMap<String, dev.nori.music.ffi.model.Artist>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, dev.nori.music.ffi.model.Artist>?) = size > 8
-    }
-    private val playlists = object : LinkedHashMap<String, dev.nori.music.ffi.model.Playlist>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, dev.nori.music.ffi.model.Playlist>?) = size > 8
-    }
+    private val albums get() = hints.albums
+    private val artists get() = hints.artists
+    private val playlists get() = hints.playlists
     fun albumHint(id: String): dev.nori.music.ffi.model.Album? = albums[id]
     fun artistHint(id: String): dev.nori.music.ffi.model.Artist? = artists[id]
     fun playlistHint(id: String): dev.nori.music.ffi.model.Playlist? = playlists[id]
@@ -199,10 +206,9 @@ class Nav(
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
     /** The bigger view of a home row: a [HomeRow] name or `feed-<place>`. */
-    var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
-        private set
+    val filteredShelf: dev.nori.music.ffi.model.FeedShelf? get() = hints.filteredShelf
     fun homeRow(key: String, filtered: dev.nori.music.ffi.model.FeedShelf? = null) {
-        filteredShelf = filtered
+        hints.filteredShelf = filtered
         val route = if (filtered == null) key else "$key-filtered"
         go("home/${Uri.encode(route)}")
     }
@@ -369,15 +375,35 @@ private data class Session(val loggedIn: Boolean, val profile: String?, val gues
     override fun hashCode() = java.util.Objects.hash(loggedIn, profile, guest, kind.javaClass.name, unopened)
 }
 
+/**
+ * The settings the app's root reads, of all there are: any other one changing (a step of an equalizer slider, a
+ * switch) leaves the root, and with it every page and the player, as they are.
+ */
+internal data class RootPrefs(
+    val motion: dev.nori.music.ffi.settings.Motion, val season: dev.nori.music.ffi.settings.ThemeSeason, val theme: dev.nori.music.ffi.settings.ThemeMode,
+    val activeServerId: String, val server: dev.nori.music.ffi.settings.SavedServer?,
+    val hideStatusBar: List<dev.nori.music.ffi.settings.HideBarWhen>, val keepAwake: List<dev.nori.music.ffi.settings.AwakeWhen>,
+    val burnInProtection: Boolean, val dimWhenIdle: dev.nori.music.ffi.settings.DimIdle, val dimLevel: dev.nori.music.ffi.settings.DimLevel,
+    val controlsSide: dev.nori.music.ffi.settings.ControlsSide, val remoteControl: Boolean,
+) {
+    constructor(p: dev.nori.music.ffi.settings.StoredPrefs) : this(
+        p.motion, p.season, p.theme, p.activeServerId, p.server, p.hideStatusBar, p.keepAwake,
+        p.burnInProtection, p.dimWhenIdle, p.dimLevel, p.controlsSide, p.remoteControl,
+    )
+
+    val loggedIn get() = server != null
+}
+
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
     val settings: SettingsViewModel = viewModel()
-    val prefs by settings.effective.collectAsStateWithLifecycle()
+    val prefs by remember(settings) { settings.effective.map(::RootPrefs).distinctUntilChanged() }
+        .collectAsStateWithLifecycle(remember(settings) { RootPrefs(settings.effective.value) })
     androidx.compose.runtime.SideEffect {
         AppMotion.reduce = prefs.motion != dev.nori.music.ffi.settings.Motion.FULL
         AppMotion.still = prefs.motion == dev.nori.music.ffi.settings.Motion.EINK
     }
-    NoriTheme(prefs, settings::look) {
+    NoriTheme(prefs.season, prefs.theme, settings::look) {
         dev.nori.music.app.TestLogin(settings)
         // A persistent notice needs its own space above the page title and controls.
         val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -466,7 +492,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         }
         val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
         val sources = androidx.compose.runtime.saveable.rememberSaveable(saver = PageSources) { LinkedHashMap() }
-        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab, sources) }
+        val hints by rememberKept { NavHints() }
+        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab, sources, hints) }
         // A jam just joined opens on it: the player, turned to the queue with the jam over it.
         if (guest) {
             var arrived by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -475,13 +502,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val actions: ActionsViewModel = viewModel()
         val player: PlayerViewModel = viewModel()
         val snackbar = remember { SnackbarHostState() }
-        var menuSong by remember { mutableStateOf<Song?>(null) }
-        var menuCard by remember { mutableStateOf<dev.nori.music.app.vm.CardItem?>(null) }
-        var menuFromPlayer by remember { mutableStateOf(false) }
-        var menuPage by remember { mutableStateOf<dev.nori.music.ffi.model.PageOrigin?>(null) }
-        var menuEdits by remember { mutableStateOf<dev.nori.music.app.vm.RowEdits?>(null) }
-        var devicesOpen by remember { mutableStateOf(false) }
-        var devicesOnJam by remember { mutableStateOf(false) }
+        var menuSong by rememberKept<Song?> { null }
+        var menuCard by rememberKept<dev.nori.music.app.vm.CardItem?> { null }
+        var menuFromPlayer by rememberKept { false }
+        var menuPage by rememberKept<dev.nori.music.ffi.model.PageOrigin?> { null }
+        var menuEdits by rememberKept<dev.nori.music.app.vm.RowEdits?> { null }
+        var devicesOpen by rememberKept { false }
+        var devicesOnJam by rememberKept { false }
         // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
         // while this activity is started: an invite opened from another app's task left a second one
         // stopped behind it, and that one would take the note and show it unseen.

@@ -92,7 +92,7 @@ fun SongMenu(
     // sleep choices, the details or the playlist picker come up over it, and each of those leaves with
     // the menu when it is done.
     val open = song != null
-    var stage by remember(open) { mutableStateOf(MenuStage.MENU) }
+    var stage by rememberKept(open) { MenuStage.MENU }
     val downloads by actions.downloads.collectAsState()
     var shown by remember { mutableStateOf<Song?>(null) }
     LaunchedEffect(song, downloads.doneCount) {
@@ -248,11 +248,11 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
 
 @Composable
 private fun PlaylistEditor(p: Playlist, actions: ActionsViewModel, close: () -> Unit) {
-    var name by remember { mutableStateOf(p.name) }
+    var name by rememberKept { p.name }
     var allowed by remember { mutableStateOf(false) }
-    var picture by remember { mutableStateOf<Pair<ByteArray, android.graphics.Bitmap>?>(null) }
+    var picture by rememberKept<Pair<ByteArray, android.graphics.Bitmap>?> { null }
     var busy by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var problem by rememberKept<String?> { null }
     val scope = rememberCoroutineScope()
     LaunchedEffect(p) { allowed = actions.coverAllowed(p) }
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
@@ -306,13 +306,13 @@ private fun PlaylistEditor(p: Playlist, actions: ActionsViewModel, close: () -> 
  */
 @Composable
 fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) {
-    var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.Playlist?>(null) }
-    var editing by remember { mutableStateOf<Playlist?>(null) }
+    var deleting by rememberKept<dev.nori.music.ffi.model.Playlist?> { null }
+    var editing by rememberKept<Playlist?> { null }
     DeleteQuestion(deleting, { it.name }, { actions.deletePlaylist(it) }, { deleting = null })
     NoriDialog(editing, { editing = null }) { p -> PlaylistEditor(p, actions) { editing = null } }
-    var picking by remember(card) { mutableStateOf(false) }
+    var picking by rememberKept(card) { false }
     NoriSheet(card?.takeIf { picking && (it is CardItem.OfAlbum || it is CardItem.OfFolder) }, onDismiss) { target ->
-        var songs by remember(target) { mutableStateOf<List<Song>?>(null) }
+        var songs by rememberKept<List<Song>?>(target) { null }
         LaunchedEffect(target) { songs = actions.songsForPlaylist(target) ?: return@LaunchedEffect onDismiss() }
         songs?.let { PlaylistPicker(it, actions, onDismiss) } ?: LoadingDots(Modifier.fillMaxWidth().padding(vertical = 16.dp).wrapContentWidth())
     }
@@ -529,10 +529,10 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
  */
 @Composable
 fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> Unit) {
-    var choices by remember { mutableStateOf<List<dev.nori.music.ffi.library.PlaylistChoice>?>(null) }
-    var naming by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
+    var choices by rememberKept<List<dev.nori.music.ffi.library.PlaylistChoice>?> { null }
+    var naming by rememberKept { false }
+    var name by rememberKept { "" }
+    var query by rememberKept { "" }
     val version by actions.playlistsVersion.collectAsStateWithLifecycle()
     LaunchedEffect(songs, version, naming) {
         if (!naming) choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone()
@@ -616,8 +616,8 @@ fun TrackInfo(song: Song, actions: ActionsViewModel, close: () -> Unit) {
     val state by actions.mixPlayer.collectAsStateWithLifecycle()
     val mixing by actions.mixing.collectAsStateWithLifecycle()
     val marks by actions.mixMarks.collectAsStateWithLifecycle()
-    var mix by remember(song.key) { mutableStateOf<ActionsViewModel.SongMix?>(null) }
-    var viewing by remember(song.key) { mutableStateOf(false) }
+    var mix by rememberKept<ActionsViewModel.SongMix?>(song.key) { null }
+    var viewing by rememberKept(song.key) { false }
     LaunchedEffect(song.key, state.index, state.origin, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks) {
         val next = actions.mixView(song.takeUnless { viewing })
         if (viewing && next == null) close() else mix = next
@@ -685,7 +685,7 @@ private fun InfoLine(label: String, value: String, divider: Boolean) {
 fun SelectionBar(actions: ActionsViewModel) {
     val selection by actions.selection.collectAsState()
     // Above the early return, so the picker can leave after the selection it cleared is gone.
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberKept { false }
     NoriSheet(selection.takeIf { picking && it.isNotEmpty() }, { picking = false }) { songs ->
         PlaylistPicker(songs, actions) { picking = false; actions.clearSelection() }
     }
@@ -760,9 +760,9 @@ fun ShareSheet(actions: ActionsViewModel) {
     val asked by actions.sharing.collectAsState()
     val making by actions.shareMaking.collectAsState()
     NoriSheet(asked, actions::closeShare) { item ->
-        var lasts by remember(item) { mutableStateOf(dev.nori.music.ffi.ShareLasts.YEAR) }
-        var downloads by remember(item) { mutableStateOf(false) }
-        var inNori by remember(item) { mutableStateOf(actions.shareInNori.value) }
+        var lasts by rememberKept(item) { dev.nori.music.ffi.ShareLasts.YEAR }
+        var downloads by rememberKept(item) { false }
+        var inNori by rememberKept(item) { actions.shareInNori.value }
         Column(Modifier.windowInsetsPadding(gestureBarRoom).padding(bottom = 12.dp)) {
             SheetHead(item.cover, item.title, item.line)
             HeadLine()
