@@ -122,8 +122,6 @@ pub enum WebBlock {
     /// Handing nori's audio to a device.
     Casting,
     Bluetooth,
-    /// HID reports to a USB device. WebHID could, once the web's host has it.
-    Usb,
     /// Headphone control, which is Bluetooth's.
     DeviceControl,
     /// Starting while nori is closed.
@@ -180,7 +178,6 @@ pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<
             "lan-serve" => add(Serving),
             "audio-out" | "cast" | "media" => add(Casting),
             "bluetooth" => add(Bluetooth),
-            "usb-hid" | "usb-reports" => add(Usb),
             "wake" => add(Wake),
             "pipes" => add(LocalApps),
             "sign-in" => add(SignIn),
@@ -451,8 +448,7 @@ mod tests {
             pipes: vec![],
             song_link: None,
             travel: None,
-            usb: vec![],
-            equalizers: vec![],
+            retired_device: false,
             shelves: vec![],
             search: false,
         };

@@ -1453,7 +1453,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Overridden => json!({ "kind": "settings" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
         // tells the rules, and the pages' worker syncs imported playlists and the library.
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Rules | Said::Imported | Said::Syncing => return None,
     })
 }
 

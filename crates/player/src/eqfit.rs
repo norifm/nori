@@ -30,18 +30,6 @@ const GAIN_DB: f64 = 20.0;
 /// Regularisation per dB of filter gain, so large cancelling filters lose to small ones.
 const GAIN_COST: f64 = 0.1;
 
-/// Bounds on the filters in an onboard equalizer. The solver uses at most the AutoEQ
-/// budget even when a device advertises more slots.
-#[derive(Clone, Copy)]
-pub struct DeviceBank {
-    pub bands: usize,
-    /// Whether both shelves at Q 0.7 are available.
-    pub shelves: bool,
-    pub freq_hz: (f64, f64),
-    pub q: (f64, f64),
-    pub gain_db: (f64, f64),
-}
-
 /// A fitted preset and its error against the curve (overall level removed), dB.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphicFit {
@@ -122,18 +110,11 @@ impl Filter {
     }
 
     /// Clamped to the bounds.
-    fn clamped(mut self, bank: Option<DeviceBank>) -> Self {
+    fn clamped(mut self) -> Self {
         let (lo, hi) = self.hz_range();
         self.lnf = self.lnf.clamp(lo.ln(), hi.ln());
         self.lnq = if self.kind == EqKind::Peaking { self.lnq.clamp(PEAK_Q.0.ln(), PEAK_Q.1.ln()) } else { SHELF_Q.ln() };
         self.gain = self.gain.clamp(-GAIN_DB, GAIN_DB);
-        if let Some(b) = bank {
-            self.lnf = self.lnf.clamp(b.freq_hz.0.ln(), b.freq_hz.1.ln());
-            if self.kind == EqKind::Peaking {
-                self.lnq = self.lnq.clamp(b.q.0.ln(), b.q.1.ln());
-            }
-            self.gain = self.gain.clamp(b.gain_db.0, b.gain_db.1);
-        }
         self
     }
 
@@ -171,22 +152,19 @@ struct Fit<'a> {
     grid: &'a Grid,
     target: &'a [f64],
     level: f64,
-    bank: Option<DeviceBank>,
     filters: Vec<Filter>,
     /// Per-filter responses, so a Jacobian column recomputes only one filter.
     responses: Vec<Vec<f64>>,
 }
 
 impl<'a> Fit<'a> {
-    fn new(grid: &'a Grid, target: &'a [f64], bank: Option<DeviceBank>) -> Self {
-        // AutoEQ curves have an arbitrary reference level. Device targets include the
-        // actual level the user wants, so fitting must not shift them up or down.
-        let level = if bank.is_some() { 0. } else { target.iter().sum::<f64>() / target.len() as f64 };
-        Fit { grid, target, level, bank, filters: Vec::new(), responses: Vec::new() }
+    fn new(grid: &'a Grid, target: &'a [f64]) -> Self {
+        let level = target.iter().sum::<f64>() / target.len() as f64;
+        Fit { grid, target, level, filters: Vec::new(), responses: Vec::new() }
     }
 
     fn add(&mut self, f: Filter) {
-        let f = f.clamped(self.bank);
+        let f = f.clamped();
         let mut r = vec![0.0; self.grid.hz.len()];
         f.response(self.grid, &mut r);
         self.filters.push(f);
@@ -211,10 +189,7 @@ impl<'a> Fit<'a> {
     fn solve(&mut self, rounds: usize) {
         let n = self.target.len();
         let rows = n + self.filters.len();
-        let mut free = Vec::new();
-        if self.bank.is_none() {
-            free.push((usize::MAX, 0));
-        }
+        let mut free: Vec<(usize, usize)> = vec![(usize::MAX, 0)];
         for (k, f) in self.filters.iter().enumerate() {
             free.extend((0..3).filter(|&p| f.moves(p)).map(|p| (k, p)));
         }
@@ -299,7 +274,7 @@ impl<'a> Fit<'a> {
                 f.set(p, f.get(p) + d);
             }
         }
-        (level, filters.into_iter().map(|f| f.clamped(self.bank)).collect())
+        (level, filters.into_iter().map(Filter::clamped).collect())
     }
 
     /// (Hz, dB) of the largest remaining error, smoothed over ~1/3 octave.
@@ -314,7 +289,6 @@ impl<'a> Fit<'a> {
                 let (a, b) = (i.saturating_sub(span), (i + span).min(n - 1));
                 (self.grid.hz[i], -e[a..=b].iter().sum::<f64>() / (b - a + 1) as f64)
             })
-            .filter(|&(_, gain)| self.bank.is_none_or(|b| b.gain_db.1 > 0. || gain < 0.))
             .max_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
             .unwrap_or((1000.0, 0.0))
     }
@@ -358,30 +332,14 @@ fn round_to(v: f64, step: f64) -> f64 {
 /// The parametric preset closest to `points` (Hz, dB), ordered and rounded as AutoEQ writes them, with
 /// a pre-amp that leaves no boost.
 pub fn fit_graphic(points: &[(f64, f64)]) -> GraphicFit {
-    fit(points, None)
-}
-
-/// Fit an absolute response to the device's available filters. Bounds come from a plugin.
-pub fn fit_device(points: &[(f64, f64)], bank: DeviceBank) -> Option<GraphicFit> {
-    let valid = |(min, max): (f64, f64)| min.is_finite() && max.is_finite() && min <= max;
-    if points.is_empty() || bank.bands == 0 || !valid(bank.freq_hz) || bank.freq_hz.0 <= 0. || !valid(bank.q) || bank.q.0 <= 0. || !valid(bank.gain_db) || bank.gain_db.0 > 0. || bank.gain_db.1 < 0. {
-        return None;
-    }
-    Some(fit(points, Some(bank)))
-}
-
-fn fit(points: &[(f64, f64)], bank: Option<DeviceBank>) -> GraphicFit {
     let grid = Grid::new(POINTS);
     let target: Vec<f64> = grid.hz.iter().map(|&f| curve_at(points, f)).collect();
-    let mut fit = Fit::new(&grid, &target, bank);
-    let count = bank.map_or(PEAKS + 2, |b| b.bands.min(PEAKS + 2));
-    if count > 2 && bank.is_none_or(|b| b.shelves) {
-        let shelf = |kind, hz: f64| Filter { kind, lnf: hz.ln(), lnq: SHELF_Q.ln(), gain: 0.0 };
-        fit.add(shelf(EqKind::LowShelf, 105.0));
-        fit.add(shelf(EqKind::HighShelf, 10_000.0));
-        fit.solve(30);
-    }
-    for _ in fit.filters.len()..count {
+    let mut fit = Fit::new(&grid, &target);
+    let shelf = |kind, hz: f64| Filter { kind, lnf: hz.ln(), lnq: SHELF_Q.ln(), gain: 0.0 };
+    fit.add(shelf(EqKind::LowShelf, 105.0));
+    fit.add(shelf(EqKind::HighShelf, 10_000.0));
+    fit.solve(30);
+    for _ in 0..PEAKS {
         let (hz, gain) = fit.worst();
         fit.add(Filter { kind: EqKind::Peaking, lnf: hz.ln(), lnq: 1.0f64.ln(), gain });
         fit.solve(25);
@@ -389,7 +347,11 @@ fn fit(points: &[(f64, f64)], bank: Option<DeviceBank>) -> GraphicFit {
     fit.solve(300);
 
     // Whole Hz, 0.1 dB, 0.01 Q.
-    let mut filters: Vec<Filter> = fit.filters.iter().map(|f| Filter { kind: f.kind, lnf: f.lnf.exp().round().ln(), lnq: round_to(f.lnq.exp(), 0.01).ln(), gain: round_to(f.gain, 0.1) }.clamped(bank)).collect();
+    let mut filters: Vec<Filter> = fit
+        .filters
+        .iter()
+        .map(|f| Filter { kind: f.kind, lnf: f.lnf.exp().round().ln(), lnq: round_to(f.lnq.exp(), 0.01).ln(), gain: round_to(f.gain, 0.1) }.clamped())
+        .collect();
     let order = |f: &Filter| match f.kind {
         EqKind::LowShelf => 0,
         EqKind::HighShelf => 2,
@@ -399,7 +361,7 @@ fn fit(points: &[(f64, f64)], bank: Option<DeviceBank>) -> GraphicFit {
 
     // Error of the rounded preset at its best level; pre-amp from a finer grid.
     let total = summed(&filters, &grid);
-    let level = if bank.is_some() { 0. } else { target.iter().zip(&total).map(|(t, h)| t - h).sum::<f64>() / target.len() as f64 };
+    let level = target.iter().zip(&total).map(|(t, h)| t - h).sum::<f64>() / target.len() as f64;
     let errors: Vec<f64> = total.iter().zip(&target).map(|(h, t)| level + h - t).collect();
     let rms = (errors.iter().map(|e| e * e).sum::<f64>() / errors.len() as f64).sqrt();
     let max = errors.iter().fold(0.0f64, |m, e| m.max(e.abs()));
