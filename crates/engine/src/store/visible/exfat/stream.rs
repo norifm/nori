@@ -426,6 +426,24 @@ mod tests {
     }
 
     #[test]
+    fn offline_recovery_uses_the_directory_reserved_after_a_collision() {
+        let dir = nori_testdir::TempDir::new("card-directory-collision");
+        fs::write(dir.join("Band"), b"mine").unwrap();
+        let mut card = start(&dir);
+        let mut stream = card.stream.take().unwrap();
+        stream.checkpoint('!').unwrap();
+        drop(stream);
+        let music = dir.join("music");
+        assert!(recover_download(&music, &card.folder, "song", "1 opus").unwrap());
+        let path = dir.join("Band (2)/Album/Track.opus");
+        assert_eq!(resolve(&card.folder, &card.record).unwrap().0, path);
+        assert_eq!(&fs::read(&path).unwrap()[..4], b"OggS");
+        remove(&music, &card.folder, "song").unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(dir.join("Band")).unwrap(), b"mine");
+    }
+
+    #[test]
     fn interrupted_stream_resumes_only_a_verified_checkpoint_and_keeps_the_real_header() {
         let dir = nori_testdir::TempDir::new("card-resume");
         let mut card = start(&dir);
