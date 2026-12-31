@@ -1,7 +1,6 @@
 //! USB HID over a fake platform, with a real plugin (fixture/src/usb.rs): only the devices and reports
 //! its manifest lists, one device open at a time, closed when its call or its plugin ends.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,7 +20,7 @@ struct Fake {
     asked: Mutex<Vec<String>>,
     came: Condvar,
     sent: Mutex<Vec<Vec<u8>>>,
-    waits: AtomicBool,
+    permission_error: Mutex<Option<UsbFailure>>,
 }
 
 impl Fake {
@@ -43,11 +42,14 @@ impl UsbHid for Fake {
         Ok(vec![device("keyboard", UsbModel { vendor: 5, product: 6, interface: 0 }, "Keys"), device("dac", MODEL, "Test DAC")])
     }
     fn allowed(&self, _: String) -> Result<(), UsbFailure> {
-        if self.waits.load(Ordering::SeqCst) { Err(UsbFailure::Refused) } else { Ok(()) }
+        match self.permission_error.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
     fn ask(&self, device: String) -> Result<(), UsbFailure> {
         self.note(format!("ask {device}"));
-        self.waits.store(false, Ordering::SeqCst);
+        *self.permission_error.lock().unwrap() = None;
         Ok(())
     }
     fn open(&self, device: String, model: UsbModel) -> Result<(), UsbFailure> {
@@ -134,7 +136,14 @@ fn one_device_at_a_time_and_only_within_its_call() {
 #[test]
 fn nothing_opens_before_the_user_allows_it() {
     let r = Rig::new();
-    r.usb.waits.store(true, Ordering::SeqCst);
+    // Android lists the DAC, then finds it unplugged when checking permission.
+    *r.usb.permission_error.lock().unwrap() = Some(UsbFailure::NotFound);
+    assert!(!r.plugins.usb_waiting(ID.into()));
+    r.plugins.ask_usb(ID.into());
+    assert_eq!(r.usb.take(), ["attached", "attached"], "no prompt for a missing device");
+
+    // Plugged back in, it needs permission again.
+    *r.usb.permission_error.lock().unwrap() = Some(UsbFailure::Refused);
     assert!(r.act("ask")[0].contains("hasn't allowed"));
     assert!(!r.usb.take().iter().any(|a| a.starts_with("open") || a.starts_with("ask")), "a plugin can't raise the prompt");
     assert!(r.plugins.usb_waiting(ID.into()));
