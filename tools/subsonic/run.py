@@ -2,6 +2,7 @@
 """Exercise nori's Subsonic client against fresh servers with generated music."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.client import HTTPException
 from importlib import import_module
@@ -115,6 +116,7 @@ def check(name, binary):
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--parallel", action="store_true", help="check two isolated servers at a time")
     parser.add_argument("--setup-only", action="store_true", help="check the fixtures without building or running nori")
     parser.add_argument("servers", nargs="*", metavar="SERVER", help=", ".join(SERVERS))
     options = parser.parse_args()
@@ -123,11 +125,15 @@ if __name__ == "__main__":
             parser.error(f"unknown server {name}")
     binary = None if options.setup_only else build()
     failures = []
-    for server_name in options.servers or SERVERS:
-        try:
-            check(server_name, binary)
-        except Exception:
-            failures.append(server_name)
-            traceback.print_exc()
+    # Each check owns its containers, published ports and library. Keep the
+    # local default serial and bound concurrent image pulls on CI.
+    with ThreadPoolExecutor(max_workers=2 if options.parallel else 1) as pool:
+        checks = [(name, pool.submit(check, name, binary)) for name in options.servers or SERVERS]
+        for name, result in checks:
+            try:
+                result.result()
+            except Exception:
+                failures.append(name)
+                traceback.print_exc()
     if failures:
         sys.exit("Failed servers: " + ", ".join(failures))
