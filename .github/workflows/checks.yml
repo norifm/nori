@@ -448,8 +448,8 @@ jobs:
           persist-credentials: false
       - name: Check widget links, then build and verify the Mac widgets for arm64 and x86_64
         run: |
-          docker build -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
-          docker run --rm -v "$PWD:/workspace:ro" --workdir /workspace --env HOME=/tmp nori-macos-build macos/Widgets/Tests/check.sh
+          docker build --target widgets -f tools/host-release/Dockerfile.macos -t nori-macos-widgets tools/host-release
+          docker run --rm -v "$PWD:/workspace:ro" --workdir /workspace --env HOME=/tmp nori-macos-widgets macos/Widgets/Tests/check.sh
       # The changes job looks for this before it runs the job again (tools/ci_checks.py).
       - uses: actions/upload-artifact@v7
         continue-on-error: true
