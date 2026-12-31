@@ -25,6 +25,7 @@ jobs:
           nix eval --json .#checks.x86_64-linux --apply '
             checks: map (name: let package = builtins.getAttr name checks; in {
               check = name;
+              deps = builtins.substring 0 32 (builtins.baseNameOf package.deps.outPath);
               hash = builtins.hashString "sha256" package.drvPath;
             } // (if name == "nori-desktop" then {
               skia = builtins.substring 0 32 (builtins.baseNameOf package.skia.outPath);
@@ -46,8 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.evaluate.outputs.checks) }}
-    timeout-minutes: ${{ matrix.verified && !matrix.skia && 5 || 120 }}
-    runs-on: ${{ matrix.verified && !matrix.skia && 'ubuntu-slim' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
     env:
       CHECK: .#checks.x86_64-linux.${{ matrix.check }}
       CACHE_KEY: nix-${{ matrix.check }}-${{ matrix.hash }}
@@ -61,21 +62,31 @@ jobs:
           path: .nix-checked
           key: ${{ env.CACHE_KEY }}
           lookup-only: true
-      # A PR's Skia archive is private to that PR. Even when master accepts its package
+      # A PR's archives are private to that PR. Even when master accepts its package
       # result, build a missing archive here from trusted sources for subsequent PRs.
       - id: package
         if: "!matrix.verified && steps.cache.outputs.cache-hit != 'true'"
         run: echo "build=true" >> "$GITHUB_OUTPUT"
+      - id: deps
+        if: steps.package.outputs.build || github.ref == 'refs/heads/master'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/nori-deps
+          key: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
+          lookup-only: ${{ !steps.package.outputs.build }}
       - id: skia
         if: matrix.skia && (steps.package.outputs.build || github.ref == 'refs/heads/master')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/nori-skia
           key: nix-skia-${{ matrix.skia }}
-          lookup-only: ${{ !steps.package.outputs.build }}
+          lookup-only: ${{ !steps.package.outputs.build && steps.deps.outputs.cache-hit == 'true' }}
       - uses: actions/checkout@v7
         id: source
-        if: steps.package.outputs.build || (steps.skia.outcome == 'success' && steps.skia.outputs.cache-hit != 'true')
+        if: >-
+          steps.package.outputs.build ||
+          (steps.deps.outcome == 'success' && steps.deps.outputs.cache-hit != 'true') ||
+          (steps.skia.outcome == 'success' && steps.skia.outputs.cache-hit != 'true')
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32
@@ -93,6 +104,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/nori-skia
           key: nix-skia-${{ matrix.skia }}
+      - name: Restore or build Rust dependencies
+        if: steps.source.outcome == 'success' && (steps.package.outputs.build || steps.deps.outputs.cache-hit != 'true')
+        run: |
+          archive="$RUNNER_TEMP/nori-deps"
+          if ! (test -f "$archive" && nix-store --import < "$archive"); then
+            out=$(nix build -L --no-link --print-out-paths "$CHECK.deps")
+            nix-store --export "$out" > "$archive"
+          fi
+      - uses: actions/cache/save@v6
+        if: steps.source.outcome == 'success' && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/nori-deps
+          key: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
       - name: Build and check the package
         if: steps.package.outputs.build
         run: nix build -L --no-link "$CHECK"
