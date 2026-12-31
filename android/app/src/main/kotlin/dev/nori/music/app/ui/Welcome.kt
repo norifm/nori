@@ -412,7 +412,7 @@ fun SetupPages(vm: SettingsViewModel, setup: SetupUi) {
                     SetupStep.LOOK -> LookStep(vm, last = at == setup.steps.lastIndex)
                     SetupStep.PAIR -> PairStep(vm)
                     SetupStep.ONLINE -> OnlineStep(vm)
-                    else -> AnswerStep(vm, step, setup.answers[step])
+                    else -> AnswerStep(vm, step, setup)
                 }
             }
         }
@@ -452,7 +452,8 @@ private fun StepTitle(step: SetupStep) {
  * across the picture.
  */
 @Composable
-private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnswer?) {
+private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, setup: SetupUi) {
+    val chosen = setup.answers[step]
     val scheme = MaterialTheme.colorScheme
     val answers = remember(step) { dev.nori.music.ffi.settings.setupAnswers(step) }
     val playhead = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -474,9 +475,8 @@ private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnsw
             Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN), shape = TileShape, color = scheme.surfaceContainer,
             contentColor = scheme.onSurface, border = hairlineBorder(),
         ) {
-            val covers by vm.setupCovers.collectAsStateWithLifecycle()
             when (step) {
-                SetupStep.LISTENING -> ListeningPreview(covers, chosen ?: SetupAnswer.NO_MIXING) { playhead.value }
+                SetupStep.LISTENING -> ListeningPreview(setup.covers, chosen ?: SetupAnswer.NO_MIXING) { playhead.value }
                 else -> DataPreview(chosen ?: SetupAnswer.ORIGINAL) { playhead.value }
             }
         }
