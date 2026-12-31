@@ -51,8 +51,8 @@ impl Fifo {
     fn send(&self, samples: &[i16], gain: f32) {
         let mut bytes = [0; ATOMIC];
         for chunk in samples.chunks(ATOMIC / 2) {
-            for (pair, &sample) in bytes.chunks_exact_mut(2).zip(chunk) {
-                pair.copy_from_slice(&((sample as f32 * gain).round() as i16).to_le_bytes());
+            for (pair, &sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(chunk) {
+                *pair = ((sample as f32 * gain).round() as i16).to_le_bytes();
             }
             // No reader or no room. Drop the rest of this period, never wait on the device thread.
             if (&*self.0).write(&bytes[..chunk.len() * 2]).is_err() {
