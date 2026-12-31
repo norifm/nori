@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
 
     /** The same one App's messages come from: one per activity. */
     private val actions: dev.nori.music.app.vm.ActionsViewModel by viewModels()
+    private val sharedLinks: dev.nori.music.app.vm.SharedLinks by viewModels()
     private val remote: dev.nori.music.app.vm.RemoteViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     /** Refused, paired devices talk through the sync server (sync/LocalNetwork.kt). */
@@ -215,6 +216,11 @@ class MainActivity : ComponentActivity() {
             }
         })
         addContentView(islands, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        lifecycleScope.launch(dev.nori.music.caught) {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                sharedLinks.deliver(::showShared)
+            }
+        }
         shownSignedIn()
         afterNextDraw { nightAsSet() }
     }
@@ -241,17 +247,7 @@ class MainActivity : ComponentActivity() {
     private fun linkOpened(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
         if (dev.nori.music.ffi.isShareLink(link)) {
-            lifecycleScope.launch(dev.nori.music.caught) {
-                val nori = Nori.get(this@MainActivity)
-                when (val at = nori.sharedAt(link)) {
-                    is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
-                    is dev.nori.music.ffi.SharedAt.Elsewhere -> {
-                        val shown = at.`public`?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addCategory(Intent.CATEGORY_BROWSABLE)) }.isSuccess } == true
-                        actions.tell(if (shown) dev.nori.music.app.ui.say.sharedInBrowser(at.name) else dev.nori.music.app.ui.say.sharedElsewhere(at.name))
-                    }
-                    null -> {}
-                }
-            }
+            sharedLinks.open(Nori.get(this), link)
             return
         }
         // A pairing code opened (the system camera's scan, a link): Pair a device takes it.
@@ -271,6 +267,16 @@ class MainActivity : ComponentActivity() {
         val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
         if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
         remote.join(link) { it?.let(actions::tell) }
+    }
+
+    private fun showShared(at: dev.nori.music.ffi.SharedAt) {
+        when (at) {
+            is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
+            is dev.nori.music.ffi.SharedAt.Elsewhere -> {
+                val shown = at.`public`?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addCategory(Intent.CATEGORY_BROWSABLE)) }.isSuccess } == true
+                actions.tell(if (shown) dev.nori.music.app.ui.say.sharedInBrowser(at.name) else dev.nori.music.app.ui.say.sharedElsewhere(at.name))
+            }
+        }
     }
 
     /** What an intent from outside asks for: the download or import notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */

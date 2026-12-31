@@ -2,11 +2,18 @@ package dev.nori.music.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
+import dev.nori.music.app.vm.SharedLinks
+import dev.nori.music.ffi.ShareKind
+import dev.nori.music.ffi.SharedAt
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingCommand
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -74,6 +81,36 @@ class LetGoTest {
         assertNull(KeptUi.take("a"))
         KeptUi.drop()
         assertFalse(vm.ended)
+    }
+
+    @Test fun `a share resolved while the screen is gone opens once on return`() = runBlocking {
+        val links = SharedLinks()
+        val answer = CompletableDeferred<SharedAt>()
+        val lookup = launch(start = CoroutineStart.UNDISPATCHED) { links.resolve { answer.await() } }
+        KeptUi.keep("a", storeOf(links))
+        val album = SharedAt.Here(null, ShareKind.ALBUM, "album", "Name")
+        answer.complete(album)
+        lookup.join()
+
+        val restored = KeptUi.take("a")!!.get("vm") as SharedLinks
+        val shown = mutableListOf<SharedAt>()
+        repeat(2) {
+            launch(start = CoroutineStart.UNDISPATCHED) { restored.deliver { shown.add(it) } }.cancelAndJoin()
+        }
+        assertEquals(listOf(album), shown)
+    }
+
+    @Test fun `a slower first link cannot open over a newer link`() = runBlocking {
+        val links = SharedLinks()
+        val first = CompletableDeferred<SharedAt>()
+        val lookup = launch(start = CoroutineStart.UNDISPATCHED) { links.resolve { first.await() } }
+        val newer = SharedAt.Here("source", ShareKind.PLAYLIST, "playlist", "Name")
+        links.resolve { newer }
+        first.complete(SharedAt.Elsewhere("Old", "https://example.com"))
+        lookup.join()
+        val shown = mutableListOf<SharedAt>()
+        launch(start = CoroutineStart.UNDISPATCHED) { links.deliver { shown.add(it) } }.cancelAndJoin()
+        assertEquals(listOf(newer), shown)
     }
 
     @Test fun `they end when nobody comes back for them`() {
