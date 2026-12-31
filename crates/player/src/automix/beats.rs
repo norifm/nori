@@ -680,8 +680,50 @@ pub struct Sounds {
 #[cfg(not(feature = "neural-beats"))]
 pub struct Sounds;
 
+/// A song waiting behind the next mix. Only the spectra are large. Keep
+/// their exact float bits in a temporary file until the model needs them.
+#[cfg(feature = "neural-beats")]
+pub struct KeptSounds {
+    sounds: Sounds,
+    saved: Option<(std::fs::File, [usize; 3])>,
+}
+
+#[cfg(feature = "neural-beats")]
+impl KeptSounds {
+    pub fn read(mut self) -> std::io::Result<Sounds> {
+        use std::io::Read;
+        if let Some((mut file, lengths)) = self.saved {
+            for (spectrum, n) in self.sounds.spectra().into_iter().zip(lengths) {
+                if let Some(rows) = spectrum {
+                    rows.resize(n, [0.; super::mel::MELS]);
+                    file.read_exact(bytemuck::cast_slice_mut(rows.as_flattened_mut()))?;
+                }
+            }
+        }
+        Ok(self.sounds)
+    }
+}
+
 #[cfg(feature = "neural-beats")]
 impl Sounds {
+    fn spectra(&mut self) -> [Option<&mut Vec<super::neural::Bands>>; 3] {
+        [self.intro.as_mut().map(|s| &mut s.spectrum), self.closing.as_mut().map(|s| &mut s.spectrum), self.coda.as_mut()]
+    }
+
+    /// Keep the in-memory copy if the cache cannot hold the entire song.
+    pub fn keep(mut self, file: Option<std::fs::File>) -> KeptSounds {
+        use std::io::{Seek, Write};
+        let saved = file.and_then(|mut file| {
+            for rows in self.spectra().into_iter().flatten() {
+                file.write_all(bytemuck::cast_slice(rows.as_flattened())).ok()?;
+            }
+            file.rewind().ok()?;
+            let lengths = self.spectra().map(|rows| rows.map_or(0, |v| std::mem::take(v).len()));
+            Some((file, lengths))
+        });
+        KeptSounds { sounds: self, saved }
+    }
+
     /// Read each end on demand. The network runs once where both are the same, still fitting a grid at each end.
     pub fn reader(self, model: &super::neural::RhythmModel) -> impl FnMut(MixEnd) -> EndRead + '_ {
         let Sounds { mut intro, closing, coda, same } = self;
@@ -997,6 +1039,33 @@ fn read_window(model: &super::neural::RhythmModel, sound: &Sound, end: MixEnd, b
 mod tests {
     use super::*;
     use crate::types::BarProfile;
+
+    #[cfg(feature = "neural-beats")]
+    #[test]
+    fn waiting_spectra_keep_every_bit_and_survive_a_failed_write() {
+        let dir = nori_testdir::TempDir::new("waiting-spectra");
+        let path = dir.path().join("ends");
+        let cut = |n, start| Sound {
+            from_ms: start, seconds: 1., onset: vec![], fps: 0., t0: 0.,
+            spectrum: vec![[start as f32; super::super::mel::MELS]; n],
+        };
+        let song = || Sounds {
+            intro: Some(cut(5, 0)), closing: Some(cut(3, 5000)), same: false,
+            coda: Some(vec![std::array::from_fn(|i| f32::from_bits(0x8000_0000 + i as u32))]),
+        };
+        let file = std::fs::File::options().create_new(true).read(true).write(true).open(&path).unwrap();
+        let mut held = song().keep(Some(file));
+        assert!(held.sounds.spectra().into_iter().flatten().all(|v| v.capacity() == 0));
+        let restored = held.read().unwrap();
+        assert!(restored == song());
+        assert_eq!(restored.coda.unwrap()[0][0].to_bits(), (-0.0f32).to_bits());
+        let unwritable = std::fs::File::open(&path).unwrap();
+        assert!(song().keep(Some(unwritable)).read().unwrap() == song());
+        let file = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+        let held = song().keep(Some(file));
+        std::fs::File::create(path).unwrap();
+        assert!(held.read().is_err());
+    }
 
     /// The cuts for a reader elsewhere are the song's own samples from where they say they start.
     #[test]

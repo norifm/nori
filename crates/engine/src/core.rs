@@ -12,6 +12,10 @@ use std::thread::JoinHandle;
 
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{self, Ends, MixEnd, Sounds};
+#[cfg(feature = "neural-beats")]
+use beats::KeptSounds;
+#[cfg(not(feature = "neural-beats"))]
+use beats::Sounds as KeptSounds;
 use nori_player::dsp::Band;
 use nori_player::engine::{Host, Plan, Planning};
 use nori_player::pipeline::{App, Queue, Sound};
@@ -2334,13 +2338,15 @@ pub struct Analyses {
     read: AtomicU64,
     /// Songs measured as they came whose ends the rhythm model is to read here.
     kept: Mutex<Vec<KeptSong>>,
+    #[cfg(feature = "neural-beats")]
+    scratch: Option<PathBuf>,
     /// Whose samples are held, or whose ends the rhythm model reads: one song's at a time ([`Analyses::turn_for`]).
     turns: Arc<Turns>,
 }
 
 /// A song whose ends were heard in the decoding that measured it, for the rhythm model: one of the next songs of the queue
 /// or of the downloads. Without it it would be decoded and measured all over again.
-type KeptSong = (ItemKey, Arc<Core>, Measured, Sounds);
+type KeptSong = (ItemKey, Arc<Core>, Measured, KeptSounds);
 
 /// The most songs kept so past the next, about 4 MB each; that one and the song playing are read at once. Any other is decoded
 /// again.
@@ -2368,11 +2374,25 @@ pub type EndsReader = Box<dyn Fn(&ItemKey, u64, Vec<beats::Cut>) + Send + Sync>;
 impl Analyses {
     /// Over the profile `client` gives at each use (a profile switch replaces it).
     pub fn new(client: impl Fn() -> Option<Arc<Client>> + Send + Sync + 'static) -> Arc<Analyses> {
-        Analyses::made(Box::new(client), None)
+        Arc::new(Analyses::made(Box::new(client), None))
     }
 
-    fn made(client: Box<dyn Fn() -> Option<Arc<Client>> + Send + Sync>, steps: Option<Steps>) -> Arc<Analyses> {
-        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), no_reader: AtomicBool::new(false), reading: Mutex::default(), read: AtomicU64::new(0), kept: Mutex::default(), turns: Arc::default() })
+    /// For clients whose sandbox has no writable system temporary directory.
+    #[cfg(feature = "neural-beats")]
+    pub fn in_cache(client: impl Fn() -> Option<Arc<Client>> + Send + Sync + 'static, cache: Option<PathBuf>) -> Arc<Analyses> {
+        let mut analyses = Analyses::made(Box::new(client), None);
+        analyses.scratch = cache;
+        Arc::new(analyses)
+    }
+
+    fn made(client: Box<dyn Fn() -> Option<Arc<Client>> + Send + Sync>, steps: Option<Steps>) -> Analyses {
+        Analyses {
+            client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(),
+            steps, reader: Default::default(), no_reader: AtomicBool::new(false), reading: Mutex::default(), read: AtomicU64::new(0),
+            kept: Mutex::default(), turns: Arc::default(),
+            #[cfg(feature = "neural-beats")]
+            scratch: None,
+        }
     }
 
     /// Over `client` for good.
@@ -2383,7 +2403,7 @@ impl Analyses {
     /// Over `client`, measuring songs as they arrive on the caller's [`Analyses::turn`]s instead of
     /// threads (an engine its caller drives).
     pub fn on_turns(client: Arc<Client>) -> Arc<Analyses> {
-        Analyses::made(Box::new(move || Some(client.clone())), Some(Steps::default()))
+        Arc::new(Analyses::made(Box::new(move || Some(client.clone())), Some(Steps::default())))
     }
 
     /// Measures a slice of the songs arriving, if one is due ([`Steps::turn`]): ms until the next is.
@@ -2458,6 +2478,8 @@ impl Analyses {
         let measurers = self.arrivals.lock().measurers();
         let near = measurers.iter().find_map(|m| m.next_mixed(id).map(|entry| (m, entry)));
         let Some((m, entry)) = near.filter(|_| listens(core, true)) else {
+            #[cfg(feature = "neural-beats")]
+            let sounds = sounds.keep(self.scratch.as_ref().map_or_else(tempfile::tempfile, tempfile::tempfile_in).ok());
             self.kept.lock().push((id.clone(), core.clone(), measured, sounds));
             return;
         };
@@ -2476,6 +2498,10 @@ impl Analyses {
         let mut kept = self.kept.lock();
         let at = kept.iter().position(|(song, of, ..)| song == id && std::ptr::eq(&**of, core))?;
         let (.., measured, sounds) = kept.remove(at);
+        drop(kept);
+        // A failed read falls through to the same local source as a missed prefetch.
+        #[cfg(feature = "neural-beats")]
+        let sounds = sounds.read().ok()?;
         Some((measured, sounds))
     }
 
