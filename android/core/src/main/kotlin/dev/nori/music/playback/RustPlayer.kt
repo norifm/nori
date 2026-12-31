@@ -96,9 +96,9 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun waiting(h: Long): Boolean
     @JvmStatic @CriticalNative external fun networkBack(h: Long)
     /**
-     * Tells [remote] (`Remote.uniffiCloneHandle()`, taken over) where the engine is now, at media [volume] 0 to 100
-     * (-1: none). Not `@CriticalNative`: the remote calls back into Kotlin, and a garbage collection walking
-     * this thread's stack then crashed the app.
+     * Tells [remote] where the engine is now and takes ownership of `Remote.uniffiCloneHandle()`.
+     * Keep ordinary JNI here. The remote calls back into Kotlin, and with `@CriticalNative` a garbage
+     * collection walking this thread's stack crashed the app.
      */
     @JvmStatic external fun remotePlayed(h: Long, remote: Long)
     @JvmStatic @CriticalNative external fun chainIn(h: Long): Boolean

@@ -324,7 +324,7 @@ impl App for CoreApp {
     }
 }
 
-/// Songs from the logged-in server at the network's quality (`Client::metered`). With a store,
+/// Songs from the logged-in server at the network's quality (`Client::network`). With a store,
 /// downloads and whole cached copies play from disk, streams are cached, and later songs are fetched
 /// ahead as the core says (`Client::precache_now`).
 pub struct CoreLibrary {
