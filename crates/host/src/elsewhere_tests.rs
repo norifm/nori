@@ -636,6 +636,24 @@ fn a_replaced_queue_plays_on_where_it_was() {
     d.s.close();
 }
 
+#[test]
+fn a_handed_queue_on_the_same_song_has_its_own_position() {
+    let d = desk("Mac", DeviceKind::Desktop, grouped(2).remove(0), &["a"], &song_files());
+    let a = d.s.core.session.song(&ItemKey::own("a")).unwrap();
+    d.s.enqueue(vec![a.clone()], true);
+    let paused_at = |ms| d.s.engine.status_with(|s| s.state == State::Paused && s.seq.is_some() && s.position_now() == ms);
+    d.s.engine.park_at(0, 12_000);
+    assert!(d.time.until(Duration::from_secs(5), || paused_at(12_000)));
+    d.s.replace(vec![a], 0, 3_000, false, None, false, 0, None);
+    assert!(d.time.until(Duration::from_secs(5), || paused_at(3_000)));
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || paused_at(12_000)));
+    assert_eq!(queue_of(&d).1, 0);
+    restore(&d);
+    assert!(d.time.until(Duration::from_secs(5), || paused_at(3_000)));
+    d.s.close();
+}
+
 /// The previous queue stays with the device that played it: one controlling it shows and restores that
 /// device's, never its own, and a queue handed over replaces one like any other.
 #[test]
@@ -648,7 +666,7 @@ fn the_previous_queue_is_the_one_of_the_device_playing() {
     // The Mac has one of its own from before. It is not played for that: the phone would hear of it and
     // follow the Mac, adding its songs there.
     mac.s.enqueue(vec![song(&mac, "b")], false);
-    mac.s.core.queue_replaced_at(None, 0, &[]);
+    mac.s.core.queue_replaced_at(None, 0, &[], false);
     mac.s.core.session.set(vec![ItemKey::own("old")], Some(0), false, None);
     mac.s.engine.queue_changed();
     assert_eq!(queue_of(&mac).3, Some(2));
