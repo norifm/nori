@@ -96,23 +96,20 @@ jobs:
           # External dex files do not depend on Kotlin. Build them during the wait on a cold cache.
           tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" :app:processDebugResources :app:mergeExtDexDebug
           wait "$generated"
-      - name: Compile the app while waiting for the native library
+      - name: Download the native library when ready
+        id: native-library
+        background: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        run: .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug
+      - name: Compile the app while waiting for the native library
+        shell: bash
         run: |
-          .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug &
-          core=$!
-          gradle() {
-            tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" "$@" 2>&1 |
-              tee -a "$RUNNER_TEMP/nori-android-build.log"
-          }
-          # Kotlin and both dex merges can finish before the JNI files arrive.
-          gradle :app:compileDebugKotlin :app:mergeLibDexDebug :app:mergeProjectDexDebug
-          wait "$core"
-          gradle :app:assembleDebug
-      # Booting under a busy Kotlin compiler can leave a System UI error dialog over the app.
-      # Start the device at normal priority while the unit tests and APK upload run.
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
+            :app:compileDebugKotlin :app:mergeLibDexDebug :app:mergeProjectDexDebug 2>&1 | tee -a "$RUNNER_TEMP/nori-android-build.log"
+      # A busy Kotlin compiler can leave a System UI error dialog over the app.
+      # Once dex is done, boot during any remaining native build and packaging.
       - wait: avd
       - name: Boot the emulator
         env:
@@ -120,6 +117,12 @@ jobs:
           NORI_EMULATOR_IDLE_MINUTES: '0'
           NORI_EMULATOR_BOOT_TIMEOUT: '300'
         run: .github/actions/background.sh start emulator tools/emulator.sh nori-test
+      - wait: native-library
+      - name: Package the app with its native library
+        shell: bash
+        run: |
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
+            :app:assembleDebug 2>&1 | tee -a "$RUNNER_TEMP/nori-android-build.log"
       # Both test suites use the same local build. Let each finish even if the other fails.
       - name: Run the core and app unit tests
         id: units
