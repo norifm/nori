@@ -1035,13 +1035,13 @@ mod tests {
     #[test]
     fn songs_play_from_the_providers_addresses() {
         let (c, _) = fake();
-        let t = c.resolve(ItemKey::own("f-1"), false, false).unwrap();
+        let t = c.resolve(ItemKey::own("f-1"), false, crate::transport::Network::Unmetered).unwrap();
         assert_eq!((t.url.as_str(), t.key.as_str()), ("fake:f-1", "f-1\u{1f}fake:0"));
         let opens = c.stream_resolver().unwrap();
         assert_eq!(opens.resolve(&t.url).unwrap().unwrap(), "https://fake.example/f-1");
         c.session().register(album().songs);
         c.session().set(vec![ItemKey::own("f-1"), ItemKey::own("f-2")], Some(0), false, None);
-        assert!(c.precache_targets(false).is_empty(), "nothing past the next song");
+        assert!(c.precache_now().is_empty(), "nothing past the next song");
         assert_eq!(c.core.cover_address("f-al".into(), 300).unwrap(), "https://fake.example/cover/f-al/300");
     }
 
@@ -1095,7 +1095,7 @@ mod tests {
         star(&c, Starrable::Album, "f-al", true).unwrap();
         assert_eq!(*fake.albums_read.lock(), 1, "the record shown was kept: nothing asked again");
         assert!(fake.hearts.lock().is_empty() && !c.core.pending_any().unwrap(), "nothing sent or queued for the source");
-        assert!(c.session().playlist(|p| p.ids().is_empty()) && c.precache_targets(false).is_empty(), "nothing queued or fetched");
+        assert!(c.session().playlist(|p| p.ids().is_empty()) && c.precache_now().is_empty(), "nothing queued or fetched");
         assert_eq!(favorites(&c), ["album f-al", "f-2 Two"]);
         assert!(c.core.starred(Starrable::Song, "f-2", false));
         drop(c);

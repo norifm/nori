@@ -145,7 +145,7 @@ fn each_member_of_a_group_is_served_as_its_own_account() {
     assert_eq!([who("a"), who("b"), who("a")], ["a", "b", "a"], "each read as its member");
     let resolver = session.stream_resolver().unwrap();
     for (member, url) in [("b", "https://allowed.example/as/b"), ("a", "https://allowed.example/as/a")] {
-        let address = session.resolve(nori_core::ItemKey { source: Some(member.into()), id: "who".into() }, false, false).unwrap().url;
+        let address = session.resolve(nori_core::ItemKey { source: Some(member.into()), id: "who".into() }, false, nori_core::transport::Network::Unmetered).unwrap().url;
         assert_eq!(resolver.resolve(&address).unwrap().unwrap(), url, "streamed as its member");
     }
     block_on(a.read_now(Read::PlaylistById { id: "test-long".into() })).unwrap();

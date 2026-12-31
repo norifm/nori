@@ -486,7 +486,7 @@ fn a_subsonic_session() {
 
     t.step("streams, downloads and covers");
     for id in ["s1", "al 1"] {
-        let r = c.resolve(crate::ItemKey::own(id), false, false).expect("its own source");
+        let r = c.resolve(crate::ItemKey::own(id), false, crate::transport::Network::Unmetered).expect("its own source");
         t.line(format!("stream {id}: {} {}", r.url.split_once("/rest/").map_or(r.url.as_str(), |x| x.1), r.key));
         let d = c.download_target(crate::ItemKey::own(id), crate::stream::StreamQuality { bit_rate: 192, format: "mp3".into() }).expect("its own source");
         t.line(format!("download {id}: {} {}", d.url.split_once("/rest/").map_or(d.url.as_str(), |x| x.1), d.key));

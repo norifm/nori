@@ -226,7 +226,7 @@ mod tests {
         for c in [&a, &b] {
             db::index(&mut c.core.db.lock(), &[], &[], &[song(&id.id)]).unwrap();
         }
-        let key = a.resolve(id.clone(), false, false).unwrap().key;
+        let key = a.resolve(id.clone(), false, crate::transport::Network::Unmetered).unwrap().key;
         shelf.0.lock().push(key.clone());
         a.core.stream_cache_opened(shelf.clone());
         assert_eq!(ids(&a.core), ["f-1"]);
@@ -234,7 +234,7 @@ mod tests {
         b.core.stream_cache_opened(shelf.clone());
         assert!(ids(&b.core).is_empty());
         assert_eq!(b.core.cached_copy(&id), None);
-        assert_ne!(b.resolve(id.clone(), false, false).unwrap().key, key);
+        assert_ne!(b.resolve(id.clone(), false, crate::transport::Network::Unmetered).unwrap().key, key);
         b.core.stream_cached(key);
         assert_eq!(b.core.cached_copy(&id), None);
     }
@@ -262,8 +262,8 @@ mod tests {
         group.core.source_added("member".into(), member.clone()).unwrap();
         let own = ItemKey::own("f-1");
         let from_member = member.core.stream_cache_item(own.clone());
-        let key = member.resolve(own.clone(), false, false).unwrap().key;
-        assert_eq!(group.resolve(from_member.clone(), false, false).unwrap().key, key);
+        let key = member.resolve(own.clone(), false, crate::transport::Network::Unmetered).unwrap().key;
+        assert_eq!(group.resolve(from_member.clone(), false, crate::transport::Network::Unmetered).unwrap().key, key);
         assert_eq!(group.core.stream_cache_item(from_member.clone()), from_member);
         let shelf = Arc::new(Shelf::default());
         shelf.0.lock().push(key.clone());

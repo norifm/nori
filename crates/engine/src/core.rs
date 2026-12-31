@@ -326,7 +326,7 @@ impl App for CoreApp {
 
 /// Songs from the logged-in server at the network's quality (`Client::metered`). With a store,
 /// downloads and whole cached copies play from disk, streams are cached, and later songs are fetched
-/// ahead as the core says (`Client::precache_targets`).
+/// ahead as the core says (`Client::precache_now`).
 pub struct CoreLibrary {
     pub client: Arc<Client>,
     pub bytes: Arc<dyn ByteSource>,
@@ -368,7 +368,7 @@ impl CoreLibrary {
             nori_core::alog::info(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
-        let (target, check) = candidate.or_else(|| self.client.resolve(id.clone(), false, self.client.metered()).map(|t| (t, None)))
+        let (target, check) = candidate.or_else(|| self.client.resolve(id.clone(), false, self.client.network()).map(|t| (t, None)))
             .ok_or_else(|| format!("{id}: its source is not the profile's"))?;
         if nori_core::queue::is_radio(&id.id) {
             return Ok(Located { source: Source::Live { url: target.url, bytes: self.bytes.clone() }, hint: None, duration_ms: None, estimated: false, from_second: None });
@@ -1610,9 +1610,11 @@ impl Shelf for StoreShelf {
             }
         }
         // The current network's quality first, then the other's.
-        let metered = client.metered();
-        let (key, path) = [metered, !metered].into_iter().find_map(|m| {
-            let key = client.resolve(id.clone(), false, m)?.key;
+        use nori_core::transport::Network;
+        let network = client.network();
+        let other = if network == Network::Metered { Network::Unmetered } else { Network::Metered };
+        let (key, path) = [network, other].into_iter().find_map(|on| {
+            let key = client.resolve(id.clone(), false, on)?.key;
             self.store.peek(&key).map(|p| (key, p))
         })?;
         let hint = key_format(&key).or_else(|| client.session().song(id).map(|s| s.suffix)).filter(|s| !s.is_empty());

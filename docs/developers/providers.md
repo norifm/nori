@@ -365,7 +365,7 @@ ahead. The server's copy stays the one shown, so playlists, favorites and plays 
 server.
 
 - `Client::file_of` falls back to `Client::copy_file`, so both players open the file as they open
-  a local song, and `precache_targets` skips it. A file gone since the last scan (an unplugged
+  a local song, and `precache_now` skips it. A file gone since the last scan (an unplugged
   drive) doesn't count, and the song streams.
 - When a group plays a local folder or playlist entry directly, look up its confirmed server
   match for now playing and scrobbling. Respect both profiles' scrobbling preferences. Keep

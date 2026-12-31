@@ -601,7 +601,7 @@ mod tests {
         g.core.session.settings.change(|p| crate::settings::StoredPrefs { offline_mode: false, ..p.clone() }).unwrap();
         let owned = g.playback_copy(&id).expect("a matching server recording when back online");
         assert_eq!(owned, ItemKey { source: Some("nd".into()), id: "owned".into() });
-        assert!(g.resolve(owned, false, false).unwrap().url.starts_with("http://nd/"));
+        assert!(g.resolve(owned, false, crate::transport::Network::Unmetered).unwrap().url.starts_with("http://nd/"));
     }
 
     #[test]
@@ -660,7 +660,7 @@ mod tests {
         let mut queue: Vec<ItemKey> = ["s2", "s3", "s1", "s4"].iter().map(|id| server(id)).collect();
         queue.push(ItemKey { source: Some("local".into()), id: "local-9".into() });
         g.core.session.set(queue, Some(0), false, None);
-        let ahead: Vec<String> = g.precache_targets(false).into_iter().map(|f| f.id.id).collect();
+        let ahead: Vec<String> = g.precache_now().into_iter().map(|f| f.id.id).collect();
         assert_eq!(ahead, ["s4"], "the song after the next is fetched ahead, but not one with a file");
 
         // Opened again: the matches kept are read, not made again (the server's index, emptied here, would

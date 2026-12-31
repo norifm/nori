@@ -33,15 +33,15 @@ impl LegacyCheck {
 impl Client {
     /// Without a loader to confirm the original, prefer a legacy download when in doubt.
     pub fn resolve_now(&self, id: &ItemKey) -> Option<StreamTarget> {
-        let network = self.transport.network();
-        self.resolve(id.clone(), !matches!(self.choice(id, network), Choice::Stream), network == Network::Metered)
+        let network = self.network();
+        self.resolve(id.clone(), !matches!(self.choice(id, network), Choice::Stream), network)
     }
 
     /// The candidate stream can require a metadata check before its first network request.
     pub fn resolve_playback(&self, id: &ItemKey) -> Option<(StreamTarget, Option<LegacyCheck>)> {
-        let network = self.transport.network();
+        let network = self.network();
         let choice = self.choice(id, network);
-        let target = self.resolve(id.clone(), matches!(choice, Choice::Download), network == Network::Metered)?;
+        let target = self.resolve(id.clone(), matches!(choice, Choice::Download), network)?;
         let check = match choice {
             Choice::Check(check) => Some(check),
             _ => None,
@@ -96,14 +96,6 @@ impl Client {
         crate::is_provider_id(&id.id) || self.in_song_source(id, |c| matches!(c.core.kind(), crate::settings::ServerKind::Plugin { .. })).unwrap_or(false)
     }
 
-    /// [`Client::precache_targets`] on the network now; empty while offline.
-    pub fn precache_now(&self) -> Vec<Fetch> {
-        match self.transport.network() {
-            Network::Offline => Vec::new(),
-            network => self.precache_targets(network == Network::Metered),
-        }
-    }
-
     /// The user's (wifi, mobile, download) qualities.
     fn saved_qualities(&self) -> (StreamQuality, StreamQuality, StreamQuality) {
         let q = |s: &crate::settings::SavedQuality| StreamQuality { bit_rate: s.bit_rate.max(0) as u32, format: s.format.clone() };
@@ -144,13 +136,13 @@ fn higher_tier(want: &StreamQuality, dl: &DownloadQuality) -> bool {
 }
 
 impl Client {
-    /// [`Self::precache_targets`] over `ids`; `skip` names songs that should not be prefetched (pending
+    /// [`Self::precache_now`] over `ids`; `skip` names songs that should not be prefetched (pending
     /// downloads, downloads that will be played on this network, and songs with a local file here).
-    fn fetches(&self, ids: Vec<ItemKey>, metered: bool, wifi: &StreamQuality, mobile: &StreamQuality, skip: impl Fn(&ItemKey) -> bool) -> Vec<Fetch> {
+    fn fetches(&self, ids: Vec<ItemKey>, network: Network, wifi: &StreamQuality, mobile: &StreamQuality, skip: impl Fn(&ItemKey) -> bool) -> Vec<Fetch> {
         self.core.session.precache_list(ids, |id| skip(id) || self.file_of(id).is_some() || self.playback_source(id).is_some())
             .into_iter()
             .filter_map(|id| {
-                let t = self.stream_target(&id, metered, wifi.clone(), mobile.clone())?;
+                let t = self.stream_target(&id, network, wifi.clone(), mobile.clone())?;
                 Some(Fetch { id, url: t.url, key: t.key })
             })
             .collect()
@@ -173,8 +165,8 @@ impl Client {
     }
 
     /// The whole copy of `id` in the stream cache to play at its saved quality when playing offline.
-    fn cached_instead(&self, id: &ItemKey) -> Option<StreamTarget> {
-        if !self.prefer_local_copy(self.transport.network()) {
+    fn cached_instead(&self, id: &ItemKey, network: Network) -> Option<StreamTarget> {
+        if !self.prefer_local_copy(network) {
             return None;
         }
         let key = self.core.cached_copy(id)?;
@@ -205,20 +197,19 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// The cache key [`Self::stream_target`] would give; None for a song of a source the profile does
-    /// not have.
-    pub fn stream_key(&self, id: ItemKey, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> Option<String> {
-        self.stream_target(&id, metered, wifi, mobile).map(|t| t.key)
+    /// The key a stream would use now, including a cached copy while offline.
+    pub fn stream_key(&self, id: ItemKey) -> Option<String> {
+        self.resolve(id, false, self.network()).map(|t| t.key)
     }
 
     /// Where `id` opens: the download (`downloaded`) at download quality, else a stream for the network;
     /// None for a song of a source the profile does not have.
-    pub fn resolve(&self, id: ItemKey, downloaded: bool, metered: bool) -> Option<StreamTarget> {
+    pub fn resolve(&self, id: ItemKey, downloaded: bool, network: Network) -> Option<StreamTarget> {
         let (wifi, mobile, download) = self.saved_qualities();
         if downloaded {
             self.download_target(id, download)
         } else {
-            self.stream_target(&id, metered, wifi, mobile)
+            self.stream_target(&id, network, wifi, mobile)
         }
     }
 
@@ -243,7 +234,7 @@ impl Client {
 impl Client {
     /// The URL and cache key to stream `id`, through the source it comes from, at that source's quality
     /// on this network, or as it is cached where the network is not to be used ([`Self::cached_instead`]).
-    pub(crate) fn stream_target(&self, id: &ItemKey, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> Option<StreamTarget> {
+    pub(crate) fn stream_target(&self, id: &ItemKey, network: Network, wifi: StreamQuality, mobile: StreamQuality) -> Option<StreamTarget> {
         if nori_model::is_shared(&id.id) {
             // Never send a public link to the profile's server, even if the queue lost its address.
             let url = crate::share::stream_of(&id.id, self.core.session.song(id)?.path)?;
@@ -255,20 +246,24 @@ impl Client {
                 return Some(StreamTarget { url, key: id.text().into_owned() });
             }
         }
-        if let Some(cached) = self.cached_instead(id) {
+        if let Some(cached) = self.cached_instead(id, network) {
             return Some(cached);
         }
         self.in_song_source(id, |c| {
-            let s = c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile));
+            let s = c.core.provider().stream(c, id.id.clone(), c.quality(network == Network::Metered, wifi, mobile));
             StreamTarget { url: s.url, key: stream_cache_key(&id.id, &c.core.id, &s.quality) }
         })
     }
 
     /// The songs to prefetch now ([`nori_queue::Session::precache`], minus downloaded or queued downloads
     /// and songs with a file here), with URL and key.
-    pub fn precache_targets(&self, metered: bool) -> Vec<Fetch> {
+    pub fn precache_now(&self) -> Vec<Fetch> {
+        let network = self.network();
+        if network == Network::Offline {
+            return Vec::new();
+        }
         let (wifi, mobile, _) = self.saved_qualities();
-        let ids = self.core.session.precache(metered);
+        let ids = self.core.session.precache(network == Network::Metered);
         // Past the next song (which the player fetches itself), a song's provider may take fewer than the
         // settings.
         let ids = ids
@@ -278,11 +273,11 @@ impl Client {
                 None => true,
             })
             .collect();
-        self.fetches(ids, metered, &wifi, &mobile, |id| {
+        self.fetches(ids, network, &wifi, &mobile, |id| {
             let state = self.core.transfers().held().state(id);
             match state {
                 crate::transfers::HeldState::Pending => true,
-                crate::transfers::HeldState::Done => !matches!(self.choice(id, if metered { Network::Metered } else { Network::Unmetered }), Choice::Stream),
+                crate::transfers::HeldState::Done => !matches!(self.choice(id, network), Choice::Stream),
                 crate::transfers::HeldState::Absent => false,
             }
         })
@@ -304,18 +299,18 @@ mod tests {
     #[test]
     fn stream_quality() {
         let (c, fake) = client(NetProfile { alt_max_bit_rate: 128, ..two_addresses() });
-        let t = c.stream_target(&ItemKey::own("s1"), false, q(0, ""), q(192, "opus")).unwrap();
+        let t = c.stream_target(&ItemKey::own("s1"), Network::Unmetered, q(0, ""), q(192, "opus")).unwrap();
         assert_eq!(t.key, "s1\u{1f}t:0");
         assert!(t.url.contains("/rest/stream?") && t.url.ends_with("&id=s1"));
-        assert_eq!(c.stream_key(ItemKey::own("s1"), true, q(0, ""), q(192, "opus")).unwrap(), "s1\u{1f}t:192opus");
+        assert_eq!(c.stream_target(&ItemKey::own("s1"), Network::Metered, q(0, ""), q(192, "opus")).unwrap().key, "s1\u{1f}t:192opus");
 
         fake.fail(FailureKind::Connect);
         assert!(block(c.choose_address()));
-        let t = c.stream_target(&ItemKey::own("s1"), false, q(0, ""), q(192, "opus")).unwrap();
+        let t = c.stream_target(&ItemKey::own("s1"), Network::Unmetered, q(0, ""), q(192, "opus")).unwrap();
         assert_eq!(t.key, "s1\u{1f}t:128opus");
         assert!(t.url.starts_with("https://wan.example/rest/stream?") && t.url.ends_with("&id=s1&maxBitRate=128&format=opus"));
-        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(96, "mp3"), q(0, "")).unwrap(), "s1\u{1f}t:96mp3", "under the cap");
-        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(320, "mp3"), q(0, "")).unwrap(), "s1\u{1f}t:128mp3");
+        assert_eq!(c.stream_target(&ItemKey::own("s1"), Network::Unmetered, q(96, "mp3"), q(0, "")).unwrap().key, "s1\u{1f}t:96mp3", "under the cap");
+        assert_eq!(c.stream_target(&ItemKey::own("s1"), Network::Unmetered, q(320, "mp3"), q(0, "")).unwrap().key, "s1\u{1f}t:128mp3");
     }
 
     /// A song cached on mobile data plays without a network, though Wi-Fi's quality is another.
@@ -332,11 +327,38 @@ mod tests {
         assert_eq!(c.resolve_now(&id).unwrap().key, "s1\u{1f}t:0", "online: as the settings ask");
         *fake.offline.lock() = true;
         let t = c.resolve_now(&id).unwrap();
+        assert_eq!(c.stream_key(id.clone()).unwrap(), t.key);
         assert!(t.key == "s1\u{1f}t:192opus" && t.url.ends_with("&id=s1&maxBitRate=192&format=opus"), "{t:?}");
         assert_eq!(c.resolve_now(&ItemKey::own("s2")).unwrap().key, "s2\u{1f}t:0", "not cached");
         *fake.offline.lock() = false;
         c.session().settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });
         assert_eq!(c.resolve_now(&id).unwrap().key, "s1\u{1f}t:192opus", "offline mode spends no data on it either");
+    }
+
+    #[test]
+    fn each_playback_decision_uses_one_read_of_the_network() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let session = c.session();
+        session.settings.open("").unwrap();
+        session.settings.edit_by_name("songsAheadWifi", "4");
+        session.settings.edit_by_name("mobile", "192:opus");
+        let ids = (0..5).map(|i| ItemKey::own(format!("song-{i}"))).collect();
+        session.set(ids, Some(0), false, None);
+
+        *fake.network_reads.lock() = 0;
+        let ahead = c.precache_now();
+        assert!(ahead.len() >= 2);
+        assert!(ahead.iter().all(|song| song.key.ends_with(":0")));
+        assert_eq!(*fake.network_reads.lock(), 1);
+
+        *fake.metered.lock() = true;
+        let (target, _) = c.resolve_playback(&ahead[0].id).unwrap();
+        assert!(target.key.ends_with(":192opus"));
+        assert_eq!(*fake.network_reads.lock(), 2);
+
+        *fake.offline.lock() = true;
+        assert!(c.precache_now().is_empty());
+        assert_eq!(*fake.network_reads.lock(), 3);
     }
 
     #[test]
@@ -360,7 +382,7 @@ mod tests {
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
         let ids = crate::tests::keys(&["a", "radio:1", "ext-2", "queued", "done", "b"]);
         let skip = |id: &ItemKey| matches!(id.id.as_str(), "queued" | "done");
-        let f = c.fetches(ids, true, &q(0, ""), &q(192, "opus"), skip);
+        let f = c.fetches(ids, Network::Metered, &q(0, ""), &q(192, "opus"), skip);
         assert_eq!(f.iter().map(|f| (f.id.id.as_str(), f.key.as_str())).collect::<Vec<_>>(), [("a", "a\u{1f}t:192opus"), ("b", "b\u{1f}t:192opus")]);
         assert!(f[0].url.ends_with("&id=a&maxBitRate=192&format=opus"), "{}", f[0].url);
     }
@@ -368,8 +390,8 @@ mod tests {
     #[test]
     fn downloads() {
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
-        assert_eq!(c.resolve(ItemKey::own("s1"), true, true).unwrap().key, "dl:s1\u{1f}t");
-        assert_eq!(c.resolve(ItemKey::own("s1"), false, false).unwrap().key, "s1\u{1f}t:0", "not downloaded: streamed");
+        assert_eq!(c.resolve(ItemKey::own("s1"), true, Network::Metered).unwrap().key, "dl:s1\u{1f}t");
+        assert_eq!(c.resolve(ItemKey::own("s1"), false, Network::Unmetered).unwrap().key, "s1\u{1f}t:0", "not downloaded: streamed");
 
         // Download keys and stream copies.
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
