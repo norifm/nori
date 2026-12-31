@@ -28,6 +28,24 @@ CHECK_INPUTS = {
 }
 
 
+def comparison_base(env):
+    """Pending master pushes can replace each other. Include every unverified commit."""
+    if env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_REF") != "refs/heads/master":
+        return env.get("BASE")
+    try:
+        runs = github("workflows/checks.yml/runs?event=push&branch=master&status=success&per_page=30")
+        if runs is not None:
+            passed = {run["head_sha"] for run in runs["workflow_runs"]}
+            history = subprocess.check_output(["git", "rev-list", "--first-parent", "--max-count=64", "HEAD"], text=True)
+            for sha in history.splitlines()[1:]:
+                if sha in passed:
+                    return sha
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    print("::warning::No successful master ancestor found. Running all checks.")
+    return None
+
+
 def changed_paths(base):
     """The checkout is the proposed merge on PRs. Count both sides of a rename."""
     if not base or not base.strip("0"):
@@ -133,7 +151,7 @@ def github(path):
         ["gh", "api", f"repos/{os.environ.get('GITHUB_REPOSITORY')}/actions/{path}"], capture_output=True, text=True,
     )
     if found.returncode:
-        print(f"::warning::Cannot look up earlier Mac checks: {found.stderr.strip()}")
+        print(f"::warning::Cannot look up earlier checks: {found.stderr.strip()}")
         return None
     return json.loads(found.stdout)
 
@@ -219,7 +237,7 @@ def plan(base, dirs, users):
 
 if __name__ == "__main__":
     crates = workspace()
-    jobs, tests, repository = plan(os.environ.get("BASE"), *crates)
+    jobs, tests, repository = plan(comparison_base(os.environ), *crates)
     records = fingerprints(*crates)
     jobs = to_run(jobs, records)
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")

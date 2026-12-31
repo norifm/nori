@@ -104,7 +104,9 @@ The [Checks workflow](../../.github/workflows/checks.yml) tests the proposed mer
 PR into `master`, including PRs from forks. It compares that merge with its first parent.
 A later docs edit keeps the checks for code changed earlier in the PR.
 
-Pushes to `master` and `candidate/*` compare the previous and current tips. To run all jobs,
+On `master`, one run finishes while the newest pending push replaces earlier pending pushes.
+CI compares against the most recent successful first-parent commit it can find. If none is
+available, all checks run. Candidate pushes compare the previous and current tips. To run all jobs,
 use **Actions › Checks › Run workflow**. CI also runs all jobs if it cannot read the previous tip.
 
 The `changes` job checks translations, issue forms, Nix source pins, release scripts and job
@@ -130,8 +132,9 @@ For a full run or a change that reaches `nori-engine`, one runner takes the engi
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
 The second runner also runs the doctests and builds the examples. Each runner caches the targets
-it builds. Linux jobs share Cargo downloads. For desktop-only changes, the Rust job runs nextest
-on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
+it builds. Master can skip identical test programs that passed on master. PRs can also reuse
+their own results. Manual runs start without test results. Linux jobs share Cargo downloads.
+For desktop-only changes, the Rust job runs nextest on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
 Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
 After a merge, master compares each derivation with the one that passed on the merged PR.

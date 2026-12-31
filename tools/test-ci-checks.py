@@ -1,5 +1,5 @@
 """Which checks a complete PR needs, including changes before the latest push."""
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 import io
 from pathlib import Path
 import os
@@ -203,6 +203,34 @@ class Checks(unittest.TestCase):
         self.assertIn("web", self.plan("tools/check.sh")[0])
         self.assertEqual(self.plan("iphone/App/Shell.swift")[0], {"iphone"})
         self.assertTrue({"iphone", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+
+    def test_master_includes_replaced_pushes_and_ignores_unrelated_successes(self):
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            git("init", "--quiet", "-b", "master")
+
+            def commit(path):
+                Path(path).write_text("changed")
+                git("add", ".")
+                git("commit", "-qm", path)
+                return git("rev-parse", "HEAD")
+
+            first = commit("first")
+            checked = commit("checked")
+            before = commit("flake.nix")
+            head = commit("Cargo.lock")
+            env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/master", BASE=before)
+            runs = {"workflow_runs": [{"head_sha": sha} for sha in (head, "unrelated", first, checked)]}
+            with mock.patch.object(ci_checks, "github", return_value=runs):
+                self.assertCountEqual(changed_paths(ci_checks.comparison_base(env)), ["flake.nix", "Cargo.lock"])
+            for response in (None, {}, {"workflow_runs": [{"head_sha": head}]}):
+                with mock.patch.object(ci_checks, "github", return_value=response), redirect_stdout(io.StringIO()):
+                    self.assertIsNone(ci_checks.comparison_base(env))
+            with mock.patch.object(ci_checks, "github") as api:
+                for override in (dict(GITHUB_REF="refs/heads/candidate/a"), dict(GITHUB_EVENT_NAME="pull_request"),
+                                 dict(GITHUB_EVENT_NAME="workflow_dispatch", BASE="")):
+                    other = env | override
+                    self.assertEqual(ci_checks.comparison_base(other), other["BASE"])
+                api.assert_not_called()
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):

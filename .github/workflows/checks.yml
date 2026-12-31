@@ -6,9 +6,10 @@ on:
     branches: [master, 'candidate/**']
   workflow_dispatch:
 concurrency:
-  # A new revision supersedes only the previous run of the same PR.
-  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # Finish the current master build so it can seed caches. The newest pending push
+  # checks the cumulative change since the last successful master build.
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/master' && github.event_name == 'push' && 'master') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -36,7 +37,7 @@ jobs:
       # For a PR, HEAD is GitHub's merge commit and its first parent is the base.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 64 || 2 }}
           persist-credentials: false
       - id: touched
         name: Select checks for the complete change
@@ -155,9 +156,8 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
-      # Most programs come out the same as master's or this pull request's last ones, whose tests passed. A pull
-      # request skips those. Master runs every test, and records what passed.
-      - if: strategy.job-total > 1 && github.event_name == 'pull_request'
+      # Master only sees its own records. Manual runs always start without them.
+      - if: strategy.job-total > 1 && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master'))
         uses: actions/cache/restore@v6
         with:
           path: ~/tested.json
