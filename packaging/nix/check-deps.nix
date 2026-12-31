@@ -36,6 +36,12 @@ let
 in
 package.overrideAttrs (old: {
   passthru = (old.passthru or { }) // { inherit deps; };
+  # nixpkgs copies the vendored sources into each sandbox with fresh timestamps.
+  # Cargo treats that as a change to build script inputs and rebuilds dependents.
+  # Both trees are inputs to deps, so use the store timestamp for those files only.
+  prePatch = ''
+    find "$cargoDepsCopy" vendor -exec touch -h -r "$cargoDeps" {} +
+  '' + (old.prePatch or "");
   preBuild = ''
     tar -I ${zstd}/bin/zstd -xf ${deps}
   '' + (old.preBuild or "");
