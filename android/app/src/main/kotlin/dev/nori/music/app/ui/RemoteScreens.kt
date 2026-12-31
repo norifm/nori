@@ -113,6 +113,10 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
     val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
     val player: dev.nori.music.app.vm.PlayerViewModel = viewModel()
     val nav = LocalNav.current
+    val context = LocalContext.current
+    // Cast receivers on the LAN are reached directly, which Android 17 allows only after asking.
+    val askLocalNetwork = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(open) { if (open && dev.nori.music.sync.LocalNetwork.wanted(context)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION) }
     NoriSheet(open, onDismiss) {
         // Let the sheet finish sliding away before asking Android to show its own chooser.
         var showPicker by rememberKept { false }

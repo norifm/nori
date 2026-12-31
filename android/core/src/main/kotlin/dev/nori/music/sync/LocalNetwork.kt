@@ -5,9 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 
 /**
- * Android 17 asks the user before an app reaches the local network. nori asks only once this phone is
- * paired or the user opened pairing: its paired devices on the same network then talk directly. Refused,
- * they talk through the sync server, and a pairing code travels by camera or link.
+ * Android 17 asks the user before an app reaches the local network. nori asks once this phone is
+ * paired or the user opened pairing (its paired devices on the same network then talk directly), and
+ * when the devices sheet opens to look for DLNA renderers and Chromecasts. Refused, paired devices
+ * talk through the sync server, and a pairing code travels by camera or link.
  */
 object LocalNetwork {
     /** The permission, which the platform's SDK names from Android 17. */
