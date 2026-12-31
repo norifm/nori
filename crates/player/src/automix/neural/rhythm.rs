@@ -1,7 +1,7 @@
 //! Read beats and bars over up to a minute at one end of a song. Overlapping windows
 //! share the work so every frame is scored with music on both sides of it.
 
-use super::{counting::beats_and_bars, network::SHARE_DB, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
+use super::{counting::beats_and_bars, network::{Read, SHARE_DB}, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
 use crate::automix::beats::{EndRead, MixEnd};
 
 /// Where each window starts and which of its frames to keep. Neighbors overlap by two borders.
@@ -33,7 +33,7 @@ impl RhythmModel {
     pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 8]> {
         let mut out = Vec::with_capacity(mel.len());
         for (start, keep) in windows(mel.len()) {
-            let scores = self.0.run(&mel[start..mel.len().min(start + WINDOW)]);
+            let scores = self.0.run(&mel[start..mel.len().min(start + WINDOW)], Read::Full);
             out.extend(&scores[keep.start - start..keep.end - start]);
         }
         out
@@ -66,7 +66,7 @@ impl RhythmModel {
     /// drumless ending can change the tempo of the bars we actually mix.
     pub(in crate::automix) fn hear_coda(&self, mel: &[[f32; MELS]], lead: usize, heard: &mut EndRead) {
         if mel.len() <= lead { return; }
-        let scores = self.0.run(&mel[..mel.len().min(WINDOW)]);
+        let scores = self.0.run(&mel[..mel.len().min(WINDOW)], Read::Coda);
         let tail = &scores[lead..];
         // A final unpaired frame already has its own 40 ms reading.
         let skip = heard.voice.sure.len() % 2;

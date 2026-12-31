@@ -623,6 +623,12 @@ pub(super) struct Network {
     shares: [Linear; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    Full,
+    Coda,
+}
+
 impl Network {
     pub(super) fn load() -> Self {
         let mut weights = Weights::new(&nori_beat_model::ENDS);
@@ -661,7 +667,7 @@ impl Network {
     }
 
     /// Describe the sound of every second frame, and keep the attacks in all of them.
-    fn instruments(&self, mel: &[[f32; MELS]]) -> (Vec<f32>, Vec<f32>) {
+    fn instruments(&self, mel: &[[f32; MELS]], read: Read) -> (Vec<f32>, Vec<f32>) {
         // Pair each level with its change since the frame before.
         let mut input = Vec::with_capacity(mel.len() * MELS * 2);
         let mut last = None;
@@ -671,7 +677,7 @@ impl Network {
             input.extend(row.iter().zip(before).flat_map(|(v, b)| [*v, v - b]));
             last = Some(row);
         }
-        let (mut x, detail) = self.stem_features(&input);
+        let (mut x, detail) = self.stem_features(&input, read);
         drop(input);
         x = self.stages[0].apply(x, 16, &self.rotation);
         x = self.narrow[1].apply(&x, 16);
@@ -682,7 +688,7 @@ impl Network {
     }
 
     /// Keep attacks at full resolution while passing every second frame to attention.
-    fn stem_features(&self, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    fn stem_features(&self, input: &[f32], read: Read) -> (Vec<f32>, Vec<f32>) {
         // An even block size keeps the slower output aligned. Only the two intermediate
         // tensors need extra frames, so neither has to span the whole window.
         const BLOCK: usize = 96;
@@ -692,12 +698,12 @@ impl Network {
         let frames = input.len() / (2 * MELS);
         let mut start = self.stem[0].prepare(MELS);
         let mut residual = self.stem[1].prepare(32);
-        let mut attacks = self.detail.prepare(32);
+        let mut attacks = (read == Read::Full).then(|| self.detail.prepare(32));
         let mut narrow = self.narrow[0].prepare(32);
         let mut stem = vec![0.; frames.min(BLOCK + 4) * STEM];
         let mut change = vec![0.; frames.min(BLOCK + 2) * STEM];
         let mut x = vec![0.; frames.div_ceil(2) * SLOW];
-        let mut detail = vec![0.; frames * ATTACK];
+        let mut detail = if attacks.is_some() { vec![0.; frames * ATTACK] } else { Vec::new() };
         for first in (0..frames).step_by(BLOCK) {
             let end = (first + BLOCK).min(frames);
             // The final kernels need one neighbor on each side. The residual needs one more.
@@ -709,7 +715,9 @@ impl Network {
             residual(stem, inner - outer, change);
             let stem = &mut stem[(inner - outer) * STEM..][..change.len()];
             add(stem, change);
-            attacks(stem, first - inner, &mut detail[first * ATTACK..end * ATTACK]);
+            if let Some(attacks) = &mut attacks {
+                attacks(stem, first - inner, &mut detail[first * ATTACK..end * ATTACK]);
+            }
             narrow(stem, first - inner, &mut x[first / 2 * SLOW..end.div_ceil(2) * SLOW]);
         }
         (x, detail)
@@ -746,12 +754,12 @@ impl Network {
 
     /// At each of up to [`WINDOW`] frames, logits for a beat, a bar start, if a bar starts there for a new part of the
     /// song, and for someone singing. Then those of [`Network::shares`].
-    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 8]> {
+    pub(super) fn run(&self, mel: &[[f32; MELS]], read: Read) -> Vec<[f32; 8]> {
         assert!(mel.len() <= WINDOW);
         if mel.is_empty() {
             return Vec::new();
         }
-        let (mut x, detail) = self.instruments(mel);
+        let (mut x, detail) = self.instruments(mel, read);
         let half = x.len() / WIDTH;
         let (first, mut third) = (x.clone(), Vec::new());
         let mut scratch = Vec::new();
@@ -770,7 +778,16 @@ impl Network {
         let shares = self.shares(mel, [&first, &third, &x], &mut scratch);
         drop((first, third));
         // One for two frames: a part begins with a bar, whose own logit says when, and nobody sings for one.
-        let (parts, voice) = (self.part.apply(&x), self.voice.apply(&x));
+        let voice = self.voice.apply(&x);
+        let levels = |i: usize, beat, bar, part| {
+            let share = shares.as_chunks::<4>().0[i / 2];
+            [beat, bar, part, voice[i / 2], share[0], share[1], share[2], share[3]]
+        };
+        // Beyond the last steady bars only singing and instrument levels are read.
+        if read == Read::Coda {
+            return (0..mel.len()).map(|i| levels(i, 0., 0., 0.)).collect();
+        }
+        let parts = self.part.apply(&x);
         x = self.widen.apply(&x);
         let mut both = Vec::with_capacity(mel.len() * 256);
         for (slow, detail) in x.as_chunks::<128>().0.iter().zip(detail.as_chunks::<{ 8 * 16 }>().0) {
@@ -783,8 +800,7 @@ impl Network {
         }
         let scores = self.head.apply(&both);
         scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| {
-            let share = shares.as_chunks::<4>().0[i / 2];
-            [beat + bar, bar, parts[i / 2], voice[i / 2], share[0], share[1], share[2], share[3]]
+            levels(i, beat + bar, bar, parts[i / 2])
         }).collect()
     }
 }
@@ -857,6 +873,20 @@ mod tests {
     }
 
     #[test]
+    fn coda_levels_are_identical_without_the_beat_layers() {
+        let network = Network::load();
+        for frames in [407, WINDOW] {
+            let mel = probe(frames);
+            let full = network.run(&mel, Read::Full);
+            let coda = network.run(&mel, Read::Coda);
+            assert_eq!(coda.len(), frames);
+            for (a, b) in coda.iter().zip(full) {
+                assert_eq!(&a[3..], &b[3..]);
+            }
+        }
+    }
+
+    #[test]
     fn packed_model_matches_the_exporter() {
         assert_eq!(Sha256::digest(&nori_beat_model::ENDS[..]).iter().map(|b| format!("{b:02x}")).collect::<String>(), "a2005c3ab6252faddaf3116a39bf8f57f32340e181ea643f0a2f5a72a257d695");
         let network = Network::load();
@@ -872,7 +902,7 @@ mod tests {
         #[cfg(not(target_arch = "aarch64"))]
         let allowed = 1e-3;
         for (frames, expected, shares) in [(WINDOW, &full[..], &full_shares[..]), (407, &short, &short_shares)] {
-            let scores = network.run(&probe(frames));
+            let scores = network.run(&probe(frames), Read::Full);
             assert_eq!(scores.len(), frames);
             let expected = expected.iter().map(|x| (x, 0)).chain(shares.iter().map(|x| (x, 4)));
             for ((at, expected), from) in expected {
@@ -942,7 +972,7 @@ mod tests {
     fn a_window_may_be_a_single_frame() {
         let network = Network::load();
         for frames in 0..4 {
-            assert_eq!(network.run(&probe(frames)).len(), frames);
+            assert_eq!(network.run(&probe(frames), Read::Full).len(), frames);
         }
     }
 
