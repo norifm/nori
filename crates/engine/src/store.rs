@@ -687,6 +687,13 @@ impl Store {
     fn move_one(dir: &Path, settings: &Settings, dirs: &DownloadDirs, name: &str) -> io::Result<()> {
         let _writing = writing(dir, name)?;
         let file = file_name(name);
+        // A link to matching bytes is not a durable copy on the chosen drive.
+        // Refuse dangling links too, before staging can replace them.
+        match fs::symlink_metadata(dirs.selected.join(&file)) {
+            Ok(meta) if meta.is_symlink() => return Err(io::ErrorKind::InvalidData.into()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         let target = finished_file(dir, &dirs.selected, &file);
         let Some((folder, source)) = dirs.others.iter().find_map(|d| finished_file(dir, d, &file).map(|(p, _)| (d, p))) else {
             return target.map(|_| ()).ok_or(io::ErrorKind::NotFound.into());
@@ -1483,6 +1490,21 @@ mod tests {
         let target = d.path().to_str().unwrap();
         settings.select_download_folder(target, true).unwrap().unwrap();
         let copy = card.join("song");
+        #[cfg(unix)]
+        {
+            let other = d.join("other");
+            fs::write(&other, b"finished").unwrap();
+            std::os::unix::fs::symlink(&other, &copy).unwrap();
+            let name = String::from("song");
+            assert_eq!(store.resume_moves(Some(&name)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fs::read(&original).unwrap(), b"finished");
+            assert_eq!(nori_core::transfers::pending_download_moves(&db, target).unwrap(), ["song"]);
+            fs::remove_file(&other).unwrap();
+            assert_eq!(store.resume_moves(None).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fs::read_link(&copy).unwrap(), other);
+            assert_eq!(fs::read(&original).unwrap(), b"finished");
+            fs::remove_file(&copy).unwrap();
+        }
         fs::write(&copy, b"conflict").unwrap();
         assert!(store.resume_moves(None).is_err());
         assert_eq!(fs::read(&original).unwrap(), b"finished");
