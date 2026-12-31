@@ -60,10 +60,11 @@ fn usage() -> ! {
          \x20               [--provider KIND] [--url URL --user USER --password PASSWORD] [--install-plugin FILE]\n\
          \x20      nori-cli --script ... (the non-interactive player; nori-cli --script --help)\n\
          \x20      nori-cli --devices\n\
-         \x20      nori-cli --sync [--data DIR] [--name NAME] [--phone] (pairing and sync; commands on stdin)\n\
+         \x20      nori-cli --sync [--data DIR] [--name NAME] [--phone] [--fifo PATH] (pairing and sync; commands on stdin)\n\
          The url, user and password may also come from NORI_URL, NORI_USER and NORI_PASSWORD.\n\
          KIND is subsonic (default), jellyfin, or a plugin’s id.\n\
          --install-plugin installs (or updates) a .noriplugin package or plugin folder and turns it on.\n\
+         --fifo writes raw 48000 Hz stereo S16LE to an existing Unix named pipe during sync playback.\n\
          --silent-output plays into nothing at real time and opens no sound card (a device test's peer).\n\
          --no-paint leaves the terminal's own background and text colors; NO_COLOR shows no colors at all.\n\
          --debug (or NORI_DEBUG=1) saves detailed diagnostics to a private nori.log in the data directory."

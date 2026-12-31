@@ -2,6 +2,7 @@
 //! one and a queue renders in seconds. It writes what a device would have played (underruns as silence)
 //! from the first music to the end to a WAV file, as 16-bit or float samples, or, silent, drops it: a
 //! player that must make no sound (a device test's peer) plays at real time and opens no sound card.
+//! A raw PCM sink uses the same clock, with no file header or seeking.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -25,12 +26,19 @@ struct Shared {
     resume_ns: AtomicU64,
 }
 
+type PcmSink = Arc<dyn Fn(&[i16]) + Send + Sync>;
+
+struct Pcm {
+    format: OutputFormat,
+    sink: PcmSink,
+}
+
 pub struct WavOutput {
-    /// None: silent.
+    /// None for real-time playback without a WAV file.
     path: Option<PathBuf>,
     pace: f64,
     float: bool,
-    format: Option<OutputFormat>,
+    pcm: Option<Pcm>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<Result<(), String>>>,
 }
@@ -47,12 +55,18 @@ impl WavOutput {
     }
 
     fn to(path: Option<PathBuf>, pace: f64) -> WavOutput {
-        WavOutput { path, pace: pace.max(0.01), float: false, format: None, shared: Arc::default(), thread: None }
+        WavOutput { path, pace: pace.max(0.01), float: false, pcm: None, shared: Arc::default(), thread: None }
+    }
+
+    /// Plays at real time in a fixed format. The sink must
+    /// consume or drop the interleaved samples without waiting for a reader.
+    pub fn pcm(format: OutputFormat, sink: impl Fn(&[i16]) + Send + Sync + 'static) -> WavOutput {
+        WavOutput { pcm: Some(Pcm { format, sink: Arc::new(sink) }), ..Self::silent() }
     }
 
     /// Writes float samples, as a float device would take.
     pub fn in_float(mut self) -> WavOutput {
-        self.float = true;
+        self.float = self.pcm.is_none();
         self
     }
 
@@ -91,10 +105,11 @@ pub struct Pulled {
 }
 
 /// The device side of a [`WavOutput`]: a period of music every period of its clock, written to a file or
-/// dropped.
+/// sent to a PCM sink or dropped.
 pub struct Pacer {
     feed: Feed,
     file: Option<BufWriter<File>>,
+    pcm: Option<PcmSink>,
     float: bool,
     period_ns: i64,
     due_ns: i64,
@@ -116,7 +131,7 @@ impl Pacer {
         }
         let period_ns = (PERIOD as f64 * 1e9 / f.rate as f64 / pace).round() as i64;
         let (block, floats) = if float { (Vec::new(), vec![0f32; PERIOD * f.channels]) } else { (vec![0i16; PERIOD * f.channels], Vec::new()) };
-        Ok(Pacer { feed, file, float, period_ns, due_ns: 0, started: false, frames: 0, block, floats, bytes: Vec::new() })
+        Ok(Pacer { feed, file, pcm: None, float, period_ns, due_ns: 0, started: false, frames: 0, block, floats, bytes: Vec::new() })
     }
 
     /// When the next period is due, ns on the pacer's clock.
@@ -150,6 +165,9 @@ impl Pacer {
             }
             w.write_all(&self.bytes)?;
         }
+        if let Some(sink) = &self.pcm {
+            sink(&self.block[..n * channels]);
+        }
         self.frames += n as u64;
         Ok(Pulled { woke_engine: waits && !self.feed.engine_waits(), finished })
     }
@@ -169,18 +187,19 @@ impl Pacer {
 }
 
 /// The device's thread: a period each period of real time while playing.
-fn play(path: Option<PathBuf>, pace: f64, float: bool, feed: Feed, shared: Arc<Shared>) -> io::Result<()> {
-    let silent = path.is_none() && pace == 1.0;
+fn play(path: Option<PathBuf>, pace: f64, float: bool, pcm: Option<PcmSink>, feed: Feed, shared: Arc<Shared>) -> io::Result<()> {
+    let realtime = path.is_none() && pace == 1.0;
     let rate = feed.format().rate;
-    if silent {
+    if realtime {
         shared.heard.follow(feed.pulled());
         shared.heard.pulled(0, 0, rate, feed.taken());
     }
     let file = path.map(File::create).transpose()?;
     let mut pacer = Pacer::new(feed, file, float, pace)?;
-    // Double-buffer the silent device like a sound card. One pull per period in steady
+    pacer.pcm = pcm;
+    // Double-buffer the real-time device like a sound card. One pull per period in steady
     // state, with a period in reserve if the thread wakes a few milliseconds late.
-    let ahead = if silent { pacer.period_ns } else { 0 };
+    let ahead = if realtime { pacer.period_ns } else { 0 };
     let now_ns = || monotonic().as_nanos() as i64;
     while !shared.closed.load(Ordering::Acquire) {
         if !shared.playing.load(Ordering::Acquire) {
@@ -199,7 +218,7 @@ fn play(path: Option<PathBuf>, pace: f64, float: bool, feed: Feed, shared: Arc<S
         }
         let before = pacer.feed.taken();
         let pulled = pacer.pull()?;
-        if silent {
+        if realtime {
             let taken = pacer.feed.taken();
             shared.heard.pulled(due as u64 / 1000, (taken - before) as usize, rate, taken);
         }
@@ -213,15 +232,15 @@ fn play(path: Option<PathBuf>, pace: f64, float: bool, feed: Feed, shared: Arc<S
 
 impl AudioOutput for WavOutput {
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
-        self.format = Some(want);
-        Ok(want)
+        Ok(self.pcm.as_ref().map_or(want, |pcm| pcm.format))
     }
 
     fn start(&mut self, feed: Feed) -> Result<(), String> {
         // Each device thread has its own: a closed one's would stop the next at once.
         self.shared = Arc::default();
         let (path, pace, float, shared) = (self.path.clone(), self.pace, self.float, self.shared.clone());
-        let t = std::thread::Builder::new().name("nori-wav".into()).spawn(move || play(path, pace, float, feed, shared).map_err(|e| e.to_string())).map_err(|e| e.to_string())?;
+        let pcm = self.pcm.as_ref().map(|pcm| pcm.sink.clone());
+        let t = std::thread::Builder::new().name("nori-wav".into()).spawn(move || play(path, pace, float, pcm, feed, shared).map_err(|e| e.to_string())).map_err(|e| e.to_string())?;
         self.thread = Some(t);
         Ok(())
     }
@@ -235,7 +254,7 @@ impl AudioOutput for WavOutput {
 
     fn resume(&mut self) {
         if !self.shared.playing.load(Ordering::Acquire) {
-            // The silent device's clock runs from resume, including time waiting to be scheduled.
+            // The real-time device's clock runs from resume, including time waiting to be scheduled.
             self.shared.resume_ns.store((monotonic().as_nanos() as u64).max(1), Ordering::Release);
         }
         self.shared.playing.store(true, Ordering::Release);
@@ -276,6 +295,22 @@ mod tests {
     use crate::output::RingTrack;
     use nori_player::pcm::{Encoding, Format};
     use nori_player::pipeline::Track;
+
+    #[test]
+    fn pcm_sink_receives_stereo_from_a_mono_song() {
+        let (send, received) = std::sync::mpsc::sync_channel(1);
+        let format = OutputFormat { rate: 48_000, channels: 2, bits: 0 };
+        let output = WavOutput::pcm(format, move |samples| {
+            let _ = send.try_send((samples.len(), samples[PERIOD], samples[PERIOD + 1]));
+        });
+        let mut track = RingTrack::new(Box::new(output));
+        track.open(Format { rate: 44_100, channels: 1, encoding: Encoding::Pcm16 });
+        track.write(&4096i16.to_le_bytes().repeat(4410), Encoding::Pcm16, 100.0);
+        track.play();
+        let (samples, left, right) = received.recv_timeout(nori_testdir::STUCK).unwrap();
+        assert_eq!(samples, PERIOD * 2);
+        assert!(left.abs_diff(4096) <= 2 && right.abs_diff(4096) <= 2, "{left}, {right}");
+    }
 
     /// Opened again for another format (a mono song after a stereo one), the output plays what is written
     /// to it.

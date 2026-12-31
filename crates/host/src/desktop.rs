@@ -16,6 +16,10 @@ use nori_output_cpal::{CpalOutput, Volume};
 use crate::session::{Open, Out, Session};
 use crate::Level;
 
+#[cfg(unix)]
+mod fifo;
+#[cfg(unix)]
+pub use fifo::Fifo;
 pub mod folder;
 pub mod instance;
 pub mod watch;
@@ -625,14 +629,19 @@ pub enum Output {
     /// Nowhere, at real time ([`nori_engine::WavOutput::silent`]): no sound card opens. A device test's
     /// peer on the computer the test runs on.
     Silent,
+    /// Real-time stereo PCM to an existing named pipe.
+    #[cfg(unix)]
+    Fifo(Fifo),
 }
 
 /// The output `to`, at the level `volume` sets.
-fn card(to: &Output, volume: Volume) -> Box<dyn nori_engine::AudioOutput> {
+pub fn card(to: &Output, volume: Volume) -> Box<dyn nori_engine::AudioOutput> {
     match to {
         Output::Card(Some(name)) => Box::new(CpalOutput::with_device(name).with_volume(volume)),
         Output::Card(None) => Box::new(CpalOutput::new().with_volume(volume)),
         Output::Silent => Box::new(nori_engine::WavOutput::silent()),
+        #[cfg(unix)]
+        Output::Fifo(pipe) => pipe.output(volume),
     }
 }
 

@@ -1,12 +1,12 @@
 //! `nori-cli --sync`: pairing, profile sync and remote control with no screen, for scripts
 //! (tools/sync-check.sh). It reads one command per line on stdin and answers each with one line on
 //! stdout; what sync tells on its own (events, changed profiles) comes as lines starting with `told`.
-//! `open` opens the profile in use as the terminal client does, with remote control on and silent, so
+//! `open` opens the profile in use as the terminal client does, with remote control on and silent by default, so
 //! the device plays, serves and controls the group's other devices. `jam` hosts a jam on the sync server or
 //! joins one as a guest named `--name`, and acts in it as a screen would.
 //!
 //! ```text
-//! nori-cli --sync --data DIR [--name NAME] [--phone]
+//! nori-cli --sync --data DIR [--name NAME] [--phone] [--fifo PATH]
 //! ```
 
 use std::io::{BufRead, Write};
@@ -17,7 +17,7 @@ use nori_core::settings::{servers_activated, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
 use nori_core::sync::{Came, Here, PairingView, ProfilesSynced, Reach, SyncClient, SyncEvent};
 use nori_core::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
-use nori_host::desktop::Root;
+use nori_host::desktop::{Output, Root};
 use nori_host::session::Session;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups <three words>, cancel, devices, device-ids, rename <device id> [<name>], unpair <id>, reset, keep-copy on|off, profiles, \
@@ -57,30 +57,39 @@ impl SyncClient for Told {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: nori-cli --sync [--data DIR] [--name NAME] [--phone]\ncommands on stdin: {HELP}");
+    eprintln!("usage: nori-cli --sync [--data DIR] [--name NAME] [--phone] [--fifo PATH]\ncommands on stdin: {HELP}");
     std::process::exit(2);
 }
 
 pub fn main(args: Vec<String>) {
     let (mut data, mut name, mut reach) = (None, nori_host::device_name(), Reach::Computer);
+    let mut fifo: Option<PathBuf> = None;
     let mut it = args.into_iter().filter(|a| a != "--sync");
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         match k.as_str() {
             "--data" => data = Some(v().into()),
             "--name" => name = v(),
+            "--fifo" if fifo.is_none() => fifo = Some(v().into()),
             "--phone" => reach = Reach::Phone,
             _ => usage(),
         }
     }
     let held = crate::held_or_said(nori_host::desktop::folder::terminal(data));
-    if let Err(e) = run(&held.data, name, reach) {
+    if let Err(e) = run(&held.data, name, reach, fifo) {
         eprintln!("nori: {e}");
         std::process::exit(1);
     }
 }
 
-fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
+fn run(data: &Path, name: String, reach: Reach, fifo: Option<PathBuf>) -> Result<(), String> {
+    let output = match fifo {
+        None => Output::Silent,
+        #[cfg(unix)]
+        Some(path) => Output::Fifo(nori_host::desktop::Fifo::open(&path).map_err(|e| format!("{}: {e}", path.display()))?),
+        #[cfg(not(unix))]
+        Some(_) => return Err("--fifo requires Unix".into()),
+    };
     std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
     nori_host::keep_log(data);
     let root = Arc::new(Root::new(data));
@@ -242,7 +251,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
             ["jams"] => format!("jams {}", syncing.nearby_jams().iter().map(|j| format!("{}={}", j.host, j.link)).collect::<Vec<_>>().join(",")),
             ["open"] => {
                 session = None;
-                match open_session(&root, &syncing, &name, None) {
+                match open_session(&root, &syncing, &name, &output, None) {
                     Ok(s) => {
                         session = Some(s);
                         format!("open {}", settings.with_prefs(|p| p.active_server().map(|s| s.name.clone())).flatten().unwrap_or_default())
@@ -343,7 +352,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 Ok(pass) => {
                     nori_host::jam_joined(&settings, pass, "Jam");
                     session = None;
-                    match open_session(&root, &syncing, &name, server.first().copied()) {
+                    match open_session(&root, &syncing, &name, &output, server.first().copied()) {
                         Ok(s) => {
                             session = Some(s);
                             "jam joined".into()
@@ -412,26 +421,31 @@ fn found(s: &Session, query: &[&str]) -> Vec<nori_core::Song> {
     }
 }
 
-/// The profile in use opened as the terminal client opens it, as device `name`, remote control on, the
-/// music silent.
-fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>, name: &str, share_server: Option<&str>) -> Result<Session, String> {
+/// The profile in use opened as the terminal client opens it, as device `name`, remote control on.
+fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>, name: &str, output: &Output, share_server: Option<&str>) -> Result<Session, String> {
     let settings = &root.app.settings;
     settings.change(|p| StoredPrefs { remote_control: true, ..p.clone() });
     let profile = settings.with_prefs(|p| p.active_server().cloned()).flatten().ok_or("no profile")?;
     let device = nori_core::remote::RemoteMe { name: name.into(), kind: nori_core::remote::wire::DeviceKind::Terminal };
     let sync = Some(syncing.clone());
     let out: nori_host::session::Out = Arc::new(|_| {});
+    let volume = if *output == Output::Silent { 0.0 } else { 1.0 };
     let s = match share_server {
-        Some(server) => Session::open(nori_host::session::Open {
-            queue: root.app.clone(), data: root.data(), profile, device, sync, out,
-            http: Arc::new(ShareOnly { http: root.http(), prefix: format!("{server}/share/") }),
-            member_net: Arc::new(|_| None), retake: Arc::new(|_, _| {}),
-            output: Box::new(nori_engine::WavOutput::silent()), volume: nori_host::Level::new(0.0, None),
-            memory_mb: 256, covers: None, offline: false, mpris: None, discovery: None,
-            tasks: nori_host::tasks(), keeps_music: true, decoders: Default::default(), kinds: root.plugins().kinds.clone(),
-        })?,
+        Some(server) => {
+            let level = nori_output_cpal::Volume::default();
+            let card = nori_host::desktop::card(output, level.clone());
+            let set = (*output != Output::Silent).then(|| Box::new(move |v| level.set(v)) as _);
+            Session::open(nori_host::session::Open {
+                queue: root.app.clone(), data: root.data(), profile, device, sync, out,
+                http: Arc::new(ShareOnly { http: root.http(), prefix: format!("{server}/share/") }),
+                member_net: Arc::new(|_| None), retake: Arc::new(|_, _| {}),
+                output: card, volume: nori_host::Level::new(volume, set),
+                memory_mb: 256, covers: None, offline: false, mpris: None, discovery: None,
+                tasks: nori_host::tasks(), keeps_music: true, decoders: Default::default(), kinds: root.plugins().kinds.clone(),
+            })?
+        }
         None => nori_host::desktop::open(nori_host::desktop::DesktopOpen {
-            root, profile, device, sync, out, output: nori_host::desktop::Output::Silent, volume: 0.0,
+            root, profile, device, sync, out, output: output.clone(), volume,
             covers: None, offline: false, mpris: None,
         })?,
     };

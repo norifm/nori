@@ -340,6 +340,31 @@ can open an empty profile.
 Only one process can open a data directory at a time. Use `--data DIR` for an isolated
 profile, including with `--script`.
 
+### Play through Snapcast
+
+On Unix, give nori read and write access to the named pipe and Snapserver read access.
+When both run as the same user, create the pipe in a private directory and start nori.
+
+```sh
+mkfifo -m 600 nori.pcm
+nori-cli --sync --data ./player --name Kitchen --fifo "$PWD/nori.pcm"
+```
+
+Set the source in Snapserver's `[stream]` section using the absolute path to that pipe.
+
+```ini
+source = pipe:///absolute/path/nori.pcm?name=Nori&mode=read&sampleformat=48000:16:2
+```
+
+With a profile already configured in `./player`, type `open` on stdin. For a first local
+test, type `files Music /path/to/music` before `open`, then `play` followed by a song title.
+The Nori stream should become active in Snapcast. Keep stdin open for commands and use
+`quit` to exit. Commands and replies stay on stdin and stdout.
+
+The pipe carries raw signed little-endian 16-bit stereo at 48 kHz. Playback continues
+when the reader disconnects or falls behind, dropping audio until it can write again.
+Restart nori if you replace the pipe. Without `--fifo`, sync playback stays silent.
+
 ## Build the web client
 
 The web client is `crates/web` (nori-web, built for `wasm32-unknown-unknown` with wasm-bindgen) and
