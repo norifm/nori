@@ -16,8 +16,8 @@ runs:
       run: |
         suffix="$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)"
         prefix="cargo-$NAME-$suffix"
-        # Seed a new or evicted shard from the integration tests before starting cold.
-        if [[ $NAME == workspace-engine || $NAME == workspace-lib ]]; then
+        # Seed new or evicted test caches from the integration tests before starting cold.
+        if [[ $NAME == workspace-engine || $NAME == workspace-lib || $NAME == subsonic-http ]]; then
           echo "fallback=cargo-workspace-test-$suffix-" >> "$GITHUB_OUTPUT"
         fi
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"

@@ -47,11 +47,15 @@ jobs:
           packages: checks
           parallel: true
       - wait: rust
-      # Read the integration cache without replacing it with a single package.
+      # The standalone HTTP test enables fewer features than the workspace.
+      # Scheduled and manual runs on master seed its own archive.
       - uses: ./.github/actions/cargo-cache
         with:
-          name: workspace-test
+          name: subsonic-http
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - name: Check nori against each server
         run: python3 tools/subsonic/run.py --parallel
+      - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
