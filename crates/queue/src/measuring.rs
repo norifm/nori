@@ -107,7 +107,7 @@ impl Session {
             return Some(Need::Whole);
         }
         // What a plugin refines the loudness from is the whole analysis.
-        self.levels_by_ear(id).then(|| if self.planner.has_mixing() { Need::Whole } else { Need::Loudness })
+        self.levels_by_ear(id).then(|| if self.planner.plugins_refine_analysis() { Need::Whole } else { Need::Loudness })
     }
 
     fn voice_read(&self, id: &ItemKey) -> bool {
@@ -206,7 +206,7 @@ impl Session {
     pub fn unmixed(&self) -> Vec<ItemKey> {
         let Some(prefs) = self.settings.transition_prefs() else { return Vec::new() };
         // A plugin may mix any two songs.
-        if self.planner.has_mixing() {
+        if self.planner.plugins_decide_mixes() {
             return Vec::new();
         }
         let n = self.measured_ahead();

@@ -49,6 +49,9 @@ pub(crate) struct Live {
     heard: AtomicU32,
     /// The enabled plugins' alone.
     plugins_heard: AtomicU32,
+    /// The planner checks these for each queued song, including before any worker starts.
+    pub(super) decides_mixes: AtomicBool,
+    pub(super) refines_analysis: AtomicBool,
     /// Some enabled plugin reads what is playing or hears an event about it.
     follows: AtomicBool,
     /// The last moment, and when it was said on the executor's clock (µs).
@@ -95,6 +98,9 @@ impl Plugins {
         let on = self.running();
         let heard = on.iter().flat_map(|i| Hook::ALL.into_iter().filter(|h| i.manifest.hears(*h))).fold(0, |b, h| b | bit(h));
         self.live.plugins_heard.store(heard, Ordering::Relaxed);
+        let automix = on.iter().any(|i| i.manifest.extends("automix"));
+        self.live.refines_analysis.store(automix, Ordering::Relaxed);
+        self.live.decides_mixes.store(automix || on.iter().any(|i| i.manifest.extends("deciders")), Ordering::Relaxed);
         self.live.follows.store(heard != 0 || on.iter().any(|i| i.manifest.may(Permission::PlaybackRead)), Ordering::Relaxed);
         for i in self.installed().iter().filter(|i| !on.iter().any(|o| o.manifest.id == i.manifest.id)) {
             self.timers.stop_all(&i.manifest.id);

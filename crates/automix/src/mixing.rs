@@ -45,6 +45,10 @@ pub struct Refined {
 
 /// Where plugins answer for AutoMix. None everywhere keeps nori's answers.
 pub trait Mixing: Send + Sync {
+    /// Whether a plugin can change which songs mix.
+    fn decides_mixes(&self) -> bool { true }
+    /// Whether a plugin can refine a song's measured loudness.
+    fn refines_analysis(&self) -> bool { true }
     /// Whether songs `outgoing` and `incoming` mix at all; nori's answer is `nori` (its same-album rule).
     fn mixes(&self, outgoing: &ItemKey, incoming: &ItemKey, nori: bool) -> Option<bool>;
     /// The transition out of `outgoing` into `incoming`, given their analyses and nori's plan.

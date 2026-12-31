@@ -3,6 +3,7 @@
 //! asked in the plugins' order where nori decides (a plan asked for, an analysis stored), within a
 //! short budget; nori checks what they answer.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
@@ -79,6 +80,14 @@ fn plan_out(t: &TransitionPlan) -> w::Transition {
 }
 
 impl Mixing for PluginMixing {
+    fn decides_mixes(&self) -> bool {
+        self.0.upgrade().is_some_and(|p| p.live.decides_mixes.load(Ordering::Relaxed))
+    }
+
+    fn refines_analysis(&self) -> bool {
+        self.0.upgrade().is_some_and(|p| p.live.refines_analysis.load(Ordering::Relaxed))
+    }
+
     fn mixes(&self, outgoing: &ItemKey, incoming: &ItemKey, nori: bool) -> Option<bool> {
         let plugins = self.0.upgrade()?;
         let deciding = plugins.extending("deciders");

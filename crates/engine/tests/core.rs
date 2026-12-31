@@ -360,6 +360,13 @@ impl Shelved {
         Shelved { core, client, analyses, measurer, ids, _dir: dir }
     }
 
+    // Clients with plugin support connect the planner even on an empty installation.
+    fn connect_plugins(&self) -> Arc<nori_plugins::Plugins> {
+        let plugins = nori_plugins::open(self._dir.join("plugins"), self.core.session.settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+        self.core.session.planner.set_mixing(Some(plugins.mixing()));
+        plugins
+    }
+
     /// Songs decoded once those reading them are as they are now.
     fn decoded(&self) -> u64 {
         self.core.session.needs_changed();
@@ -386,6 +393,7 @@ fn songs_are_measured_only_as_far_as_they_are_read() {
     let model = cfg!(feature = "neural-beats");
 
     let s = Shelved::new("read-for", songs(), off);
+    let _plugins = s.connect_plugins();
     let comes = |k: usize| {
         let listening = s.analyses.measure_as_it_comes(&s.ids[k], Some("wav"), true);
         let measured = listening.is_some();
@@ -444,6 +452,7 @@ fn beats_are_read_only_of_songs_that_mix() {
     let read = |s: &Shelved| (s.known(0).2, s.known(1).2);
 
     let s = Shelved::new("album-gapless", songs(), dj);
+    let _plugins = s.connect_plugins();
     assert_eq!((s.decoded(), read(&s)), (2, (false, false)), "an album played gapless is measured, its beats are not read");
     // The two songs measured stay, but the second one mixes now.
     s.core.session.move_range(3, 4, 2);
