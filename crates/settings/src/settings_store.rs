@@ -9,12 +9,12 @@ use nori_db as db;
 use nori_db::background::Writer;
 use nori_model::alog;
 use parking_lot::{Mutex, RwLock};
-use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
+use rusqlite::types::{FromSql, ToSqlOutput, Type, Value as SqlValue, ValueRef};
+use rusqlite::{params, Connection, OptionalExtension, Statement, ToSql};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
 
-use nori_model::SoundProfile;
-
-use crate::settings::{ServerList, band_typed, band_with, load, save, set_band, BandField, set_by_name, set_level, EqLevel, PrefValue, SettingChange, SoundBand, SoundError, SoundSettings, StoredPrefs};
+use crate::settings::{ServerList, band_typed, band_with, save, set_band, BandField, set_by_name, set_level, EqLevel, PrefRecord, PrefValue, SettingChange, SoundBand, SoundError, SoundProfile, SoundSettings, StoredPrefs};
 
 // Effect bits: what a settings change asks the player (or client) to apply again.
 /// Which parts of the output chain may run, speed and pitch.
@@ -32,11 +32,13 @@ pub const CACHE_LIMIT: u32 = 32;
 
 /// `app_kv` key for the sound from before a bound device took over.
 pub const LOOSE_SOUND: &str = "looseSound";
+/// `app_kv` key for the outputs never offered a curve.
+pub const QUIET: &str = "quietOutputs";
 /// `app_kv` key for the profile that receives edits to the current sound.
 pub const PLAYING_PROFILE: &str = "playingProfile";
 
 /// Only writes that have not reached this database yet. A queued deletion shadows the old row too.
-type AppWrites = Mutex<HashMap<&'static str, Arc<Option<String>>>>;
+type AppWrites = Mutex<HashMap<&'static str, Arc<Option<SqlValue>>>>;
 
 /// The open settings and the database they are kept in.
 struct SettingsStore {
@@ -53,6 +55,8 @@ struct SettingsStore {
     prefs: StoredPrefs,
     /// The output has changed, but the client hasn't applied its sound to `prefs` yet.
     loading_sound: Option<SoundSettings>,
+    /// Missing profiles cannot authorize cleanup of their pictures, certificates or waiting plays.
+    profiles_read: bool,
     /// Bumped per change; a queued write skips itself when a newer one is queued behind it.
     writes: Arc<AtomicU64>,
     /// The settings as this app last read or wrote them; a write changes only the keys that differ from
@@ -60,18 +64,26 @@ struct SettingsStore {
     written: Arc<Mutex<StoredPrefs>>,
 }
 
-fn json_of(v: &PrefValue) -> Value {
+#[cfg(test)]
+fn to_json(v: &PrefValue) -> String {
+    use serde_json::json;
     match v {
         PrefValue::Flag { v } => json!({ "b": v }),
         PrefValue::Number { v } => json!({ "i": v }),
         PrefValue::Big { v } => json!({ "l": v }),
         PrefValue::Decimal { v } => json!({ "f": v }),
         PrefValue::Text { v } => json!({ "s": v }),
-    }
-}
-
-fn to_json(v: &PrefValue) -> String {
-    json_of(v).to_string()
+        PrefValue::Record { v } => {
+            let old = match v.as_ref() {
+                PrefRecord::Servers(servers) => Value::Array(servers.iter().map(crate::settings::server_json).collect()),
+                PrefRecord::Support(s) => json!(s),
+                PrefRecord::DownloadFolders(f) => json!([f.selected, f.previous]),
+                PrefRecord::ListPrefs(m) => json!(m),
+                PrefRecord::AutoDownloadLibraries(ids) => json!(ids),
+            };
+            json!({ "s": old.to_string() })
+        }
+    }.to_string()
 }
 
 fn from_json(text: &str) -> Option<PrefValue> {
@@ -80,40 +92,118 @@ fn from_json(text: &str) -> Option<PrefValue> {
 
 fn value_from(v: Value) -> Option<PrefValue> {
     let Value::Object(o) = v else { return None };
+    if o.len() != 1 {
+        return None;
+    }
     let (t, v) = o.into_iter().next()?;
     Some(match (t.as_str(), v) {
         ("b", Value::Bool(v)) => PrefValue::Flag { v },
-        ("i", Value::Number(n)) => PrefValue::Number { v: n.as_i64()? as i32 },
+        ("i", Value::Number(n)) => PrefValue::Number { v: n.as_i64()?.try_into().ok()? },
         ("l", Value::Number(n)) => PrefValue::Big { v: n.as_i64()? },
-        ("f", Value::Number(n)) => PrefValue::Decimal { v: n.as_f64()? as f32 },
+        ("f", Value::Number(n)) => decimal(n.as_f64()?)?,
         ("s", Value::String(v)) => PrefValue::Text { v },
         _ => return None,
     })
 }
 
+fn decimal(value: f64) -> Option<PrefValue> {
+    let v = value as f32;
+    v.is_finite().then_some(PrefValue::Decimal { v })
+}
+
+fn stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<PrefValue> {
+    let kind = row.get_ref(1)?.as_str()?;
+    let data = row.get_ref(2)?;
+    let invalid = || rusqlite::Error::InvalidColumnType(2, "data".into(), data.data_type());
+    Ok(match (kind, data) {
+        ("b", ValueRef::Integer(v @ (0 | 1))) => PrefValue::Flag { v: v == 1 },
+        ("i", ValueRef::Integer(v)) => PrefValue::Number { v: v.try_into().map_err(|_| invalid())? },
+        ("l", ValueRef::Integer(v)) => PrefValue::Big { v },
+        ("f", ValueRef::Real(v)) => decimal(v).ok_or_else(invalid)?,
+        ("s", ValueRef::Text(v)) => PrefValue::Text { v: std::str::from_utf8(v)?.into() },
+        ("r", ValueRef::Blob(_)) => PrefValue::Record { v: Box::new(db::unpack::<PrefRecord>(row, 2)?.checked()) },
+        _ => return Err(invalid()),
+    })
+}
+
 fn read(c: &Connection) -> rusqlite::Result<HashMap<String, PrefValue>> {
-    let mut st = c.prepare("SELECT key, value FROM settings")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    Ok(rows.filter_map(|r| r.ok()).filter_map(|(k, v)| Some((k, from_json(&v)?))).collect())
-}
-
-/// Whether any saved sound profile has a parametric equalizer.
-fn profiles_parametric(c: &Connection) -> bool {
-    let Ok(mut st) = c.prepare("SELECT json FROM profiles") else { return false };
-    let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) else { return false };
-    let jsons: Vec<String> = rows.filter_map(|r| r.ok()).collect();
-    jsons.iter().any(|json| crate::settings::profile_parametric(json))
-}
-
-/// Rewrites the saved sound profiles stored before 0.6.3 in the new form (`settings::sound_from`).
-fn migrate_profiles(c: &Connection) -> rusqlite::Result<()> {
-    let Ok(mut st) = c.prepare("SELECT name, json FROM profiles") else { return Ok(()) };
-    let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
-    for (name, json) in rows {
-        if let Some(sound) = crate::settings::sound_from(&json).filter(|_| crate::settings::legacy_profile(&json)) {
-            c.execute("UPDATE profiles SET json=?1 WHERE name=?2", params![crate::settings::sound_json(&sound), name])?;
+    let mut st = c.prepare("SELECT key, kind, data FROM settings")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, stored(r)?)))?;
+    let mut left = db::Undecodable::new("settings");
+    let mut raw = HashMap::with_capacity(crate::settings::ROWS.len() + 3);
+    for row in rows {
+        if let Some((key, value)) = left.kept(row)? {
+            raw.insert(key, value);
         }
     }
+    Ok(raw)
+}
+
+/// Keep unreadable rows verbatim. Retrying or applying defaults to them on every launch could
+/// hide the only copy of a profile from a later build able to read it.
+fn read_old(c: &Connection, merges: &mut Vec<(String, Vec<String>)>) -> rusqlite::Result<HashMap<String, PrefValue>> {
+    let mut st = c.prepare("SELECT key, value FROM old_settings")?;
+    let mut rows = st.query([])?;
+    let mut raw = HashMap::with_capacity(crate::settings::ROWS.len() + 3);
+    let mut left = db::Undecodable::new("setting keys");
+    while let Some(row) = rows.next()? {
+        let Some(key) = left.kept(row.get::<_, String>(0))? else { continue };
+        let data = row.get_ref(1)?;
+        let value = data.as_str().ok().and_then(from_json).and_then(|v| crate::settings::upgrade_value(&key, v, merges));
+        if let Some(value) = value {
+            raw.insert(key, value);
+        } else {
+            c.execute("INSERT INTO settings(key, kind, data) VALUES(?1, 'unreadable', ?2)", params![key, ToSqlOutput::Borrowed(data)])?;
+        }
+    }
+    Ok(raw)
+}
+
+/// Convert all generations of profiles once, regardless of the age of the other settings.
+/// Leave unreadable values in place. Normal reads only accept packed sounds.
+pub fn migrate_profiles(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    if !db::old_profiles(tx)? {
+        return Ok(());
+    }
+    db::upgrade_profiles(tx)?;
+    {
+        let mut st = tx.prepare("SELECT name, json FROM old_profiles")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(sound) = row.get_ref(1)?.as_str().ok().and_then(crate::settings::legacy_sound) {
+                tx.execute("UPDATE profiles SET sound=?1 WHERE name=?2", params![db::pack(&sound)?, ToSqlOutput::Borrowed(row.get_ref(0)?)])?;
+            }
+        }
+    }
+    for key in [LOOSE_SOUND, QUIET] {
+        let old = tx.query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| Ok(r.get_ref(0)?.as_str().ok().map(str::to_owned))).optional()?.flatten();
+        let Some(old) = old else { continue };
+        let packed = if key == LOOSE_SOUND {
+            crate::settings::legacy_sound(&old).as_ref().map(db::pack)
+        } else {
+            serde_json::from_str::<Vec<String>>(&old).ok().as_ref().map(db::pack)
+        };
+        if let Some(bytes) = packed {
+            tx.execute("UPDATE app_kv SET value=?1 WHERE key=?2", params![bytes?, key])?;
+        }
+    }
+    tx.execute_batch("DROP TABLE old_profiles")
+}
+
+/// The same profile records are used by the core and backups.
+pub fn read_sound_profiles(c: &Connection) -> rusqlite::Result<Vec<SoundProfile>> {
+    let mut st = c.prepare_cached("SELECT name, sound, outputs FROM profiles ORDER BY name")?;
+    let rows = st.query_map([], |r| Ok(SoundProfile {
+        name: r.get(0)?,
+        sound: db::unpack(r, 1)?,
+        outputs: r.get::<_, String>(2)?.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
+    }))?;
+    db::decoded(rows, "sound profiles")
+}
+
+pub fn write_sound_profile(c: &Connection, profile: &SoundProfile) -> rusqlite::Result<()> {
+    c.prepare_cached("INSERT OR REPLACE INTO profiles(name, sound, outputs) VALUES(?1, ?2, ?3)")?
+        .execute(params![profile.name, db::pack(&profile.sound)?, profile.outputs.join("\n")])?;
     Ok(())
 }
 
@@ -129,8 +219,7 @@ fn found_devices_by_account(p: &StoredPrefs) -> bool {
 
 /// Decides who is told that devices now pair (`by_account`: [`found_devices_by_account`]). Opening the old
 /// pairing screen alone could create a LAN secret, so that says nothing.
-fn migrate_pairings(c: &mut Connection, by_account: bool) -> rusqlite::Result<()> {
-    let tx = c.transaction()?;
+fn migrate_pairings(tx: &Connection, by_account: bool) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO app_kv(key, value)
          SELECT ?1, CASE WHEN ?2 OR EXISTS (
@@ -141,45 +230,70 @@ fn migrate_pairings(c: &mut Connection, by_account: bool) -> rusqlite::Result<()
         params![MOVED_NOTICE, by_account],
     )?;
     tx.execute("DELETE FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'movedNotice')", [])?;
-    tx.commit()
+    Ok(())
 }
 
-/// Replaces every stored setting in one transaction.
+fn insert(st: &mut Statement<'_>, k: &str, value: &PrefValue) -> rusqlite::Result<()> {
+    let bytes;
+    let (kind, data): (&str, &dyn ToSql) = match value {
+        PrefValue::Flag { v } => ("b", v),
+        PrefValue::Number { v } => ("i", v),
+        PrefValue::Big { v } => ("l", v),
+        PrefValue::Decimal { v } => ("f", v),
+        PrefValue::Text { v } => ("s", v),
+        PrefValue::Record { v } => {
+            bytes = db::pack(v)?;
+            ("r", &bytes)
+        }
+    };
+    st.execute(params![k, kind, data])?;
+    Ok(())
+}
+
+/// Restore this run's settings after repair, preserving any unreadable rows from an upgrade.
 fn write(c: &mut Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
-    put(&tx, prefs)?;
+    // SQLite can clear the whole table at once when there are no rows to preserve.
+    let unreadable: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE kind='unreadable')", [], |r| r.get(0))?;
+    tx.execute(if unreadable { "DELETE FROM settings WHERE kind != 'unreadable'" } else { "DELETE FROM settings" }, [])?;
+    put(&tx, &save(prefs))?;
     tx.commit()
 }
 
-/// Replaces every stored setting, in the caller's transaction.
-fn put(c: &Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM settings", [])?;
-    let mut st = c.prepare("INSERT INTO settings(key, value) VALUES(?1, ?2)")?;
-    for (k, v) in &save(prefs) {
-        st.execute(params![k, to_json(v)])?;
+/// Leave any unreadable rows set aside by the migration until their setting changes.
+fn put(c: &Connection, values: &HashMap<String, PrefValue>) -> rusqlite::Result<()> {
+    let mut st = c.prepare("INSERT INTO settings(key, kind, data) VALUES(?1, ?2, ?3) ON CONFLICT(key) DO NOTHING")?;
+    for (k, v) in values {
+        insert(&mut st, k, v)?;
     }
     Ok(())
 }
 
-/// Writes the stored settings that differ between `before` and `after`, in one transaction.
+/// Only encode changed fields. A quality spans two keys and the automatic preamp omits its key.
+fn put_changes(c: &Connection, before: &StoredPrefs, after: &StoredPrefs) -> rusqlite::Result<()> {
+    let (mut old, mut new) = (HashMap::new(), HashMap::new());
+    for row in crate::settings::ROWS.iter().filter(|row| (row.changed)(before, after)) {
+        (row.save)(before, &mut old);
+        (row.save)(after, &mut new);
+    }
+    let mut put = c.prepare_cached("INSERT OR REPLACE INTO settings(key, kind, data) VALUES(?1, ?2, ?3)")?;
+    for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(v)) {
+        insert(&mut put, k, v)?;
+    }
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        c.execute("DELETE FROM settings WHERE key=?1", [k])?;
+    }
+    Ok(())
+}
+
 fn write_changes(c: &mut Connection, before: &StoredPrefs, after: &StoredPrefs) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     put_changes(&tx, before, after)?;
     tx.commit()
 }
 
-/// Writes the stored settings that differ between `before` and `after`, in the caller's transaction.
-fn put_changes(c: &Connection, before: &StoredPrefs, after: &StoredPrefs) -> rusqlite::Result<()> {
-    let (before, after) = (save(before), save(after));
-    let mut put = c.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)")?;
-    for (k, v) in after.iter().filter(|(k, v)| before.get(*k) != Some(v)) {
-        put.execute(params![k, to_json(v)])?;
-    }
-    let mut drop = c.prepare("DELETE FROM settings WHERE key=?1")?;
-    for k in before.keys().filter(|k| !after.contains_key(*k)) {
-        drop.execute([k])?;
-    }
-    Ok(())
+fn unpacked<T: DeserializeOwned>(bytes: &[u8]) -> rusqlite::Result<T> {
+    rmp_serde::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, Box::new(e)))
 }
 
 /// What a change from `a` to `b` asks the player to apply again: each changed setting's effect bits, plus
@@ -198,38 +312,62 @@ impl SettingsStore {
     /// The settings in the app database `c`, asked for at `asked` and opened at `at` in `files`; the
     /// defaults are written the first time.
     fn over(mut c: Connection, asked: &str, at: String, files: Arc<dyn db::repair::Files>, writer: Writer) -> nori_model::Result<Self> {
-        let raw = read(&c)?;
-        let mut prefs = load(&raw);
+        // The immediate transaction also serializes two apps opening the old database together.
+        let tx = c.transaction()?;
+        let old = db::upgrade_settings(&tx)?;
+        db::repair::upgrade_notice(&tx)?;
+        migrate_profiles(&tx)?;
+        let mut merges = Vec::new();
+        let raw = if old { read_old(&tx, &mut merges)? } else { read(&tx)? };
+        let profiles_read = match raw.get("servers") {
+            Some(PrefValue::Record { v }) => matches!(**v, PrefRecord::Servers(_)),
+            Some(_) => false,
+            None => !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='servers')", [], |r| r.get::<_, bool>(0))?,
+        };
+        let mut prefs = crate::settings::load_with_groups(&raw, &merges);
         // Stored before the equalizer had a graphic mode: a saved profile with a parametric curve keeps
         // the parametric equalizer too. The choice is written at once.
         let chosen = raw.contains_key(crate::settings::EQ_MODE_KEY);
-        if !raw.is_empty() && !chosen && profiles_parametric(&c) {
+        if !raw.is_empty() && !chosen && read_sound_profiles(&tx)?.iter().any(|p| crate::settings::profile_parametric(&p.sound)) {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
-        let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::pinned(&raw) || crate::settings::merged(&raw) {
-            let tx = c.transaction()?;
-            put(&tx, &prefs)?;
+        // A damaged mode is also absent from `raw`. It must not trigger a rewrite on every open.
+        let missing_mode = !chosen && !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)", [crate::settings::EQ_MODE_KEY], |r| r.get::<_, bool>(0))?;
+        if missing_mode || crate::settings::legacy(&raw) || !merges.is_empty() || crate::settings::retired_keys(&raw) {
+            if !old {
+                let mut delete = tx.prepare("DELETE FROM settings WHERE key=?1")?;
+                for key in raw.keys() {
+                    delete.execute([key])?;
+                }
+            }
+            put(&tx, &save(&prefs))?;
             // Pinned playlists are sealed on this device now, written with the settings that drop the pins.
             db::favorites::kept_beside(&tx, &pins_sealed(&crate::settings::pinned_playlists(&raw, &prefs.servers), db::now_ms()))?;
             // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
             // it, written with the settings that make it one, so an upgrade that stops is made again whole.
-            for from in crate::settings::merged_ids(&raw) {
+            for (from, _) in merges {
                 db::rows_grouped(&tx, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
             }
-            tx.commit()?;
-        } else if let Some(old @ PrefValue::Text { v }) = raw.get("syncServer") {
-            // Change only this row, and only if another client hasn't changed it since we read it.
+        } else if old {
+            // Changing storage alone must not clamp values, fill missing keys, or drop unfamiliar ones.
+            put(&tx, &raw)?;
+        }
+        // The relay moved. Change only its row, so the others stay as they were stored.
+        if let Some(PrefValue::Text { v }) = raw.get("syncServer") {
             if nori_model::current_relay(v.trim()) != v.trim() {
-                let current = PrefValue::Text { v: nori_model::NORI_SERVER.into() };
-                c.execute("UPDATE settings SET value=?1 WHERE key='syncServer' AND value=?2", params![to_json(&current), to_json(old)])?;
+                tx.execute("UPDATE settings SET data=?1 WHERE key='syncServer'", [nori_model::NORI_SERVER])?;
             }
         }
-        if legacy {
-            migrate_profiles(&c)?;
+        if old || raw.is_empty() {
+            // A repair may have recovered app_kv without the old settings table.
+            migrate_removals(&tx)?;
         }
-        migrate_pairings(&mut c, found_devices_by_account(&prefs))?;
-        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, loading_sound: None, writes: Arc::new(AtomicU64::new(0)) })
+        if old {
+            tx.execute_batch("DROP TABLE old_settings")?;
+        }
+        migrate_pairings(&tx, found_devices_by_account(&prefs))?;
+        tx.commit()?;
+        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, loading_sound: None, profiles_read, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
@@ -369,14 +507,9 @@ impl SettingsStore {
     /// Applies a change by name and keeps it; `SettingChange::server` tells the caller to push the
     /// active profile's network fields to its client too.
     fn edit_by_name(&mut self, name: &str, value: &str) -> Option<SettingChange> {
-        let mut change = None;
-        let effect = self.edit(|p| {
-            let Some(c) = set_by_name(p, name, value) else { return p.clone() };
-            let next = c.prefs.clone();
-            change = Some(c);
-            next
-        });
-        change.map(|c| SettingChange { effect: effect.unwrap_or(0), ..c })
+        let mut change = set_by_name(&self.prefs, name, value)?;
+        change.effect = self.edit(|_| change.prefs.clone()).unwrap_or(0);
+        Some(change)
     }
 
     fn sound_tool(&mut self, tool: SoundTool) -> Result<Option<SoundChange>, SoundError> {
@@ -384,11 +517,11 @@ impl SettingsStore {
         Ok(self.edit_sound(sound.clone()).map(|effect| SoundChange { sound, effect }))
     }
 
-    fn app_value(&self, key: &str) -> rusqlite::Result<Option<String>> {
+    fn app_value<T: FromSql>(&self, key: &str) -> rusqlite::Result<Option<T>> {
         if let Some(value) = self.pending.lock().get(key).cloned() {
-            return Ok(value.as_ref().clone());
+            return Ok(value.as_ref().as_ref().map(|v| T::column_result(v.into())).transpose()?);
         }
-        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional()
+        self.db.lock().prepare_cached("SELECT value FROM app_kv WHERE key=?1")?.query_row([key], |r| r.get(0)).optional()
     }
 
     // Until the output changes, the playing profile's edits live in settings and the
@@ -401,16 +534,16 @@ impl SettingsStore {
         if !prefs.profile_per_output {
             return Ok(prefs);
         }
-        let Some(name) = self.app_value(PLAYING_PROFILE)? else { return Ok(prefs) };
+        let Some(name) = self.app_value::<String>(PLAYING_PROFILE)? else { return Ok(prefs) };
         // Deleting the playing profile leaves its sound active until the next output change.
         // The fallback still belongs to the speaker, even if there is no profile to update.
         if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
-            profile.json = crate::settings::sound_json(&prefs.sound());
+            profile.sound = prefs.sound();
         }
-        let loose = self.app_value(LOOSE_SOUND)?;
-        Ok(match loose.as_deref().and_then(crate::settings::sound_from) {
-            Some(sound) => prefs.with_sound(sound),
-            None => prefs,
+        Ok(match self.app_value(LOOSE_SOUND)? {
+            Some(SqlValue::Blob(sound)) => prefs.with_sound(unpacked(&sound)?),
+            // Text is an old value the migration could not read.
+            _ => prefs,
         })
     }
 }
@@ -450,17 +583,30 @@ pub type ProfilesWatch = Arc<dyn Fn() + Send + Sync>;
 
 /// One backup snapshot. The server profiles identify the pictures and certificates to include.
 pub struct BackupSettings {
-    pub values: serde_json::Map<String, Value>,
+    pub values: HashMap<String, PrefValue>,
     pub servers: Vec<crate::settings::SavedServer>,
     pub sound_profiles: Vec<SoundProfile>,
 }
 
-fn backup_values(prefs: &StoredPrefs) -> serde_json::Map<String, Value> {
-    save(prefs).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "autoDownloadLibraries" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect()
+// A folder or a file name can itself contain a colon.
+fn removal_prefix(folder: &str) -> String {
+    format!("removeDownload:{}:{folder}:", folder.len())
 }
 
-fn removal_prefix(folder: &str) -> String {
-    format!("removeDownload:{}:", json!(folder))
+/// Older releases quoted the folder as JSON. Leave malformed keys alone: they must never
+/// cause a removal on a different drive.
+fn migrate_removals(c: &Connection) -> rusqlite::Result<()> {
+    let mut st = c.prepare(r#"SELECT key, value FROM app_kv WHERE key GLOB 'removeDownload:"*'"#)?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for (key, name) in db::decoded(rows, "deferred removals")? {
+        let Some(quoted) = key.strip_prefix("removeDownload:").and_then(|s| s.strip_suffix(&name)).and_then(|s| s.strip_suffix(':')) else { continue };
+        let Ok(folder) = serde_json::from_str::<String>(quoted) else { continue };
+        if serde_json::to_string(&folder).as_deref().ok() != Some(quoted) {
+            continue;
+        }
+        c.execute("UPDATE OR IGNORE app_kv SET key=?1 || value WHERE key=?2", params![removal_prefix(&folder), key])?;
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -579,9 +725,7 @@ impl Settings {
     /// What the app database's repair did, for the client to show over every screen until the user
     /// closes it ([`Settings::repair_said`]), each start again until then; None when it needed none.
     pub fn repair(&self) -> Option<db::repair::Repair> {
-        // Let go before the settings are read: a repair holds them as it keeps its copy's.
-        let kept = self.kept_in_memory.lock().clone();
-        kept.or_else(|| serde_json::from_str(&self.app_value(db::repair::REPAIR_KEY)?).ok())
+        self.repair_notice().ok().flatten()
     }
 
     /// The saved profiles as the database has them, for what is removed for being named by none of them (a
@@ -591,8 +735,11 @@ impl Settings {
         if !self.saved() {
             return None;
         }
-        let raw = read(&self.app_db()?.lock()).ok()?;
-        Some(load(&raw).servers)
+        let saved: PrefRecord = self.app_db()?.lock().query_row("SELECT data FROM settings WHERE key='servers' AND kind='r'", [], |row| db::unpack(row, 0)).ok()?;
+        match saved.checked() {
+            PrefRecord::Servers(servers) => Some(servers),
+            _ => None,
+        }
     }
 
     /// The user closed what [`Settings::repair`] did. Showing it is not saying it: a notice another
@@ -694,14 +841,29 @@ impl Settings {
 }
 
 impl Settings {
+    fn repair_notice(&self) -> rusqlite::Result<Option<db::repair::Repair>> {
+        // Let go before the settings are read: a repair holds them as it keeps its copy's.
+        if let Some(repair) = self.kept_in_memory.lock().clone() {
+            return Ok(Some(repair));
+        }
+        let open = self.kept.read();
+        let Some(store) = open.as_ref() else { return Ok(None) };
+        // A pending dismissal takes effect immediately, before the writer reaches the database.
+        if store.pending.lock().contains_key(db::repair::REPAIR_KEY) {
+            return Ok(None);
+        }
+        let db = store.db.lock();
+        db::repair::notice(&db)
+    }
+
     /// Whether these are the saved settings: opened from the database asked for (or one in memory by
     /// design, which is all there is), and no repair lost them. A copy in memory of a file that wouldn't
     /// open, or what a repair read back of settings it lost, may lack profiles the saved ones have: nothing
     /// is removed for not being named in them.
     pub fn saved(&self) -> bool {
         // Each lock let go before the next is taken.
-        let from_file = matches!(self.kept.read().as_ref(), Some(s) if s.at == s.asked);
-        from_file && !self.repair().is_some_and(|r| !r.saved || r.lost.contains(&db::repair::UserData::Settings))
+        let from_file = matches!(self.kept.read().as_ref(), Some(s) if s.at == s.asked && s.profiles_read);
+        from_file && self.repair_notice().is_ok_and(|notice| notice.is_none_or(|r| r.saved && !r.lost.contains(&db::repair::UserData::Settings)))
     }
 
     /// [`Settings::open`] over `files`, where the platform keeps them.
@@ -757,12 +919,12 @@ impl Settings {
         let copy = self.write(|kept| {
             let files = kept.as_ref().filter(|s| s.asked == db_path).map_or_else(|| Arc::new(db::repair::Disk::default()) as Arc<dyn db::repair::Files>, |s| s.files.clone());
             // Closed: a repair moves no file a connection holds.
-            let ours = kept.take_if(|s| s.at == db_path).map(|SettingsStore { db, asked, writer, prefs, writes, written, .. }| {
+            let ours = kept.take_if(|s| s.at == db_path).map(|SettingsStore { db, asked, writer, prefs, profiles_read, writes, written, .. }| {
                 drop(db);
-                (asked, writer, prefs, writes, written)
+                (asked, writer, prefs, profiles_read, writes, written)
             });
             let moved = db::repair::now(db_path, &*files);
-            if let Some((asked, writer, prefs, writes, written)) = ours {
+            if let Some((asked, writer, prefs, profiles_read, writes, written)) = ours {
                 let opened = match &moved {
                     Ok(Some(ready)) => db::open_app(&ready.path).map(|c| (c, ready.path.clone())),
                     _ => db::open_app(db_path).map(|c| (c, db_path.to_string())),
@@ -782,7 +944,7 @@ impl Settings {
                         Err(e) => alog::info(&format!("settings: could not write: {e}")),
                     }
                 }
-                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, loading_sound: None, writes, written });
+                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, loading_sound: None, profiles_read, writes, written });
             }
             Ok::<_, rusqlite::Error>(match moved? {
                 None if copy => Some(db::repair::unsaved(db_path, &*files)?),
@@ -791,8 +953,8 @@ impl Settings {
         })?;
         // Kept once the settings are let go: no lock is taken while another is held.
         if let Some(copy) = &copy {
-            let said: Option<String> = copy.connection.query_row("SELECT value FROM app_kv WHERE key=?1", [db::repair::REPAIR_KEY], |r| r.get(0)).optional()?;
-            *self.kept_in_memory.lock() = said.and_then(|j| serde_json::from_str(&j).ok());
+            let notice = db::repair::notice(&copy.connection)?;
+            *self.kept_in_memory.lock() = notice;
         }
         Ok(copy)
     }
@@ -816,7 +978,7 @@ impl Settings {
         let before = watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.clone()));
         let servers_before = profiles_watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.servers.clone()));
         let r = f(&mut k);
-        let after = k.as_ref().map(|s| s.prefs.clone());
+        let after = before.as_ref().and_then(|_| Some(k.as_ref()?.prefs.clone()));
         let servers_changed = servers_before.is_some_and(|b| k.as_ref().is_some_and(|s| s.prefs.servers != b));
         let modes_changed = modes(&k) != modes_before;
         drop(k);
@@ -882,6 +1044,55 @@ impl Settings {
         })
     }
 
+    /// Check for either format without loading the value.
+    pub fn has_app_value(&self, key: &str) -> bool {
+        let open = self.kept.read();
+        let Some(store) = open.as_ref() else { return false };
+        if let Some(value) = store.pending.lock().get(key) {
+            return value.is_some();
+        }
+        let db = store.db.lock();
+        db.query_row("SELECT EXISTS(SELECT 1 FROM app_kv WHERE key=?1)", [key], |r| r.get(0)).unwrap_or(false)
+    }
+
+    /// A packed record, including one still waiting for the writer.
+    pub fn app_blob(&self, key: &str) -> Option<Vec<u8>> {
+        self.kept.read().as_ref()?.app_value(key).ok().flatten()
+    }
+
+    /// Structured values used to be JSON text. Only migrate a record its owner could read.
+    pub fn app_record<T: DeserializeOwned + Serialize>(&self, key: &'static str) -> rusqlite::Result<Option<T>> {
+        self.app_record_from(key, |text| serde_json::from_str(text).ok())
+    }
+
+    /// A record whose old text also carried data outside the JSON.
+    pub fn app_record_from<T: DeserializeOwned + Serialize>(&self, key: &'static str, legacy: impl FnOnce(&str) -> Option<T>) -> rusqlite::Result<Option<T>> {
+        let open = self.kept.read();
+        let Some(store) = open.as_ref() else { return Ok(None) };
+        let old = |text: &str| legacy(text).ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, "unreadable app record".into()));
+        let pending = store.pending.lock().get(key).cloned();
+        if let Some(value) = pending {
+            let Some(value) = &*value else { return Ok(None) };
+            if let SqlValue::Text(text) = value {
+                return old(text).map(Some);
+            }
+            return unpacked(ValueRef::from(value).as_blob()?).map(Some);
+        }
+        let db = store.db.lock();
+        let mut read = db.prepare_cached("SELECT value FROM app_kv WHERE key=?1")?;
+        read.query_row([key], |row| {
+            let ValueRef::Text(bytes) = row.get_ref(0)? else { return db::unpack(row, 0) };
+            let text = std::str::from_utf8(bytes)?;
+            let record = old(text)?;
+            // A second app may have changed or removed the row since we read it.
+            let saved = db::pack(&record).and_then(|packed| db.execute("UPDATE app_kv SET value=?1 WHERE key=?2 AND value=?3", params![packed, key, text]));
+            if let Err(e) = saved {
+                alog::info(&format!("{key}: could not migrate: {e}"));
+            }
+            Ok(record)
+        }).optional()
+    }
+
     /// The app database the settings were opened from, for other app-wide tables; None before it is open.
     pub fn app_db(&self) -> Option<Arc<Mutex<Connection>>> {
         self.kept.read().as_ref().map(|k| k.db.clone())
@@ -889,7 +1100,18 @@ impl Settings {
 
     /// Stores an `app_kv` value on the background thread.
     pub fn keep_app_value(&self, key: &'static str, value: String) {
-        self.set_app_value(key, Some(value));
+        self.set_app_value(key, Some(SqlValue::Text(value)));
+    }
+
+    pub fn keep_app_blob(&self, key: &'static str, value: Vec<u8>) {
+        self.set_app_value(key, Some(SqlValue::Blob(value)));
+    }
+
+    pub fn keep_app_record(&self, key: &'static str, value: &(impl Serialize + ?Sized)) {
+        match db::pack(value) {
+            Ok(bytes) => self.keep_app_blob(key, bytes),
+            Err(e) => alog::info(&format!("{key}: could not pack: {e}")),
+        }
     }
 
     /// This device is owed its one notice after the update that made devices pair.
@@ -909,14 +1131,14 @@ impl Settings {
 
     // Reopening a sync session can follow pairing immediately. Let readers see the new group
     // without waiting for the writer. Compare by identity so an older job cannot clear a later edit.
-    fn set_app_value(&self, key: &'static str, value: Option<String>) {
+    fn set_app_value(&self, key: &'static str, value: Option<SqlValue>) {
         let open = self.kept.read();
         let Some(store) = open.as_ref() else { return };
         let (db, pending) = (store.db.clone(), store.pending.clone());
         let next = Arc::new(value);
         pending.lock().insert(key, next.clone());
         self.writer.run(move || {
-            let current = |v: &Arc<Option<String>>| Arc::ptr_eq(v, &next);
+            let current = |v: &Arc<Option<SqlValue>>| Arc::ptr_eq(v, &next);
             if !pending.lock().get(key).is_some_and(current) {
                 return;
             }
@@ -976,8 +1198,7 @@ impl Settings {
     /// The settings changed by `make` and kept, as a change by name is: None when nothing changed or the
     /// settings are not open.
     pub fn change(&self, make: impl FnOnce(&StoredPrefs) -> StoredPrefs) -> Option<SettingChange> {
-        self.write(|k| {
-            let s = k.as_mut()?;
+        self.with_store(|s| {
             let effect = s.edit(make)?;
             Some(SettingChange { prefs: s.prefs.clone(), server: false, effect })
         })
@@ -1008,12 +1229,8 @@ impl Settings {
         }
     }
 
-    /// The settings as a backup keeps them: each stored value as the settings table holds it.
-    pub fn backed_up(&self) -> serde_json::Map<String, Value> {
-        self.prefs(backup_values)
-    }
-
-    /// Read the settings and profiles together, including edits to the playing sound profile.
+    /// Read the settings and profiles together, including edits to the playing sound profile. Access
+    /// granted on this device and where it downloads stay out.
     pub fn backed_up_profiles(&self) -> nori_model::Result<BackupSettings> {
         let (prefs, sound_profiles) = {
             let _change = self.output_change();
@@ -1021,18 +1238,21 @@ impl Settings {
             let prefs = self.kept.read().as_ref().map(|s| s.backup_prefs(&mut profiles)).transpose()?.unwrap_or_default();
             (prefs, profiles)
         };
-        Ok(BackupSettings { values: backup_values(&prefs), servers: prefs.servers, sound_profiles })
+        let mut values = save(&prefs);
+        for key in ["downloadFolders", "autoDownloadLibraries", "localApi"] {
+            values.remove(key);
+        }
+        Ok(BackupSettings { values, servers: prefs.servers, sound_profiles })
     }
 
-    /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
-    /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`). An older backup's pins are its favorites ([`backed_pins`]). `keep_pictures` keeps the pictures the
-    /// restored profiles show and says which of them it couldn't: a profile showing one of those shows its
-    /// letter. The sound profiles replace those of the same name in the same transaction as the settings.
-    pub fn restore(&self, backed: &serde_json::Map<String, Value>, sound_profiles: &[SoundProfile], keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> nori_model::Result<SettingChange> {
-        let restored = backed_prefs(backed);
+    /// Keep the profiles here beside the backup's (`settings::servers_restored`). `keep_pictures` keeps the
+    /// pictures they show and names those it couldn't: a profile showing one of those shows its letter.
+    /// Download choices and local API access stay as they are on this device. The sound profiles replace
+    /// those of the same name in the same transaction as the settings.
+    pub fn restore(&self, mut restored: StoredPrefs, sound_profiles: &[SoundProfile], keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> nori_model::Result<SettingChange> {
+        restored.servers.iter_mut().for_each(crate::settings::SavedServer::check);
         let here = self.prefs(StoredPrefs::clone);
-        let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
+        let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers, active_server_id: restored.active_server_id });
         let unkept = keep_pictures(&list.servers);
         let servers = list.servers.into_iter().map(|s| match &s.own_picture {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
@@ -1046,7 +1266,7 @@ impl Settings {
             let s = store.as_mut().ok_or_else(|| nori_model::CoreError::Db { reason: "settings are not open".into() })?;
             let change = s.write_now(prefs, |tx| {
                 for p in sound_profiles {
-                    tx.execute("INSERT OR REPLACE INTO profiles(name, json, outputs) VALUES(?1, ?2, ?3)", params![p.name, p.json, p.outputs.join("\n")])?;
+                    write_sound_profile(tx, p)?;
                 }
                 // The next output must neither save the restored settings into the previous
                 // profile nor bring back its old fallback sound.
@@ -1061,10 +1281,8 @@ impl Settings {
     /// The saved sound profiles, by name; none before the settings are open.
     pub fn sound_profiles(&self) -> nori_model::Result<Vec<SoundProfile>> {
         let Some(db) = self.app_db() else { return Ok(Vec::new()) };
-        let c = db.lock();
-        let mut st = c.prepare("SELECT name, json, outputs FROM profiles ORDER BY name")?;
-        let rows = st.query_map([], |r| Ok(SoundProfile { name: r.get(0)?, json: r.get(1)?, outputs: r.get::<_, String>(2)?.lines().filter(|l| !l.is_empty()).map(str::to_string).collect() }))?;
-        Ok(db::decoded(rows, "sound profiles")?)
+        let connection = db.lock();
+        Ok(read_sound_profiles(&connection)?)
     }
 
     /// The directory of the app database, which holds the app's other files (its client certificates);
@@ -1095,16 +1313,13 @@ impl Settings {
     /// over them; None before they are open.
     pub fn with_effective<R>(&self, f: impl FnOnce(&StoredPrefs) -> R) -> Option<R> {
         let overrides = self.layer.lock().overrides.clone();
-        self.kept.read().as_ref().map(|k| laid_over(&k.prefs, &overrides, f))
+        self.with_prefs(|p| laid_over(p, &overrides, f))
     }
 
     /// `f` applied to the settings in effect, or to the defaults before they are open.
     pub fn in_effect<R>(&self, f: impl FnOnce(&StoredPrefs) -> R) -> R {
         let overrides = self.layer.lock().overrides.clone();
-        match self.kept.read().as_ref() {
-            Some(k) => laid_over(&k.prefs, &overrides, f),
-            None => laid_over(&StoredPrefs::default(), &overrides, f),
-        }
+        self.prefs(|p| laid_over(p, &overrides, f))
     }
 }
 
@@ -1116,20 +1331,9 @@ fn laid_over<R>(stored: &StoredPrefs, overrides: &[(String, String)], f: impl Fn
     f(&crate::overrides::effective(stored, overrides))
 }
 
-/// The settings a backup keeps ([`Settings::backed_up`]), read as stored ones are.
-pub fn backed_prefs(backed: &serde_json::Map<String, Value>) -> StoredPrefs {
-    load(&backed_raw(backed))
-}
-
-/// The playlists a backup from before pins were seals pinned, each by the profile of the backup's that
-/// keeps it ([`crate::settings::pinned_playlists`]).
-pub fn backed_pins(backed: &serde_json::Map<String, Value>) -> Vec<nori_model::ItemKey> {
-    let raw = backed_raw(backed);
-    crate::settings::pinned_playlists(&raw, &load(&raw).servers)
-}
-
-fn backed_raw(backed: &serde_json::Map<String, Value>) -> HashMap<String, PrefValue> {
-    backed.iter().filter_map(|(k, v)| Some((k.clone(), value_from(v.clone())?))).collect()
+/// Old JSON backups wrapped each setting in an object tagged with its type.
+pub fn legacy_settings(backed: serde_json::Map<String, Value>) -> HashMap<String, PrefValue> {
+    backed.into_iter().filter_map(|(k, v)| Some((k, value_from(v)?))).collect()
 }
 
 /// `pins` as playlists sealed on this device, each under the profile that keeps it, in their order: the
@@ -1139,7 +1343,7 @@ pub fn pins_sealed(pins: &[nori_model::ItemKey], now: i64) -> Vec<(String, db::f
         .zip(0..)
         .filter_map(|(pin, at)| {
             let profile = crate::settings::server_db_id(pin.source.as_deref()?);
-            Some((profile, db::favorites::Favorite { kind: nori_model::Starrable::Playlist, id: pin.id.clone(), record: "null".into(), sealed_ms: now - at }))
+            Some((profile, db::favorites::Favorite::playlist(pin.id.clone(), now - at)))
         })
         .collect()
 }
@@ -1203,7 +1407,7 @@ pub struct BandPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{band_from, sound_json, AutoFillKind, CompressorPreset, EqMode, GainMode, HeadphoneSound, Level, SavedServer, ThemeMode, EQ_MODE_KEY, EQ_RANGES};
+    use crate::settings::{band_from, backup_sound, load, AutoFillKind, CompressorPreset, EqMode, GainMode, HeadphoneSound, Level, SavedServer, ThemeMode, EQ_MODE_KEY, EQ_RANGES};
 
     fn open(dir: &nori_testdir::TempDir) -> SettingsStore {
         SettingsStore::open(&dir.join("nori.db").display().to_string(), Writer::default()).unwrap()
@@ -1217,12 +1421,20 @@ mod tests {
             settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
             settings
         };
+        {
+            let c = db::open_app(&dir.join("app.db").to_string_lossy()).unwrap();
+            old_table(&c, &save(&StoredPrefs::default()));
+            c.execute_batch(r#"INSERT INTO app_kv VALUES('removeDownload:"/old:音":a:b', 'a:b'), ('removeDownload:"/card":other', 'bad')"#).unwrap();
+        }
         let settings = open();
+        assert_eq!(settings.pending_download_removals("/old:音").unwrap(), ["a:b"]);
+        settings.downloads_deleted("/old:音", vec!["a:b".into()]).unwrap();
         settings.defer_download_removals("/card", vec!["a".into(), "b".into()]).unwrap();
         settings.defer_download_removals("/card:2", vec!["b".into()]).unwrap();
         settings.downloads_deleted("/card", vec!["b".into()]).unwrap();
         drop(settings);
         let reopened = open();
+        assert!(reopened.pending_download_removals("/old:音").unwrap().is_empty());
         assert_eq!(reopened.pending_download_removals("/card").unwrap(), ["a"]);
         assert_eq!(reopened.pending_download_removals("/card:2").unwrap(), ["b"]);
     }
@@ -1240,17 +1452,17 @@ mod tests {
         change("");
         settings.edit_by_name("localApi", "true").unwrap();
         settings.update(|p| p.auto_download_libraries.push("here".into()));
-        let mut saved = settings.backed_up();
+        let mut saved = settings.backed_up_profiles().unwrap().values;
         assert!(!saved.contains_key("autoDownloadLibraries"));
         assert!(!saved.contains_key("downloadFolders"));
         assert!(!saved.contains_key("localApi"));
         settings.edit_by_name("localApi", "false").unwrap();
-        saved.insert("localApi".into(), serde_json::json!({"b":true}));
+        saved.insert("localApi".into(), PrefValue::Flag { v: true });
         assert!(settings.edit_by_name("downloadFolder", "relative").is_none());
         let again = change(&card).prefs;
         assert_eq!(again.download_folders.previous, [music]);
         assert_eq!(again.download_folders.selected, Some(card));
-        let restored = settings.restore(&saved, &[], |_| Vec::new()).unwrap();
+        let restored = settings.restore(load(&saved), &[], |_| Vec::new()).unwrap();
         assert_eq!(restored.prefs, again);
     }
 
@@ -1336,7 +1548,7 @@ mod tests {
         let prefs = s.open(&dir.join("nori.db").display().to_string()).unwrap();
         s.put(StoredPrefs { profile_per_output: true, ..prefs });
         let db = s.app_db().unwrap();
-        db.lock().execute("INSERT INTO profiles(name, json) VALUES('Warm', '{}')", []).unwrap();
+        write_sound_profile(&db.lock(), &SoundProfile { name: "Warm".into(), sound: StoredPrefs::default().sound(), outputs: Vec::new() }).unwrap();
         db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, 'Warm'), (?2, x'ff')", [PLAYING_PROFILE, LOOSE_SOUND]).unwrap();
         assert!(s.backed_up_profiles().is_err());
     }
@@ -1354,16 +1566,32 @@ mod tests {
         s.keep_app_value("group", "two".into());
         assert_eq!(s.app_value("group").as_deref(), Some("two"));
         assert_eq!(other.app_value("group"), None);
+        s.keep_app_record("record", &["first"]);
+        s.forget_app_value("record");
+        s.keep_app_record("record", &["second"]);
+        let record = |settings: &Settings| settings.app_record::<Vec<String>>("record").unwrap();
+        assert_eq!(record(&s).unwrap(), ["second"]);
+        assert!(s.app_value("record").is_none());
+        assert_eq!(record(&other), None);
         s.writer.flush();
         assert_eq!(other.app_value("group").as_deref(), Some("two"));
         s.forget_app_value("group");
         assert_eq!(s.app_value("group"), None);
         assert_eq!(other.app_value("group").as_deref(), Some("two"));
+        assert_eq!(record(&other).unwrap(), ["second"]);
+        s.forget_app_value("record");
+        assert_eq!(record(&s), None);
+        assert!(!s.has_app_value("record"));
+        assert!(other.has_app_value("record"));
+        s.keep_app_record("elsewhere", &["first database"]);
         s.keep_app_value("other", "first database".into());
         s.open(&dir.join("second.db").display().to_string()).unwrap();
         assert_eq!(s.app_value("other"), None);
         s.writer.flush();
         assert_eq!(other.app_value("group"), None);
+        assert_eq!(record(&other), None);
+        assert_eq!(other.app_record::<Vec<String>>("elsewhere").unwrap().unwrap(), ["first database"]);
+        assert!(!s.has_app_value("elsewhere"));
         assert_eq!(other.app_value("other").as_deref(), Some("first database"));
         assert_eq!(s.app_value("other"), None);
     }
@@ -1652,13 +1880,14 @@ mod tests {
     fn two_apps_over_one_database_keep_each_others_changes() {
         let dir = nori_testdir::TempDir::new("settings-shared");
         let (mut a, mut b) = (open(&dir), open(&dir));
-        a.edit(|p| StoredPrefs { crossfade_sec: 4, ..p.clone() });
+        a.edit(|p| StoredPrefs { crossfade_sec: 4, wifi: crate::settings::SavedQuality { bit_rate: 128, ..p.wifi.clone() }, ..p.clone() });
         a.writer.flush();
-        b.edit(|p| StoredPrefs { theme: ThemeMode::Light, ..p.clone() });
+        b.edit(|p| StoredPrefs { theme: ThemeMode::Light, wifi: crate::settings::SavedQuality { format: "opus".into(), ..p.wifi.clone() }, ..p.clone() });
         b.edit(|p| StoredPrefs { cache_mb: 4096, ..p.clone() });
         b.writer.flush();
         let kept = open(&dir).prefs;
         assert_eq!((kept.crossfade_sec, kept.theme, kept.cache_mb), (4, ThemeMode::Light, 4096));
+        assert_eq!((kept.wifi.bit_rate, kept.wifi.format.as_str()), (128, "opus"), "each quality key is independent");
     }
 
     /// The one scrobbling switch, off, turns every saved profile's off, once: a profile turned on again
@@ -1672,7 +1901,7 @@ mod tests {
             {
                 let mut c = db::open_app(&path).unwrap();
                 write(&mut c, &StoredPrefs { servers: servers.clone(), ..Default::default() }).unwrap();
-                c.execute("INSERT INTO settings VALUES ('scrobble', ?1)", [to_json(&PrefValue::Flag { v: old })]).unwrap();
+                c.execute("INSERT INTO settings VALUES ('scrobble', 'b', ?1)", [old]).unwrap();
             }
             let mut migrated = SettingsStore::open(&path, Writer::default()).unwrap();
             assert!(migrated.prefs.servers.iter().all(|s| s.scrobble_off == off), "old switch {old}");
@@ -1694,11 +1923,11 @@ mod tests {
         {
             let mut c = db::open_app(&path).unwrap();
             write(&mut c, &StoredPrefs { servers, ..Default::default() }).unwrap();
-            let text = |pins: &[nori_model::ItemKey]| to_json(&PrefValue::Text { v: pins.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n") });
-            c.execute("INSERT INTO settings VALUES ('pinnedPlaylists', ?1)", [text(&[pin("a", "p1")])]).unwrap();
-            c.execute("INSERT INTO settings VALUES ('libraryPinnedPlaylists', ?1)", [text(&[pin("a", "p1"), pin("a", "p2")])]).unwrap();
-            c.execute("INSERT INTO settings VALUES ('libraryPinnedAlbums', ?1)", [text(&[pin("a", "al1")])]).unwrap();
-            c.execute("INSERT INTO settings VALUES ('libraryPinnedArtists', ?1)", [text(&[pin("a", "ar1")])]).unwrap();
+            let text = |pins: &[nori_model::ItemKey]| pins.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n");
+            c.execute("INSERT INTO settings VALUES ('pinnedPlaylists', 's', ?1)", [text(&[pin("a", "p1")])]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedPlaylists', 's', ?1)", [text(&[pin("a", "p1"), pin("a", "p2")])]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedAlbums', 's', ?1)", [text(&[pin("a", "al1")])]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedArtists', 's', ?1)", [text(&[pin("a", "ar1")])]).unwrap();
         }
         let sealed = || -> Vec<String> {
             let c = db::open(&path, "a").unwrap();
@@ -1721,7 +1950,7 @@ mod tests {
         {
             let mut c = db::open_app(&path).unwrap();
             write(&mut c, &StoredPrefs { remote_control: false, ..Default::default() }).unwrap();
-            c.execute("INSERT INTO settings VALUES ('jam', ?1)", [to_json(&PrefValue::Flag { v: true })]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('jam', 'b', 1)", []).unwrap();
         }
         let mut migrated = SettingsStore::open(&path, Writer::default()).unwrap();
         assert!(migrated.prefs.remote_control);
@@ -1752,7 +1981,7 @@ mod tests {
             {
                 let mut c = db::open_app(&path).unwrap();
                 write(&mut c, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..Default::default() }).unwrap();
-                c.execute("UPDATE settings SET value = ?1 WHERE key = 'autoMix'", [to_json(&PrefValue::Flag { v: on })]).unwrap();
+                c.execute("UPDATE settings SET kind='b', data=?1 WHERE key='autoMix'", [on]).unwrap();
             }
             let migrated = SettingsStore::open(&path, Writer::default()).unwrap();
             assert_eq!(migrated.prefs.auto_mix, mode);
@@ -1772,6 +2001,7 @@ mod tests {
                 write(&mut c, &StoredPrefs { eq_mode: EqMode::Graphic, ..prefs.clone() }).unwrap();
                 c.execute("DELETE FROM settings WHERE key = ?1", [EQ_MODE_KEY]).unwrap();
                 if let Some(json) = profile {
+                    old_profiles(&c);
                     c.execute("INSERT INTO profiles(name, json) VALUES('Mine', ?1)", [json]).unwrap();
                 }
             }
@@ -1783,12 +2013,40 @@ mod tests {
         assert_eq!(open_with("settings-old-flat", &d, None), (EqMode::Graphic, true, EqMode::Graphic));
         let with_bands = StoredPrefs { eq_enabled: true, eq_bands: vec![band_from(1, 100.0, 6.0, 0.7, 0)], ..d.clone() };
         assert_eq!(open_with("settings-old-bands", &with_bands, None), (EqMode::Parametric, true, EqMode::Parametric));
-        let profile = sound_json(&with_bands.sound());
+        let profile = backup_sound(&with_bands.sound());
         assert_eq!(open_with("settings-old-profile", &d, Some(profile)), (EqMode::Parametric, true, EqMode::Parametric));
         let dir = nori_testdir::TempDir::new("settings-new-install");
         let s = open(&dir);
         assert_eq!(s.prefs.eq_mode, EqMode::Graphic);
         assert!(read(&s.db.lock()).unwrap().contains_key(EQ_MODE_KEY), "a new install writes the mode");
+    }
+
+    #[test]
+    fn an_old_repair_notice_survives_the_upgrade_and_restart_until_dismissed() {
+        for old_settings in [true, false] {
+            let dir = nori_testdir::TempDir::new("repair-notice");
+            let path = dir.join("nori.db").display().to_string();
+            let c = db::open_app(&path).unwrap();
+            if old_settings {
+                old_table(&c, &save(&StoredPrefs::default()));
+            }
+            c.execute_batch(r#"INSERT INTO app_kv VALUES('repair', '{"lost":["Settings","Queue"],"saved":true}')"#).unwrap();
+            drop(c);
+            let notice = db::repair::Repair { lost: vec![db::repair::UserData::Settings, db::repair::UserData::Queue], saved: true };
+            for restart in [false, true] {
+                let s = Settings::new();
+                s.open(&path).unwrap();
+                assert_eq!(s.repair().as_ref(), Some(&notice));
+                assert!(!s.saved());
+                assert_eq!(db::repair::notice(&s.app_db().unwrap().lock()).unwrap().as_ref(), Some(&notice));
+                if restart {
+                    s.repair_said();
+                    assert_eq!(s.repair(), None);
+                    s.writer.flush();
+                }
+            }
+            assert_eq!(db::repair::notice(&db::open_app(&path).unwrap()).unwrap(), None);
+        }
     }
 
     /// A database whose header is overwritten opens with the settings kept in it, says it was repaired
@@ -1801,20 +2059,36 @@ mod tests {
         let path = dir.join("nori.db").display().to_string();
         let s = Settings::new();
         s.open(&path).unwrap();
-        s.edit_by_name("remoteControl", "false").unwrap();
+        let profile = SavedServer { id: "p".into(), name: "Library".into(), ..Default::default() };
+        s.put(StoredPrefs { remote_control: false, balance: -0.5, servers: vec![profile.clone()], ..Default::default() });
+        s.keep_app_record("record", &["kept"]);
+        s.keep_app_value("legacy", r#"["recovered"]"#.into());
+        s.keep_app_value("damaged", "{".into());
+        s.keep_app_blob("partial", vec![0x91]);
         s.writer.flush();
         drop(s);
         let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         f.seek(std::io::SeekFrom::Start(0)).unwrap();
         f.write_all(&[0xa5; 100]).unwrap();
         let s = Settings::new();
-        assert!(!s.open(&path).unwrap().remote_control, "the setting is back");
+        let restored = s.open(&path).unwrap();
+        assert!(!restored.remote_control, "the setting is back");
+        assert_eq!(restored.balance, -0.5);
+        assert_eq!(restored.servers, [profile]);
+        assert_eq!(s.app_record::<Vec<String>>("record").unwrap().unwrap(), ["kept"]);
+        assert_eq!(s.app_record::<Vec<String>>("legacy").unwrap().unwrap(), ["recovered"]);
+        assert!(s.app_blob("legacy").is_some());
+        assert!(s.app_record::<Vec<String>>("damaged").is_err());
+        assert!(s.app_record::<Vec<String>>("partial").is_err());
+        assert_eq!(s.app_value("damaged").as_deref(), Some("{"));
+        assert_eq!(s.app_blob("partial").unwrap(), [0x91]);
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: true }));
         assert_eq!(s.database(&path), path);
         drop(s);
         let s = Settings::new();
         s.open(&path).unwrap();
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: true }), "not said yet: there at the next start");
+        assert_eq!(s.app_record::<Vec<String>>("legacy").unwrap().unwrap(), ["recovered"]);
         s.repair_said();
         s.writer.flush();
         assert_eq!(s.repair(), None);
@@ -1924,7 +2198,8 @@ mod tests {
         let dir = nori_testdir::TempDir::new("settings-damaged-profile");
         let s = Settings::new();
         s.open(dir.path().join("app.db").to_str().unwrap()).unwrap();
-        s.app_db().unwrap().lock().execute_batch("INSERT INTO profiles(name, json, outputs) VALUES('good', '{}', ''), ('bad', x'00', '')").unwrap();
+        write_sound_profile(&s.app_db().unwrap().lock(), &SoundProfile { name: "good".into(), sound: StoredPrefs::default().sound(), outputs: vec![] }).unwrap();
+        s.app_db().unwrap().lock().execute_batch("INSERT INTO profiles(name, sound) VALUES('bad', x'00')").unwrap();
         assert_eq!(s.sound_profiles().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>(), ["good"]);
     }
 
@@ -2041,45 +2316,49 @@ mod tests {
         {
             let c = db::open(&path, "a1").unwrap();
             db::kv_put(&c, "queue", r#"{"songs":[{"id":"s1","title":"Own","coverArt":"c1"},{"id":"y1","source":"b2","coverArt":"c9\u001fb2"}],"index":1,"stamp":"x"}"#).unwrap();
+            c.execute_batch("DROP TABLE queue_place; DROP TABLE queue_songs;
+                             CREATE TABLE queue_songs(server TEXT, id INTEGER, song TEXT NOT NULL, PRIMARY KEY(server,id)) WITHOUT ROWID;").unwrap();
             db::kv_put(&c, "queue_place", r#"{"index":1,"position":5,"stamp":"x"}"#).unwrap();
             // As a nori since then stores the queue's songs, before settings of 1.2.1 were put back.
             c.execute(r#"INSERT INTO queue_songs(server, id, song) VALUES('a1', 3, '{"id":"s1","coverArt":"c1"}')"#, []).unwrap();
             db::kv_put(&c, "lyrics_timing:s1:00000000000000aa", "250").unwrap();
             db::kv_put(&c, "lyrics_timing:y1\u{1f}b2:00000000000000bb", "-80").unwrap();
             c.execute("INSERT INTO mixed_playlists(server, id, name, changed_ms) VALUES('a1', 'm1', 'Both', 1)", []).unwrap();
+            c.execute_batch("DROP TABLE smart_playlists;
+                             CREATE TABLE smart_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, updated_ms INTEGER NOT NULL, PRIMARY KEY(server,id)) WITHOUT ROWID;
+                             DROP TABLE mixed_playlist_songs;
+                             CREATE TABLE mixed_playlist_songs(server TEXT, playlist TEXT, at INTEGER, song TEXT NOT NULL, PRIMARY KEY(server,playlist,at)) WITHOUT ROWID;").unwrap();
             c.execute(r#"INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES('a1', 'm1', 0, '{"id":"s1","coverArt":"c1"}')"#, []).unwrap();
             c.execute("INSERT INTO smart_playlists(server, id, name, json, updated_ms) VALUES('a1', 'sm1', 'Loud', '{}', 1)", []).unwrap();
             c.execute("INSERT INTO scrobbles_waiting(server, account, artist, title, album, duration, track, at_ms) VALUES('a1', 'c3', 'Ann', 'Up', 'Hits', 200, 1, 5)", []).unwrap();
             c.execute("INSERT INTO searches(server, query, ts) VALUES('a1', 'blue', 1)", []).unwrap();
-            for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
-                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
-            }
+            old_table(&c, &stored_in(include_str!("../testdata/stored_1.2.1.txt"), true));
         }
         db::open_app(&path).unwrap().execute_batch("CREATE TRIGGER fails BEFORE INSERT ON kv WHEN NEW.server='a1-group' BEGIN SELECT RAISE(ABORT, 'the write fails'); END;").unwrap();
         assert!(SettingsStore::open(&path, Writer::default()).is_err());
-        assert!(crate::settings::merged(&read(&db::open_app(&path).unwrap()).unwrap()), "still as 1.2.1 stored it");
+        let servers: String = db::open_app(&path).unwrap().query_row("SELECT value FROM settings WHERE key='servers'", [], |r| r.get(0)).unwrap();
+        assert_eq!(servers, to_json(&stored_in(include_str!("../testdata/stored_1.2.1.txt"), true)["servers"]), "still as 1.2.1 stored it");
+        assert!(db::open_app(&path).unwrap().column_exists(None, c"mixed_playlist_songs", c"song").unwrap(), "the song migration rolled back too");
         db::open_app(&path).unwrap().execute_batch("DROP TRIGGER fails").unwrap();
         let prefs = SettingsStore::open(&path, Writer::default()).unwrap().prefs;
         let shown: Vec<(&str, Vec<String>)> = prefs.servers.iter().map(|s| (s.id.as_str(), s.members.clone())).collect();
         assert_eq!(shown, [("a1-group", vec!["a1".to_string(), "b2".to_string()]), ("a1", vec![]), ("b2", vec![])]);
         assert_eq!(prefs.active_server_id, "a1-group");
-        assert!(!crate::settings::merged(&read(&db::open_app(&path).unwrap()).unwrap()), "stored as a group at once");
+        assert!(crate::settings::merged_profiles(&read(&db::open_app(&path).unwrap()).unwrap()).is_empty(), "stored as a group at once");
 
         let group = db::open(&path, "a1-group").unwrap();
-        let queue: Value = serde_json::from_str(&db::kv_get(&group, "queue").unwrap().unwrap()).unwrap();
-        let songs: Vec<(&str, &str, &str)> = queue["songs"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["source"].as_str().unwrap(), s["coverArt"].as_str().unwrap())).collect();
-        assert_eq!(songs, [("s1", "a1", "c1\u{1f}a1"), ("y1", "b2", "c9\u{1f}b2")], "the profile's own songs name it, and so do their covers");
-        assert_eq!(queue["index"], 1);
-        let queued: String = group.query_row("SELECT song FROM queue_songs WHERE server='a1-group' AND id=3", [], |r| r.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&queued).unwrap()["source"], "a1");
-        assert!(db::kv_get(&group, "queue_place").unwrap().is_some_and(|p| p.contains("\"position\":5")));
+        let mut songs = Vec::new();
+        db::items::queued(&group, |id, song| songs.push((id, song.id, song.source.unwrap(), song.cover_art.unwrap()))).unwrap();
+        let queued = |id, song: &str, source: &str, cover: &str| (id, song.to_string(), source.to_string(), cover.to_string());
+        assert_eq!(songs, [queued(0, "s1", "a1", "c1\u{1f}a1"), queued(1, "y1", "b2", "c9\u{1f}b2"), queued(3, "s1", "a1", "c1\u{1f}a1")]);
+        let place: (u32, i64) = group.query_row("SELECT song_index, position FROM queue_place WHERE server=sid()", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(place, (1, 5));
         assert_eq!(db::kv_get(&group, "server").unwrap().as_deref(), Some("group:a1-group"), "opening the group keeps them");
-        let song: String = group.query_row("SELECT song FROM mixed_playlist_songs WHERE server='a1-group' AND playlist='m1'", [], |r| r.get(0)).unwrap();
-        let song = serde_json::from_str::<Value>(&song).unwrap();
-        assert_eq!((song["source"].as_str(), song["coverArt"].as_str()), (Some("a1"), Some("c1\u{1f}a1")));
+        let mixed = db::items::mixed_songs(&group, "m1").unwrap();
+        assert_eq!((mixed[0].source.as_deref(), mixed[0].cover_art.as_deref()), (Some("a1"), Some("c1\u{1f}a1")));
         assert_eq!(group.query_row("SELECT count(*) FROM searches WHERE server='a1-group'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         let kept = |sql: &str| -> Vec<String> { group.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect() };
-        assert_eq!(kept("SELECT server || '/' || id FROM smart_playlists"), ["a1-group/sm1"], "the smart playlists go with the group");
+        assert_eq!(kept("SELECT server || '/' || id FROM smart_playlists WHERE typeof(packed)='blob'"), ["a1-group/sm1"], "the smart playlists go with the group");
         assert_eq!(kept("SELECT server || '/' || account FROM scrobbles_waiting"), ["a1-group/c3"], "the plays still to scrobble are the group's to send");
         assert_eq!(
             kept("SELECT key || '=' || value FROM kv WHERE server='a1-group' AND key LIKE 'lyrics_timing:%' ORDER BY key"),
@@ -2090,7 +2369,7 @@ mod tests {
         assert!(sealed.contains(&(nori_model::Starrable::Playlist, "p1".into())), "a pinned playlist of nori's own is sealed in the group: {sealed:?}");
         let names: Vec<&str> = prefs.servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names[..2], ["Home", ""], "the name is the group's alone");
-        assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");
+        assert_eq!(kept("SELECT server FROM kv WHERE key='queue'"), ["a1-group"], "the profile alone keeps no queue of them");
     }
 
     /// A local profile's favorites, which 1.2.1 kept in its index alone, are kept apart as a 1.2.1 merged
@@ -2107,9 +2386,7 @@ mod tests {
                  INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1), ('l', 0, 'local-ar-1', 'Ann', 1);",
             )
             .unwrap();
-            for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
-                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
-            }
+            old_table(&c, &stored_in(include_str!("../testdata/stored_1.2.1.txt"), true));
         }
         SettingsStore::open(&path, Writer::default()).unwrap();
         let c = db::open(&path, "l").unwrap();
@@ -2124,15 +2401,20 @@ mod tests {
         raw
     }
 
+    fn old_table(c: &Connection, raw: &HashMap<String, PrefValue>) {
+        c.execute_batch("DROP TABLE settings; CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;").unwrap();
+        for (k, v) in raw {
+            c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(v)]).unwrap();
+        }
+    }
+
     /// Settings stored as `raw` opened: what they are, and what is stored after.
     fn open_old(name: &str, raw: &HashMap<String, PrefValue>) -> (StoredPrefs, HashMap<String, PrefValue>) {
         let dir = nori_testdir::TempDir::new(name);
         let path = dir.join("nori.db").display().to_string();
         {
             let c = db::open_app(&path).unwrap();
-            for (k, v) in raw {
-                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(v)]).unwrap();
-            }
+            old_table(&c, raw);
         }
         let prefs = SettingsStore::open(&path, Writer::default()).unwrap().prefs;
         (prefs, read(&db::open_app(&path).unwrap()).unwrap())
@@ -2146,6 +2428,71 @@ mod tests {
     }
     fn decimal(v: f32) -> PrefValue {
         PrefValue::Decimal { v }
+    }
+
+    #[test]
+    fn old_values_move_once_without_changing_the_backup() {
+        let dir = nori_testdir::TempDir::new("settings-typed");
+        let path = dir.join("nori.db").display().to_string();
+        let prefs = StoredPrefs {
+            servers: vec![SavedServer { id: "p".into(), user: "a\\b".into(), password: "p\0w".into(), ..Default::default() }],
+            active_server_id: "p".into(),
+            eq_preamp_db: Some(-3.25),
+            list_prefs: [("a".into(), "x\ny".into())].into(),
+            ..Default::default()
+        };
+        let mut raw = save(&prefs);
+        raw.insert("large".into(), PrefValue::Big { v: i64::MAX });
+        raw.insert("future".into(), PrefValue::Text { v: "0123".into() });
+        let c = db::open_app(&path).unwrap();
+        old_table(&c, &raw);
+        let s = Settings::new();
+        assert_eq!(s.open(&path).unwrap(), prefs);
+        assert_eq!(read(&c).unwrap(), raw);
+        assert_eq!(load(&s.backed_up_profiles().unwrap().values), prefs);
+        assert!(c.prepare("SELECT value FROM settings").is_err(), "an old reader cannot reset the upgraded database");
+        assert_eq!(c.query_row("SELECT count(*) FROM settings WHERE kind='r' AND typeof(data)='blob'", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        c.execute_batch("CREATE TRIGGER no_rewrite BEFORE INSERT ON settings WHEN NEW.key!='eqPreampDb' BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;").unwrap();
+        let mut next = SettingsStore::open(&path, Writer::default()).unwrap();
+        assert_eq!(next.prefs, prefs);
+        next.edit(|p| StoredPrefs { eq_preamp_db: None, ..p.clone() });
+        next.writer.flush();
+        raw.remove("eqPreampDb");
+        assert_eq!(read(&c).unwrap(), raw);
+    }
+
+    #[test]
+    fn unreadable_rows_survive_the_upgrade_and_unrelated_edits() {
+        let dir = nori_testdir::TempDir::new("settings-bad-rows");
+        let path = dir.join("nori.db").display().to_string();
+        let mut c = db::open_app(&path).unwrap();
+        old_table(&c, &save(&StoredPrefs { crossfade_sec: 4, ..Default::default() }));
+        let broken = r#"{"s":"[{\"id\":\"p\"},"}"#;
+        c.execute("UPDATE settings SET value=?1 WHERE key='servers'", [broken]).unwrap();
+        c.execute_batch("UPDATE settings SET value='?' WHERE key='eqMode'").unwrap();
+        c.execute_batch(r#"INSERT INTO settings VALUES('future', '{"i":42}'), ('later', '{"new":42}'), ('bad', x'80FF'), (x'FF', '{}')"#).unwrap();
+        for level in [1, 2] {
+            let s = Settings::new();
+            assert_eq!(s.open(&path).unwrap().crossfade_sec, 4);
+            assert!(!s.saved() && s.saved_servers().is_none(), "no cleanup based on an unreadable profile list");
+            s.edit_by_name("crossfadeSec", &level.to_string()).unwrap();
+            s.writer.flush();
+            assert_eq!(c.query_row("SELECT data FROM settings WHERE key='servers'", [], |r| r.get::<_, String>(0)).unwrap(), broken);
+            assert_eq!(c.query_row("SELECT count(*) FROM settings WHERE kind='unreadable'", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+            assert_eq!(c.query_row("SELECT data FROM settings WHERE key='future'", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+            assert_eq!(read(&c).unwrap()["crossfadeSec"], number(level));
+            s.edit_by_name("crossfadeSec", "4").unwrap();
+            s.writer.flush();
+        }
+        let prefs = load(&read(&c).unwrap());
+        write(&mut c, &prefs).unwrap();
+        assert_eq!(c.query_row("SELECT data FROM settings WHERE key='servers'", [], |r| r.get::<_, String>(0)).unwrap(), broken);
+        c.execute_batch("UPDATE settings SET kind='r', data=x'81' WHERE key='servers'; UPDATE settings SET data=2 WHERE key='remoteControl'").unwrap();
+        let s = Settings::new();
+        let restored = s.open(&path).unwrap();
+        assert!(!s.saved() && s.saved_servers().is_none());
+        assert_eq!(restored.crossfade_sec, 4);
+        assert_eq!(restored.remote_control, StoredPrefs::default().remote_control);
     }
 
     #[test]
@@ -2232,7 +2579,7 @@ mod tests {
             assert!(!stored.contains_key("compressorPreset") && !stored.contains_key("autoFillKind"), "{stored:?}");
             assert!(!crate::settings::switched(&stored), "stored as the choice");
             let profile = format!(r#"{{"compressor":{on},"compressorPreset":{preset}}}"#);
-            assert_eq!(crate::settings::sound_from(&profile).unwrap().effects.compressor, compressor, "{profile}");
+            assert_eq!(crate::settings::legacy_sound(&profile).unwrap().effects.compressor, compressor, "{profile}");
         }
     }
 
@@ -2377,6 +2724,10 @@ mod tests {
         settings.writer.flush();
     }
 
+    fn old_profiles(c: &Connection) {
+        c.execute_batch("DROP TABLE profiles; CREATE TABLE profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, outputs TEXT NOT NULL DEFAULT '') WITHOUT ROWID").unwrap();
+    }
+
     #[test]
     fn old_sound_profiles_are_stored_new() {
         let dir = nori_testdir::TempDir::new("old-profiles");
@@ -2384,17 +2735,21 @@ mod tests {
         let profile = r#"{"eqEnabled":false,"eqMode":1,"crossfeedDb":4.5,"crossfeedHz":700.0,"virtualizer":0.0,"bassBoostDb":3.0,"compressor":true,"compThresholdDb":-28.0,"compRatio":5.0,"compAttackMs":5.0,"compReleaseMs":120.0,"compMakeupDb":8.0,"compKneeDb":8.0,"replayGain":2,"preampDb":1.0,"crossfadeSec":4}"#;
         {
             let c = db::open_app(&path).unwrap();
-            for (k, v) in stored_062(false) {
-                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
-            }
-            c.execute("INSERT INTO profiles(name, json) VALUES('Car', ?1)", [profile]).unwrap();
+            old_table(&c, &stored_062(false));
+            old_profiles(&c);
+            c.execute("INSERT INTO profiles(name, json, outputs) VALUES('Car', ?1, 'USB: DAC'), ('broken', '{', 'Wired'), ('bytes', x'FF', '')", [profile]).unwrap();
         }
         SettingsStore::open(&path, Writer::default()).unwrap();
-        let json: String = db::open_app(&path).unwrap().query_row("SELECT json FROM profiles", [], |r| r.get(0)).unwrap();
-        assert!(!crate::settings::legacy_profile(&json), "{json}");
-        let s = crate::settings::sound_from(&json).unwrap();
+        let db = db::open_app(&path).unwrap();
+        let s: SoundSettings = db.query_row("SELECT sound FROM profiles WHERE name='Car'", [], |r| db::unpack(r, 0)).unwrap();
         assert_eq!((s.effects.headphone, s.effects.compressor), (HeadphoneSound::Natural, Some(CompressorPreset::Car)));
         assert!(s.eq_enabled && s.eq_graphic[0] > 2.0, "the bass boost on the equalizer");
-        assert_eq!(crate::settings::sound_from(profile).unwrap(), s, "read the same before it is stored again");
+        assert_eq!(crate::settings::legacy_sound(profile).unwrap(), s, "read the same before it is stored again");
+        db.execute_batch("CREATE TRIGGER already_moved BEFORE UPDATE ON profiles BEGIN SELECT RAISE(FAIL, 'converted twice'); END").unwrap();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        assert_eq!(settings.sound_profiles().unwrap(), [SoundProfile { name: "Car".into(), sound: s, outputs: vec!["USB: DAC".into()] }]);
+        assert_eq!(db.query_row("SELECT sound FROM profiles WHERE name='broken' AND outputs='Wired'", [], |r| r.get::<_, String>(0)).unwrap(), "{");
+        assert_eq!(db.query_row("SELECT sound FROM profiles WHERE name='bytes'", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), [0xff]);
     }
 }

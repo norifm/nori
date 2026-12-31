@@ -12,32 +12,30 @@ struct HomePage: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        // What a source offers to narrow its shelves by: the one asked for is the page's `arg`.
-        let filters = page.raw["filters"] as? [[String: Any]] ?? []
-        let chosen: [String: Any] = json(page.arg)
-        let now = filters.firstIndex { $0["id"] as? String == chosen["id"] as? String && $0["source"] as? String == chosen["source"] as? String } ?? -1
+        let filters = (page.raw["filters"] as? [[String: Any]] ?? []).compactMap(HomeFilter.init)
+        let now = filters.firstIndex { $0.id == page.homeFilter?.id && $0.source == page.homeFilter?.source } ?? -1
         PageView(page: page, emptyTitle: "") {
             PageTitle(text: L("Listen now")) { ProfileButton() }
             SignatureNotice.Row()
             if !filters.isEmpty, !Setting.offline {
-                Strip(all: Array(-1..<filters.count), now: now, words: { $0 < 0 ? Say.searchAll : filters[$0]["label"] as? String ?? "" }) { choose($0 < 0 ? nil : filters[$0]) }.padding(.vertical, 5)
+                Strip(all: Array(-1..<filters.count), now: now, words: { $0 < 0 ? Say.searchAll : filters[$0].label }) { page.choose($0 < 0 ? nil : filters[$0]) }.padding(.vertical, 5)
             }
             if Setting.offline {
                 HStack(spacing: 8) {
                     Glyph(Iconoir.cloudXmark, 18).foregroundStyle(look.soft)
                     Text(Say.offlineMode).type(15).foregroundStyle(look.soft).lineLimit(1)
                     Spacer(minLength: 0)
-                    Button(Say.turnOff) { Setting.offline = false }.type(15, .semibold).buttonStyle(Pressed())
+                    Button(L("Turn off")) { Setting.offline = false }.type(15, .semibold).buttonStyle(Pressed())
                 }
                 .padding(.horizontal, Space.gutter)
                 .frame(minHeight: 44)
-            } else if support, page.arg.isEmpty {
+            } else if support, page.homeFilter == nil {
                 SupportCard { take in
                     withAnimation(Theme.shared.motion) { support = false }
-                    Ask.supportCardClosed.send()
+                    Ask(name: .supportCardClosed).send()
                     if take { push(.support) }
                 }
-            } else if let offer, page.arg.isEmpty {
+            } else if let offer, page.homeFilter == nil {
                 ContinueCard(offer: offer) { take in
                     guard !fadingOffer else { return }
                     withAnimation(Theme.shared.motion) { self.offer = nil }
@@ -46,7 +44,7 @@ struct HomePage: View {
                 .opacity(fadingOffer ? 0 : 1)
                 .allowsHitTesting(!fadingOffer)
             }
-            if page.answered, page.waits == 0, page.arg.isEmpty, !page.sections.contains(where: { $0.key != "mixes" }) {
+            if page.answered, page.waits == 0, page.homeFilter == nil, !page.sections.contains(where: { $0.key != "mixes" }) {
                 if page.raw["refused"] as? Bool == true, !Nori.shared.rules.account {
                     note(L("The host’s server doesn’t share its library with guests yet. Search still works."))
                 } else if Nori.shared.rules.sections.isEmpty, !Setting.offline { note(L("Nothing is kept here: search for songs, albums and artists to play.")) }
@@ -62,12 +60,6 @@ struct HomePage: View {
 
     private func note(_ words: String) -> some View { Text(words).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 12) }
 
-    /// Only what `filter` leaves of its source's shelves, or everything again.
-    private func choose(_ filter: [String: Any]?) {
-        let arg = filter.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        if arg != page.arg { page.other(arg) }
-    }
-
     private func checkOffer() {
         guard offer != nil, !fadingOffer, nori_ios_queue_offer_stands() == 0 else { return }
         // Keep the full slot until playback has faded the card out.
@@ -80,7 +72,6 @@ struct HomePage: View {
             fadingOffer = false
         }
     }
-
     /// The support card, or the queue left: as the server last answered first, then as it answers now.
     private func seekOffer() async {
         guard phase == .active, Nori.shared.stage == .open else { return }
@@ -88,9 +79,9 @@ struct HomePage: View {
             if offer != nil { withAnimation(Theme.shared.motion) { offer = nil } }
             return
         }
-        let kept = await offMain { takenJSON(nori_ios_queue_offer_kept()) as? [String: Any] }
+        let kept = await offMain { takenValue(nori_ios_queue_offer_kept()) as? [String: Any] }
         if offer == nil { offer = kept }
-        let found = await offMain { takenJSON(nori_ios_queue_offer()) as? [String: Any] }
+        let found = await offMain { takenValue(nori_ios_queue_offer()) as? [String: Any] }
         if found != nil { fadingOffer = false }
         withAnimation(Theme.shared.motion) { offer = found }
     }
@@ -180,7 +171,7 @@ struct ContinueCard: View {
             Text(Say.offerPlace(song.subtitle, (offer["index"] as? Int ?? 0) + 1, offer["count"] as? Int ?? 0)).type(13, most: 18).foregroundStyle(look.text.opacity(0.78)).lineLimit(1)
         } step: {
             Glyph(Iconoir.playSolid, 16)
-            Text(Say.resume)
+            Text(L("Resume"))
         }
         .transition(.opacity)
     }
@@ -216,7 +207,7 @@ struct ProfileButton: View {
 
     var body: some View {
         let _ = Nori.shared.changes
-        let rows = takenJSON(nori_ios_servers(dataDirectory.path)) as? [[String: Any]] ?? []
+        let rows = takenValue(nori_ios_servers(dataDirectory.path)) as? [[String: Any]] ?? []
         if let active = rows.first(where: { $0["active"] as? Bool == true }) {
             Button { open = true } label: { ProfileMark(profile: Profile(active), side: 32).overlay(Circle().strokeBorder(look.line, lineWidth: 0.5)).frame(width: 40, height: 40).contentShape(Rectangle()) }
                 .buttonStyle(Pressed())
@@ -261,7 +252,7 @@ struct LibraryPage: View {
         case NORI_PAGE_LIBRARY: return Say.searchAll
         case NORI_PAGE_ALBUMS: return Say.albumsTitle
         case NORI_PAGE_ARTISTS: return Say.artists
-        case NORI_PAGE_SONGS: return Say.songsTitle
+        case NORI_PAGE_SONGS: return L("Songs")
         case NORI_PAGE_PLAYLISTS: return Say.playlists
         case NORI_PAGE_GENRES: return Say.genres
         case NORI_PAGE_DECADES: return L("Decades")
@@ -345,12 +336,12 @@ struct LibraryPage: View {
         .sheet(isPresented: $filtering) { FilterSheet(albums: kind == NORI_PAGE_ALBUMS, now: Binding(get: { filters[kind] ?? Narrowing() }, set: { narrow(page, $0) })) }
         .sheet(isPresented: Binding(get: { !inFile.isEmpty }, set: { if !$0 { inFile = [] } }), onDismiss: { if let at = listPicked { listPicked = nil; review(at) } }) { FileLists(lists: inFile) { listPicked = $0; inFile = [] } }
         .choices(Say.importPlaylist, isPresented: $importing) {
-            [Choice(title: Say.importFromLink, glyph: Iconoir.globe) { typed = ""; asking = .link },
-             Choice(title: Say.importFromFile, glyph: Iconoir.download) { FilePicker.pick([.data]) { url in Importing.file(url) { lists in if lists.count == 1 { review(0) } else { inFile = lists } } } }]
+            [Choice(title: L("From a Spotify link"), glyph: Iconoir.globe) { typed = ""; asking = .link },
+             Choice(title: L("From a file"), glyph: Iconoir.download) { FilePicker.pick([.data]) { url in Importing.file(url) { lists in if lists.count == 1 { review(0) } else { inFile = lists } } } }]
         }
-        .alert(asking == .link ? Say.importFromSpotify : asking == .playlist ? Say.newPlaylist : Say.newStation, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { what in
+        .alert(asking == .link ? L("Import from Spotify") : asking == .playlist ? Say.newPlaylist : Say.newStation, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { what in
             if what == .link {
-                TextField(Say.playlistLink, text: $typed).keyboardType(.URL).textInputAutocapitalization(.never)
+                TextField(L("Playlist or album link"), text: $typed).keyboardType(.URL).textInputAutocapitalization(.never)
                 Button(Say.cancel, role: .cancel) {}
                 Button(Say.importIt) { push(.importReview(typed.trimmingCharacters(in: .whitespaces))) }.disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             } else if what == .playlist {
@@ -359,7 +350,7 @@ struct LibraryPage: View {
                 Button(Say.create) { create(page) }.disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             } else {
                 TextField(Say.name, text: $typed)
-                TextField(Say.streamUrl, text: $address).keyboardType(.URL).textInputAutocapitalization(.never)
+                TextField(L("Stream URL"), text: $address).keyboardType(.URL).textInputAutocapitalization(.never)
                 Button(Say.cancel, role: .cancel) {}
                 Button(Say.add) { addStation(page) }.disabled(nori_ios_station_ready(typed, address) == 0)
             }
@@ -405,12 +396,12 @@ struct LibraryPage: View {
         case NORI_PAGE_GENRES: return (L("No genres"), Iconoir.viewGrid)
         case NORI_PAGE_DECADES: return (L("No songs with a release year"), Iconoir.calendar)
         case NORI_PAGE_FOLDERS: return (L("No folders"), Iconoir.folder)
-        case NORI_PAGE_RADIO: return (Say.noStations, Iconoir.antennaSignal)
+        case NORI_PAGE_RADIO: return (L("No stations yet"), Iconoir.antennaSignal)
         default: return (L("No playlists or favorites yet"), nil)
         }
     }
 
-    private func readOrders(_ kind: Int32) { orders[kind] = takenJSON(nori_ios_sorts(kind)) as? [String: Any] }
+    private func readOrders(_ kind: Int32) { orders[kind] = takenValue(nori_ios_sorts(kind)) as? [String: Any] }
 
     /// Favorites, downloads and the history, beside the title.
     private var places: some View {
@@ -509,7 +500,7 @@ struct LibraryPage: View {
     private func addStation(_ page: PageModel) {
         let (name, url) = (typed, address)
         off({ takeAction(nori_ios_station_create(name, url)) }) { (r: Result<Bool, BridgeFailure>) in
-            if case .failure(let e) = r { Nori.shared.say(e.code.map { Say.failure($0, e.detail) } ?? Say.failed) }
+            if case .failure(let e) = r { Nori.shared.say(Say.failure(e)) }
             page.reload()
         }
     }
@@ -602,7 +593,7 @@ struct SearchPage: View {
         let recent = page.raw["recent"] as? [String] ?? []
         PageView(page: page, opens: opens, whole: { s in s.raw["more"] as? Bool == true ? { pick(s.key) } : nil }, emptyTitle: page.arg.isEmpty ? "" : L("Nothing found"), emptyMark: page.arg.isEmpty ? nil : Iconoir.search) {
             PageTitle(Say.search)
-            Field(hint: Say.searchHint, text: $typed, glyph: Iconoir.search, clears: true, wakes: Nori.shared.searchTaps, submit: .search) {
+            Field(hint: L("Songs, albums, artists"), text: $typed, glyph: Iconoir.search, clears: true, wakes: Nori.shared.searchTaps, submit: .search) {
                 nori_ios_remember(page.arg)
                 pending?.cancel()
                 page.reload()
@@ -785,7 +776,7 @@ struct LibraryWaiting: View {
     var body: some View {
         switch waits {
         case 2: Empty(title: Say.jamWaitingToJoin, mark: Iconoir.community)
-        case 3: Empty(title: Say.nothingHere, mark: Iconoir.musicNote, step: Say.addServer) { push(.providers) }
+        case 3: Empty(title: L("Nothing here yet"), mark: Iconoir.musicNote, step: Say.addServer) { push(.providers) }
         default: Empty(title: Say.waitingForFiles, mark: Iconoir.computer, step: Say.yourDevices) { push(.yourDevices) }
         }
     }

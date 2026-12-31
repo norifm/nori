@@ -29,9 +29,9 @@ check "the phone opens the group's profile" wait_for server http://localhost:453
 # What the group's devices sign with at this profile's doors: HKDF-SHA256 of the group key (nori-sync's
 # GroupKey::lan_secret), named by the profile's sync identity.
 secret=$(python3 - "$peer/nori.db" <<'PY'
-import base64, hashlib, hmac, json, sqlite3, sys
+import base64, hashlib, hmac, msgpack, sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    kept = json.loads(db.execute("SELECT value FROM app_kv WHERE key='syncGroup'").fetchone()[0])
+    kept = msgpack.unpackb(db.execute("SELECT value FROM app_kv WHERE key='syncGroup'").fetchone()[0], raw=False)
 key = base64.urlsafe_b64decode(kept["group"]["key"] + "=")
 sync_id = next(r["shared"]["id"] for r in kept["book"]["records"] if not r["off"])
 prk = hmac.new(b"\0" * 32, key, hashlib.sha256).digest()
@@ -55,12 +55,12 @@ forward=$(adb forward tcp:0 "tcp:$candidate")
 changed=$([ "$original" = True ] && echo False || echo True)
 for state in "$changed" "$original"; do
   python3 - "$forward" "$song" "$state" "$secret" <<'PY'
-import hashlib, hmac, json, sys, time, urllib.request
+import hashlib, hmac, msgpack, sys, time, urllib.request
 port, song, state, secret = sys.argv[1:]
-body=json.dumps({'body':{'t':'command','id':time.time_ns(),'op':{'op':'libraryMarks','marks':[{'kind':'song','id':song,'on':state=='True'}]}}},separators=(',',':')).encode()
+body=msgpack.packb({'body':{'t':'command','id':time.time_ns(),'op':{'op':'libraryMarks','marks':[{'kind':'song','id':song,'on':state=='True'}]}}},use_bin_type=True)
 target='/rest/noriRemote.send?dev=favorite-fixture&ts='+str(time.time_ns()//1000000)
 sig=hmac.new(secret.encode(),b'POST '+target.encode()+b'\n'+body,hashlib.sha256).hexdigest()
-request=urllib.request.Request('http://127.0.0.1:'+port+target+'&sig='+sig,data=body,method='POST')
+request=urllib.request.Request('http://127.0.0.1:'+port+target+'&sig='+sig,data=body,headers={'Content-Type':'application/msgpack'},method='POST')
 with urllib.request.urlopen(request,timeout=10) as response:
     assert response.status==200
 PY

@@ -5,10 +5,9 @@
   // refresh leaves it in place. Genres are tiles as in Search, in two rows that scroll
   // sideways together as Home's songs; an item with no picture of its own shows the core's mosaic.
   import { filterIndex } from "../state/find.svelte";
-  import { readShowing } from "../rpc";
+  import { latest, type LibraryShelf } from "../rpc";
   import { keyAt } from "../state/keys";
   import { collections } from "../state/library.svelte";
-  import type { Album, Artist, Decade, Genre, Playlist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
@@ -22,22 +21,11 @@
   import { sectionPage } from "../ui/TopPill.svelte";
   import { come, go, settle } from "../ui/motion";
 
-  /** A shelf as crates/web's `library_page` sends it: the `LibrarySection` its title opens, its items, and
-   * each item's mosaic in their order (empty where its own picture stands). */
-  type LibraryShelf = { section: string; covers: string[][] } & (
-    | { kind: "playlists"; items: Playlist[] }
-    | { kind: "albums"; items: Album[] }
-    | { kind: "artists"; items: Artist[] }
-    | { kind: "songs"; items: Song[] }
-    | { kind: "genres"; items: Genre[] }
-    | { kind: "decades"; items: Decade[] }
-  );
-
   /** This opening's shuffle, for Random. */
   const seed = crypto.getRandomValues(new Uint32Array(1))[0];
   /** Rows a shelf of tiles has. */
   const ROWS = 2;
-  const page = collections<LibraryShelf>("all", "library", (by, shown) => readShowing<LibraryShelf[]>({ kind: "library", sort: by.name, reversed: by.reversed, seed }, shown));
+  const page = collections({ kind: "library", seed });
 
   let find = $state("");
   /** What Find looks at in each of a shelf's items. */
@@ -58,12 +46,10 @@
     const searches = all.map((s) => filterIndex(words(s)));
     $effect(() => {
       const query = find;
-      let gone = false;
-      void Promise.all(all.map(async (s, at) => {
+      return latest(Promise.all(all.map(async (s, at) => {
         const rows = await searches[at](query);
         return { ...s, items: rows.map((i) => s.items[i]), covers: rows.map((i) => s.covers[i]) } as LibraryShelf;
-      })).then((v) => !gone && (kept = v.filter((s) => s.items.length)));
-      return () => { gone = true; };
+      })), (v) => (kept = v.filter((s) => s.items.length)));
     });
   });
 </script>

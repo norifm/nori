@@ -3,13 +3,14 @@
   // keeps no downloads, so what is left is Add to queue, an artist's Instant mix and an imported playlist's
   // Sync (`onsync`) and Share (`share`, what the share sheet makes a link to). `artist`: an artist's page
   // queues everything theirs.
+  import type { PageAction } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Kept, Song } from "../state/types";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { tools, songs = [], artist, onqueue, onsync, share }: { tools: string[]; songs?: Song[]; artist?: Kept & { id: string }; onqueue?: () => void; onsync?: () => void; share?: NonNullable<typeof ui.sharing> } = $props();
+  let { tools, songs = [], artist, onqueue, onsync, share }: { tools: PageAction[]; songs?: Song[]; artist?: Kept & { id: string }; onqueue?: () => void; onsync?: () => void; share?: NonNullable<typeof ui.sharing> } = $props();
 
   function enqueue() {
     if (artist) void player.queueWhole("artist", artist.id, false, artist);

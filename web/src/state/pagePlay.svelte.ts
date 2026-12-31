@@ -1,4 +1,5 @@
-import { ask, unlessElsewhere } from "../rpc";
+import { unpack } from "../records";
+import { ask, latest, unlessElsewhere } from "../rpc";
 import { player } from "./player.svelte";
 
 /** The page a queue is started from, as the core names it (`PageOrigin`): `kind` its `OriginKind`. */
@@ -16,11 +17,7 @@ export function pagePlay(page: () => PlayedPage | undefined) {
     void player.now;
     const p = page();
     if (!p || !player.up) return void (now = START);
-    let gone = false;
-    ask<string>("page_play", p.kind, p.id, p.source ?? undefined).then((b) => !gone && (now = JSON.parse(b)), unlessElsewhere);
-    return () => {
-      gone = true;
-    };
+    return latest(ask("page_play", p.kind, p.id, p.source), (b) => (now = unpack(b)), unlessElsewhere);
   });
   return {
     get pausing() {

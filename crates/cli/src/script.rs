@@ -354,7 +354,7 @@ pub fn main(argv: Vec<String>) {
     client.set_profile(NetProfile { url: a.url.clone(), ..Default::default() });
     if let Some(path) = &a.sign_in {
         let answer = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        println!("{}", crate::text::sign_in(&crate::text::provider_of(&kinds, &a.kind).name, &block_on(client.sign_in(answer))));
+        println!("{}", crate::text::sign_in(&crate::text::provider_kind(&kinds, &a.kind), &block_on(client.sign_in(answer))));
     }
     if a.home {
         match block_on(client.read_now(Read::HomeFeed)) {
@@ -396,7 +396,7 @@ pub fn main(argv: Vec<String>) {
     });
     let mut cli = Cli { core, client, prefs, engine: Arc::new(engine), songs: Arc::default(), downloader };
     let how = if a.offline { "offline" } else { "logged in" };
-    let to = if a.url.is_empty() { crate::text::provider_of(&kinds, &a.kind).name } else { format!("{} as {}", a.url, a.user) };
+    let to = if a.url.is_empty() { crate::text::provider_kind(&kinds, &a.kind) } else { format!("{} as {}", a.url, a.user) };
     println!("{how} to {to}; crossfade {} s, AutoMix {}", cli.prefs.crossfade_sec, auto_mix_name(cli.prefs.auto_mix));
 
     let found = match (&a.search, a.offline) {

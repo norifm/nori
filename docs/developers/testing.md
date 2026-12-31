@@ -794,11 +794,13 @@ Some sections need more than the emulator:
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the
-visible Favorite button and the media session's buttons through JNI. It pairs with the terminal as in `remote`. It roots the emulator for a moment to find the
+visible Favorite button and the media session's buttons through JNI. It uses Python's `msgpack` package
+to read the paired terminal's group and send the command. It briefly roots the emulator to find the
 app's listener, then restores adb's previous state.
 
 ### The sync server check
 
+Install Python's `msgpack` package for `tools/sync-check.py` and `tools/pair-peer.py` to read saved queues.
 `tools/sync-check.sh` checks pairing and profile sync against a real sync server. It builds and starts the
 self-hosted program of the neighbouring `nori-sync` checkout (`NORI_SYNC_ROOT` names another) on a free
 local port, with two members to a group room. It then drives headless `nori-cli --sync` instances:

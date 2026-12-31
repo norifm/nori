@@ -18,7 +18,42 @@ const char *nori_ios_version(void);
 /// Frees a string this library handed out.
 void nori_ios_free(char *s);
 
-/// One session report. `id` and `text` are valid only for the duration of the callback.
+/// A borrowed view of a Rust answer. Free an owned result once with nori_ios_value_free.
+/// Never free a page callback's answer or any child. Every view expires with its answer.
+typedef struct NoriValue NoriValue;
+typedef struct { const uint8_t *bytes; size_t len; } NoriText;
+typedef struct { const NoriValue *node; size_t count; } NoriChildren;
+#define NORI_VALUE_NULL 0
+#define NORI_VALUE_BOOL 1
+#define NORI_VALUE_SIGNED 2
+#define NORI_VALUE_UNSIGNED 3
+#define NORI_VALUE_REAL 4
+#define NORI_VALUE_STRING 5
+#define NORI_VALUE_ARRAY 6
+#define NORI_VALUE_OBJECT 7
+typedef struct {
+    int32_t kind;
+    union {
+        bool boolean;
+        int64_t integer;
+        uint64_t natural;
+        double real;
+        NoriText text;
+        NoriChildren children;
+    } data;
+} NoriField;
+/// Start an input with NULL parent. Transfer the owned root to one consuming call
+/// or free it on failure. Each non-const NoriValue argument consumes one root,
+/// except the parent here. A child is borrowed until its parent changes. Text is
+/// copied during insertion. For collections only the count is used.
+NoriValue *nori_ios_input(NoriValue *parent, NoriText key, NoriField field);
+NoriField nori_ios_value(const NoriValue *value);
+/// Synchronous, in order, one level only. An array's key is empty. False stops the visit.
+typedef bool (*NoriVisit)(void *context, NoriText key, NoriField field);
+bool nori_ios_children(const NoriValue *node, void *context, NoriVisit visit);
+void nori_ios_value_free(NoriValue *value);
+
+/// One session report. `id`, `text` and `fields` are valid only for the duration of the callback.
 /// `kind`: 1 state, 2 song, 3 looped, 4 position, 5 error, 6 output, 7 buffering, 8 stopped,
 /// 9 note, 10 reachable, 11 lyrics, 12 search, 13 title, 14 mixing, 15 bridge, 16 placed, 17 awake,
 /// 18 remote (the devices, the one playing or the jam changed), 19 volume (another device set it: `ms`
@@ -35,6 +70,7 @@ typedef struct NoriReport {
     int32_t flag;
     const char *id;
     const char *text;
+    const NoriValue *fields;
 } NoriReport;
 
 /// `NoriReport.kind`, as crates/ios/src/session.rs's `REPORT_` constants say what each carries.
@@ -68,9 +104,9 @@ typedef struct NoriReport {
 /// The support service answered: flag NORI_SUPPORT_*, text the page to open or why not, index 1 when a
 /// monthly payment runs in another currency.
 #define NORI_REPORT_SUPPORT 27
-/// Sync told the app something: flag NORI_SYNC_CHANGED (text is nori_ios_sync_state's JSON),
+/// Sync told the app something: flag NORI_SYNC_CHANGED (read nori_ios_sync_state again),
 /// NORI_SYNC_PROFILES (the saved profiles changed; count 1 when the one in use did: nori_ios_reopen) or
-/// NORI_SYNC_EVENT (text is {kind, name, refused}, kind the SyncEvent by name, to word).
+/// NORI_SYNC_EVENT (fields is {kind, name, refused}, kind the SyncEvent by name, to word).
 #define NORI_REPORT_SYNC 31
 #define NORI_SYNC_CHANGED 0
 #define NORI_SYNC_PROFILES 1
@@ -89,8 +125,6 @@ typedef struct NoriReport {
 /// set when they fit. Bit 1: it goes over mobile data, which alone asks with a count of 0.
 /// Pass the request number in id to nori_ios_download_answer.
 #define NORI_REPORT_DOWNLOAD_ASK 30
-/// Someone, text by name, knocks at the jam this iPhone is an admin in: its queue lets them in.
-#define NORI_REPORT_JAM_KNOCK 32
 
 typedef void (*NoriReportFn)(const NoriReport *report);
 
@@ -99,9 +133,9 @@ typedef void (*NoriReportFn)(const NoriReport *report);
 void nori_ios_on_report(NoriReportFn cb);
 
 /// Opens saved server `server_id` (empty: the active one) and the playback session. NULL on success;
-/// otherwise JSON to free with `nori_ios_free`, `{kind, said}`: why, as far as the core names it (`storage`,
+/// otherwise an owned result, `{kind, said}`: why, as far as the core names it (`storage`,
 /// `repairing`, `noProvider`, else `other`), and what went wrong in English. A failure leaves no session open.
-char *nori_ios_open(const char *data_dir, const char *server_id);
+NoriValue *nori_ios_open(const char *data_dir, const char *server_id);
 /// Keeps the core's log in `dir`/nori.log, local times at `utc_offset_min`.
 void nori_ios_keep_log(const char *dir, int32_t utc_offset_min);
 
@@ -147,22 +181,22 @@ void nori_ios_move(int32_t from, int32_t to);
 void nori_ios_background(void);
 /// The app entered the foreground: restores discovery and the remote player clock.
 void nori_ios_foreground(void);
-/// A network came up: a dropped connection to the sync server or a nearby device is tried at once.
-void nori_ios_network_back(void);
+/// Update network cost and retry dropped connections when online.
+void nori_ios_network_changed(bool online, bool metered);
 
 /// Drops decoded covers.
 void nori_ios_memory_warning(void);
 
 /// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
-char *nori_ios_reopen(const char *data_dir);
+NoriValue *nori_ios_reopen(const char *data_dir);
 
 /// Starts pairing and profile sync over the database under data_dir: nothing runs unless this iPhone is paired
 /// with sync on. NULL on success; otherwise an error to free with nori_ios_free.
 char *nori_ios_sync_open(const char *data_dir);
-/// Where sync stands, as JSON to free: {state, refused, retryMs, devices: [{name, online, lastMs}], nearby:
+/// Where sync stands, as an owned result: {state, refused, retryMs, devices: [{name, online, lastMs}], nearby:
 /// [{name, link}], pairing, paired, on, server, opens, gives, keepsCopy, offers: [{a, b}], synced: [id]};
 /// opens is the side a pairing screen opens on ("Show" or "Take"), gives whether the iPhone has profiles.
-char *nori_ios_sync_state(void);
+NoriValue *nori_ios_sync_state(void);
 /// The pairing screen opened (1) or closed: while open, nearby lists the devices waiting to be paired that
 /// have a server account of this iPhone's.
 void nori_ios_sync_look(int32_t on);
@@ -171,13 +205,12 @@ void nori_ios_sync_take_nearby(const char *link);
 /// Join a Jam opened (1) or closed: while open, nearbyJams in the state lists the jams shown nearby.
 void nori_ios_sync_jam_look(int32_t on);
 /// The nearby way of pairing and nearby jams over the app's Bonjour, service 0 a device waiting to be
-/// paired, 1 a jam: announce(service, name, port, txt JSON) while the code or the jam shows, name NULL
-/// withdraws it; browse(service, on) while a pairing screen or Join a Jam looks. Found (hosts a JSON array
-/// of IPv4 addresses) and lost go to the two below.
-typedef void (*NoriNearbyAnnounceFn)(int32_t service, const char *name, uint16_t port, const char *txt);
+/// paired, 1 a jam: announce(service, name, port, borrowed txt) while the code or the jam shows, name NULL
+/// withdraws it; browse(service, on) while a pairing screen or Join a Jam looks. Found consumes hosts (IPv4 addresses) and TXT (string fields).
+typedef void (*NoriNearbyAnnounceFn)(int32_t service, const char *name, uint16_t port, const NoriValue *txt);
 typedef void (*NoriNearbyBrowseFn)(int32_t service, int32_t on);
 void nori_ios_sync_on_nearby(NoriNearbyAnnounceFn announce, NoriNearbyBrowseFn browse);
-void nori_ios_sync_nearby_found(int32_t service, const char *name, const char *hosts, uint16_t port, const char *txt);
+void nori_ios_sync_nearby_found(int32_t service, const char *name, NoriValue *hosts, uint16_t port, NoriValue *txt);
 void nori_ios_sync_nearby_lost(int32_t service, const char *name);
 /// Whether to ask, once after the update that made devices pair, to pair this iPhone; 0 when not. Not on the main thread.
 int32_t nori_ios_moved_notice(void);
@@ -218,16 +251,16 @@ void nori_ios_sync_unpaired_seen(void);
 /// Sync this profile on (1) or off for saved server id; off with elsewhere 1, the other devices remove it too.
 void nori_ios_profile_sync(const char *data_dir, const char *id, int32_t on, int32_t elsewhere);
 
-/// The profiles page's rows, top to bottom, as JSON to free: [{id, label, name, url, active, kind, waits, icon,
+/// The profiles page's rows, top to bottom, as an owned result: [{id, label, name, url, active, kind, waits, icon,
 /// letter, picture, own, drops, group, syncOff}]; an empty label: call it by its kind. `icon` one of
 /// nori_ios_profile_icons' ids or "picture", `letter` the letter its circle shows (empty for none),
 /// `picture` a cover id its circle shows instead (null for none), `own` whether it keeps a picked
 /// picture, `drops` what dropping it on another row does by that row's id ("into" its group, "group" the
 /// two), `group` the group a member is under (empty for none), each group's members right after it.
 /// `syncOff` that Sync this profile is off.
-char *nori_ios_servers(const char *data_dir);
-/// The icons a profile's circle can show, in the picker's order, as JSON to free: ["letter", ...].
-char *nori_ios_profile_icons(void);
+NoriValue *nori_ios_servers(const char *data_dir);
+/// The icons a profile's circle can show, in the picker's order, as an owned result: ["letter", ...].
+NoriValue *nori_ios_profile_icons(void);
 /// Server `id`'s circle shows `icon`, one of nori_ios_profile_icons' ids.
 void nori_ios_set_server_icon(const char *data_dir, const char *id, const char *icon);
 /// Server `id`'s circle shows the picture in the file at `path`, made square and kept: 0 when kept, else
@@ -238,42 +271,42 @@ char *nori_ios_new_group(const char *data_dir, const char *name);
 /// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place, as a row's
 /// `drops` offer it. 1 when the profile open must open again (nori_ios_reopen).
 int32_t nori_ios_group_profiles(const char *data_dir, const char *onto, const char *id, const char *name);
-/// Where saved profile `id` can move, as JSON to free: [{group, before, label, empties, emptied}]: a group's
+/// Where saved profile `id` can move, as an owned result: [{group, before, label, empties, emptied}]: a group's
 /// id, or empty for no group; `before` the row it goes in front of, empty for the end; `empties` the
 /// labels of the groups that move leaves without members, null for none; `emptied` their ids, given back
 /// to nori_ios_place_profile.
-char *nori_ios_profile_places(const char *data_dir, const char *id);
-/// Placement at a zero-based index within the member's role, as JSON to free, or NULL for no move.
-char *nori_ios_group_member_place(const char *data_dir, const char *group, const char *member, uint32_t index);
+NoriValue *nori_ios_profile_places(const char *data_dir, const char *id);
+/// Placement at a zero-based index within the member's role, as an owned result, or NULL for no move.
+NoriValue *nori_ios_group_member_place(const char *data_dir, const char *group, const char *member, uint32_t index);
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids one per line), is let go
 /// with `above` of the other rows over it (its own members not counted), `under` 1 once under the whole
-/// list, as JSON to free: {group, before, label, empties, emptied, at}, `at` how many of the other rows are
+/// list, as an owned result: {group, before, label, empties, emptied, at}, `at` how many of the other rows are
 /// over it there; NULL where it stays.
-char *nori_ios_profile_slot(const char *data_dir, const char *id, const char *folded, uint32_t above, int32_t under);
+NoriValue *nori_ios_profile_slot(const char *data_dir, const char *id, const char *folded, uint32_t above, int32_t under);
 /// Moves saved profile `id` into group `group` (empty for none) in front of `before` (empty for the end),
 /// once the groups it empties are `agreed` (ids one per line, from `emptied`), removing them. 1 when the
 /// profile open must open again (nori_ios_reopen), -1 when the move couldn't be saved (nothing moved), 0
 /// otherwise.
 int32_t nori_ios_place_profile(const char *data_dir, const char *id, const char *group, const char *before, const char *agreed);
-/// Saved profile `id` as the login JSON has it, for its Edit, as JSON to free; NULL for one not saved.
-char *nori_ios_profile_form(const char *data_dir, const char *id);
+/// Saved profile `id` as the login form has it, for its Edit, as an owned result; NULL for one not saved.
+NoriValue *nori_ios_profile_form(const char *data_dir, const char *id);
 /// Group `id`'s items show the member each comes from (`on`), or not.
 void nori_ios_sources_shown(const char *data_dir, const char *id, bool on);
 /// Set a member's playback role. 1 reopens the active group, -1 signals a failed save.
 int32_t nori_ios_group_playback_only(const char *data_dir, const char *group, const char *member, bool on);
-/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as JSON to free:
+/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as an owned result:
 /// [id].
-char *nori_ios_playback_targets(const char *data_dir, const char *id);
+NoriValue *nori_ios_playback_targets(const char *data_dir, const char *id);
 /// Has playback-only profile `id` play for `target`, called `name` here. 1 when the profile open must open
 /// again (nori_ios_reopen), 2 when it plays on, 0 when nothing changed, -1 when it couldn't be saved.
 int32_t nori_ios_playback_paired(const char *data_dir, const char *id, const char *target, const char *name);
-/// The saved profiles that can be added to group `group`, as JSON to free: [id].
-char *nori_ios_group_candidates(const char *data_dir, const char *group);
+/// The saved profiles that can be added to group `group`, as an owned result: [id].
+NoriValue *nori_ios_group_candidates(const char *data_dir, const char *group);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
-/// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",
+/// Server `id`'s scrobbling accounts as an owned result: [{id, kind, user, host, on}], `kind` "listenbrainz",
 /// "librefm" or "lastfm", `host` empty for the kind's own service.
-char *nori_ios_scrobblers(const char *data_dir, const char *id);
+NoriValue *nori_ios_scrobblers(const char *data_dir, const char *id);
 /// Whether server `id` is told what plays itself, first in its scrobbling list: 1 on, 0 off, -1 where
 /// its rules have it take none.
 int32_t nori_ios_scrobble_itself(const char *data_dir, const char *id);
@@ -283,18 +316,18 @@ void nori_ios_switch_scrobble_itself(const char *data_dir, const char *id, int32
 void nori_ios_switch_scrobbler(const char *data_dir, const char *id, const char *account, int32_t on);
 /// Server `id` without its scrobbling account `account`.
 void nori_ios_remove_scrobbler(const char *data_dir, const char *id, const char *account);
-/// The kinds of scrobbling account a profile can add, in order, as JSON to free:
+/// The kinds of scrobbling account a profile can add, in order, as an owned result:
 /// [{kind, signIn: "form"|"browser", help, fields: [{id, required, advanced}]}].
-char *nori_ios_scrobbler_kinds(void);
+NoriValue *nori_ios_scrobbler_kinds(void);
 /// A token to allow on the service's page for the account `form` describes (as nori_ios_add_scrobbler
-/// takes it), as JSON to free: {token, page}. Blocks on the network. NULL when there is none, a
+/// takes it), as an owned result: {token, page}. Blocks on the network. NULL when there is none, a
 /// NORI_LOGIN_ code in `code` and `detail` as nori_ios_login's.
-char *nori_ios_scrobbler_approval(const char *form, int32_t *code, char **detail);
-/// Signs in to the scrobbling account `form` describes, JSON {kind, fields: {id: typed}, approved} by
+NoriValue *nori_ios_scrobbler_approval(NoriValue *form, int32_t *code, char **detail);
+/// Signs in to the scrobbling account `form` describes, {kind, fields: {id: typed}, approved} by
 /// the ids nori_ios_scrobbler_kinds gives, `approved` the token allowed on the service's page where it
 /// signs in there, and keeps it in server `id`. Blocks on the network. A NORI_LOGIN_ code; `detail` as
 /// nori_ios_login's.
-int32_t nori_ios_add_scrobbler(const char *data_dir, const char *id, const char *form, char **detail);
+int32_t nori_ios_add_scrobbler(const char *data_dir, const char *id, NoriValue *form, char **detail);
 /// Makes server `id` the active one: 1, or 0 for an unknown id. Takes effect at nori_ios_reopen.
 int32_t nori_ios_pick_server(const char *data_dir, const char *id);
 /// Forgets server `id`: 1 when the server in use opens again (nori_ios_reopen): another is in use now, or
@@ -310,22 +343,22 @@ void nori_ios_volume(float fraction);
 /// Sets the volume (0 to 1) of the device playing: another device's while the music plays there.
 void nori_ios_set_volume(float fraction);
 
-/// Remote control's mDNS. `announce`: this device's door (`name`, `port`, TXT record as a JSON object
+/// Remote control's mDNS. `announce`: this device's door (`name`, `port`, borrowed TXT record
 /// of strings), or withdrawn (`name` NULL). `browse`: look for other doors while `on` is 1.
-typedef void (*NoriAnnounceFn)(const char *name, uint16_t port, const char *txt);
+typedef void (*NoriAnnounceFn)(const char *name, uint16_t port, const NoriValue *txt);
 typedef void (*NoriBrowseFn)(int32_t on);
 void nori_ios_on_bonjour(NoriAnnounceFn announce, NoriBrowseFn browse);
-/// A door found: `service` at `port` on each of `hosts` (a JSON array of addresses), TXT record as a JSON
-/// object of strings.
-void nori_ios_lan_found(const char *service, const char *hosts, uint16_t port, const char *txt);
+/// A door found at `port`. Consumes hosts (IPv4 addresses) and TXT (string fields).
+void nori_ios_lan_found(const char *service, NoriValue *hosts, uint16_t port, NoriValue *txt);
 void nori_ios_lan_lost(const char *service);
 /// The devices list is in sight (1) or not (0).
 void nori_ios_remote_watch(int32_t on);
 /// What the library waits for before it can be read: 0 nothing, 1 the device with its files, 2 the jam's
 /// host to let this guest in, 3 a profile to be added (a visitor's, who plays what a shared link carries).
 int32_t nori_ios_library_waits(void);
-/// Ordered output rows, their data and keys as JSON to free. Pass back the keys while the sheet stays open.
-char *nori_ios_remote_devices(const char *previous, int32_t expanded);
+/// Ordered output rows, their data and keys, as an owned result. Consumes `previous`, the array of keys it
+/// answered last: pass them back while the sheet stays open.
+NoriValue *nori_ios_remote_devices(NoriValue *previous, int32_t expanded);
 /// Moves the music to device `id`, or here (empty).
 void nori_ios_remote_pick(const char *id);
 /// Leaves the device controlled here playing; this iPhone has its own queue again.
@@ -418,12 +451,14 @@ void nori_ios_remote_cast_on(const char *plugin, const char *id);
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 
-/// A page answer: `json` is valid for the call only. Comes on a library thread, the stored copy first.
+/// A page answer: `page` is borrowed for the call only. Comes on a library thread, the stored copy first.
 /// An answer with songs carries `list`, the handle of its songs as kept: the list doors take it, so a
 /// tap finds the song of the answer shown, never a later one's. A page past the first adds to its list.
-typedef void (*NoriPageFn)(uint64_t token, const char *json);
+typedef void (*NoriPageFn)(uint64_t token, const NoriValue *page);
 void nori_ios_on_page(NoriPageFn cb);
 void nori_ios_read(uint64_t token, int32_t kind, const char *arg);
+/// Reads Home with one of its filters. Consumes the source, id and label fields.
+void nori_ios_filtered_home(uint64_t token, NoriValue *filter);
 /// The list read with `token` (`kind`, its `arg` without an offset) nears its end: its next page comes to
 /// the page callback, unless one is on its way or the last is in. A page that failed is read again.
 void nori_ios_read_more(uint64_t token, int32_t kind, const char *arg);
@@ -436,35 +471,33 @@ void nori_ios_download_list(uint64_t list, int32_t index);
 /// The download marks (a row's `dl`) as they are now of `count` songs of list `list` from `from`, into `out`; how
 /// many it wrote. `page` 1: the list is a page with a head, which marks no row once all of it is here.
 int32_t nori_ios_list_marks(uint64_t list, int32_t page, int32_t from, int32_t count, uint8_t *out);
-/// 1 while a song of list `list` is on its way.
-int32_t nori_ios_list_downloading(uint64_t list);
 /// Runs a download entry on list `list`: the songs downloaded, or removed for act 2.
 int32_t nori_ios_download_act(uint64_t list, int32_t act);
-/// What page `kind` (NORI_PAGE_*) shows while its first answer comes, JSON to free: {after, pass, ease, parts:
+/// What page `kind` (NORI_PAGE_*) shows while its first answer comes, owned result: {after, pass, ease, parts:
 /// [{p, a}]}, times in ms; p 0 head, 1 shelf, 2 grid, 3 rows; a 0 square, 1 round, 2 number, 3 words alone.
 /// Null for a page with no sketch.
-char *nori_ios_sketch(int32_t kind);
+NoriValue *nori_ios_sketch(int32_t kind);
 int32_t nori_ios_show_playlist_note(const char *id, const char *comment);
 /// A page's list head (page kind as NORI_PAGE_*; `flag` a mix drawn again, or a playlist imported from a link;
-/// `id` the page's ref), JSON to free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by
+/// `id` the page's ref), owned result: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by
 /// the artist, 2 add to queue, 3 new mix, 4 edit, 5 the artist's instant mix, 6 sync the imported playlist.
-char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t flag, const char *id);
+NoriValue *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t flag, const char *id);
 /// Forgets what this iPhone played; 1 when it did.
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
 void nori_ios_mix_refresh(const char *id);
-/// Plays the library shuffled: whole random albums (1) or random songs. Blocks; JSON action result to free.
-char *nori_ios_shuffle_library(int32_t albums);
+/// Plays the library shuffled: whole random albums (1) or random songs. Blocks; owned action result.
+NoriValue *nori_ios_shuffle_library(int32_t albums);
 /// Plays random songs of those the Songs page's filter keeps; as nori_ios_shuffle_library.
-char *nori_ios_shuffle_listed(void);
+NoriValue *nori_ios_shuffle_listed(void);
 /// Saves list `list` as a playlist named after `title` (the mix's name); the name it took, to free, or
 /// NULL. Blocks.
-char *nori_ios_save_list(uint64_t list, const char *title);
-/// The queue left on the server to offer on Home, JSON to free: {song, index, count, app}, NULL for none.
+NoriValue *nori_ios_save_list(uint64_t list, const char *title);
+/// The queue left on the server to offer on Home, owned result: {song, index, count, app}, NULL for none.
 /// Blocks.
-char *nori_ios_queue_offer(void);
+NoriValue *nori_ios_queue_offer(void);
 /// nori_ios_queue_offer as the server last answered, without asking it: at once.
-char *nori_ios_queue_offer_kept(void);
+NoriValue *nori_ios_queue_offer_kept(void);
 /// 1 while the offer still stands against what plays; one that does not is let go.
 int32_t nori_ios_queue_offer_stands(void);
 /// The offer taken (1: it plays where it was left) or turned down; not offered again.
@@ -476,8 +509,8 @@ void nori_ios_play_collection(int32_t kind, const char *id, int32_t shuffle);
 void nori_ios_play_artist_mix(const char *id);
 void nori_ios_enqueue_collection(int32_t kind, const char *id, int32_t next);
 /// A collection card's download entries and playlist editability. Blocks.
-char *nori_ios_collection_menu(int32_t kind, const char *id);
-char *nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act);
+NoriValue *nori_ios_collection_menu(int32_t kind, const char *id);
+NoriValue *nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act);
 
 /// Song 1, album 2, artist 3, by its item's `ref`.
 void nori_ios_star(int32_t kind, const char *id, int32_t on);
@@ -490,8 +523,8 @@ void nori_ios_home_row_move(int32_t from, int32_t to);
 /// Whether a song (1), album (2) or artist (3) shows starred (1), its record saying `listed`.
 int32_t nori_ios_starred(int32_t kind, const char *id, int32_t listed);
 
-/// What plays now, as JSON; free it. NULL when nothing is open.
-char *nori_ios_now(void);
+/// What plays now, owned. NULL when nothing is open.
+NoriValue *nori_ios_now(void);
 
 /// A decoded cover: straight RGBA, `len` bytes, valid until `owner` is given to nori_ios_cover_release.
 /// Delivered on a loader thread without a copy, or at once on the caller's thread from memory. A failed
@@ -508,10 +541,10 @@ uint32_t nori_ios_setup_covers(void);
 void nori_ios_setup_cover(uint64_t token, uint32_t index, uint32_t px);
 
 /// The lyrics view opened on a song (its `key`) and closed; a lyrics report (its `id` the song's key)
-/// says what it shows changed, then read it as JSON (free it).
+/// says what it shows changed, then read it as an owned result.
 void nori_ios_lyrics(const char *song);
 void nori_ios_lyrics_closed(void);
-char *nori_ios_lyrics_page(const char *song);
+NoriValue *nori_ios_lyrics_page(const char *song);
 
 /// The lyrics page's clock (crates/ios/src/lyrics.rs): which line is lit, how far it is sung, and when
 /// to ask again. A handle on the lyrics held for a song; NULL when none are held.
@@ -558,7 +591,7 @@ typedef struct NoriLook {
 void nori_ios_look(const char *season, const char *theme, int32_t system_dark, int64_t unix_s, int32_t offset_min, const char *zone, NoriLook *out);
 /// A mix card's colors: the season's paper dyed with the mix's.
 void nori_ios_mix_card(const char *id, const NoriPalette *light, const NoriPalette *dark, int32_t dark_theme, NoriPalette *out);
-/// A cover's page colors, measured off the main thread: JSON {page, surface, ink, quiet, accent, hairline,
+/// A cover's page colors, measured off the main thread: {page, surface, ink, quiet, accent, hairline,
 /// edge, mid, stops} on the page callback with `token`; nothing for a cover that does not load.
 void nori_ios_cover_look(uint64_t token, const char *id, const NoriPalette *light, const NoriPalette *dark, int32_t dark_theme);
 /// Whether page `kind` (NORI_PAGE_*) of `arg`, wearing cover `kept`'s colors ("" for none yet), takes `cover`'s
@@ -571,36 +604,36 @@ typedef struct NoriSeasonNow {
 } NoriSeasonNow;
 void nori_ios_season_now(int64_t unix_s, int32_t offset_min, const char *zone, NoriSeasonNow *out);
 
-/// The settings with kinds, options and values, as JSON (free it); set one by name (1 if changed).
-/* A long list's orders, JSON {now, all, ways} to free; NULL for a page without orders. */
-char *nori_ios_sorts(int32_t kind);
+/// The settings with kinds, options and values, as an owned result; set one by name (1 if changed).
+/* A long list's orders, owned {now, all, ways}; NULL for a page without orders. */
+NoriValue *nori_ios_sorts(int32_t kind);
 /* Keeps the chosen order. Picking the active order again in Library > All reverses it. */
 void nori_ios_sort(int32_t kind, const char *name);
 /* Keeps the chosen order of the playlist list `list` shows (its page head's `sorts`); picking the active
-   order again reverses it. Its orders now, JSON {now, all, ways} to free; NULL when `list` is no playlist. */
-char *nori_ios_playlist_sort(uint64_t list, const char *name);
-/* The built-in equalizer curves by PresetKind code, a JSON array to free. */
-char *nori_ios_presets(void);
+   order again reverses it. The page reads again. */
+void nori_ios_playlist_sort(uint64_t list, const char *name);
+/* The built-in equalizer curves by PresetKind code, an owned array. */
+NoriValue *nori_ios_presets(void);
 /* Applies curve `index` of nori_ios_presets; 1 when the sound changed. */
 int32_t nori_ios_preset(uint32_t index);
-char *nori_ios_settings(void);
+NoriValue *nori_ios_settings(void);
 int32_t nori_ios_set(const char *name, const char *value);
 /// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`), which plugins' words on Home
 /// and in Search follow from here on too. Free with `nori_ios_free`.
 char *nori_ios_language(const char *system_locale);
-/// The active server's music libraries as JSON to free: [{id, name, on, tapped}], empty when there is
+/// The active server's music libraries as an owned result: [{id, name, on, tapped}], empty when there is
 /// one or fewer, the server cannot be reached, or this profile does not change server options. Blocks
 /// on the network.
-char *nori_ios_music_folders(void);
+NoriValue *nori_ios_music_folders(void);
 
-/// The first run's questions, JSON [{step, answers}] to free, each by its name in the core. An answer
+/// The first run's questions, owned [{step, answers}], each by its name in the core. An answer
 /// given, by those indices: its settings set as nori_ios_set does (0 for none such, or nothing open).
-char *nori_ios_setup(void);
+NoriValue *nori_ios_setup(void);
 int32_t nori_ios_setup_answer(uint32_t step, uint32_t answer);
 
 /// The first run's welcome (`WelcomeFlow`), held as a handle: new, freed, an event taken (NORI_WELCOME_*;
 /// `kind` the kind toggled or added) answering NORI_WELCOME_NOTHING or NORI_WELCOME_QUESTIONS, and its
-/// state as JSON {picked: [kind], one} to free, `one` the kind whose form shows now or null.
+/// state as an owned {picked: [kind], one}, `one` the kind whose form shows now or null.
 typedef struct NoriWelcome NoriWelcome;
 #define NORI_WELCOME_TOGGLED 0
 #define NORI_WELCOME_CONTINUE 1
@@ -611,32 +644,32 @@ typedef struct NoriWelcome NoriWelcome;
 NoriWelcome *nori_ios_welcome_new(void);
 void nori_ios_welcome_free(NoriWelcome *flow);
 int32_t nori_ios_welcome_on(NoriWelcome *flow, int32_t event, const char *kind);
-char *nori_ios_welcome(const NoriWelcome *flow);
+NoriValue *nori_ios_welcome(const NoriWelcome *flow);
 
-/// The equalizer, its curve and bands, as JSON (free it). A band's point moved or its editor changed;
+/// The equalizer, its curve and bands, as an owned result. A band's point moved or its editor changed;
 /// a parametric band added at `pos` across the curve, or band `index` removed (`pos` below 0). 1 when
 /// the sound changed.
-char *nori_ios_equalizer(void);
+NoriValue *nori_ios_equalizer(void);
 int32_t nori_ios_eq_point(uint32_t index, float pos, float gain_db, float q, int32_t kind, int32_t channel);
 int32_t nori_ios_eq_band(uint32_t index, float pos, float gain_db);
 /// Sound page `page` (0 the equalizer, 1 AutoEQ's presets, 2 Settings › Sound, 3 a plugin's rows) came in sight
 /// (`shown` 1) or left it; a change made on one is then heard at once.
 void nori_ios_sound_page(int32_t page, int32_t shown);
 
-/// Outputs and their sound (crates/ios/src/sound.rs), JSON to free:
+/// Outputs and their sound (crates/ios/src/sound.rs), owned result:
 /// {current, rows: [{output, port, name, current, choice, profile}]}.
 /// `port`: 0 speaker, 1 wired, 2 USB, 3 Bluetooth, 4 other. `choice`: 0 automatic, 1 quiet, 2 flat,
 /// 3 profile, 4 no processing.
-char *nori_ios_devices(void);
-/// The player's output button for the output playing now, JSON to free: {glyph, port, name}, glyph 0 this
+NoriValue *nori_ios_devices(void);
+/// The player's output button for the output playing now, owned result: {glyph, port, name}, glyph 0 this
 /// device's speaker, 1 headphones, 2 Bluetooth, 3 anything else.
-char *nori_ios_output_look(void);
-/// One output's choices, JSON to free: {port, profiles, forget, curves: [{name, source, form, target, path}]}.
-char *nori_ios_device_sheet(const char *output);
+NoriValue *nori_ios_output_look(void);
+/// One output's choices, owned result: {port, profiles, forget, curves: [{name, source, form, target, path}]}.
+NoriValue *nori_ios_device_sheet(const char *output);
 /// `profile` names a saved profile for choice 3. 1 when kept.
 int32_t nori_ios_device_assign(const char *output, int32_t choice, const char *profile);
-/// Saves an AutoEQ curve as `output`'s sound. Blocks on the network; JSON action result to free.
-char *nori_ios_device_adopt(const char *output, const char *name, const char *source,
+/// Saves an AutoEQ curve as `output`'s sound. Blocks on the network; owned action result.
+NoriValue *nori_ios_device_adopt(const char *output, const char *name, const char *source,
                             const char *form, const char *target, const char *path);
 void nori_ios_device_forget(const char *output);
 /// Apply or undo the AutoEQ curve for the connection in NORI_REPORT_CURVE.jumps.
@@ -646,12 +679,12 @@ void nori_ios_analyse_downloads(void);
 /// The answer to NORI_REPORT_DOWNLOAD_ASK for request: 1 downloads what it asked about.
 void nori_ios_download_answer(uint64_t request, int32_t yes);
 
-/// The AutoEQ list's hits, JSON to free: {short, count, hits: [{name, source, form, target, path}]}.
-char *nori_ios_autoeq_browse(const char *query);
-/// Downloads the AutoEQ list. Blocks on the network; JSON action result to free.
-char *nori_ios_autoeq_update(void);
-/// Makes an AutoEQ curve the current sound. Blocks on the network; JSON action result to free.
-char *nori_ios_autoeq_apply(const char *name, const char *source, const char *form,
+/// The AutoEQ list's hits, owned result: {short, count, hits: [{name, source, form, target, path}]}.
+NoriValue *nori_ios_autoeq_browse(const char *query);
+/// Downloads the AutoEQ list. Blocks on the network; owned action result.
+NoriValue *nori_ios_autoeq_update(void);
+/// Makes an AutoEQ curve the current sound. Blocks on the network; owned action result.
+NoriValue *nori_ios_autoeq_apply(const char *name, const char *source, const char *form,
                             const char *target, const char *path);
 
 /// The song menu (crates/ios/src/menu.rs). A song is (list, index); the playing song is kept as
@@ -661,69 +694,69 @@ char *nori_ios_autoeq_apply(const char *name, const char *source, const char *fo
 /// library, 10 sleep timer, 11 radio (Instant mix), 13 exclude from mixes, 14 share, 15 details,
 /// 19 lyrics timing, 20 play original.
 uint64_t nori_ios_keep_now(uint64_t token);
-/// JSON to free: {items: [{a, more, on?, id?, name?, named?}], details}.
-char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
+/// Owned result: {items: [{a, place, more, enabled, on?, id?, name?, named?}], details, edits (NORI_EDIT_* bits)}.
+NoriValue *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
 /// Radio blocks and answers the songs played (-1 failed); otherwise 1 done. -1 when it failed.
 int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t on);
 /// The share sheet's link to the song: with `in_nori` 1 one that opens in nori, else its server's public
 /// link, open for `lasts` (0 a day, 1 a week, 2 a month, 3 a year), `downloads` 1 letting whoever opens
-/// that download; to free, NULL when none. Blocks.
-/// Why the last link could not be made, as {error, detail}; told once.
-char *nori_ios_unshared(void);
-char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads, int32_t in_nori);
+/// that download. Blocks, owned action result with the URL or the error for this request.
+NoriValue *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads, int32_t in_nori);
 /// The same for the album or playlist a page of `kind` named by `id` shows under `name`.
-char *nori_ios_page_share(int32_t kind, const char *id, const char *name, int32_t lasts, int32_t downloads, int32_t in_nori);
+NoriValue *nori_ios_page_share(int32_t kind, const char *id, const char *name, int32_t lasts, int32_t downloads, int32_t in_nori);
 /// Whether the share sheet makes links that open in nori (1), as it was last left.
 int32_t nori_ios_share_in_nori(void);
-/// Where a nori link to a song, album or playlist leads, as JSON to free: {at: "here", page, arg, title}
+/// Where a nori link to a song, album or playlist leads, as an owned result: {at: "here", page, arg, title}
 /// (the page of that kind to open on `arg`), {at: "elsewhere", name, public, left} (`left`: the visitor's
 /// profile in use for it is dropped) or {at: "visit"} (one was put in use: open it and ask again); NULL for
 /// a link that is none. Blocks.
-char *nori_ios_shared_at(const char *link);
-char *nori_ios_playlist_matches(const char *names, const char *query);
+NoriValue *nori_ios_shared_at(const char *link);
+/// Consumes the array of playlist names.
+NoriValue *nori_ios_playlist_matches(NoriValue *names, const char *query);
 uint64_t nori_ios_keep_queue(void);
-/// A negative index selects a whole list. Blocks.
-char *nori_ios_playlist_choices(uint64_t list, int32_t index);
+typedef struct NoriPlaylistSelection NoriPlaylistSelection;
+/// A negative index selects a whole list. The caller owns the result and the selection. Blocks.
+NoriValue *nori_ios_playlist_choices(uint64_t list, int32_t index, NoriPlaylistSelection **selection);
+void nori_ios_playlist_selection_free(NoriPlaylistSelection *selection);
 /// Prepare edits in gesture order, then send each reservation exactly once on a worker.
 /// Preview is true if a page read will include the edit before the service responds.
 typedef struct PlaylistPress PlaylistPress;
 bool nori_ios_playlist_preview(const PlaylistPress *press);
-/// A profile switch during preparation cancels the reservation with commit=false.
-char *nori_ios_playlist_send(PlaylistPress *press, bool commit);
-/// The choice is the picker row's `choice`.
-PlaylistPress *nori_ios_playlist_add(uint64_t list, int32_t index, const char *choice);
-char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
-/// An import under review (import.rs). A Spotify playlist's or album's link read and kept: blocks, JSON action
-/// result to free, its value `{ kind }`: `list`, `notAList` or `unreadable`.
-char *nori_ios_import_link(const char *link);
-/// A picked file's lists, kept to choose from: JSON to free, `[{ name, songs }]` (`name` null: the liked songs).
-char *nori_ios_import_file(const char *name, const uint8_t *bytes, size_t len);
+/// A profile switch during preparation cancels the reservation with commit=false. Owned action result.
+NoriValue *nori_ios_playlist_send(PlaylistPress *press, bool commit);
+/// Borrows the selection for the duration of this call; `row` is the picker's.
+PlaylistPress *nori_ios_playlist_add(const NoriPlaylistSelection *selection, size_t row);
+NoriValue *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
+/// An import under review (import.rs). A Spotify playlist's or album's link read and kept: blocks, owned action
+/// result, its value `{ kind }`: `list`, `notAList` or `unreadable`.
+NoriValue *nori_ios_import_link(const char *link);
+/// A picked file's lists, kept to choose from: owned result, `[{ name, songs }]` (`name` null: the liked songs).
+NoriValue *nori_ios_import_file(const char *name, const uint8_t *bytes, size_t len);
 /// List `index` of the file last picked, kept for review; false when there is none.
 bool nori_ios_import_list(int32_t index);
-/// The review: JSON to free, `{ name, found, cut, ready, answering, rows }`, a row `{ t, s, state, song }` (state
+/// The review: owned result, `{ name, found, cut, ready, answering, rows }`, a row `{ t, s, state, song }` (state
 /// 0 looking, 1 found, 2 not found, 3 left out); `answering` for the songs a sync could not find.
-char *nori_ios_import_review(void);
-/// Matches the next page of the review's songs. Blocks; JSON action result to free, true while more are left.
-char *nori_ios_import_match(void);
+NoriValue *nori_ios_import_review(void);
+/// Matches the next page of the review's songs. Blocks; owned action result, true while more are left.
+NoriValue *nori_ios_import_match(void);
 /// The words row `row` is searched by at first, a string to free.
 char *nori_ios_import_query(int32_t row);
-/// What may stand in for row `row`, searched by `query`. Blocks; JSON action result to free, its value song rows.
-char *nori_ios_import_candidates(int32_t row, const char *query);
+/// What may stand in for row `row`, searched by `query`. Blocks; owned action result, its value song rows.
+NoriValue *nori_ios_import_candidates(int32_t row, const char *query);
 /// Row `row` takes stand-in `candidate` of the last search, or is left out when it is negative.
 void nori_ios_import_choose(int32_t row, int32_t candidate);
-/// Playlist `name` made of the review's chosen songs, once it is ready. Blocks; JSON action result to free.
-char *nori_ios_import_create(const char *name);
-/// Syncs the imported playlist list `list` shows from its link. Blocks; JSON action result to free, its value
+/// Playlist `name` made of the review's chosen songs, once it is ready. Blocks; owned action result.
+NoriValue *nori_ios_import_create(const char *name);
+/// Syncs the imported playlist list `list` shows from its link. Blocks; owned action result, its value
 /// `{ kind }`: `done` with `added`, `removed` and `ask` (songs not found, kept for review), `unreadable` or `busy`.
-char *nori_ios_playlist_sync(uint64_t list);
-/// Answers the songs a sync could not find with the review's choices. Blocks; JSON action result to free, its
+NoriValue *nori_ios_playlist_sync(uint64_t list);
+/// Answers the songs a sync could not find with the review's choices. Blocks; owned action result, its
 /// value how many were added.
-char *nori_ios_import_done(void);
+NoriValue *nori_ios_import_done(void);
 /// What a song of a playlist list offers to change, as bits (0 unless the account may change it), and one done.
 #define NORI_EDIT_MOVE_UP 1
 #define NORI_EDIT_MOVE_DOWN 2
 #define NORI_EDIT_REMOVE 4
-int32_t nori_ios_playlist_edits(uint64_t list, int32_t index);
 PlaylistPress *nori_ios_playlist_move(uint64_t list, int32_t from, int32_t to);
 PlaylistPress *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
 /// A tap on a song row, as the settings have it: plays the list from it, or keeps the playing song going (1: open
@@ -744,11 +777,11 @@ PlaylistPress *nori_ios_playlist_save(const char *playlist, const char *old, con
 PlaylistPress *nori_ios_playlist_delete(const char *playlist);
 /// Radio stations: whether what is typed makes one, one added, and row `index` of the stations' list deleted.
 int32_t nori_ios_station_ready(const char *name, const char *url);
-char *nori_ios_station_create(const char *name, const char *url);
-char *nori_ios_station_delete(uint64_t list, int32_t index);
-/// The sleep timer (the core's): its choices as JSON to free [{minutes, end, songs}], and one set (all
+NoriValue *nori_ios_station_create(const char *name, const char *url);
+NoriValue *nori_ios_station_delete(uint64_t list, int32_t index);
+/// The sleep timer (the core's): its choices as an owned result [{minutes, end, songs}], and one set (all
 /// zeros: off).
-char *nori_ios_sleep_choices(void);
+NoriValue *nori_ios_sleep_choices(void);
 void nori_ios_sleep_set(uint32_t minutes, int32_t end_of_track, uint32_t songs);
 
 void nori_ios_remember(const char *query);
@@ -763,17 +796,17 @@ void nori_ios_forget(uint64_t token);
 /// now, packed as the core's HeroButtons::pack: bit 0 Shuffle lit, 2 pausing, bits 4-5 Shuffle's press
 /// and 6-7 Play's (0 start, 1 toggle). `playing` and `buffering` as the app shows them.
 int32_t nori_ios_hero(int32_t kind, const char *id, int32_t playing, int32_t buffering);
-/// The credits page's lists as JSON to free: {core, data}, each [{name, what, copyright, licence, file}].
-char *nori_ios_credits(void);
+/// The credits page's lists as an owned result: {core, data}, each [{name, what, copyright, licence, file}].
+NoriValue *nori_ios_credits(void);
 
 /// 1 when this build has a support service, so a Support page.
 int32_t nori_ios_support_offered(void);
-/// The Support page as JSON to free (crates/ios/src/support.rs), "null" without a support service: seals
+/// The Support page as an owned result (crates/ios/src/support.rs), null without a support service: seals
 /// (season, tilt, accent), the next season, whether a monthly payment runs and when one set to stop ends
 /// (Unix seconds), the rose stopping is drawn in, currencies, the first choice.
-char *nori_ios_support(int64_t unix_s, int32_t offset_min, const char *zone, int32_t dark, const char *region);
-/// A choice: pick -1 is Other. JSON to free.
-char *nori_ios_support_choice(const char *currency, int32_t monthly, int32_t pick, const char *other);
+NoriValue *nori_ios_support(int64_t unix_s, int32_t offset_min, const char *zone, int32_t dark, const char *region);
+/// A choice, as an owned result. Pick -1 is Other.
+NoriValue *nori_ios_support_choice(const char *currency, int32_t monthly, int32_t pick, const char *other);
 /// Starts paying the choice on Stripe's checkout page; NORI_REPORT_SUPPORT answers.
 void nori_ios_support_give(const char *currency, int32_t monthly, int32_t pick, const char *other, int64_t unix_s, int32_t offset_min, const char *zone);
 /// Asks what this app has paid; NORI_REPORT_SUPPORT (NORI_SUPPORT_REFRESHED) once the settings keep it.
@@ -785,29 +818,29 @@ void nori_ios_support_manage(void);
 /// Stops the monthly payment (`stop` 1) or keeps one set to stop going; NORI_REPORT_SUPPORT
 /// (NORI_SUPPORT_MONTHLY) answers.
 void nori_ios_support_monthly(int32_t stop);
-/// `text` as a QR code, JSON to free: { size, dark }, or "null".
-char *nori_ios_qr(const char *text);
-/// Index and storage numbers as JSON (free it).
-char *nori_ios_facts(void);
+/// `text` as a QR code, owned result: { size, dark }, or null.
+NoriValue *nori_ios_qr(const char *text);
+/// Index and storage numbers as an owned result.
+NoriValue *nori_ios_facts(void);
 
-/// The active server as JSON, {label, kind}: its name, otherwise the user, otherwise the address (empty:
+/// The active server, {label, kind}: its name, otherwise the user, otherwise the address (empty:
 /// call it by its kind), and its kind as the settings store it. {} when none are saved. NULL for an
-/// unreadable path. Free with `nori_ios_free`.
-char *nori_ios_active(const char *data_dir);
-/// What repairing the damaged app database did as it opened, as JSON to free: {lost, saved}, lost the
+/// unreadable path. Free with `nori_ios_value_free`.
+NoriValue *nori_ios_active(const char *data_dir);
+/// What repairing the damaged app database did as it opened, as an owned result: {lost, saved}, lost the
 /// core's UserData names. NULL when nothing was repaired.
-char *nori_ios_repair(const char *data_dir);
+NoriValue *nori_ios_repair(const char *data_dir);
 /// The repair has been said: nori_ios_repair answers NULL from now on.
 void nori_ios_repair_said(const char *data_dir);
-/// The kinds of profile the login page offers, as JSON to free: [{kind}].
-char *nori_ios_providers(void);
-/// The fields the login form shows for `form` as typed (nori_ios_login's JSON), part by part, as JSON to
-/// free: [{what, advanced, group}], `group` the part it is in (profile, server, account, security,
+/// The kinds of profile the login page offers, as an owned result: [{kind}].
+NoriValue *nori_ios_providers(void);
+/// The fields the login form shows for `form` as typed, part by part,
+/// as an owned result: [{what, advanced, group}], `group` the part it is in (profile, server, account, security,
 /// network), `what` the form's key it fills (name, url, user, password, alt, key, headers,
 /// legacyAuth, selfSigned; clientCert, the certificate's entry, which nori_ios_import_cert fills; proxy,
 /// the proxy's entry, whose sheet fills proxy, proxyUser and proxyPassword). An API key typed takes the
 /// user and password away.
-char *nori_ios_form_fields(const char *form);
+NoriValue *nori_ios_form_fields(NoriValue *form);
 /// A fresh profile id for a login page's form, to free with `nori_ios_free`.
 char *nori_ios_new_id(void);
 /// The .p12 file at `path`, opened with `password`, kept under `data_dir` as profile `id`'s client
@@ -865,16 +898,16 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_JAM_LOCAL 7
 #define NORI_JAM_OWN 8
 
-/// What the open profile offers, as JSON to free, NULL with none: {asks, account, sections: [the library's
+/// What the open profile offers, owned, NULL with none: {asks, account, sections: [the library's
 /// sections, as the core's LibrarySection numbers, in order]}. A jam guest's asks the host for what it
 /// plays and has nothing of the account's.
-char *nori_ios_rules(void);
-/// The jam this iPhone is a guest in, as JSON to free, NULL in none: {host, listeners: [names], asked: [song
+NoriValue *nori_ios_rules(void);
+/// The jam this iPhone is a guest in, owned, NULL in none: {host, listeners: [names], asked: [song
 /// ids], asks: [{t, s, c}], listening: 0 only shown, 1 playing here, 2 the host lets no one, 3 the server
 /// lets no guest, 4 the host's songs don't play on this device, note: 0 none, 1 waiting to be let in, 2 the
 /// host is gone, 3 paused by the host, unplayable: [song ids skipped here], knocking: [{id, name}] for an
 /// admin to let in}. Its asks are its own requests the host has yet to take.
-char *nori_ios_jam(void);
+NoriValue *nori_ios_jam(void);
 /// Joins the jam invite `link` is to, its guest profile named `name`. NORI_JOIN_STARTED: NORI_REPORT_JAM_JOINED says
 /// how it went (flag 1 joined: open the active profile; flag 2: the jam has ended; flag 0: index a
 /// NORI_LOGIN_* code, text its detail).
@@ -898,13 +931,13 @@ void nori_ios_jam_admit(const char *member, int32_t accept);
 /// Pings the server and, when it answers, saves that profile: a new one as the active one
 /// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;
 /// NORI_LOGIN_OK with none open). `detail`, when not NULL, receives a string to free with
-/// `nori_ios_free`, or is set NULL. `form` is JSON {id, kind, url, user, password, name, alt, key,
-/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
+/// `nori_ios_free`, or is set NULL. `form` is {id, kind, url, user, password, name, alt, key,
+/// headers, legacyAuth, selfSigned, wifiOnly, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress, syncOff, saved}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
 /// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
-int32_t nori_ios_login(const char *data_dir, const char *form, char **detail);
+int32_t nori_ios_login(const char *data_dir, NoriValue *form, char **detail);
 /// 1 when saving `form` (nori_ios_login's) gives a synced profile an address the other devices do not have:
 /// ask who uses it, and send the answer as its `ownAddress`, true for this iPhone only.
-int32_t nori_ios_address_asked(const char *form);
+int32_t nori_ios_address_asked(NoriValue *form);
 
 #ifdef __cplusplus
 }

@@ -2,8 +2,8 @@
 //! fills its own and leaves the rest NULL, which costs a byte), read back into the records by column.
 //! An album's dates are numbers (`ReleaseDate::number`).
 //! Nested fields are packed: replay gain as six little-endian f32 (NaN for none), lists as text joined
-//! by unit and record separators; a song's genres as a JSON array, which SQL walks (`json_each`) to
-//! find and count a genre's songs ([`has_genre`], [`EACH_GENRE`]).
+//! by unit and record separators. A song's genres keep their order and any separators in a
+//! MessagePack array, shared with the queue and mixed playlists.
 
 use std::sync::OnceLock;
 
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, content_type TEXT, bit_rate INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  explicit_status INTEGER, channel_count INTEGER, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, name TEXT, song_count INTEGER,
+  explicit_status INTEGER, channel_count INTEGER, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres BLOB, name TEXT, song_count INTEGER,
   release_types TEXT, is_compilation INTEGER, artist_image_url TEXT, album_count INTEGER, release_date INTEGER, original_release_date INTEGER,
   title_key BLOB, album_key BLOB, artist_key BLOB, name_key BLOB,
   UNIQUE(server, kind, id));
@@ -43,31 +43,239 @@ CREATE INDEX IF NOT EXISTS items_artist_key ON items(server, artist_key) WHERE k
 CREATE INDEX IF NOT EXISTS items_album_key ON items(server, album_key) WHERE kind=2;
 ";
 
+macro_rules! song_columns {
+    ($list:literal) => {
+        concat!(
+            "title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
+  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists ", $list, ", created TEXT, play_count INTEGER, played TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods ", $list, ", genres BLOB"
+        )
+    };
+}
+
 /// Downloaded songs: their columns as in `items`, when each was queued, whether it finished, how its
 /// file is named in the platform's store (`named`: 0 by the song's id, 1 by its id and `server`; NULL in a
 /// row from before 1.3, until its file is found), whether its file's actual quality has been probed
 /// (`probed`: 1 once the file-level columns reflect the saved bytes), and the requested quality the file
 /// was downloaded at (`dl_quality`: `"0:"` for original/untouched, `"<kbps>:<format>"` for transcoded,
 /// NULL for legacy downloads saved before this column existed).
-pub(crate) const DOWNLOADS: &str = "
+pub(crate) const DOWNLOADS: &str = concat!("
 CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
-  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
-  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
-  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT,
+", song_columns!("TEXT"), ",
   named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, move_folder TEXT, dl_quality TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
-";
+");
 
 /// The songs whole in the platform's stream cache: their columns as in `items`, when each became whole, and
 /// the cache key each copy is under. The cache evicts by itself, so a row alone does not mean it is there.
-pub(crate) const STREAM_CACHED: &str = "
+pub(crate) const STREAM_CACHED: &str = concat!("
 CREATE TABLE IF NOT EXISTS stream_cached(server TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, ts INTEGER NOT NULL,
-  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
-  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
-  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, PRIMARY KEY(server, id, key)) WITHOUT ROWID;
+", song_columns!("TEXT"), ", PRIMARY KEY(server, id, key)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS stream_cached_key ON stream_cached(key);
-";
+");
+
+/// A saved queue is a snapshot, including provider songs and repeated ids. Only the
+/// row number belongs to the queue. The song keeps its own source and favorite date.
+pub(crate) const QUEUE_SONGS: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS queue_songs(server TEXT NOT NULL, id INTEGER NOT NULL, song_id TEXT, source TEXT, starred_at INTEGER, ",
+    song_columns!("BLOB"),
+    ", unreadable BLOB, CHECK((song_id IS NULL) = (unreadable IS NOT NULL)), PRIMARY KEY(server, id)) WITHOUT ROWID, STRICT;"
+);
+
+/// An unreadable old song keeps its position and bytes, outside the visible list.
+pub(crate) const MIXED_SONGS: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song_id TEXT, source TEXT, starred_at INTEGER, ",
+    song_columns!("BLOB"),
+    ", unreadable BLOB, CHECK((song_id IS NULL) = (unreadable IS NOT NULL)), PRIMARY KEY(server, playlist, at)) WITHOUT ROWID, STRICT;"
+);
+
+/// The queue and mixed playlists keep every list in full. So does the index for genres.
+fn pack_list<'a, T: serde::Serialize>(list: &[T], buf: &'a mut Vec<u8>) -> rusqlite::Result<RefVal<'a>> {
+    if list.is_empty() {
+        return Ok(RefVal::Null);
+    }
+    buf.clear();
+    rmp_serde::encode::write_named(&mut *buf, list).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    Ok(RefVal::Blob(buf))
+}
+
+fn read_list<T: serde::de::DeserializeOwned>(r: &Row, at: usize) -> rusqlite::Result<Vec<T>> {
+    let Some(bytes) = r.get_ref(at)?.as_blob_or_null()? else { return Ok(Vec::new()) };
+    rmp_serde::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Blob, Box::new(e)))
+}
+
+#[derive(Default)]
+struct Snapshot {
+    gain: [u8; 24],
+    artists: Vec<u8>,
+    moods: Vec<u8>,
+    genres: Vec<u8>,
+}
+
+impl Snapshot {
+    fn write(&mut self, st: &mut Statement, first: usize, song: &Song) -> rusqlite::Result<()> {
+        st.raw_bind_parameter(first, &song.id)?;
+        st.raw_bind_parameter(first + 1, &song.source)?;
+        st.raw_bind_parameter(first + 2, song.starred_at)?;
+        let mut cols = [RefVal::Null; MAX_COLS];
+        song_scalars(song, &mut self.gain, &mut cols);
+        cols[5] = opt_ref(&song.cover_art);
+        cols[21] = pack_list(&song.artists, &mut self.artists)?;
+        cols[32] = pack_list(&song.moods, &mut self.moods)?;
+        cols[33] = pack_list(&song.genres, &mut self.genres)?;
+        for (i, &val) in cols[..Song::COLUMNS.len()].iter().enumerate() {
+            if !matches!(val, RefVal::Null | RefVal::Int(0)) {
+                st.raw_bind_parameter(first + 3 + i, val)?;
+            }
+        }
+        st.raw_execute().map(drop)
+    }
+}
+
+pub(crate) struct QueueWriter<'a> {
+    insert: rusqlite::CachedStatement<'a>,
+    scratch: Snapshot,
+}
+
+impl<'a> QueueWriter<'a> {
+    pub(crate) fn new(c: &'a Connection) -> rusqlite::Result<Self> {
+        static SQL: OnceLock<String> = OnceLock::new();
+        let sql = SQL.get_or_init(|| format!(
+            "INSERT OR REPLACE INTO queue_songs(server, id, song_id, source, starred_at, {}) VALUES(?1, ?2, ?3, ?4, ?5{})",
+            Song::COLUMNS.join(", "), ", ?".repeat(Song::COLUMNS.len())
+        ));
+        Ok(Self { insert: c.prepare_cached(sql)?, scratch: Snapshot::default() })
+    }
+
+    pub(crate) fn write(&mut self, server: &str, row: u32, song: &Song) -> rusqlite::Result<()> {
+        let st = &mut self.insert;
+        st.clear_bindings();
+        st.raw_bind_parameter(1, server)?;
+        st.raw_bind_parameter(2, row)?;
+        self.scratch.write(st, 3, song)
+    }
+}
+
+pub(crate) struct MixedWriter<'a> {
+    insert: rusqlite::CachedStatement<'a>,
+    scratch: Snapshot,
+}
+
+impl<'a> MixedWriter<'a> {
+    pub(crate) fn new(c: &'a Connection) -> rusqlite::Result<Self> {
+        static SQL: OnceLock<String> = OnceLock::new();
+        let sql = SQL.get_or_init(|| format!(
+            "INSERT INTO mixed_playlist_songs(server, playlist, at, song_id, source, starred_at, {}) VALUES(?1, ?2, ?3, ?4, ?5, ?6{})",
+            Song::COLUMNS.join(", "), ", ?".repeat(Song::COLUMNS.len())
+        ));
+        Ok(Self { insert: c.prepare_cached(sql)?, scratch: Snapshot::default() })
+    }
+
+    pub(crate) fn write(&mut self, server: &str, playlist: &str, at: i64, song: &Song) -> rusqlite::Result<()> {
+        let st = &mut self.insert;
+        st.clear_bindings();
+        st.raw_bind_parameter(1, server)?;
+        st.raw_bind_parameter(2, playlist)?;
+        st.raw_bind_parameter(3, at)?;
+        self.scratch.write(st, 4, song)
+    }
+}
+
+/// Append the songs in the caller's transaction, leaving gaps from past edits alone.
+pub fn append_mixed(c: &Connection, playlist: &str, songs: &[Song]) -> rusqlite::Result<()> {
+    let (server, end): (String, i64) = c.prepare_cached("SELECT sid(), coalesce(max(at) + 1, 0) FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1")?
+        .query_row([playlist], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut put = MixedWriter::new(c)?;
+    for (at, song) in (end..).zip(songs) {
+        put.write(&server, playlist, at, song)?;
+    }
+    Ok(())
+}
+
+fn snapshot(r: &Row) -> rusqlite::Result<Song> {
+    let mut song = song_fields::<true>(r, 3)?;
+    song.source = r.get(1)?;
+    song.starred_at = r.get(2)?;
+    Ok(song)
+}
+
+/// The same readable rows for display and edits. The position in the list
+/// skips both holes from removals and any records this version can't read.
+fn mixed_rows<T>(c: &Connection, playlist: &str, first: u32, count: usize, take: impl Fn(i64, Song) -> T) -> rusqlite::Result<Vec<T>> {
+    static SQL: OnceLock<String> = OnceLock::new();
+    let sql = SQL.get_or_init(|| format!(
+        "SELECT at, source, starred_at, song_id, {} FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND song_id IS NOT NULL ORDER BY at",
+        Song::COLUMNS.join(", ")
+    ));
+    let mut st = c.prepare_cached(sql)?;
+    let mut rows = st.query([playlist])?;
+    let mut bad = crate::Undecodable::new("mixed playlist songs");
+    let mut out = Vec::new();
+    let mut skip = first;
+    while out.len() < count {
+        let Some(row) = rows.next()? else { break };
+        let Some(song) = bad.kept(snapshot(row))? else { continue };
+        if skip > 0 {
+            skip -= 1;
+        } else {
+            out.push(take(row.get(0)?, song));
+        }
+    }
+    Ok(out)
+}
+
+pub fn mixed_songs(c: &Connection, playlist: &str) -> rusqlite::Result<Vec<Song>> {
+    mixed_rows(c, playlist, 0, usize::MAX, |_, song| song)
+}
+
+pub fn mixed_positions(c: &Connection, playlist: &str, first: u32, last: u32) -> rusqlite::Result<Vec<i64>> {
+    mixed_rows(c, playlist, first, ((last - first) as usize).saturating_add(1), |at, _| at)
+}
+
+/// The cover of a row that moves to a group, `?3` being [`ItemKey::SOURCE_MARK`]: a song of the profile's
+/// own names it in its key.
+pub(crate) const SOURCED_COVER: &str = "CASE WHEN source IS NULL THEN cover_art || ?3 || server ELSE cover_art END";
+
+/// Replace the queue of `group` with that of its member `from`, under the same row numbers.
+pub(crate) fn copy_queued(c: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM queue_songs WHERE server=?1", [group])?;
+    let columns = Song::COLUMNS.join(", ");
+    c.execute(
+        &format!(
+            "INSERT INTO queue_songs(server, id, song_id, source, starred_at, unreadable, {columns})
+             SELECT ?2, id, song_id, coalesce(source, server), starred_at, unreadable, {} FROM queue_songs WHERE server=?1",
+            columns.replace("cover_art", SOURCED_COVER)
+        ),
+        rusqlite::params![from, group, ItemKey::SOURCE_MARK.to_string()],
+    ).map(drop)
+}
+
+/// Write only new or changed queue rows in the caller's transaction.
+pub fn put_queued(c: &Connection, songs: &[(u32, &Song)]) -> rusqlite::Result<()> {
+    if !songs.is_empty() {
+        let server: String = c.prepare_cached("SELECT sid()")?.query_row([], |r| r.get(0))?;
+        let mut put = QueueWriter::new(c)?;
+        for &(row, song) in songs {
+            put.write(&server, row, song)?;
+        }
+    }
+    Ok(())
+}
+
+/// Visit readable queue songs by row number. Gaps stay in place until the core remaps the marks.
+pub fn queued(c: &Connection, mut visit: impl FnMut(u32, Song)) -> rusqlite::Result<()> {
+    static SQL: OnceLock<String> = OnceLock::new();
+    let sql = SQL.get_or_init(|| format!("SELECT id, source, starred_at, song_id, {} FROM queue_songs WHERE server=sid() AND song_id IS NOT NULL ORDER BY id", Song::COLUMNS.join(", ")));
+    let mut st = c.prepare_cached(sql)?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, snapshot(r)?)))?;
+    let mut bad = crate::Undecodable::new("queued songs");
+    for row in rows {
+        if let Some((id, song)) = bad.kept(row)? {
+            visit(id, song);
+        }
+    }
+    Ok(())
+}
 
 pub const COPY_VIEW: &str = "index.copy_view";
 
@@ -79,7 +287,7 @@ pub const COPY_FIELDS: &[&str] = &["title", "artist", "album", "duration", "size
 pub struct CopyMember {
     pub source: Option<String>,
     pub device: bool,
-    pub revision: Option<String>,
+    pub revision: Option<crate::SongRevision>,
 }
 
 /// The smaller side of the partition is in copy_rows. A complete mirror needs no rows at all.
@@ -96,6 +304,10 @@ pub struct CopyView {
 }
 
 impl CopyView {
+    pub fn save(&self, c: &Connection) -> rusqlite::Result<()> {
+        crate::kv_put(c, COPY_VIEW, &crate::pack_index(self)?)
+    }
+
     pub fn device(&self, id: &str) -> bool {
         self.members.iter().any(|m| m.device && m.source.as_deref() == Some(id))
     }
@@ -111,18 +323,25 @@ impl CopyView {
     }
 
     pub fn saved(c: &Connection) -> rusqlite::Result<Option<Self>> {
-        Ok(crate::kv_get(c, COPY_VIEW)?.and_then(|v| serde_json::from_str(&v).ok()))
+        crate::kv_cached(c, COPY_VIEW)
     }
 
-    pub fn current(c: &Connection, members: &[CopyMember]) -> rusqlite::Result<Option<Self>> {
-        Ok(Self::saved(c)?.filter(|v| v.members == members))
+    /// Keep the view's row open so SQLite uses the same read snapshot for the
+    /// revisions and any pair lookup. Older groups can have pairs but no view.
+    pub fn with_current<T>(c: &Connection, members: &mut [CopyMember], read: impl FnOnce(Option<Self>) -> T) -> rusqlite::Result<T> {
+        let mut st = c.prepare_cached("SELECT value FROM kv WHERE server=sid() AND key=?1")?;
+        let mut rows = st.query([COPY_VIEW])?;
+        let Some(row) = rows.next()? else { return Ok(read(None)) };
+        let view: Self = crate::unpack(row, 0)?;
+        copy_revisions(c, members)?;
+        Ok(read((view.members == members).then_some(view)))
     }
 }
 
 pub fn copy_revisions(c: &rusqlite::Connection, members: &mut [CopyMember]) -> rusqlite::Result<()> {
     let mut st = c.prepare_cached("SELECT value FROM kv WHERE server=coalesce(?1,sid()) AND key=?2")?;
     for m in members {
-        m.revision = st.query_row(rusqlite::params![m.source, crate::SONG_REVISION], |r| r.get(0)).optional()?;
+        m.revision = st.query_row(rusqlite::params![m.source, crate::SONG_REVISION], |r| crate::unpack(r, 0)).optional()?;
     }
     Ok(())
 }
@@ -190,7 +409,11 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
     if at.checked_add(36).is_none_or(|end| end > cols) {
         return Err(rusqlite::Error::InvalidColumnIndex(at.saturating_add(35).min(cols)));
     }
-    let song = Song {
+    Ok(in_source(song_fields::<false>(r, at)?, opt_str(r, at + 35)?))
+}
+
+fn song_fields<const SNAPSHOT: bool>(r: &Row, at: usize) -> rusqlite::Result<Song> {
+    Ok(Song {
         id: r.get(at)?,
         title: text(r, at + 1)?,
         album: text(r, at + 2)?,
@@ -219,10 +442,7 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
             ValueRef::Blob(b) => Some(unpack_gain(b)),
             v => return Err(bad_type(r, at + 21, v)),
         },
-        artists: match opt_str(r, at + 22)? {
-            None => Vec::new(),
-            Some(t) => unpack_artists(t),
-        },
+        artists: if SNAPSHOT { read_list(r, at + 22)? } else { opt_str(r, at + 22)?.map_or_else(Vec::new, unpack_artists) },
         created: opt_text(r, at + 23)?,
         play_count: number(r, at + 24)?,
         played: opt_text(r, at + 25)?,
@@ -233,19 +453,13 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         bpm: number(r, at + 30)?,
         comment: opt_text(r, at + 31)?,
         grouping: opt_text(r, at + 32)?,
-        moods: match opt_str(r, at + 33)? {
-            None | Some("") => Vec::new(),
-            Some(t) => unpack_moods(t),
-        },
-        genres: match opt_str(r, at + 34)? {
-            None | Some("") | Some("[]") => Vec::new(),
-            Some(t) => serde_json::from_str(t).unwrap_or_default(),
-        },
+        moods: if SNAPSHOT { read_list(r, at + 33)? } else { opt_str(r, at + 33)?.map_or_else(Vec::new, unpack_list) },
+        // A damaged index list leaves the primary tag available. A snapshot must round-trip in full.
+        genres: if SNAPSHOT { read_list(r, at + 34)? } else { read_list(r, at + 34).unwrap_or_default() },
         source: None,
         line: String::new(),
     }
-    .dressed();
-    Ok(in_source(song, opt_str(r, at + 35)?))
+    .dressed())
 }
 
 /// The album whose [`ALBUM`] columns start at `at`.
@@ -264,7 +478,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         starred: flag(r, g(9))?,
         starred_at: None,
         is_external: flag(r, g(10))?,
-        release_types: r.get_ref(g(11))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        release_types: r.get_ref(g(11))?.as_str_or_null()?.map_or_else(Vec::new, unpack_list),
         is_compilation: flag(r, g(12))?,
         user_rating: number(r, g(13))? as u8,
         play_count: number(r, g(14))?,
@@ -272,7 +486,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         explicit_status: explicit(number(r, g(16))?),
         music_brainz_id: r.get(g(17))?,
         grouping: r.get(g(18))?,
-        moods: r.get_ref(g(19))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        moods: r.get_ref(g(19))?.as_str_or_null()?.map_or_else(Vec::new, unpack_list),
         release_date: ReleaseDate::from_number(int(r, g(20))?),
         original_release_date: ReleaseDate::from_number(int(r, g(21))?),
         source: None,
@@ -405,29 +619,60 @@ fn pack_artists_into<'a>(a: &[ArtistRef], out: &'a mut String) -> RefVal<'a> {
     RefVal::Text(out.as_str())
 }
 
-/// `genres` as a JSON array; none for none (the song's `genre` is all).
-fn genres_into<'a>(genres: &[String], out: &'a mut Vec<u8>) -> RefVal<'a> {
-    out.clear();
-    if genres.is_empty() || serde_json::to_writer(&mut *out, genres).is_err() {
-        return RefVal::Null;
-    }
-    std::str::from_utf8(out).map_or(RefVal::Null, RefVal::Text)
+/// A song's list takes precedence over its single tag. A damaged list still has that tag.
+pub fn genres<'a>(genre: Option<&'a str>, packed: Option<&'a [u8]>) -> impl Iterator<Item = &'a str> {
+    let (one, many) = genre_list(genre, packed);
+    one.into_iter().chain(many)
 }
 
-/// Whether row `i` is a song of the genre in SQL parameter `param` (`?1`), ignoring ASCII case: its
-/// `genre`, or one of its other `genres`, walked only for a song with more than one. Rows are scanned:
-/// no index holds each genre.
+// A source may send a list even for a single genre. Borrow it without allocating a vector.
+fn genre_list<'a>(genre: Option<&'a str>, packed: Option<&'a [u8]>) -> (Option<&'a str>, Vec<&'a str>) {
+    let Some(bytes) = packed else { return (genre, Vec::new()) };
+    if let Ok([one]) = rmp_serde::from_slice::<[&str; 1]>(bytes) {
+        return (Some(one), Vec::new());
+    }
+    let many = rmp_serde::from_slice::<Vec<&str>>(bytes).unwrap_or_default();
+    (genre.filter(|_| many.is_empty()), many)
+}
+
+/// The library uses SQLite NOCASE (ASCII). Smart playlists also support Unicode and
+/// partial matches, with the search text already folded by their compiler.
+pub(crate) fn genre_functions(c: &Connection, flags: rusqlite::functions::FunctionFlags) -> rusqlite::Result<()> {
+    let register = |name, matches: fn(&str, &str) -> bool| {
+        c.create_scalar_function(name, 3, flags, move |ctx| {
+            let genre = ctx.get_raw(0).as_str().ok();
+            let packed = ctx.get_raw(1).as_blob().ok();
+            let wanted = ctx.get_raw(2).as_str()?;
+            Ok(genres(genre, packed).any(|tag| matches(tag, wanted)))
+        })
+    };
+    fn fold(tag: &str, wanted: &str) -> String {
+        if wanted.is_ascii() { tag.to_ascii_lowercase() } else { tag.to_lowercase() }
+    }
+    c.create_scalar_function("other_genre", 2, flags, |ctx| {
+        // The primary tag was already compared in SQL.
+        let (_, many) = genre_list(None, ctx.get_raw(0).as_blob().ok());
+        if many.is_empty() {
+            return Ok(false);
+        }
+        let wanted = ctx.get_raw(1).as_str()?;
+        Ok(many.iter().any(|tag| tag.eq_ignore_ascii_case(wanted)))
+    })?;
+    register("genre_is", |tag, v| if v.is_ascii() { tag.eq_ignore_ascii_case(v) } else { tag.to_lowercase() == v })?;
+    register("genre_contains", |tag, v| fold(tag, v).contains(v))?;
+    register("genre_starts", |tag, v| fold(tag, v).starts_with(v))?;
+    register("genre_ends", |tag, v| fold(tag, v).ends_with(v))
+}
+
+/// Whether row `i` matches a genre, ignoring ASCII case. A single tag needs no function call.
 pub fn has_genre(param: &str) -> String {
     has_genre_of("i", param)
 }
 
 /// [`has_genre`] for the row named `row` in the query.
 pub fn has_genre_of(row: &str, param: &str) -> String {
-    format!("({row}.genre = {param} COLLATE NOCASE OR (json_array_length({row}.genres) > 1 AND EXISTS(SELECT 1 FROM json_each({row}.genres) WHERE value = {param} COLLATE NOCASE)))")
+    format!("({row}.genre = {param} COLLATE NOCASE OR ({row}.genres IS NOT NULL AND other_genre({row}.genres, {param})))")
 }
-
-/// Row `i`'s genres, one row each as `genre_each.value`, to join: every one of `genres`, else `genre`.
-pub const EACH_GENRE: &str = "json_each(coalesce(i.genres, json_array(i.genre))) genre_each";
 
 /// The table `items i` for a query that reads every item `rows` selects. An index hands them over in the order
 /// of their ids, which is random, so past what the page cache holds nearly each one is another read of a page:
@@ -483,21 +728,12 @@ fn unpack_artists(t: &str) -> Vec<ArtistRef> {
     t.split(RECORD).map(artist).collect()
 }
 
-fn unpack_moods(t: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for s in t.split(RECORD) {
-        if !s.is_empty() {
-            out.push(s.to_owned());
-        }
-    }
-    out
+fn unpack_list(t: &str) -> Vec<String> {
+    t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
 fn opt_ref(s: &Option<String>) -> RefVal<'_> {
-    match s.as_deref() {
-        None => RefVal::Null,
-        Some(t) => RefVal::Text(t),
-    }
+    s.as_deref().map_or(RefVal::Null, RefVal::Text)
 }
 
 fn date_ref(date: Option<ReleaseDate>) -> RefVal<'static> {
@@ -513,14 +749,13 @@ pub enum RefVal<'a> {
     Blob(&'a [u8]),
 }
 
-impl RefVal<'_> {
-    fn matches(self, read: ValueRef<'_>) -> bool {
-        match (read, self) {
-            (ValueRef::Null, Self::Null) => true,
-            (ValueRef::Integer(a), Self::Int(b)) => a == b,
-            (ValueRef::Text(a), Self::Text(b)) => a == b.as_bytes(),
-            (ValueRef::Blob(a), Self::Blob(b)) => a == b,
-            _ => false,
+impl<'a> RefVal<'a> {
+    fn borrowed(self) -> ValueRef<'a> {
+        match self {
+            Self::Null => ValueRef::Null,
+            Self::Int(n) => ValueRef::Integer(n),
+            Self::Text(s) => ValueRef::Text(s.as_bytes()),
+            Self::Blob(b) => ValueRef::Blob(b),
         }
     }
 
@@ -536,12 +771,7 @@ impl RefVal<'_> {
 
 impl ToSql for RefVal<'_> {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match *self {
-            Self::Null => ToSqlOutput::Borrowed(ValueRef::Null),
-            Self::Int(n) => ToSqlOutput::Borrowed(ValueRef::Integer(n)),
-            Self::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
-            Self::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
-        })
+        Ok(ToSqlOutput::Borrowed(self.borrowed()))
     }
 }
 
@@ -615,49 +845,53 @@ impl Item for Song {
     }
 
     fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize {
-        let gain = match &self.replay_gain {
-            None => RefVal::Null,
-            Some(g) => {
-                pack_gain_into(g, &mut scratch.gain);
-                RefVal::Blob(&scratch.gain)
-            }
-        };
-        out[0] = RefVal::Text(&self.title);
-        out[1] = RefVal::Text(&self.album);
-        out[2] = RefVal::Text(&self.artist);
-        out[3] = opt_ref(&self.album_id);
-        out[4] = opt_ref(&self.artist_id);
+        song_scalars(self, &mut scratch.gain, out);
         out[5] = cover_ref(&self.cover_art);
-        out[6] = RefVal::Int(self.duration.into());
-        out[7] = RefVal::Int(self.track.into());
-        out[8] = RefVal::Int(self.disc_number.into());
-        out[9] = RefVal::Int(self.year.into());
-        out[10] = opt_ref(&self.genre);
-        out[11] = RefVal::Text(&self.suffix);
-        out[12] = RefVal::Text(&self.content_type);
-        out[13] = RefVal::Int(self.bit_rate.into());
-        out[14] = RefVal::Int(self.size as i64);
-        out[15] = RefVal::Int(self.sampling_rate.into());
-        out[16] = RefVal::Int(self.bit_depth.into());
-        out[17] = RefVal::Int(self.user_rating.into());
-        out[18] = RefVal::Int(self.starred.into());
-        out[19] = RefVal::Int(self.is_external.into());
-        out[20] = gain;
         out[21] = pack_artists_into(&self.artists, &mut scratch.artists);
-        out[22] = opt_ref(&self.created);
-        out[23] = RefVal::Int(self.play_count.into());
-        out[24] = opt_ref(&self.played);
-        out[25] = opt_ref(&self.path);
-        out[26] = RefVal::Int(explicit_number(self.explicit_status));
-        out[27] = RefVal::Int(self.channel_count.into());
-        out[28] = opt_ref(&self.music_brainz_id);
-        out[29] = RefVal::Int(self.bpm.into());
-        out[30] = opt_ref(&self.comment);
-        out[31] = opt_ref(&self.grouping);
         out[32] = join_into(&self.moods, &mut scratch.moods);
-        out[33] = genres_into(&self.genres, &mut scratch.genres);
-        34
+        out[33] = pack_list(&self.genres, &mut scratch.genres).expect("strings serialize into memory");
+        Self::COLUMNS.len()
     }
+}
+
+fn song_scalars<'a>(song: &'a Song, gain: &'a mut [u8; 24], out: &mut [RefVal<'a>; MAX_COLS]) {
+    let gain = match &song.replay_gain {
+        None => RefVal::Null,
+        Some(g) => {
+            pack_gain_into(g, gain);
+            RefVal::Blob(gain)
+        }
+    };
+    out[0] = RefVal::Text(&song.title);
+    out[1] = RefVal::Text(&song.album);
+    out[2] = RefVal::Text(&song.artist);
+    out[3] = opt_ref(&song.album_id);
+    out[4] = opt_ref(&song.artist_id);
+    out[6] = RefVal::Int(song.duration.into());
+    out[7] = RefVal::Int(song.track.into());
+    out[8] = RefVal::Int(song.disc_number.into());
+    out[9] = RefVal::Int(song.year.into());
+    out[10] = opt_ref(&song.genre);
+    out[11] = RefVal::Text(&song.suffix);
+    out[12] = RefVal::Text(&song.content_type);
+    out[13] = RefVal::Int(song.bit_rate.into());
+    out[14] = RefVal::Int(song.size as i64);
+    out[15] = RefVal::Int(song.sampling_rate.into());
+    out[16] = RefVal::Int(song.bit_depth.into());
+    out[17] = RefVal::Int(song.user_rating.into());
+    out[18] = RefVal::Int(song.starred.into());
+    out[19] = RefVal::Int(song.is_external.into());
+    out[20] = gain;
+    out[22] = opt_ref(&song.created);
+    out[23] = RefVal::Int(song.play_count.into());
+    out[24] = opt_ref(&song.played);
+    out[25] = opt_ref(&song.path);
+    out[26] = RefVal::Int(explicit_number(song.explicit_status));
+    out[27] = RefVal::Int(song.channel_count.into());
+    out[28] = opt_ref(&song.music_brainz_id);
+    out[29] = RefVal::Int(song.bpm.into());
+    out[30] = opt_ref(&song.comment);
+    out[31] = opt_ref(&song.grouping);
 }
 
 impl Item for Album {
@@ -734,7 +968,7 @@ impl Item for Artist {
 
 /// Whether the row read, from its column `first` on, holds `cols`.
 fn holds(r: &Row, cols: &[RefVal<'_>], first: usize) -> bool {
-    cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| val.matches(v)))
+    cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| v == val.borrowed()))
 }
 
 /// How the index's row of an item compares with a record of it.
@@ -950,13 +1184,13 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
             let unchanged = holds(r, cols, 1);
             if !unchanged && T::KIND == ItemKind::Song && !scratch.matching_changed {
                 scratch.matching_changed = T::COLUMNS.iter().enumerate().any(|(i, name)| {
-                    COPY_FIELDS.contains(name) && !r.get_ref(i + 1).is_ok_and(|v| cols[i].matches(v))
+                    COPY_FIELDS.contains(name) && !r.get_ref(i + 1).is_ok_and(|v| v == cols[i].borrowed())
                 });
             }
             // The fields in write_text are exactly the naturally sorted fields.
             // New contentless FTS indexes keep tokens, so compare the original
             // values here before overwriting them in items.
-            let same_text = unchanged || T::SORTED_IDX.iter().all(|&i| r.get_ref(i + 1).is_ok_and(|v| cols[i].matches(v)));
+            let same_text = unchanged || T::SORTED_IDX.iter().all(|&i| r.get_ref(i + 1).is_ok_and(|v| v == cols[i].borrowed()));
             Ok((r.get::<_, i64>(0)?, unchanged, same_text))
         }).optional()?;
         let rowid = match old {

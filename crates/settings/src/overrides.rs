@@ -6,7 +6,7 @@
 use nori_model::TransitionPrefs;
 use nori_player::stage::{Prepares, StageSpec};
 
-use crate::settings::{set_by_name, StoredPrefs};
+use crate::settings::{set_named, StoredPrefs};
 
 /// What the enabled plugins lay over nori's settings: their overrides (key and value as text, in the
 /// plugins' order), their sound stages, and what they make of songs as they are read. Empty with
@@ -109,9 +109,7 @@ pub fn overridable(key: &str) -> bool {
 pub fn effective(stored: &StoredPrefs, overrides: &[(String, String)]) -> StoredPrefs {
     let mut p = stored.clone();
     for (key, text) in overrides {
-        if let Some(c) = set_by_name(&p, key, text) {
-            p = c.prefs;
-        }
+        set_named(&mut p, key, text);
     }
     p
 }

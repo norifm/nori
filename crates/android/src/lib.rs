@@ -7,8 +7,8 @@
 
 use std::ffi::{c_void, CStr};
 
-use jni::objects::JString;
-use jni::sys::{jint, jstring, JNINativeMethod, JNI_ERR, JNI_OK, JNI_VERSION_1_6};
+use jni::objects::{JByteArray, JObject, JObjectArray, JString};
+use jni::sys::{jint, jobjectArray, jstring, JNINativeMethod, JNI_ERR, JNI_OK, JNI_VERSION_1_6};
 use jni::JNIEnv;
 
 include!(concat!(env!("OUT_DIR"), "/uniffi_bindgen_kotlin_jni.uniffi.rs"));
@@ -186,31 +186,58 @@ pub(crate) fn java_string(env: &JNIEnv, s: &str) -> jstring {
     env.new_string(s).map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
-/// Runs `f` on a Java string's contents; None for null.
+/// All string parameters and array elements have a String descriptor checked by the JVM.
+fn chars<'local, 's: 'r, 'r>(env: &JNIEnv<'local>, s: &'r JString<'s>) -> jni::errors::Result<jni::strings::JavaStr<'local, 's, 'r>> {
+    // SAFETY: the registered types above let us skip get_string's two class lookups per string.
+    unsafe { env.get_string_unchecked(s) }
+}
+
 pub(crate) fn with_str<R>(env: &JNIEnv, s: &JString, f: impl FnOnce(&str) -> R) -> Option<R> {
-    if s.is_null() {
-        return None;
-    }
-    // SAFETY: registered signatures declare this parameter a java.lang.String, so the JVM has checked the
-    // type; the checked `get_string` would repeat that check with class lookups on every call.
-    let v = unsafe { env.get_string_unchecked(s) }.ok()?;
+    let v = chars(env, s).ok()?;
     let v: std::borrow::Cow<str> = (&v).into();
     Some(f(&v))
 }
 
-/// `f` given the item key Kotlin passes as its source (null: the profile's own) and its id.
-pub(crate) fn with_key<R>(env: &JNIEnv, source: &JString, id: &JString, f: impl FnOnce(&nori_core::ItemKey) -> R) -> Option<R> {
-    let source = string(env, source);
-    with_str(env, id, |id| f(&nori_core::ItemKey { source, id: id.to_string() }))
-}
-
-/// The item key whose text ([`nori_core::ItemKey::text`]) Kotlin passes: a player's item id, a download's.
-pub(crate) fn key_of_text(env: &JNIEnv, text: &JString) -> Option<nori_core::ItemKey> {
-    with_str(env, text, nori_core::ItemKey::from_text)
-}
-
 pub(crate) fn string(env: &JNIEnv, s: &JString) -> Option<String> {
-    with_str(env, s, str::to_string)
+    chars(env, s).ok().map(String::from)
+}
+
+/// Kotlin uses null for the profile's own source.
+pub(crate) fn item_key(env: &JNIEnv, source: &JString, id: &JString) -> Option<nori_core::ItemKey> {
+    Some(nori_core::ItemKey { source: string(env, source), id: string(env, id)? })
+}
+
+/// Release each local reference before the next, even for thousands of cache files.
+fn string_at(env: &mut JNIEnv, array: &JObjectArray, index: jint) -> jni::errors::Result<String> {
+    let element = env.get_object_array_element(array, index)?;
+    let s = env.auto_local(JString::from(element));
+    chars(env, &s).map(String::from)
+}
+
+/// A cache entry needs every part, in order. Never hand a partial list to the engine.
+pub(crate) fn strings<T: From<String>>(env: &mut JNIEnv, array: &JObjectArray) -> jni::errors::Result<Vec<T>> {
+    let n = env.get_array_length(array)?;
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        out.push(T::from(string_at(env, array, i)?));
+    }
+    Ok(out)
+}
+
+pub(crate) fn java_strings(env: &mut JNIEnv, strings: &[String]) -> jni::errors::Result<jobjectArray> {
+    let array = env.new_object_array(strings.len() as jint, "java/lang/String", JObject::null())?;
+    for (i, s) in strings.iter().enumerate() {
+        let value = env.auto_local(env.new_string(s)?);
+        env.set_object_array_element(&array, i as jint, &*value)?;
+    }
+    Ok(array.into_raw())
+}
+
+/// Copy Java bytes directly into the caller's buffer.
+pub(crate) fn read_bytes(env: &JNIEnv, array: &JByteArray, buf: &mut [u8]) -> jni::errors::Result<()> {
+    // SAFETY: i8 and u8 have identical size, alignment and valid bit patterns.
+    let into = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) };
+    env.get_byte_array_region(array, 0, into)
 }
 
 /// Objects Kotlin holds by number. A number, not a pointer, so a door called with a handle already let go
@@ -233,6 +260,13 @@ impl<T> Handles<T> {
 
     pub(crate) fn get(&self, h: jni::sys::jlong) -> Option<std::sync::Arc<T>> {
         self.live.lock().iter().find(|(k, _)| *k == h).map(|(_, t)| t.clone())
+    }
+
+    /// A late callback on a released handle does nothing. Run outside the table lock.
+    pub(crate) fn run<R>(&self, h: jni::sys::jlong, f: impl FnOnce(&T) -> R) {
+        if let Some(t) = self.get(h) {
+            f(&t);
+        }
     }
 
     pub(crate) fn remove(&self, h: jni::sys::jlong) -> Option<std::sync::Arc<T>> {

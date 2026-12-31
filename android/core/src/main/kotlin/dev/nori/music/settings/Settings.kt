@@ -72,7 +72,7 @@ val StoredPrefs.effectivePreampDb: Float
         Preamp.db
     }
 
-/** The part of the settings a sound profile remembers; its JSON is read and written by the core (`settings.rs`). */
+/** The settings a sound profile remembers. Rust stores them in `nori-settings`. */
 typealias Sound = SoundSettings
 
 fun StoredPrefs.sound(): Sound = prefsSound(this)

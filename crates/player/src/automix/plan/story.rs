@@ -412,7 +412,7 @@ mod tests {
         s.part_singers = true;
         let mut room = Room::new(Some(&a), Some(&b), a.duration_ms, b.duration_ms, &s);
         room.loose = true;
-        let other = |b| beat_matched(&a, b, room, &s, "", false, true).unwrap().second.into_iter().max_by(|x, y| x.worth.total_cmp(&y.worth)).unwrap();
+        let other = |b| beat_matched(&a, b, room, &s, None, false, true).unwrap().second.into_iter().max_by(|x, y| x.worth.total_cmp(&y.worth)).unwrap();
         let mut m = other(&b);
         let story = Story::of(&a, &b);
         assert_eq!(story.loss(&m.plan), 0.0);

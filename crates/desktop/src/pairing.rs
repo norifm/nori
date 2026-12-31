@@ -3,6 +3,7 @@
 //! this only words and draws it.
 
 use nori_core::sync::{PairingView, ServerInUse, ServerTyped, Syncing};
+use nori_words::tr;
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 
 use crate::session::Msg;
@@ -109,7 +110,7 @@ impl Sheet {
             // The sheet closes: the core's notice says the new device was paired, and this one says Paired.
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
-            (_, PairingView::Merging { .. }) => Shown { stage: MERGING, line: words::merging_groups().into(), ..Shown::default() },
+            (_, PairingView::Merging { .. }) => Shown { stage: MERGING, line: tr("Merging device groups…").into(), ..Shown::default() },
             (_, PairingView::Waiting { name, .. }) => Shown { stage: AGREED, line: words::waiting_for(name), ..Shown::default() },
             (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::pair_reaching_server()),

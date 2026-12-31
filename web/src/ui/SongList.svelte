@@ -6,7 +6,7 @@
   // `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
   // place (a playlist's); `one`, a click plays that song alone (a search's results). Each seal is the core's,
   // asked again once the marks move elsewhere (`sealed`).
-  import { library, sealed } from "../state/library.svelte";
+  import { sealed } from "../state/library.svelte";
   import { keyed } from "../state/shortcuts.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
@@ -56,7 +56,7 @@
     play,
     shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id, source),
     queue: (next: boolean) => player.enqueue([s], next),
-    star: () => !s.unsealed && library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
+    star: () => !s.unsealed && player.star("song", s.id, s.source, !seal(s)),
   });
 </script>
 

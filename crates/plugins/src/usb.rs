@@ -343,8 +343,8 @@ impl Plugins {
 
 impl Plugins {
     fn unallowed(&self, id: &str) -> Vec<UsbDevice> {
-        let Some(i) = self.running().into_iter().find(|i| i.manifest.id == id) else { return Vec::new() };
+        let Some(manifest) = self.running_manifest(id) else { return Vec::new() };
         let Ok(platform) = self.usb.platform() else { return Vec::new() };
-        self.usb.attached(&i.manifest).into_iter().filter(|d| platform.allowed(d.id.clone()).is_err()).collect()
+        self.usb.attached(&manifest).into_iter().filter(|d| platform.allowed(d.id.clone()).is_err()).collect()
     }
 }

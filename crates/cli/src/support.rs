@@ -2,6 +2,7 @@
 //! checkout page given last while its seal has not come. Stripe's checkout page in the browser takes the
 //! payment (`nori_host::support::checkout`); its link and QR code are shown for a terminal with no browser.
 
+use nori_words::tr;
 use nori_core::settings::Supporter;
 use nori_core::support::{support_choice, support_currencies, support_first_choice, Cadence, SupportChoice, SupportPick};
 
@@ -92,16 +93,15 @@ impl Support {
         let c = &self.choice;
         match self.line(supporter)? {
             Line::Monthly => {
-                use crate::text::{support_card, support_keep, support_monthly_title, support_stop};
-                let title = format!("{} · {}", support_monthly_title(), crate::text::support_monthly(supporter.ends));
-                let then = if supporter.ends.is_some() { (support_keep(), "keep") } else { (support_stop(), "stop") };
-                let options = [(support_card(), "card"), then].map(|(words, value)| (words.to_string(), value.to_string())).to_vec();
+                let title = format!("{} · {}", tr("Monthly support"), crate::text::support_monthly(supporter.ends));
+                let then = if supporter.ends.is_some() { (tr("Keep going"), "keep") } else { (tr("Stop"), "stop") };
+                let options = [(tr("Card and receipts"), "card"), then].map(|(words, value)| (words.to_string(), value.to_string())).to_vec();
                 Some(Opened::Overlay(Overlay::Picker { title, options, sel: Sel::default(), target: Target::SupportMonthly }))
             }
             Line::Amount => {
                 self.choose(c.currency.code.clone(), c.cadence, SupportPick::Other);
                 let text = self.choice.other.clone();
-                Some(Opened::Overlay(Overlay::Input { title: crate::text::support_other().into(), text, secret: false, target: Target::SupportOther }))
+                Some(Opened::Overlay(Overlay::Input { title: tr("Other").into(), text, secret: false, target: Target::SupportOther }))
             }
             Line::EveryMonth => {
                 self.toggle_monthly();
@@ -110,8 +110,8 @@ impl Support {
             Line::Currency => {
                 let all = support_currencies();
                 let at = all.iter().position(|x| x.code == c.currency.code).unwrap_or(0);
-                let options = all.iter().map(|x| (format!("{}  {}", x.code, crate::i18n_gen::tr_dyn(nori_host::support::currency_name(&x.code))), x.code.clone())).collect();
-                Some(Opened::Overlay(Overlay::Picker { title: crate::text::support_currency().into(), options, sel: Sel::on(at), target: Target::SupportCurrency }))
+                let options = all.iter().map(|x| (format!("{}  {}", x.code, tr(nori_host::support::currency_name(&x.code))), x.code.clone())).collect();
+                Some(Opened::Overlay(Overlay::Picker { title: tr("Currency").into(), options, sel: Sel::on(at), target: Target::SupportCurrency }))
             }
             Line::Give => c.amount.map(|_| Opened::Cmds(vec![Cmd::SupportGive(Box::new(c.clone()))])),
         }

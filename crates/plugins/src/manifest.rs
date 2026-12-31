@@ -631,8 +631,12 @@ impl Manifest {
         self.extends("slots") && !self.shelves.is_empty()
     }
 
+    pub(crate) fn subscriptions(&self) -> &[Hook] {
+        if self.extends("hooks") { &self.hooks } else { &[] }
+    }
+
     pub fn hears(&self, h: Hook) -> bool {
-        self.extends("hooks") && self.hooks.contains(&h)
+        self.subscriptions().contains(&h)
     }
 
     /// Whether it reaches Bluetooth devices.

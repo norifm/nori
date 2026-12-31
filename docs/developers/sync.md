@@ -236,8 +236,8 @@ The code is one link, also the QR code's text:
 nori://pair#v=<version>&s=<server>&r=<meeting room>&l=<lock>&n=<name>&k=<p|d|t|v|b>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>[&m=1]]
 ```
 
-A device without peers shows version 1. A device with peers shows version 2 so that an older scanner
-asks for an update instead of starting another group. `m=1` offers a merge on the group's relay.
+Version 3 identifies the binary pairing exchange. A scanner seeing a different version asks for an
+update before connecting. `m=1` offers a merge on the group's relay.
 `s` and `n` are base64url text. `k` says what the device is, for its icon: a phone, a computer, a
 terminal or a TV. `p` says whether the device plays plugins' profiles. `e` is the server's
 time in Unix ms when the code dies, five minutes after it was made. `g` and `t` come from a device in a
@@ -352,7 +352,7 @@ A wrong or missing key is `Refusal::AuthKey`. The last character checks the othe
 
 ## The group on a device
 
-`Kept` holds the group (`Group`) and the profile sync (`Book`). It is JSON in the app database's
+`Kept` holds the group (`Group`) and the profile sync (`Book`). The app saves it as MessagePack in the database's
 `app_kv` table under `syncGroup`, beside the saved profiles and their sign-ins. It has the same
 protection as they do: the app's own storage on each platform.
 
@@ -382,11 +382,11 @@ queue pages also use it. The receiver checks the connection
 and sequence before inflating and caps decoded bytes. Profile credentials, keys and a jam's
 share addresses never enter the compressor.
 
-The initial exchange, the direct profile exchange on a local network and the encrypted copy are JSON.
-The envelope names the versions that can read it, so a device too old for the binary messages says it
-needs an update. A transport only handles opaque frames and connection events.
+The initial exchange, direct LAN messages, and the encrypted copy use named MessagePack fields.
+When a device reads an old copy, it replaces it only if the server still holds that version.
+An unreadable copy stays intact. The relay handles opaque frames and connection events.
 
-Both devices need version 3 of the encrypted group messages for live sync. The relay protocol
+Upgrade paired devices together. Live sync needs version 4 of the encrypted group messages. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.
 Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
 merge rules to handle duplicates.
@@ -459,7 +459,7 @@ profile, so its downloads, history and queue stay with it.
 
 ### What travels
 
-A profile travels as the profile list stores it (`server_json` in `nori-settings`). Its local ID,
+A profile travels as named fields (`server_json` in `nori-settings`). Its local ID,
 folder paths, client certificate, proxy, Wi-Fi only and **Sync this profile** switch stay on the device,
 and so does [an address of its own](#a-devices-own-address). Local files
 and profile groups have no sign-in. Omitting empty sign-in fields on every client lets a browser
@@ -780,8 +780,8 @@ handles remote reads, so the smaller startup module cannot browse the other devi
 own. Connecting loads the player without starting playback or asking for a local folder.
 
 An unanswered catalog read retries once after three seconds. A disconnect cancels pending
-reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB before
-encoding. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the
+reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB of uncompressed
+MessagePack. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the
 Jam's separate admission and read path.
 
 Favorites and playlists stay beside the files. A paired device reads them on demand, so library
@@ -1002,7 +1002,7 @@ The core joins the room when that profile's remote starts.
 
 The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
 to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
-jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed
+jam's epoch key (`JamEpoch`). The messages use named MessagePack fields. Update the host and guests together. Nori compresses the state
 (`pack_state`). Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
 hour of 20 songs weighs about 62 KB sealed, where JSON weighed 291 KB (`a_jams_hour_stays_small`). A
 state larger than the server's message (`JAM_MOST`) leaves out the songs farthest from the one playing

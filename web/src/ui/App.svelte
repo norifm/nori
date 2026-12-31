@@ -10,6 +10,7 @@
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
   import { untrack } from "svelte";
+  import { pack, unpack } from "../records";
   import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp } from "../state/hostConfig.svelte";
@@ -34,7 +35,8 @@
   import AddProfile from "./AddProfile.svelte";
   import Confirm from "./Confirm.svelte";
   import ProfileMark from "./ProfileMark.svelte";
-  import type { Profile, Profiles } from "../state/types";
+  import { profileName, savedProfiles } from "../state/sources.svelte";
+  import type { Profile } from "../state/types";
   import Shell from "./Shell.svelte";
   import Icon from "./Icon.svelte";
   import QuickConnect from "./QuickConnect.svelte";
@@ -58,7 +60,8 @@
   /** The install has no profile yet (`first_run`). */
   let first = $state(false);
   /** Where the first run's welcome is (`welcome`): its page, the sources picked by id, and what is due. */
-  let welcome = $state.raw({ sources: [] as string[], page: "picking", picked: [] as string[], added: [] as string[], then: "nothing" });
+  type WelcomeState = { sources: string[]; picked: string[]; added: string[]; page: "picking" | "installing" | "signingIn" | "done"; then: "nothing" | "install" | "questions" };
+  let welcome = $state.raw<WelcomeState>({ sources: [], page: "picking", picked: [], added: [], then: "nothing" });
   /** Several sources picked: the one whose sign-in shows over their list, null for the list. */
   let connecting = $state<string | null>(null);
   const several = $derived(first && welcome.page === "signingIn" && welcome.picked.length > 1);
@@ -127,8 +130,8 @@
 
   /** Reads the repair again: as the app opens, and once a profile's core did, which may have repaired. */
   async function repairAsked() {
-    const repair = await ask<string | null>("repair");
-    if (repair) repaired = JSON.parse(repair);
+    const repair = await ask("repair");
+    if (repair) repaired = unpack(repair);
   }
   // Another profile opened, or another worker took the session over: its databases opened there, and
   // may have been repaired as they did.
@@ -141,22 +144,18 @@
     const tab = window.open("about:blank", "_blank");
     if (!tab) return;
     tab.opener = null;
-    tab.location.href = await ask<string>("crash_issue_link", navigator.userAgent, crash);
+    tab.location.href = await ask("crash_issue_link", navigator.userAgent, crash);
   }
-  $effect(() => {
-    if (library.opened > 0) void repairAsked();
-  });
   // Another worker took over: the unpaired notice as its sync has it.
   onRestart(() => void sync.read().catch(() => {}));
   $effect(() => {
-    if (library.opened > 0 && !document.hidden) void syncImports();
+    if (!library.opened) return;
+    void repairAsked();
+    if (!document.hidden) void syncImports();
+    importClose(); // An import belongs to the previous profile.
   });
   $effect(() => {
     if (covers.tries) untrack(() => player.coversAgain());
-  });
-  // An import's matches are the last profile's songs: it ends.
-  $effect(() => {
-    if (library.opened > 0) importClose();
   });
 
   function enter() {
@@ -164,7 +163,6 @@
     // A profile came to be open (at start, signed in, or opened again after it did not): the one step
     // that drops what the page kept of another's, as every switch does.
     remote.switched();
-    void repairAsked();
     // Where sync stands from the start: another device having unpaired this browser stands over every page
     // until closed.
     void sync.read().then(() => sync.askMoved()).catch(() => {});
@@ -181,14 +179,13 @@
   let gateProfiles = $state.raw<Profile[]>([]);
   let gateAdding = $state(false);
   async function gateRead() {
-    const p = JSON.parse(await ask<string>("profiles")) as Profiles;
+    const p = await savedProfiles();
     // The one that didn't open is listed even as a group's member: it is the one to remove.
     gateProfiles = p.list.some((s) => s.on) ? p.list : [...p.saved.filter((s) => s.on), ...p.list];
   }
   $effect(() => {
     if (ui.unopened) void gateRead();
   });
-  const gateName = (p: Profile) => p.label || W.provider(p.kind);
   const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.user);
 
   /** Another saved profile opened from the gate: the pages show, as at a start; one that doesn't open says so. */
@@ -203,11 +200,11 @@
 
   /** The profile that doesn't open removed, once asked: the next one opens, or with none left, sign-in. */
   async function removeUnopened(p: Profile) {
-    if (!(await ui.confirm(W.removeProfileTitle(gateName(p)), W.removeProfileLine, W.remove))) return;
+    if (!(await ui.confirm(W.removeProfileTitle(profileName(p)), W.removeProfileLine, W.remove))) return;
     busy = true;
     try {
       let left = "";
-      const opened = await ui.opening(async () => (left = await ask<string>("profile_remove", p.id)));
+      const opened = await ui.opening(async () => (left = await ask("profile_remove", p.id)));
       if (left === "None") signedOut();
       else if (opened) enter();
     } catch {
@@ -226,7 +223,7 @@
     busy = true;
     try {
       let saved = false;
-      if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) return;
+      if (!(await ui.opening(async () => (saved = await ask("resume"))))) return;
       if (saved) enter();
       else signedOut();
     } finally {
@@ -276,14 +273,14 @@
    * are. A question whose settings the host set (`NORI_SETTINGS`) goes unasked. */
   async function questions() {
     if (hostConfig.skipSetup) return;
-    const steps = JSON.parse(await ask<string>("setup_steps", hostConfig.settings.map(([name]) => name).join(","))) as { step: string; answers: string[] }[];
+    const steps = unpack(await ask("setup_steps", hostConfig.settings.map(([name]) => name).join(","))) as { step: string; answers: string[] }[];
     if (steps.length) setup = steps;
   }
 
   /** The settings the host sets in a browser's first run (`NORI_SETTINGS`), each as Settings changes it. */
   async function hostSettings() {
     for (const [name, value] of hostConfig.settings) {
-      if (!(await ask<boolean>("setting", name, value))) console.warn(`NORI_SETTINGS: no setting ${name}=${value}`);
+      if (!(await ask("setting", name, value))) console.warn(`NORI_SETTINGS: no setting ${name}=${value}`);
     }
   }
 
@@ -376,7 +373,8 @@
    * shows in the player's place (true). */
   async function openShared(link: string, app: string, signedIn: boolean): Promise<boolean> {
     type At = { at: "here"; kind: string; id: string; source: string | null } | { at: "elsewhere"; name: string; public: string | null };
-    const at = JSON.parse((await ask<string | null>("shared_at", link)) ?? "null") as At | null;
+    const bytes = await ask("shared_at", link);
+    const at = bytes ? unpack<At>(bytes) : null;
     if (!at) return false;
     if (at.at === "here") {
       history.replaceState(null, "", "/" + itemHref(at.kind === "Playlist" ? "playlist" : "album", at.id, { source: at.source }));
@@ -433,7 +431,7 @@
     const invitation = location.pathname === "/jam" ? location.href : null;
     const sharedLink = location.pathname === "/share" ? location.href : null;
     if (invitation || sharedLink) history.replaceState(null, "", "/");
-    if (publicApp && await ask<boolean>("first_run")) {
+    if (publicApp && await ask("first_run")) {
       let remembered = false;
       try {
         remembered = !!localStorage.getItem("nori-theme");
@@ -448,21 +446,22 @@
     await repairAsked();
     // Signed in here before, nori opens though its host does not answer, as on another network.
     // An invitation needs to know the host's relay.
-    const before = !invitation && (JSON.parse(await ask<string>("profiles")) as Profiles).saved.length > 0;
+    const before = !invitation && (await savedProfiles()).saved.length > 0;
     const told = await Promise.race([configReady.then(() => true), ...(before ? [configLate] : [])]);
-    if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
-    if (!told) void configReady.then(() => hostConfig.syncServer && ask("sync_default", hostConfig.syncServer)).catch(() => {});
+    const syncDefault = () => hostConfig.syncServer ? ask("sync_default", hostConfig.syncServer) : undefined;
+    await syncDefault();
+    if (!told) void configReady.then(syncDefault).catch(() => {});
     const relay = publicApp ? publicRelay : hostConfig.syncServer;
     if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
     // A visit lasts as long as its tab, and another link starts another.
     if (sharedLink || !visiting.now) await ask("visit_over");
-    const opened = await ui.opening(async () => (saved = await ask<boolean>("resume")));
-    const sharedApp = sharedLink && opened ? await ask<string | null>("shared_app", sharedLink) : null;
+    const opened = await ui.opening(async () => (saved = await ask("resume")));
+    const sharedApp = sharedLink && opened ? await ask("shared_app", sharedLink) : null;
     if (sharedLink && sharedApp) {
       // The link asks for nori: the installed app gets it first, this player when the app did not take it.
       await handOver(sharedApp);
-      const visits = !saved && await ask<boolean>("visit", sharedLink);
+      const visits = !saved && await ask("visit", sharedLink);
       if (await openShared(sharedLink, sharedApp, saved)) {
         if (visits) await ask("visit_over");
         return;
@@ -480,7 +479,7 @@
       if (hostConfig.server) hosted.url = hostConfig.server;
       else if (hostConfig.serverKind === "subsonic" && await isServer(location.origin)) hosted.url = location.origin;
       known = !!hosted.url;
-      first = await ask<boolean>("first_run");
+      first = await ask("first_run");
       if (first) await hostSettings();
       const auto = hostConfig.autoLogin;
       const autoUrl = (auto?.url || hosted.url).replace(/\/$/, "");
@@ -511,7 +510,7 @@
    * (in place of the welcome on a new browser); with none left, the next start signs in. */
   async function synced(open: boolean) {
     if (!open) return;
-    if (!(await ask<boolean>("resume"))) {
+    if (!(await ask("resume"))) {
       location.hash = "";
       return location.reload();
     }
@@ -520,8 +519,8 @@
   }
 
   /** Tells the welcome what happened (`{ kind, source }`) and shows where it is now. */
-  async function welcomeOn(said: { kind: string; source?: string }) {
-    welcome = JSON.parse(await ask<string>("welcome", JSON.stringify(said)));
+  async function welcomeOn(said: { kind: "read" | "continue" | "back" } | { kind: "toggled" | "added"; source: string }) {
+    welcome = unpack(await ask("welcome", pack(said)));
     return welcome;
   }
 
@@ -552,7 +551,7 @@
       {#each gateProfiles as p (p.id)}
         <div class="group-row profile" data-profile={p.id}>
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
-          <button class="opens" disabled={p.on || busy} onclick={() => void openOther(p)}><span class="words"><span>{gateName(p)}</span>{#if gateLine(p)}<span class="sub">{gateLine(p)}</span>{/if}</span></button>
+          <button class="opens" disabled={p.on || busy} onclick={() => void openOther(p)}><span class="words"><span>{profileName(p)}</span>{#if gateLine(p)}<span class="sub">{gateLine(p)}</span>{/if}</span></button>
           {#if p.on}
             <span class="in-use" data-hint aria-label={W.inUse}><Icon name="check" /></span>
             <button class="text-action" id="profile-remove" disabled={busy} onclick={() => void removeUnopened(p)}>{W.remove}</button>

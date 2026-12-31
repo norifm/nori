@@ -1,13 +1,17 @@
 //! Home as a start shows it: everything this device keeps for the page, read at once and in one piece, so
 //! the page is whole in its first frame; the server's answers follow ([`Client::read_refreshed`]).
 
-use crate::browse::{home_rows_shown, home_shelves, shelf_albums_read, HomeShelf};
+use crate::browse::{home_row_more, home_row_page, home_rows_shown, home_shelves, shelf_albums_read, HomeShelf};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::library::{local_epoch_day, QueueOffer};
 use crate::mixes::board::MixTile;
 use crate::settings::HomeRow;
+use crate::transport::NetError;
 use crate::{Album, FeedShelf, Playlist, Song};
+use std::sync::Arc;
+use std::collections::HashSet;
+use nori_library::merged::plain;
 
 /// A temporary choice offered by one source on its regular Home feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +29,24 @@ pub enum ShelfItems {
     Albums { v: Vec<Album> },
     Playlists { v: Vec<Playlist> },
     Songs { v: Vec<Song> },
+}
+
+/// How a client reads Home.
+pub enum HomeRowRead {
+    /// Honor the profile's offline mode.
+    Profile,
+    /// The browser has no downloads view.
+    Online,
+    /// A preview on Home, limited to the shelf size.
+    Shelf,
+    /// As Profile, keeping favorites while a star is on its way (`Client::read_cached`).
+    KeepPendingStars,
+}
+
+/// Each answer for the same offset replaces the previous one, including whether more follow.
+#[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
+pub trait HomeRowShown: Send + Sync {
+    fn show(&self, items: ShelfItems, more: bool);
 }
 
 /// Home from what this device keeps.
@@ -56,23 +78,12 @@ pub enum HomePlace {
 }
 
 /// What a shelf shows, as it is told apart from another's: each item's kind and plain name and artist.
-fn looks(shelf: Either<'_>) -> std::collections::HashSet<(u8, String, String)> {
-    use nori_library::merged::plain;
-    let songs = |v: &[Song]| v.iter().map(|s| (0, plain(&s.title), plain(&s.artist))).collect::<Vec<_>>();
-    let albums = |v: &[Album]| v.iter().map(|a| (1, plain(&a.name), plain(&a.artist))).collect::<Vec<_>>();
-    let playlists = |v: &[Playlist]| v.iter().map(|p| (2, plain(&p.name), String::new())).collect::<Vec<_>>();
-    match shelf {
-        Either::Row(Some(ShelfItems::Songs { v })) => songs(v).into_iter().collect(),
-        Either::Row(Some(ShelfItems::Albums { v })) => albums(v).into_iter().collect(),
-        Either::Row(Some(ShelfItems::Playlists { v })) => playlists(v).into_iter().collect(),
-        Either::Row(None) => Default::default(),
-        Either::Feed(f) => songs(&f.songs).into_iter().chain(albums(&f.albums)).chain(playlists(&f.playlists)).chain(f.artists.iter().map(|a| (3, nori_library::merged::plain(&a.name), String::new()))).collect(),
-    }
-}
-
-enum Either<'a> {
-    Row(&'a Option<ShelfItems>),
-    Feed(&'a FeedShelf),
+#[derive(PartialEq, Eq, Hash)]
+enum Look {
+    Song(String, String),
+    Album(String, String),
+    Playlist(String),
+    Artist(String),
 }
 
 /// Home's shelves in the order they show: the library's rows (`rows`, across every source), each of them,
@@ -83,34 +94,39 @@ enum Either<'a> {
 /// feed has shelves enough. A plugin's shelf is never left out: the user added it, and it is made of the
 /// library's own items, so it often shares some with a row.
 pub fn home_woven(rows: &[Option<ShelfItems>], feed: &[FeedShelf]) -> Vec<HomePlace> {
-    let repeats = |a: &std::collections::HashSet<_>, b: &std::collections::HashSet<_>| {
+    let song = |s: &Song| Look::Song(plain(&s.title), plain(&s.artist));
+    let album = |a: &Album| Look::Album(plain(&a.name), plain(&a.artist));
+    let playlist = |p: &Playlist| Look::Playlist(plain(&p.name));
+    let repeats = |a: &HashSet<Look>, b: &HashSet<Look>| {
         let smaller = a.len().min(b.len());
-        smaller > 0 && a.intersection(b).count() * 2 >= smaller
+        smaller > 0 && a.intersection(b).nth((smaller - 1) / 2).is_some()
     };
-    let row_looks: Vec<_> = rows.iter().map(|r| looks(Either::Row(r))).collect();
-    let mut kept = Vec::new();
-    let mut before = std::collections::HashSet::new();
+    let row_looks = std::cell::OnceCell::new();
+    let mut before = HashSet::new();
+    let mut out = Vec::with_capacity(rows.len() + feed.len());
+    let mut places = (0..rows.len() as u32).map(|at| HomePlace::Row { at });
     for (at, shelf) in feed.iter().enumerate() {
-        if shelf.plugin.is_some() {
-            kept.push(HomePlace::Feed { at: at as u32 });
-            continue;
+        if shelf.plugin.is_none() {
+            let shown = shelf.songs.iter().map(song)
+                .chain(shelf.albums.iter().map(album))
+                .chain(shelf.playlists.iter().map(playlist))
+                .chain(shelf.artists.iter().map(|a| Look::Artist(plain(&a.name))))
+                .collect();
+            let library = row_looks.get_or_init(|| rows.iter().flatten().map(|r| match r {
+                ShelfItems::Songs { v } => v.iter().map(song).collect(),
+                ShelfItems::Albums { v } => v.iter().map(album).collect(),
+                ShelfItems::Playlists { v } => v.iter().map(playlist).collect(),
+            }).collect::<Vec<_>>());
+            if repeats(&shown, &before) || library.iter().any(|r| repeats(&shown, r)) {
+                continue;
+            }
+            before = shown;
         }
-        let shown = looks(Either::Feed(shelf));
-        if repeats(&shown, &before) || row_looks.iter().any(|r| repeats(&shown, r)) {
-            continue;
-        }
-        kept.push(HomePlace::Feed { at: at as u32 });
-        before = shown;
+        out.extend(places.next());
+        out.push(HomePlace::Feed { at: at as u32 });
     }
-    let mut rows = (0..rows.len() as u32).map(|at| HomePlace::Row { at });
-    let mut kept = kept.into_iter();
-    let mut out = Vec::new();
-    loop {
-        match (rows.next(), kept.next()) {
-            (None, None) => return out,
-            (row, shelf) => out.extend(row.into_iter().chain(shelf)),
-        }
-    }
+    out.extend(places);
+    out
 }
 
 /// [`home_woven`] for a client that holds the shelves as lists.
@@ -197,7 +213,7 @@ impl crate::Core {
                 let mut albums = downloaded_albums(
                     &whole,
                     *sort,
-                    |a| self.starred_in(a.source.clone(), crate::Starrable::Album, &a.id, a.starred),
+                    |a| self.starred_from(a.source.as_deref(), crate::Starrable::Album, &a.id, a.starred),
                     |albums| self.with_indexed_dates(albums),
                 );
                 let at = page(albums.len(), *size);
@@ -322,8 +338,12 @@ fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: 
 
 /// The read behind a shelf; None for one read from the offline index.
 pub fn shelf_read(shelf: &HomeShelf) -> Option<Read> {
+    shelf_read_at(shelf, 0)
+}
+
+fn shelf_read_at(shelf: &HomeShelf, offset: u32) -> Option<Read> {
     match shelf {
-        HomeShelf::Albums { sort, size, follows_stars } => Some(shelf_albums_read(*sort, *size, *follows_stars, 0)),
+        HomeShelf::Albums { sort, size, follows_stars } => Some(shelf_albums_read(*sort, *size, *follows_stars, offset)),
         HomeShelf::Playlists { .. } => Some(Read::PlaylistList),
         HomeShelf::Songs { .. } => None,
     }
@@ -372,8 +392,12 @@ impl Client {
     /// Page `offset` entries into `row`'s full view in offline mode, from the songs on this device, in the shelf's
     /// order and pages (`browse::home_row_page`); None past its end.
     pub fn home_row_downloaded(&self, row: HomeRow, offset: u32) -> NetResult<Option<ShelfItems>> {
-        let Some(shelf) = crate::browse::home_row_page(row, offset) else { return Ok(None) };
-        Ok(Some(self.core.downloaded_shelf(&self.core.songs_here()?, &shelf, offset)?))
+        home_row_page(row, offset).map(|shelf| self.downloaded_row(&shelf, offset)).transpose()
+    }
+
+    /// The full row's page, keeping pending stars as in [`Client::read_cached`].
+    pub async fn home_row_showing(&self, row: HomeRow, offset: u32, shown: Arc<dyn HomeRowShown>) -> NetResult<()> {
+        self.read_home_row(row, offset, HomeRowRead::KeepPendingStars, |items, next| shown.show(items, next.is_some())).await
     }
 
     /// The server's answer to `read` when it differs from the page kept for it; None when it is the same,
@@ -391,6 +415,52 @@ impl Client {
 }
 
 impl Client {
+    fn downloaded_row(&self, shelf: &HomeShelf, offset: u32) -> NetResult<ShelfItems> {
+        Ok(self.core.downloaded_shelf(&self.core.songs_here()?, shelf, offset)?)
+    }
+
+    /// A page of a full Home row, first as kept and again if refreshed, with the offset after each
+    /// answer. A whole list or random draw past its first page gives no answer. The host distinguishes
+    /// index errors from failed requests.
+    pub async fn read_home_row<E: From<crate::CoreError> + From<NetError>>(
+        &self, row: HomeRow, offset: u32, mode: HomeRowRead, mut each: impl FnMut(ShelfItems, Option<u32>),
+    ) -> Result<(), E> {
+        let shelf = match mode {
+            HomeRowRead::Shelf => crate::browse::shelf(row),
+            _ => match home_row_page(row, offset) {
+                Some(shelf) => shelf,
+                None => return Ok(()),
+            },
+        };
+        let mut show = |shelf, items: ShelfItems| {
+            let count = match &items {
+                ShelfItems::Albums { v } => v.len(),
+                ShelfItems::Songs { v } => v.len(),
+                ShelfItems::Playlists { v } => v.len(),
+            } as u32;
+            each(items, offset.checked_add(count).filter(|_| home_row_more(shelf, count)));
+        };
+        if matches!(mode, HomeRowRead::Profile | HomeRowRead::KeepPendingStars) && self.offline_mode() {
+            let items = self.downloaded_row(&shelf, offset)?;
+            show(shelf, items);
+        } else if let Some(read) = shelf_read_at(&shelf, offset) {
+            let got = |page| {
+                if let Some(items) = shelf_items(&shelf, page, &self.core) {
+                    show(shelf.clone(), items);
+                }
+            };
+            if matches!(mode, HomeRowRead::KeepPendingStars) {
+                self.read_cached_each(read, got).await?;
+            } else {
+                self.read_each(read, got).await?;
+            }
+        } else if let HomeShelf::Songs { sort, descending, limit } = &shelf {
+            let (v, _) = self.core.songs_read(sort, *descending, false, 0, 0, offset, *limit)?;
+            show(shelf, ShelfItems::Songs { v });
+        }
+        Ok(())
+    }
+
     /// "For you" as [`Client::home_kept`] has it: the stored favourites handed over and the period's missing
     /// mixes drawn. Empty for a profile without mixes.
     pub fn home_mixes_kept(&self) -> NetResult<Vec<crate::mixes::board::MixTile>> {
@@ -429,6 +499,12 @@ mod tests {
             Some(ShelfItems::Albums { v }) => v.iter().map(|a| a.id.clone()).collect(),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn full(c: &Client, row: HomeRow, offset: u32) -> Vec<(ShelfItems, Option<u32>)> {
+        let mut pages = Vec::new();
+        block(c.read_home_row::<NetError>(row, offset, HomeRowRead::Profile, |items, next| pages.push((items, next)))).unwrap();
+        pages
     }
 
     #[test]
@@ -485,6 +561,10 @@ mod tests {
         assert_eq!(kept.mixes[0].id, crate::mixes::board::FAVOURITES_MIX);
         assert_eq!(kept.offer.map(|o| o.index), Some(1), "the queue the server last offered");
         assert!(c.home_kept(Vec::new(), false).unwrap().mixes.is_empty());
+        assert_eq!(full(&c, HomeRow::TopSongs, 0), [(ShelfItems::Songs { v: Vec::new() }, None)]);
+        assert!(matches!(full(&c, HomeRow::Playlists, 0).as_slice(), [(ShelfItems::Playlists { v }, None)] if v.len() == 2));
+        assert!(full(&c, HomeRow::Playlists, 2).is_empty());
+        assert_eq!(fake.asked().len(), asked, "indexed songs and fresh playlists are local");
     }
 
     /// Rows and feed shelves take turns, a row first; a feed shelf repeating most of a row or of the feed
@@ -542,6 +622,15 @@ mod tests {
         let opened = c.read_stored(first_page).unwrap().page.map(|p| p.albums().into_iter().map(|a| a.id).collect::<Vec<_>>());
         assert_eq!(shelf, ["c", "a", "b"]);
         assert_eq!(opened, Some(shelf), "the full view's first page is the shelf's own");
+
+        c.core.cache_stale("page:albums/").unwrap();
+        let ids = (0..20).map(|id| id.to_string()).collect::<Vec<_>>();
+        fake.answer(&list(&ids.iter().map(String::as_str).collect::<Vec<_>>()));
+        let pages = full(&c, HomeRow::Newest, 0);
+        assert!(matches!(pages.as_slice(), [(ShelfItems::Albums { v: kept }, None), (ShelfItems::Albums { v: fresh }, Some(20))] if kept.len() == 3 && fresh.len() == 20));
+        fake.answer(&list(&["last"]));
+        assert!(matches!(full(&c, HomeRow::Newest, 20).as_slice(), [(ShelfItems::Albums { v }, None)] if v[0].id == "last"));
+        assert!(fake.asked().last().unwrap().contains("offset=20"));
     }
 
     /// The random row draws other albums when Home is read in a later session, and only then: until Home
@@ -582,11 +671,34 @@ mod tests {
         assert_eq!(albums(&home(&c)), ["second"]);
 
         let asked = fake.asked().len();
-        let full = shelf_read(&crate::browse::home_row_page(HomeRow::Random, 0).unwrap()).unwrap();
-        let mut opened = Vec::new();
-        block(c.read_each(full, |p| opened.push(ids(Some(p)).unwrap()))).unwrap();
-        assert_eq!(opened, [["second"]], "See all opens on the shelf's draw");
+        assert!(matches!(full(&c, HomeRow::Random, 0).as_slice(), [(ShelfItems::Albums { v }, None)] if v[0].id == "second"));
+        assert!(full(&c, HomeRow::Random, 1).is_empty());
         assert_eq!(fake.asked().len(), asked, "and draws no other");
+    }
+
+    #[test]
+    fn full_favorites_keep_the_pending_mark_before_refreshing() {
+        #[derive(Default)]
+        struct Shown(parking_lot::Mutex<Vec<Vec<String>>>);
+        impl HomeRowShown for Shown {
+            fn show(&self, items: ShelfItems, more: bool) {
+                assert!(!more);
+                self.0.lock().push(albums(&Some(items)));
+            }
+        }
+
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a","name":"A"}]}}}"#);
+        let shown = Arc::new(Shown::default());
+        let open = || block(c.home_row_showing(HomeRow::Starred, 0, shown.clone())).unwrap();
+        open();
+        c.core.cache_stale("page:albums/").unwrap();
+        fake.answer(crate::client::tests::OK);
+        let press = c.clone().prepare_star(None, crate::Starrable::Album, "a".into(), false, Arc::new(Quiet)).unwrap();
+        open();
+        block(press.send()).unwrap();
+        assert_eq!(fake.asked().len(), 2, "one read and one write");
+        assert_eq!(*shown.0.lock(), [vec!["a"], vec![]]);
     }
 
     struct Quiet;
@@ -647,6 +759,9 @@ mod tests {
         assert_eq!(albums(&c.home_row_downloaded(HomeRow::Newest, 0).unwrap()), ["new", "loud", "old"], "the full view opens on the shelf");
         assert_eq!(albums(&c.home_row_downloaded(HomeRow::Newest, 2).unwrap()), ["old"], "and pages on");
         assert_eq!(c.home_row_downloaded(HomeRow::Random, 3).unwrap(), None, "a random draw is the shelf's alone");
+        assert!(matches!(full(&c, HomeRow::Newest, 2).as_slice(), [(ShelfItems::Albums { v }, None)] if v[0].id == "old"));
+        assert!(matches!(full(&c, HomeRow::TopSongs, 0).as_slice(), [(ShelfItems::Songs { v }, None)] if v == top));
+        assert_eq!(fake.asked().len(), asked, "See all stays offline");
 
         offline(false);
         assert_eq!(c.home_kept(vec![HomeRow::Newest], false).unwrap().shelves[0], None, "off, Home is the server's again");

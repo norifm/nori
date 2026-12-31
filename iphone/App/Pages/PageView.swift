@@ -11,7 +11,7 @@ struct PageView<Top: View, Lead: View>: View {
     var opensSection: ((Int32) -> Bool)?
     var opens: ((Item) -> Bool)?
     var whole: ((Section) -> (() -> Void)?)?
-    var emptyTitle = Say.nothingHere
+    var emptyTitle = L("Nothing here yet")
     var emptyMark: [GlyphPart]?
     /// Only what holds these words, of what is read so far.
     var find = ""
@@ -256,7 +256,7 @@ struct PageView<Top: View, Lead: View>: View {
                 if let orders {
                     SortChip(orders: orders) { name in
                         nori_ios_sort(kind, name)
-                        self.orders = takenJSON(nori_ios_sorts(kind)) as? [String: Any]
+                        self.orders = takenValue(nori_ios_sorts(kind)) as? [String: Any]
                         page.reload()
                     }
                 }
@@ -266,7 +266,7 @@ struct PageView<Top: View, Lead: View>: View {
             .padding(.top, 2).padding(.bottom, 8)
             NarrowingChips(now: filters[scope] ?? Narrowing()) { narrow(scope, $0) }
         }
-        .onChange(of: kind, initial: true) { orders = takenJSON(nori_ios_sorts($1)) as? [String: Any] }
+        .onChange(of: kind, initial: true) { orders = takenValue(nori_ios_sorts($1)) as? [String: Any] }
         // Read again under it, as in another order.
         .onChange(of: page.list) { for (k, to) in filters { narrow(k, to) } }
         .onChange(of: Nori.shared.changes.favorites) { for (k, to) in filters where to.favorites { narrow(k, to) } }
@@ -277,7 +277,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     /// The genre or decade the page is of, as the library's asks name it.
-    private var locked: [String: Any] { page.kind == NORI_PAGE_GENRE ? ["genre": page.arg] : ["decade": Int(page.arg) ?? 0] }
+    private var locked: [String: Input] { page.kind == NORI_PAGE_GENRE ? ["genre": .text(page.arg)] : ["decade": .int(Int(page.arg) ?? 0)] }
 
     /// Leaves of the page's list `key` what `to` says, all of it for nothing.
     private func narrow(_ key: String, _ to: Narrowing) {
@@ -446,7 +446,7 @@ struct PageView<Top: View, Lead: View>: View {
             // None for a list too short to turn around.
             if let orders = page.head["sorts"] as? [String: Any], !(orders["all"] as? [Any] ?? []).isEmpty {
                 SortChip(orders: orders) { name in
-                    _ = taken(nori_ios_playlist_sort(page.list, name))
+                    nori_ios_playlist_sort(page.list, name)
                     page.reload()
                 }
             }
@@ -596,7 +596,7 @@ private struct Swipes: ViewModifier {
         case NORI_SWIPE_QUEUE: return (Say.addToQueue, Iconoir.playlist)
         case NORI_SWIPE_PLAY_NEXT: return (Say.playNext, Iconoir.playlistPlay)
         case NORI_SWIPE_FAVORITE: return (Say.favorite, Iconoir.sealOutline)
-        case NORI_SWIPE_UNFAVORITE: return (Say.unfavorite, Iconoir.seal)
+        case NORI_SWIPE_UNFAVORITE: return (L("Unfavorite"), Iconoir.seal)
         case NORI_SWIPE_DOWNLOAD: return (Say.download, Iconoir.download)
         default: return nil
         }

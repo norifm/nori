@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use nori_db::now_ms;
+use nori_db::{now_ms, pack};
 use nori_model::QueueCover;
 use nori_queue::playlist::Hand;
 use nori_queue::undo::UNDO_MS;
 
-use crate::queue::{json, QueueAt, QueueList, QueueTaken, Restorable, StoredQueue};
+use crate::queue::{QueueAt, QueueList, QueueTaken, Restorable};
 use crate::{Core, ItemKey, PlayQueue, PreviousQueue, Song};
 
 /// How long a replaced queue is offered.
@@ -23,7 +23,7 @@ const SETTLE_MS: i64 = 500;
 const COVERS: usize = 3;
 /// Its [`Header`] in `kv`, all that is read until it is restored.
 const HEADER: &str = "queue_previous";
-/// Its songs, place and order in `kv`, as [`StoredQueue`] reads them, written with the header.
+/// Its songs, place and order in `kv`, as [`QueueList`] reads them, written with the header.
 const SONGS: &str = "queue_previous_songs";
 
 /// The profile's previous queue as this app knows it.
@@ -78,11 +78,11 @@ pub(crate) struct Pending {
     body: Option<Arc<Replaced>>,
 }
 
-/// [`Pending`] put into words before the database is held.
+/// Encode both records before taking the database lock.
 pub(crate) struct PreviousRows {
     account: Option<String>,
-    header: Option<String>,
-    songs: Option<String>,
+    header: Option<Vec<u8>>,
+    songs: Option<Vec<u8>>,
     expected: Option<(i64, bool)>,
 }
 
@@ -98,7 +98,7 @@ struct StoredPrevious<'a> {
     at: i64,
     songs: Vec<&'a Song>,
     #[serde(flatten)]
-    list: QueueList<'a>,
+    list: QueueList,
 }
 
 impl Replaced {
@@ -129,7 +129,7 @@ impl PreviousRows {
             return Ok(false);
         }
         if let Some(expected) = self.expected {
-            let current = nori_db::kv_get(tx, HEADER)?.and_then(|s| serde_json::from_str::<Header>(&s).ok());
+            let current = nori_db::kv_cached::<Header>(tx, HEADER)?;
             if current.map(|h| (h.at, h.dismissed)) != Some(expected) {
                 return Ok(false);
             }
@@ -145,6 +145,11 @@ impl PreviousRows {
         }
         Ok(true)
     }
+}
+
+// Keep the exact header bytes for conditional deletion. Decode the larger song list after releasing the lock.
+fn previous_bytes(db: &Connection, key: &str) -> rusqlite::Result<Option<Vec<u8>>> {
+    db.prepare_cached("SELECT value FROM kv WHERE server=sid() AND key=?1")?.query_row([key], |r| r.get(0)).optional()
 }
 
 fn offered(at_ms: i64, now: i64) -> bool {
@@ -295,8 +300,8 @@ impl Core {
     /// The stored queue's header. One too old, dismissed or of another account goes.
     fn stored_header(&self, now: i64) -> crate::Result<Option<Header>> {
         let db = self.db.lock();
-        let Some(stored) = nori_db::kv_get(&db, HEADER)? else { return Ok(None) };
-        let header: Header = serde_json::from_str(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
+        let Some(stored) = previous_bytes(&db, HEADER)? else { return Ok(None) };
+        let header: Header = rmp_serde::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
         if offered(header.at, now) && !header.dismissed && header.account == nori_db::kv_get(&db, "server")? {
             // Another window may have signed in since this one opened.
             return Ok((header.account == *self.queue_account.read()).then_some(header));
@@ -304,7 +309,7 @@ impl Core {
         // Only the one read: another app over the database can have stored its own since.
         db.execute(
             "DELETE FROM kv WHERE server=sid() AND key IN (?1, ?2) AND (SELECT value FROM kv WHERE server=sid() AND key=?1)=?3",
-            [HEADER, SONGS, stored.as_str()],
+            params![HEADER, SONGS, stored],
         )?;
         Ok(None)
     }
@@ -325,10 +330,10 @@ impl Core {
         };
         let songs = pending.body.as_ref().and_then(|r| {
             let (songs, list) = r.queue.stored_at(r.position_ms)?;
-            Some(json(&StoredPrevious { at: r.at_ms, songs, list }))
+            Some(pack(&StoredPrevious { at: r.at_ms, songs, list }))
         });
         let account = pending.header.as_ref().map_or_else(|| self.queue_account.read().clone(), |h| h.account.clone());
-        let header = pending.header.as_ref().map(json).transpose()?;
+        let header = pending.header.as_ref().map(pack).transpose()?;
         Ok(Some(PreviousRows { account, header, songs: songs.transpose()?, expected }))
     }
 
@@ -405,16 +410,16 @@ impl Core {
         let read = match body {
             Some(r) => r.queue.restorable_at(r.position_ms).map(|r| self.without_removed(r)),
             None => {
-                let db = self.db.lock();
-                let tx = db.unchecked_transaction()?;
-                let header = nori_db::kv_get(&tx, HEADER)?.and_then(|s| serde_json::from_str::<Header>(&s).ok());
+                let mut db = self.db.lock();
+                let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+                let header = nori_db::kv_cached::<Header>(&tx, HEADER)?;
                 if !header.is_some_and(|h| h.at == id && h.account == *self.queue_account.read() && (!h.dismissed || undoing)) {
                     return Ok(None);
                 }
-                let Some(stored) = nori_db::kv_get(&tx, SONGS)? else { return Ok(None) };
+                let Some(stored) = previous_bytes(&tx, SONGS)? else { return Ok(None) };
                 drop(tx);
                 drop(db);
-                let q: StoredQueue = serde_json::from_str(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
+                let q: QueueList = rmp_serde::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
                 (q.at == id).then(|| self.restorable(q))
             }
         };
@@ -714,35 +719,36 @@ mod tests {
         let late = open();
         late.read_previous_at(id + OFFERED_MS as i64);
         assert_eq!(late.previous_queue(), None);
-        assert_eq!(nori_db::kv_get(&late.db.lock(), SONGS).unwrap(), None, "let go once it is too old");
+        assert_eq!(previous_bytes(&late.db.lock(), SONGS).unwrap(), None, "let go once it is too old");
     }
 
     #[test]
     fn what_cannot_be_read_is_not_offered() {
         let at = now_ms();
-        let header = format!(r#"{{"at":{at},"songs":[[null,2]]}}"#);
-        let song = r#"{"id":"s1"}"#;
+        use serde_json::json;
+        let header = |at| pack(&json!({"at": at, "songs": [[null, 2]]})).unwrap();
+        let song = json!({"id": "s1"});
         for (header, songs, offered, restored) in [
-            ("{", String::new(), None, None),
-            ("null", String::new(), None, None),
-            (r#"{"songs":[[null,2]]}"#, String::new(), None, None),
-            (r#"{"at":-9223372036854775808,"songs":[[null,2]]}"#, String::new(), None, None),
-            // The header is good, its songs are not: the offer goes once it is tried.
-            (&header, "{".into(), Some(2), None),
-            (&header, r#"{"songs":"s1"}"#.into(), Some(2), None),
-            (&header, format!(r#"{{"at":{at},"songs":[{{"id":""}}]}}"#), Some(2), None),
-            (&header, format!(r#"{{"at":7,"songs":[{song}]}}"#), Some(2), None),
+            (vec![0xc1], vec![], None, None),
+            (vec![0xc0], vec![], None, None),
+            (pack(&json!({"songs": [[null, 2]]})).unwrap(), vec![], None, None),
+            (header(i64::MIN), vec![], None, None),
+            // The header is good, its songs are not. The offer goes once it is tried.
+            (header(at), vec![0xc1], Some(2), None),
+            (header(at), pack(&json!({"songs": "s1"})).unwrap(), Some(2), None),
+            (header(at), pack(&json!({"at": at, "songs": [{"id": ""}]})).unwrap(), Some(2), None),
+            (header(at), pack(&json!({"at": 7, "songs": [song]})).unwrap(), Some(2), None),
             // Places outside the queue and an unknown page don't cost its songs.
-            (&header, format!(r#"{{"at":{at},"songs":[{song},{song}],"index":9,"order":[7],"queued":[5],"origin":{{"kind":"Nebula"}}}}"#), Some(2), Some(2)),
+            (header(at), pack(&json!({"at": at, "songs": [song, song], "index": 9, "order": [7], "queued": [5], "origin": {"kind": "Nebula"}})).unwrap(), Some(2), Some(2)),
         ] {
             let core = core(&["b1"], 0);
-            nori_db::kv_put(&core.db.lock(), HEADER, header).unwrap();
+            nori_db::kv_put(&core.db.lock(), HEADER, &header).unwrap();
             nori_db::kv_put(&core.db.lock(), SONGS, &songs).unwrap();
-            assert!(core.load_queue().is_ok(), "{header}");
-            assert_eq!(core.previous_queue().map(|p| p.songs), offered, "{header}");
+            assert!(core.load_queue().is_ok(), "{header:?}");
+            assert_eq!(core.previous_queue().map(|p| p.songs), offered, "{header:?}");
             let Some(id) = core.previous_id() else { continue };
-            assert_eq!(core.previous_load(id).ok().flatten().map(|q| q.songs.len()), restored, "{songs}");
-            assert_eq!(core.previous_id().is_some(), restored.is_some(), "{songs}");
+            assert_eq!(core.previous_load(id).ok().flatten().map(|q| q.songs.len()), restored, "{songs:?}");
+            assert_eq!(core.previous_id().is_some(), restored.is_some(), "{songs:?}");
             if restored.is_some() {
                 assert!(restore(&core, 0).is_some());
                 assert_eq!(core.session.playlist(|p| (p.len(), p.current())), (2, Some(1)));
@@ -822,7 +828,7 @@ mod tests {
         assert!(!app.previous_put_back(id), "too late");
         app.playlist_save(0).unwrap();
         assert_eq!(stored(&path), (1, None));
-        assert_eq!(nori_db::kv_get(&app.db.lock(), SONGS).unwrap(), None, "and its songs go");
+        assert_eq!(previous_bytes(&app.db.lock(), SONGS).unwrap(), None, "and its songs go");
     }
 
     #[test]

@@ -9,18 +9,19 @@ import dev.nori.music.ffi.library.TextIndex
 import dev.nori.music.ffi.model.MusicFolder
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.EqStatus
+import dev.nori.music.ffi.settings.HeadphoneSound
 import dev.nori.music.ffi.settings.KeyAction
 import dev.nori.music.ffi.settings.PageFacts
 import dev.nori.music.ffi.settings.RowItem
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.SectionId
-import dev.nori.music.ffi.settings.SettingKind
+import dev.nori.music.ffi.settings.SettingControl
 import dev.nori.music.ffi.settings.SettingsAction
 import dev.nori.music.ffi.settings.SettingsClient
 import dev.nori.music.ffi.settings.SettingsLink
 import dev.nori.music.ffi.settings.SettingsNote
 import dev.nori.music.ffi.settings.SettingsState
-import dev.nori.music.ffi.settings.SettingSpec
+import dev.nori.music.ffi.settings.phoneSettings
 import dev.nori.music.app.ui.providerWords
 import dev.nori.music.playback.DacState
 import dev.nori.music.ffi.settings.StoredPrefs
@@ -46,13 +47,19 @@ data class Pick(val name: String, val label: String, val on: Boolean, val tapped
 /** One choice in a list of options: what it says, and the value the core takes for it. */
 data class SettingOption(val label: String, val value: String)
 
+/** One kind of stored data in [SettingRow.Usage]. */
+data class UsagePart(val label: String, val size: String, val bytes: Long)
+
+/** The button currently shown, including a retry, cancellation or pairing after a restore. */
+enum class SettingCommand {
+    SYNC_LIBRARY, CLEAR_DOWNLOADS, CLEAR_STREAM, CLEAR_COVERS, CLEAR_LYRICS,
+    CHECK_UPDATE, UPDATE_NOW, CANCEL_UPDATE, MAKE_BACKUP, RESTORE_BACKUP, PAIR_DEVICE,
+}
+
 /**
  * One row of a settings page. [key] is what search lands on; `name` is the setting it changes, sent to
  * the core with the value picked; `enabled = false` is a setting the app is going to ignore right now.
  */
-/** One kind of stored data in [SettingRow.Usage]. */
-data class UsagePart(val label: String, val size: String, val bytes: Long)
-
 sealed interface SettingRow {
     /** A row of a list ranked by hand (a profile, a lyrics service), picked up and dropped at another place. */
     sealed interface Placed : SettingRow { val id: String }
@@ -61,10 +68,10 @@ sealed interface SettingRow {
     data class Choice(val key: String, val name: String, val title: String, val options: List<SettingOption>, val selected: String, val shown: String?, val enabled: Boolean, val subtitle: String? = null) : SettingRow
     /** A line of explanation among the rows. */
     data class Note(val text: String) : SettingRow
-    /** A row that opens something ([action]), with a status at its end; [dimmed]: it is not reaching the sound now. */
-    data class Link(val key: String, val title: String, val status: String, val dimmed: Boolean, val action: String, val enabled: Boolean = true) : SettingRow
+    /** A row that opens [to], with a status at its end; [dimmed]: it is not reaching the sound now. */
+    data class Link(val key: String, val title: String, val status: String, val dimmed: Boolean, val to: SettingsLink, val enabled: Boolean) : SettingRow
     /** A line of text and a button at its end; [error]: the line is a failure. */
-    data class Action(val key: String, val title: String, val detail: String, val button: String, val enabled: Boolean, val error: Boolean, val action: String) : SettingRow
+    data class Action(val key: String, val title: String, val detail: String, val button: String, val enabled: Boolean, val error: Boolean, val action: SettingCommand) : SettingRow
     data class Info(val key: String, val title: String, val detail: String) : SettingRow
     /** What is stored, by kind, as one bar: [total] in words over it, each part's share and its line under it. */
     /** [byProfile]: the downloads part split by profile, when more than one has any. [accents]: the first parts' colors. */
@@ -85,7 +92,7 @@ sealed interface SettingRow {
         override val id: String, val label: String, val detail: String, val libraries: List<Pick>, val note: String,
         val members: List<SavedServer>?,
     ) : Placed
-    data class Button(val title: String, val action: String) : SettingRow
+    data class AddServer(val title: String) : SettingRow
     /** One of a ranked list (the lyrics services), switched where it stands and picked up to move. [keyButton]: its key
      *  button, the key typed under [keyName]; [keyed]: it is switched on only with that key; [keySet]: the key is
      *  given; [asksKey]: switching it on asks for the key. */
@@ -97,7 +104,7 @@ sealed interface SettingRow {
     data class CompressionMeter(val key: String, val enabled: Boolean) : SettingRow
     /** One setting with a few values, all on view as chips, the one it has lit. */
     data class ChipChoice(val key: String, val name: String, val title: String, val detail: String, val options: List<SettingOption>, val chosen: String, val enabled: Boolean) : SettingRow
-    /** Independent conditions as chips, each lit while on; [value] is the core's form of the set (`SettingKind::Flags`). */
+    /** Independent conditions as chips, each lit while on; [value] is the core's form of the set (`SettingControl.Flags`). */
     data class Flags(val key: String, val name: String, val title: String, val detail: String, val options: List<SettingOption>, val value: String, val enabled: Boolean) : SettingRow
 }
 
@@ -108,9 +115,6 @@ data class SettingsSection(val id: SectionId, val title: String, val rows: List<
 
 /** Empty [sections] for a page the screen draws itself (About, Licences). */
 data class SettingsPage(val title: String, val sections: List<SettingsSection>)
-
-/** A question a settings action asks before it is done. */
-data class ActionAsk(val title: String, val text: String, val confirm: String)
 
 /** What a page depends on besides the settings, from this phone. */
 data class SettingsFacts(
@@ -304,16 +308,18 @@ private val NAMED: Map<String, IntArray> = mapOf(
 private val HIDE_BAR get() = intArrayOf(R.string.settings_hide_bar_sideways, R.string.settings_hide_bar_upright, R.string.settings_hide_bar_protected)
 private val SWIPES get() = intArrayOf(R.string.settings_swipe_none, R.string.settings_swipe_queue, R.string.settings_swipe_play_next, R.string.settings_swipe_favourite, R.string.settings_swipe_download)
 
+private fun linkWords(to: SettingsLink) = when (to) {
+    SettingsLink.EQUALIZER -> R.string.settings_equalizer to 0
+    SettingsLink.SYSTEM_EFFECTS -> R.string.settings_system_effects to 0
+    SettingsLink.HOME_ROWS -> R.string.settings_home_rows to 0
+    SettingsLink.LYRICS_SOURCES -> R.string.settings_lyrics_sources to R.string.settings_hint_lyrics_sources
+    SettingsLink.DOWNLOADS -> R.string.settings_downloads to 0
+    SettingsLink.YOUR_DEVICES -> R.string.settings_your_devices to R.string.settings_hint_your_devices
+}
+
 /** What a link, action or info row is called, and what search also finds it by. */
 private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
-    is RowItem.Link -> when (item.to) {
-        SettingsLink.EQUALIZER -> R.string.settings_equalizer to 0
-        SettingsLink.SYSTEM_EFFECTS -> R.string.settings_system_effects to 0
-        SettingsLink.HOME_ROWS -> R.string.settings_home_rows to 0
-        SettingsLink.LYRICS_SOURCES -> R.string.settings_lyrics_sources to R.string.settings_hint_lyrics_sources
-        SettingsLink.DOWNLOADS -> R.string.settings_downloads to 0
-        SettingsLink.YOUR_DEVICES -> R.string.settings_your_devices to R.string.settings_hint_your_devices
-    }
+    is RowItem.Link -> linkWords(item.to)
     is RowItem.Action -> when (item.action) {
         SettingsAction.SYNC_LIBRARY -> R.string.settings_offline_search to R.string.settings_hint_offline_search
         SettingsAction.DOWNLOAD_FOLDER -> R.string.settings_download_folder to R.string.settings_hint_download_folder
@@ -335,6 +341,7 @@ private fun pageFacts(res: Resources, f: SettingsFacts, rules: ProfileRules) = P
     parts = rules.settings,
     indexed = rules.indexed,
     subsonic = rules.subsonic,
+    dacBitPerfect = f.dac.bitPerfect,
     car = res.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_CAR,
     folders = f.folders.map { it.id },
     hasDownloads = f.storage.hasDownloads,
@@ -355,45 +362,43 @@ private fun pageFacts(res: Resources, f: SettingsFacts, rules: ProfileRules) = P
  * pages have them, so the entry and the row cannot drift apart): titles first, then anything whose words
  * mention the query, each in the order of the pages (the core's `TextIndex`, one call per query).
  */
-class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: SettingsFacts, rules: ProfileRules) {
+class SettingsSearch(res: Resources, p: StoredPrefs, f: SettingsFacts, rules: ProfileRules) {
     private data class Entry(val hit: SettingsHit, val words: List<String>)
 
     private val entries = buildList {
-        val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, rules.settings)
-        val facts = pageFacts(res, f, rules)
+        val model = phoneSettings(p, null, pageFacts(res, f, rules), f.dac.device != null)
         fun page(id: String, name: Int, summary: Int) {
             val title = res.getString(name)
             val detail = res.getString(summary)
             add(Entry(SettingsHit(id, "", title, detail), listOf(title, detail)))
         }
         for ((id, group, words) in GROUPS) {
-            if (group !in pages) continue
+            val sections = model.pages[group] ?: continue
             if (words.second != 0) page(id, words.first, words.second)
             val section = res.getString(words.first)
-            val sections = dev.nori.music.ffi.settings.settingsPage(group, SettingsClient.PHONE, p, s, facts)
             if (sections.any { it.id == SectionId.ADVANCED_OUTPUT }) {
                 val title = res.getString(R.string.advanced)
                 add(Entry(SettingsHit(id, settingKey(title), title, section), listOf(title)))
             }
-            for (row in sections.flatMap { it.rows }) {
+            for (sec in sections) for (row in sec.rows) {
                 if (!row.shown) continue
                 val item = row.item
                 val (name, description) = when (item) {
-                    is RowItem.Setting -> SETTING_WORDS[item.spec.name]
-                    is RowItem.LyricsSource -> s.lyricsSources.getOrNull(item.index.toInt())?.let { src ->
+                    is RowItem.Setting -> SETTING_WORDS[item.name]
+                    is RowItem.LyricsSource -> model.state.lyricsSources.getOrNull(item.index.toInt())?.let { src ->
                         SERVICES[src.id]?.let { (t, _) -> t to (SERVICE_HINTS[src.id] ?: 0) }
                     }
                     else -> itemWords(item)
                 } ?: continue
                 val title = res.getString(name)
                 val hint = when {
-                    item is RowItem.Setting && item.spec.name == "autoEqEnabled" -> res.getString(autoEqDetail(s))
+                    item is RowItem.Setting && item.name == "autoEqEnabled" -> res.getString(autoEqDetail(p))
                     description == 0 -> ""
                     else -> res.getString(description)
                 }
                 val detail = if (hint.isEmpty()) section else res.getString(R.string.settings_hit_detail, section, hint)
                 val fields = mutableListOf(title, hint)
-                if (item is RowItem.Setting) when (item.spec.name) {
+                if (item is RowItem.Setting) when (item.name) {
                     "profilePerOutput" -> fields.add(res.getString(R.string.settings_per_device_old))
                     "soundBypass" -> fields.add(res.getString(R.string.settings_sound_bypass_old))
                     "hiRes" -> fields.add(res.getString(R.string.settings_hi_res_old))
@@ -418,7 +423,7 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
                 }
             }
         }
-        if (dev.nori.music.ffi.settings.SettingsPage.ABOUT in pages) page("licences", R.string.settings_page_licences, R.string.settings_hint_licences)
+        if (dev.nori.music.ffi.settings.SettingsPage.ABOUT in model.pages) page("licences", R.string.settings_page_licences, R.string.settings_hint_licences)
         page("plugins", R.string.plugins, R.string.plugins_summary)
     }.distinctBy { it.hit.group to it.hit.title }
     private val text = TextIndex(entries.map { it.words })
@@ -427,13 +432,12 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
 }
 
 /** One group's page for these settings, facts and the core's state; null for a group there is not, or one the profile does not open ([rules]). */
-fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s: SettingsState, rules: ProfileRules): SettingsPage? {
+fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, rules: ProfileRules): SettingsPage? {
     if (id == "licences" || id == YOUR_DEVICES) return SettingsPage(res.getString(pageTitle(id)!!), emptyList())
     val (_, page, words) = GROUPS.firstOrNull { it.first == id } ?: return null
-    // The first run's page is no category of Settings, so the list leaves it out.
-    if (page != dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE && page !in dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, rules.settings)) return null
-    val b = PageBuilder(res, p, f, s)
-    val sections = dev.nori.music.ffi.settings.settingsPage(page, SettingsClient.PHONE, p, s, pageFacts(res, f, rules))
+    val model = phoneSettings(p, page, pageFacts(res, f, rules), f.dac.device != null)
+    val sections = model.pages[page] ?: return null
+    val b = PageBuilder(res, p, f, model.state)
     // A server's libraries are drawn inside the server in use, not as rows of their own.
     val libraries = sections.firstOrNull { it.id == SectionId.MUSIC_FOLDERS }?.rows.orEmpty().filter { it.shown }.mapNotNull { r ->
         val item = r.item as? RowItem.MusicFolder ?: return@mapNotNull null
@@ -455,10 +459,10 @@ data class QueueSettingUi(val row: SettingRow.Choice, val on: Boolean)
 /** The settings the queue offers (the core's `queue_settings`) as [modes], those of the device playing it, have them, in [res]'s language. */
 fun queueSettings(res: Resources, modes: dev.nori.music.ffi.model.QueueModes?): List<QueueSettingUi> =
     dev.nori.music.ffi.settings.queueSettings(modes).map { q ->
-        val name = q.spec.name
+        val name = q.name
         val title = SETTING_WORDS[name]?.first?.let(res::getString) ?: name
         val labels = NAMED[name]
-        val options = q.spec.options.mapIndexed { i, v -> SettingOption(labels?.getOrNull(i)?.let(res::getString) ?: v, v) }
+        val options = q.options.mapIndexed { i, v -> SettingOption(labels?.getOrNull(i)?.let(res::getString) ?: v, v) }
         QueueSettingUi(SettingRow.Choice(settingKey(title), name, title, options, q.value, options.firstOrNull { it.value == q.value }?.label ?: q.value, true), q.on)
     }
 
@@ -482,22 +486,6 @@ fun dacBlockWords(res: Resources, b: dev.nori.music.ffi.model.DacBlock): String 
     }
     dev.nori.music.ffi.model.DacBlock.PlatformTooOld -> res.getString(R.string.settings_dac_old_android)
     dev.nori.music.ffi.model.DacBlock.Refused -> res.getString(R.string.settings_dac_refused)
-}
-
-/** Whether clearing [action] asks first, and what it says; null for one that is done at once. */
-fun settingsActionAsks(res: Resources, action: String, f: SettingsFacts): ActionAsk? = when (action) {
-    "clear-downloads" -> ActionAsk(
-        res.getString(R.string.settings_clear_downloads_title),
-        res.getString(R.string.settings_clear_downloads_text),
-        res.getString(R.string.settings_clear),
-    )
-    // What is gone is fetched again from somebody else's services, song by song.
-    "clear-lyrics" -> ActionAsk(
-        res.getString(R.string.settings_clear_lyrics_title),
-        res.getString(R.string.settings_clear_lyrics_text, Fmt.bytes(f.storage.lyricsBytes)),
-        res.getString(R.string.settings_clear),
-    )
-    else -> null
 }
 
 /**
@@ -545,9 +533,9 @@ fun updateButton(res: Resources, s: Updates.State, installs: Boolean): String? =
     else -> res.getString(R.string.update_check)
 }
 
-private fun autoEqDetail(s: SettingsState): Int = when {
-    s.values["thirdPartyLookups"] == "false" -> R.string.settings_autoeq_offline
-    s.values["autoEqAuto"] == "true" -> R.string.settings_autoeq_apply
+private fun autoEqDetail(p: StoredPrefs): Int = when {
+    !p.thirdPartyLookups -> R.string.settings_autoeq_offline
+    p.autoEqAuto -> R.string.settings_autoeq_apply
     else -> R.string.settings_autoeq_suggest
 }
 
@@ -626,14 +614,14 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
 
     /** The line under a setting: its current state, cost, or a detail missing from the label. */
     fun detail(name: String): String = when (name) {
-        "autoEqEnabled" -> str(autoEqDetail(s))
+        "autoEqEnabled" -> str(autoEqDetail(p))
         "autoMix" -> if (s.usesBeatModel) str(R.string.settings_beat_model_cost) else ""
         "similarListenBrainz" -> str(R.string.settings_similar_listenbrainz_detail)
         "castOriginal" -> str(R.string.settings_hint_cast_original)
-        "headphoneSound" -> when (s.values[name]) {
-            "NATURAL" -> str(R.string.settings_natural_detail)
-            "WIDE" -> str(R.string.settings_wide_detail)
-            else -> ""
+        "headphoneSound" -> when (p.headphone) {
+            HeadphoneSound.OFF -> ""
+            HeadphoneSound.NATURAL -> str(R.string.settings_natural_detail)
+            HeadphoneSound.WIDE -> str(R.string.settings_wide_detail)
         }
         "hiRes" -> str(R.string.settings_hi_res_detail)
         "soundBypass" -> str(R.string.settings_sound_bypass_detail)
@@ -644,13 +632,13 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
 
     /** The screen's row for one of the core's; null for one this screen does not draw. */
     fun row(r: dev.nori.music.ffi.settings.SettingsRow, libraries: List<Pick>): SettingRow? = when (val item = r.item) {
-        is RowItem.Setting -> setting(item.spec, item.value, item.chips, r.enabled)
-        is RowItem.Link -> link(item.to).let { if (it is SettingRow.Link) it.copy(enabled = r.enabled) else it }
+        is RowItem.Setting -> setting(item.name, item.control, r.enabled)
+        is RowItem.Link -> link(item.to, r.enabled)
         is RowItem.Action -> action(item.action, r.enabled)
         is RowItem.Note -> when (item.note) {
             SettingsNote.HELD_BY_DAC -> SettingRow.Note(str(R.string.settings_held_by_dac))
             SettingsNote.DAC -> dacDetail(f.dac)?.let { SettingRow.Note(it) }
-            SettingsNote.LYRICS_SOURCES -> SettingRow.Note(str(if (s.values["lyricsOnline"] == "true") R.string.settings_lyrics_sources_note else R.string.settings_lyrics_sources_note_off))
+            SettingsNote.LYRICS_SOURCES -> SettingRow.Note(str(if (s.lyricsOnline) R.string.settings_lyrics_sources_note else R.string.settings_lyrics_sources_note_off))
         }
         is RowItem.Stored -> {
             val st = f.storage
@@ -717,48 +705,49 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         return SettingRow.Seasons(key, "season", title, tiles, value, options.first().value, tiles.indexOfFirst { it.season == now.season }, options.first().label)
     }
 
-    fun setting(spec: SettingSpec, value: String, chips: Boolean, enabled: Boolean): SettingRow? {
-        val name = spec.name
+    private fun setting(name: String, control: SettingControl, enabled: Boolean): SettingRow {
         val title = SETTING_WORDS[name]?.first?.let(::str) ?: name
         val key = settingKey(title)
-        return when (spec.kind) {
-            SettingKind.SWITCH -> SettingRow.Toggle(key, name, title, detail(name), value == "true", enabled)
-            SettingKind.CHOICE -> {
-                val options = spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }
+        fun choices(values: List<String>) = values.map { SettingOption(valueWords(name, it, values), it) }
+        return when (control) {
+            is SettingControl.Switch -> SettingRow.Toggle(key, name, title, detail(name), control.value, enabled)
+            is SettingControl.Choice -> {
+                val options = choices(control.options)
+                val value = control.value
                 if (name == "season") seasons(key, title, options, value)
-                else if (chips) SettingRow.ChipChoice(key, name, title, if (!enabled && name == "headphoneSound") "" else detail(name), options, value, enabled)
-                else SettingRow.Choice(key, name, title, options, value, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, spec.options), enabled)
+                else if (control.chips) SettingRow.ChipChoice(key, name, title, if (!enabled && name == "headphoneSound") "" else detail(name), options, value, enabled)
+                else SettingRow.Choice(key, name, title, options, value, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, control.options), enabled)
             }
-            SettingKind.FLAGS -> SettingRow.Flags(key, name, title, detail(name), spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }, value, enabled)
-            SettingKind.LEVEL -> {
-                val db = value.toFloatOrNull() ?: spec.min
+            is SettingControl.Flags -> SettingRow.Flags(key, name, title, detail(name), choices(control.options), control.value, enabled)
+            is SettingControl.Level -> {
+                val db = control.value
                 val shown = if (db <= 0f) str(R.string.settings_off) else str(R.string.settings_db, Fmt.signedDb(db))
-                SettingRow.Slider(key, name, str(R.string.settings_volume_boost, shown), db, spec.min, spec.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null, enabled)
+                SettingRow.Slider(key, name, str(R.string.settings_volume_boost, shown), db, control.min, control.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null, enabled)
             }
         }
     }
 
-    fun link(to: SettingsLink): SettingRow = when (to) {
-        SettingsLink.EQUALIZER -> {
-            // The chain is taken out of the path by the same rule the transitions are, so the row says so
-            // rather than reading "On" over sound it is not touching.
-            val status = str(when (s.eqStatus) {
-                EqStatus.BIT_PERFECT -> R.string.settings_equalizer_off_now
-                EqStatus.NO_PROCESSING -> R.string.settings_equalizer_no_processing
-                EqStatus.ON -> R.string.settings_on
-                EqStatus.OFF -> R.string.settings_off
-            })
-            linkRow(R.string.settings_equalizer, status, s.untouched, "equalizer")
+    fun link(to: SettingsLink, enabled: Boolean): SettingRow {
+        val title = str(linkWords(to).first)
+        fun row(status: String = "", dimmed: Boolean = false) = SettingRow.Link(settingKey(title), title, status, dimmed, to, enabled)
+        return when (to) {
+            SettingsLink.EQUALIZER -> {
+                // When the output bypasses the chain, the status should say so even if the EQ is on.
+                val status = str(when (s.eqStatus) {
+                    EqStatus.BIT_PERFECT -> R.string.settings_equalizer_off_now
+                    EqStatus.NO_PROCESSING -> R.string.settings_equalizer_no_processing
+                    EqStatus.ON -> R.string.settings_on
+                    EqStatus.OFF -> R.string.settings_off
+                })
+                row(status, s.eqStatus == EqStatus.BIT_PERFECT)
+            }
+            SettingsLink.LYRICS_SOURCES -> {
+                val n = s.lyricsSources.count { it.on }
+                val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)
+                row(status, n == 0)
+            }
+            SettingsLink.SYSTEM_EFFECTS, SettingsLink.HOME_ROWS, SettingsLink.DOWNLOADS, SettingsLink.YOUR_DEVICES -> row()
         }
-        SettingsLink.SYSTEM_EFFECTS -> linkRow(R.string.settings_system_effects, "", false, "system-effects")
-        SettingsLink.HOME_ROWS -> linkRow(R.string.settings_home_rows, "", false, "home-rows")
-        SettingsLink.LYRICS_SOURCES -> {
-            val n = s.lyricsSources.count { it.on }
-            val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)
-            linkRow(R.string.settings_lyrics_sources, status, n == 0, "page:lyrics-sources")
-        }
-        SettingsLink.DOWNLOADS -> linkRow(R.string.settings_downloads, "", false, "downloads")
-        SettingsLink.YOUR_DEVICES -> linkRow(R.string.settings_your_devices, "", false, "page:$YOUR_DEVICES")
     }
 
     fun action(a: SettingsAction, enabled: Boolean): SettingRow? {
@@ -774,7 +763,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                     res.getQuantityString(R.plurals.settings_artists, indexed.artists.toInt(), indexed.artists.toInt()),
                 ) + if (indexed.picturesFailed > 0u) "\n" + say.coversFailed(indexed.picturesFailed.toInt()) else ""
                 val t = str(R.string.settings_offline_search)
-                SettingRow.Action(settingKey(t), t, sync.error ?: counts, str(if (sync.running) R.string.settings_updating else R.string.settings_update), enabled, sync.error != null, "sync-library")
+                SettingRow.Action(settingKey(t), t, sync.error ?: counts, str(if (sync.running) R.string.settings_updating else R.string.settings_update), enabled, sync.error != null, SettingCommand.SYNC_LIBRARY)
             }
             SettingsAction.DOWNLOAD_FOLDER -> {
                 val title = str(R.string.settings_download_folder)
@@ -787,19 +776,19 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val hint = if (android.os.Build.VERSION.SDK_INT < 30 && volumes?.isEmpty() == true && selected.isEmpty()) str(R.string.settings_download_card) else null
                 SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose, hint)
             }
-            SettingsAction.CLEAR_DOWNLOADS -> actionRow(R.string.settings_downloads, str(R.string.settings_downloads_detail), clearing, enabled, "clear-downloads")
-            SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")
-            SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, "clear-covers")
-            SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, "clear-lyrics")
-            SettingsAction.ADD_SERVER -> SettingRow.Button(str(R.string.settings_add_server), "add-server")
+            SettingsAction.CLEAR_DOWNLOADS -> actionRow(R.string.settings_downloads, str(R.string.settings_downloads_detail), clearing, enabled, SettingCommand.CLEAR_DOWNLOADS)
+            SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, SettingCommand.CLEAR_STREAM)
+            SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, SettingCommand.CLEAR_COVERS)
+            SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, SettingCommand.CLEAR_LYRICS)
+            SettingsAction.ADD_SERVER -> SettingRow.AddServer(str(R.string.settings_add_server))
             SettingsAction.CHECK_UPDATE -> {
                 // About's update check, with where it stands and its one button.
                 val u = f.update
                 val button = updateButton(res, u, f.installsUpdates)
                 val act = when (u) {
-                    is Updates.State.Downloading -> "update-cancel"
-                    is Updates.State.Available, is Updates.State.Failed, is Updates.State.NeedsPermission, is Updates.State.NoApk -> "update-go"
-                    else -> "update-check"
+                    is Updates.State.Downloading -> SettingCommand.CANCEL_UPDATE
+                    is Updates.State.Available, is Updates.State.Failed, is Updates.State.NeedsPermission, is Updates.State.NoApk -> SettingCommand.UPDATE_NOW
+                    else -> SettingCommand.CHECK_UPDATE
                 }
                 val t = str(R.string.settings_update_check_now)
                 val failed = u is Updates.State.Failed || u is Updates.State.CheckFailed
@@ -823,18 +812,13 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         // After a restore that left the pairing behind, the row offers pairing again.
         val pair = restore && (b as? BackupUi.Restored)?.result?.pairingNotRestored == true
         val button = str(if (pair) R.string.sync_pair else if (restore) R.string.settings_backup_open else R.string.settings_backup_save)
-        val act = if (pair) "pair-device" else if (restore) "restore" else "backup"
+        val act = if (pair) SettingCommand.PAIR_DEVICE else if (restore) SettingCommand.RESTORE_BACKUP else SettingCommand.MAKE_BACKUP
         return SettingRow.Action(settingKey(t), t, said, button, enabled && b !is BackupUi.Working, failed, act)
     }
 
-    fun actionRow(title: Int, detail: String, button: String, enabled: Boolean, act: String): SettingRow.Action {
+    fun actionRow(title: Int, detail: String, button: String, enabled: Boolean, act: SettingCommand): SettingRow.Action {
         val t = str(title)
         return SettingRow.Action(settingKey(t), t, detail, button, enabled, false, act)
-    }
-
-    fun linkRow(title: Int, status: String, dimmed: Boolean, act: String): SettingRow.Link {
-        val t = str(title)
-        return SettingRow.Link(settingKey(t), t, status, dimmed, act)
     }
 
     /** The bit-perfect switch's second line: what the DAC is doing, why it cannot, or what the switch is for. */

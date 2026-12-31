@@ -2,13 +2,14 @@
   // The licenses page, as Android's: every credit the core lists for the web (`about`), grouped, its license
   // at the end of the row. A click shows whose it is and the license's full text, as the licenses ask to be
   // shipped; the texts are Android's bundled ones, each loaded when it is first shown.
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { W } from "../words";
   import Page from "./Page.svelte";
 
   type Credit = { name: string; what: string; copyright: string; licence: string; file: string | null };
-  const page = reading("settings", () => "licences", async () => JSON.parse(await ask<string>("about")) as { credits: { group: string; list: Credit[] }[] });
+  const page = reading("settings", () => "licences", async () => unpack(await ask("about")) as { credits: { group: string; list: Credit[] }[] });
 
   const texts = import.meta.glob<string>("../../../android/app/src/main/assets/licences/*.txt", { query: "?raw", import: "default" });
   const textOf = async (file: string) => (await texts[`../../../android/app/src/main/assets/licences/${file}.txt`]?.())?.trim() ?? null;

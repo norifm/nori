@@ -1,6 +1,7 @@
 // The import under way, apart from its review page (pages/Import.svelte) so its songs go on being looked
 // for, a page at a time, while another page shows: a link the core reads, or a list a picked file held.
 
+import { pack, unpack } from "../records";
 import { ask } from "../rpc";
 import { library } from "./library.svelte";
 import type { ImportList, LinkRead, Playlist, Song } from "./types";
@@ -42,7 +43,7 @@ export async function importOpen(asked: ImportAsked) {
   try {
     let read: ImportList;
     if ("link" in asked) {
-      const got = JSON.parse(await ask<string>("playlist_link_read", asked.link)) as LinkRead;
+      const got = unpack(await ask("playlist_link_read", asked.link)) as LinkRead;
       if (!current()) return;
       if (got.kind !== "list") return void (imports.error = W.linkUnread(got.kind));
       [read, imports.cut] = [got.list, got.cut];
@@ -50,14 +51,18 @@ export async function importOpen(asked: ImportAsked) {
     imports.list = read;
     imports.picks = read.songs.map(() => ({ kind: "looking" }));
     const started = performance.now();
+    // Matching advances through the same list. Only play and enqueue transfer their input buffers.
+    const songs = pack(read.songs);
     let from: number | null = 0;
     while (from !== null && current()) {
       const at: number = from;
-      const page = JSON.parse(await ask<string>("playlist_link_match", JSON.stringify(read.songs), at)) as { found: (Song | null)[]; next: number | null };
+      const page = unpack<{ found: (Song | null)[]; next: number | null }>(await ask("playlist_link_match", songs, at));
       if (!current()) return;
-      imports.picks = imports.picks.map((p, i) => (i >= at && i < at + page.found.length ? (page.found[i - at] ? { kind: "found", song: page.found[i - at]! } : { kind: "missing" }) : p));
-      const looked = imports.picks.filter((p) => p.kind !== "looking").length;
-      imports.secondsLeft = (await ask<number | null>("import_seconds_left", looked, imports.picks.length, performance.now() - started)) ?? null;
+      page.found.forEach((song, i) => {
+        imports.picks[at + i] = song ? { kind: "found", song } : { kind: "missing" };
+      });
+      const remaining = await ask("import_seconds_left", at + page.found.length, imports.picks.length, performance.now() - started);
+      if (current()) imports.secondsLeft = remaining ?? null;
       from = page.next;
     }
   } catch (e) {
@@ -79,7 +84,7 @@ export function importMissed(playlist: Playlist, asked: ImportAsk[]) {
 
 /** Song `i` takes `song`, or is left out. */
 export function importChoose(i: number, song: Song | null) {
-  imports.picks = imports.picks.map((p, at) => (at === i ? (song ? { kind: "found", song } : { kind: "leftOut" }) : p));
+  if (i in imports.picks) imports.picks[i] = song ? { kind: "found", song } : { kind: "leftOut" };
 }
 
 /** The import is over: made a playlist, or another profile opened. */

@@ -11,7 +11,6 @@ use nori_core::companions::{Companions, Kind, Named, SearchEntry, ShelfEntry};
 use nori_core::deciders::Later;
 use nori_tasks::OneThread;
 use serde_json::{json, Value};
-use wasm_bindgen::JsValue;
 
 /// The plugins as the page has them, in their order.
 #[derive(Default, serde::Deserialize)]
@@ -68,7 +67,7 @@ impl PagePlugins {
 
     fn tell(&self, v: Value) {
         let tell = self.0.borrow().tell.clone();
-        let _ = tell.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
+        crate::send_bytes(&tell, &crate::packed(&v));
     }
 
     fn ask(&self, plugin: &str, call: &str, arg: &str) -> Later<Named> {
@@ -136,6 +135,6 @@ impl Companions for PagePlugins {
 }
 
 /// The items of the page's answer: `[[kind, id]]`, null for none.
-pub fn items(json: &str) -> Result<Named, serde_json::Error> {
-    serde_json::from_str::<Option<Vec<(Kind, String)>>>(json)
+pub fn items(bytes: &[u8]) -> Result<Named, rmp_serde::decode::Error> {
+    rmp_serde::from_slice::<Option<Vec<(Kind, String)>>>(bytes)
 }

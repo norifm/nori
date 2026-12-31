@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nori_db::repair::{first, marked, now, ready, sound, Disk, Files, Repair, UserData};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 const DOWNLOADS: usize = 600;
 const PLAYS: usize = 3000;
@@ -26,7 +26,10 @@ fn fixture_paged(dir: &nori_testdir::TempDir, page_size: u32) -> String {
     drop(nori_db::open_app("").unwrap());
     Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA page_size={page_size}; VACUUM;")).unwrap();
     let mut c = nori_db::open(&path, "s").unwrap();
-    c.execute_batch(r#"INSERT INTO settings VALUES('themeMode', '{"s":"night"}'), ('servers', '{"s":"[home]"}'); INSERT INTO kv VALUES('s', 'queue', '{"songs":["a","b"]}');"#).unwrap();
+    c.execute_batch("INSERT INTO settings VALUES('themeMode', 's', 'night'), ('servers', 's', '[home]');
+                     INSERT INTO queue_place VALUES('s', 'stamp', 1, 1500);").unwrap();
+    nori_db::kv_put(&c, "queue", &queue_data()).unwrap();
+    nori_db::items::put_queued(&c, &[(0, &nori_model::Song::only_id("a".into())), (1, &nori_model::Song::only_id("b".into()))]).unwrap();
     let tx = c.transaction().unwrap();
     for i in 0..DOWNLOADS {
         tx.execute("INSERT INTO downloads(server, id, ts, done, title) VALUES('s', ?1, ?2, 1, ?3)", rusqlite::params![format!("song-{i:04}"), i as i64, "a title long enough to fill pages ".repeat(3)]).unwrap();
@@ -62,13 +65,23 @@ fn plays(c: &Connection) -> BTreeSet<String> {
     texts(c, "SELECT song_id FROM plays")
 }
 
+fn queue_data() -> Vec<u8> {
+    nori_db::pack(&serde_json::json!({"rows":[[0,2]], "stamp":"stamp"})).unwrap()
+}
+
+fn check_queue(c: &Connection) {
+    assert_eq!(c.query_row("SELECT value FROM kv WHERE key='queue'", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), queue_data());
+    assert_eq!(c.query_row("SELECT position FROM queue_place WHERE stamp='stamp' AND song_index=1", [], |r| r.get::<_, i64>(0)).unwrap(), 1500);
+    assert_eq!(texts(c, "SELECT song_id FROM queue_songs"), ["a".to_string(), "b".to_string()].into());
+}
+
 fn all(prefix: &str, n: usize) -> BTreeSet<String> {
     (0..n).map(|i| if prefix == "song-" { format!("song-{i:04}") } else { format!("{prefix}{i}") }).collect()
 }
 
 /// What the repair said, as the settings read it from the app database.
 fn said(c: &Connection) -> Option<Repair> {
-    c.query_row("SELECT value FROM app_kv WHERE key=?1", [nori_db::repair::REPAIR_KEY], |r| r.get::<_, String>(0)).optional().unwrap().map(|j| serde_json::from_str(&j).unwrap())
+    nori_db::repair::notice(c).unwrap()
 }
 
 /// The leaf pages of `table`, in key order.
@@ -117,8 +130,7 @@ fn a_garbage_header_loses_nothing() {
         assert_eq!(said(&ready.connection), Some(Repair { lost: vec![], saved: true }), "pages of {page_size}");
         assert_eq!(downloads(&ready.connection), all("song-", DOWNLOADS));
         assert_eq!(plays(&ready.connection), all("p", PLAYS));
-        let queue: String = ready.connection.query_row("SELECT value FROM kv WHERE key='queue'", [], |r| r.get(0)).unwrap();
-        assert_eq!(queue, r#"{"songs":["a","b"]}"#);
+        check_queue(&ready.connection);
         assert_eq!(texts(&ready.connection, "SELECT key FROM settings"), ["servers".to_string(), "themeMode".to_string()].into());
         // The library refills: its rows are not carried over, and the app's schema is whole again.
         drop(ready);
@@ -177,7 +189,7 @@ fn a_cut_off_file_beside_its_log_loses_only_the_pages_the_log_lacks() {
         let c = nori_db::open(&path, "s").unwrap();
         // The profiles, grown onto one overflow page past the old end of the file and checkpointed there;
         // then rows that only the log has.
-        c.execute("UPDATE settings SET value=?1 WHERE key='servers'", ["p".repeat(3000)]).unwrap();
+        c.execute("UPDATE settings SET data=?1 WHERE key='servers'", ["p".repeat(3000)]).unwrap();
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0; INSERT INTO searches VALUES('s', 'only in the log', 1);").unwrap();
         fs::copy(&path, &cut).unwrap();
         fs::copy(format!("{path}-wal"), format!("{cut}-wal")).unwrap();
@@ -504,7 +516,7 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
         fs::write(format!("{path}-wal"), vec![7u8; 8192]).unwrap();
         let whole = |c: &Connection| {
             assert_eq!(texts(c, "SELECT key FROM settings"), ["servers".to_string(), "themeMode".to_string()].into());
-            assert_eq!(texts(c, "SELECT value FROM kv WHERE key='queue'"), [r#"{"songs":["a","b"]}"#.to_string()].into());
+            check_queue(c);
             assert_eq!(downloads(c), all("song-", DOWNLOADS));
         };
         let dying = Storage { fails, ..Storage::new(true) };
@@ -619,6 +631,46 @@ fn a_repaired_file_of_1_2_1_keeps_the_local_seals() {
     let c = nori_db::open(&path, "l").unwrap();
     assert_eq!(nori_db::count(&c, nori_db::ItemKind::Song).unwrap(), 0, "the index fills again");
     assert_eq!(texts(&c, "SELECT id FROM local_sealed"), ["local-1".to_string()].into(), "kept as the app opens it");
+}
+
+/// Repair writes each old table back in its own schema. Settings can read
+/// the seals before a profile opens and upgrades the mixed playlists.
+#[test]
+fn repaired_legacy_favorites_and_mixed_songs_upgrade_on_open() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-snapshots");
+    let path = fixture(&dir);
+    let song = nori_model::Song {
+        id: "ext-1".into(), source: Some("other".into()), cover_art: Some("c\u{1f}other".into()), starred: true, starred_at: Some(12),
+        artists: vec![nori_model::ArtistRef { id: "one\u{1f}two".into(), name: "Ann\u{1e} & Cy\u{1f}".into() }],
+        moods: vec!["a\u{1e}b".into()], genres: vec!["Rock".into(), "Folk".into()], size: u64::MAX, ..Default::default()
+    }.dressed();
+    {
+        let c = nori_db::open(&path, "s").unwrap();
+        c.execute_batch("DROP TABLE mixed_playlist_songs; DROP TABLE favorites_here;
+                         CREATE TABLE mixed_playlist_songs(server TEXT, playlist TEXT, at INTEGER, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
+                         CREATE TABLE favorites_here(server TEXT, kind INTEGER, id TEXT, record TEXT NOT NULL, sealed_ms INTEGER, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;").unwrap();
+        let json = serde_json::to_string(&song).unwrap();
+        c.execute("INSERT INTO mixed_playlist_songs VALUES('s', 'p', 0, ?1), ('s', 'p', 2, '{'), ('s', 'p', 5, ?1)", [&json]).unwrap();
+        c.execute("INSERT INTO favorites_here VALUES('s', 2, 'ext-1', ?1, 12), ('other', 3, 'p', 'null', 8), ('s', 0, 'bad', '{', 1)", [&json]).unwrap();
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    scribble(&path, 0, 100);
+    let ready = ready(&path, &Disk::default()).unwrap();
+    assert_eq!(said(&ready.connection), Some(Repair { lost: vec![], saved: true }));
+    let all = nori_db::favorites::every(&ready.connection).unwrap();
+    assert_eq!((all[0].0.as_str(), all[0].1.kind, all[0].1.sealed_ms), ("other", nori_model::Starrable::Playlist, 8));
+    assert_eq!(all[1].1.record::<nori_model::Song>().as_ref(), Some(&song));
+    assert_eq!(texts(&ready.connection, "SELECT CAST(unreadable AS TEXT) FROM favorites_here WHERE id='bad'"), ["{".into()].into());
+    drop(ready);
+    let c = nori_db::open(&path, "s").unwrap();
+    assert_eq!(nori_db::items::mixed_songs(&c, "p").unwrap(), [song.clone(), song.clone()]);
+    assert_eq!(nori_db::items::mixed_positions(&c, "p", 0, 1).unwrap(), [0, 5]);
+    assert_eq!(texts(&c, "SELECT CAST(unreadable AS TEXT) FROM mixed_playlist_songs WHERE at=2"), ["{".into()].into());
+    nori_db::items::put_queued(&c, &[(9, &song)]).unwrap();
+    let mut queued = Vec::new();
+    nori_db::items::queued(&c, |at, s| queued.push((at, s))).unwrap();
+    assert!(queued.contains(&(9, song)));
 }
 
 /// A record that says it is far larger than the file, its overflow pages a loop: read no further than

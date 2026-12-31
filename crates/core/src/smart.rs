@@ -1,34 +1,69 @@
-//! Smart playlist storage and evaluation over the index. Rules and evaluation are nori-library's.
+//! Smart playlists stay in Rust. Only the selected playlist needs its rules.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
+use serde_json::Value;
 
 use crate::{db, mixes, model::*, Core, Result};
+use draft::SmartEdit;
 
 pub use nori_library::smart::*;
+
+/// Validate before opening a session or taking the database lock.
+pub struct SmartSave {
+    id: String,
+    name: String,
+    packed: Vec<u8>,
+}
+
+impl SmartSave {
+    pub fn prepare(edit: SmartEdit) -> Result<Self> {
+        let rules = draft::rules(&edit)?;
+        let name = if edit.name.trim().is_empty() { String::new() } else { edit.name };
+        Ok(Self { id: edit.id, name, packed: db::pack(&rules)? })
+    }
+
+    pub fn store(self, core: &Core) -> Result<String> {
+        let c = core.db.lock();
+        let now = db::now_ms();
+        let id = if self.id.is_empty() {
+            let stored: i64 = c.query_row("SELECT count(*) FROM smart_playlists WHERE server=sid()", [], |r| r.get(0))?;
+            format!("sp-{:x}", mixes::Rng::new(now as u64 ^ (stored as u64) << 48).next_u64())
+        } else {
+            self.id
+        };
+        c.execute("INSERT OR REPLACE INTO smart_playlists(server, id, name, packed, updated_ms) VALUES(sid(), ?1, ?2, ?3, ?4)", params![id, self.name, self.packed, now])?;
+        Ok(id)
+    }
+}
+
+impl Core {
+    fn smart_rules(&self, id: &str) -> Result<Option<(String, Value)>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached("SELECT name, packed FROM smart_playlists WHERE server=sid() AND id=?1")?;
+        Ok(st.query_row([id], |r| Ok((r.get(0)?, db::unpack(r, 1)?))).optional()?)
+    }
+}
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Stored smart playlists, newest first.
     pub fn smart_list(&self) -> Result<Vec<SmartPlaylist>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached("SELECT id, name, json FROM smart_playlists WHERE server=sid() ORDER BY updated_ms DESC, id")?;
-        let rows = st.query_map([], |r| Ok(SmartPlaylist { id: r.get(0)?, name: r.get(1)?, json: r.get(2)?, builtin: None }))?;
-        Ok(crate::db::decoded(rows, "smart playlists")?)
+        let mut st = c.prepare_cached("SELECT id, name FROM smart_playlists WHERE server=sid() ORDER BY updated_ms DESC, id")?;
+        let rows = st.query_map([], |r| Ok(SmartPlaylist { id: r.get(0)?, name: r.get(1)?, builtin: None }))?;
+        Ok(db::decoded(rows, "smart playlists")?)
     }
 
-    /// Stores a validated definition; an empty `id` creates a new one. Returns the id.
-    pub fn smart_save(&self, id: String, name: String, json: String) -> Result<String> {
-        parse(&json)?;
-        let c = self.db.lock();
-        let now = db::now_ms();
-        let id = if id.is_empty() {
-            let stored: i64 = c.query_row("SELECT count(*) FROM smart_playlists WHERE server=sid()", [], |r| r.get(0))?;
-            format!("sp-{:x}", mixes::Rng::new(now as u64 ^ (stored as u64) << 48).next_u64())
-        } else {
-            id
-        };
-        c.execute("INSERT OR REPLACE INTO smart_playlists(server, id, name, json, updated_ms) VALUES(sid(), ?1, ?2, ?3, ?4)", params![id, name, json, now])?;
-        Ok(id)
+    pub fn smart_save(&self, edit: SmartEdit) -> Result<String> {
+        SmartSave::prepare(edit)?.store(self)
+    }
+
+    /// None for a missing playlist or a nested group the flat form cannot edit.
+    pub fn smart_edit(&self, id: String) -> Result<Option<SmartEdit>> {
+        if let Some(edit) = draft::starting_edit(&id) {
+            return Ok(Some(edit));
+        }
+        Ok(self.smart_rules(&id)?.and_then(|(name, tree)| draft::read(id, name, &tree)))
     }
 
     pub fn smart_delete(&self, id: String) -> Result<()> {
@@ -37,22 +72,33 @@ impl Core {
     }
 
     /// The first `limit` songs and their total length.
-    pub fn smart_page(&self, json: String, limit: u32) -> Result<SmartPage> {
-        let songs = self.smart_evaluate(json, 0, limit)?;
-        Ok(SmartPage { seconds: crate::pages::total_seconds(&songs), songs })
-    }
-}
-
-impl Core {
-    /// One page of the playlist, within its own `limit` / `limitMs`.
-    pub(crate) fn smart_evaluate(&self, json: String, offset: u32, limit: u32) -> Result<Vec<Song>> {
-        let def = parse(&json)?;
-        Ok(run(&self.db.lock(), &def, offset as usize, limit as usize, false, db::now_ms())?.0)
+    pub fn smart_page(&self, id: String, limit: u32) -> Result<Option<SmartPage>> {
+        let (name, tree, builtin) = match builtin(&id) {
+            Some(kind) => (String::new(), builtin_rules(kind), Some(kind)),
+            None => {
+                let Some((name, tree)) = self.smart_rules(&id)? else { return Ok(None) };
+                (name, tree, None)
+            }
+        };
+        let def = definition(&tree)?;
+        let songs = run(&self.db.lock(), &def, 0, limit as usize, false, db::now_ms())?.0;
+        Ok(Some(SmartPage { playlist: SmartPlaylist { id, name, builtin }, seconds: crate::pages::total_seconds(&songs), songs }))
     }
 }
 
 #[cfg(test)]
+fn parse(text: &str) -> Result<Def> {
+    let rules = serde_json::from_str(text).map_err(|_| crate::CoreError::Smart { path: String::new(), problem: crate::SmartProblem::NotJson })?;
+    definition(&rules)
+}
+
+#[cfg(test)]
 impl Core {
+    pub(crate) fn smart_evaluate(&self, json: String, offset: u32, limit: u32) -> Result<Vec<Song>> {
+        let def = parse(&json)?;
+        Ok(run(&self.db.lock(), &def, offset as usize, limit as usize, false, db::now_ms())?.0)
+    }
+
     /// The playlist's song count, caps applied.
     pub(crate) fn smart_count(&self, json: String) -> Result<u32> {
         let def = parse(&json)?;
@@ -133,18 +179,16 @@ pub(crate) mod tests {
     fn favorites_by_any_of_three_artists_survive_save_and_reopen() {
         use super::draft::*;
         let core = library();
-        let mut edit = smart_edit_open(None).unwrap();
+        let mut edit = starting_edit("").unwrap();
         edit.rules = vec![SmartEditRule { field: "starred".into(), op: "isTrue".into(), value: String::new() }];
         let mut artists = smart_edit_group(edit.all);
         artists.rules = ["Pink Floyd", "Björk", "Crystal Waters"].map(|artist| SmartEditRule { field: "artist".into(), op: "is".into(), value: artist.into() }).to_vec();
         edit.groups.push(artists);
-        let prepared = smart_edit_prepare(edit.clone());
-        assert_eq!(prepared.error, None);
-        edit.id = core.smart_save(prepared.id, prepared.name, prepared.json).unwrap();
-        let saved = core.smart_list().unwrap().pop().unwrap();
+        edit.id = core.smart_save(edit.clone()).unwrap();
         // Pigs is by a chosen artist but not starred. So What is starred but by Miles Davis.
-        assert_eq!(eval(&core, &saved.json, &[]), ["dogs"]);
-        assert_eq!(smart_edit_open(Some(saved)), Some(edit));
+        let page = core.smart_page(edit.id.clone(), 50).unwrap().unwrap();
+        assert_eq!(page.songs.iter().map(|s| &*s.id).collect::<Vec<_>>(), ["dogs"]);
+        assert_eq!(core.smart_edit(edit.id.clone()).unwrap(), Some(edit));
     }
 
     #[test]
@@ -196,8 +240,8 @@ pub(crate) mod tests {
     fn empty_index_yields_nothing() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         for d in smart_defaults() {
-            assert!(core.smart_evaluate(d.json.clone(), 0, 50).unwrap().is_empty());
-            assert_eq!(core.smart_count(d.json).unwrap(), 0);
+            assert!(core.smart_page(d.id.clone(), 50).unwrap().unwrap().songs.is_empty());
+            assert_eq!(core.smart_count(builtin_rules(d.builtin.unwrap()).to_string()).unwrap(), 0);
         }
         assert!(core.smart_list().unwrap().is_empty());
     }
@@ -257,21 +301,48 @@ pub(crate) mod tests {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         assert!(matches!(core.smart_evaluate("{".into(), 0, 1), Err(CoreError::Smart { .. })));
         assert!(matches!(core.smart_count("{".into()), Err(CoreError::Smart { .. })));
-        assert!(matches!(core.smart_save(String::new(), "x".into(), "{".into()), Err(CoreError::Smart { .. })));
+        let mut edit = draft::starting_edit("").unwrap();
+        edit.rules[0] = draft::SmartEditRule { field: "year".into(), op: "greater".into(), value: "soon".into() };
+        assert!(matches!(core.smart_save(edit), Err(CoreError::Smart { problem: NotNumber, .. })));
         assert!(core.smart_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_nested_rules_still_run_and_damaged_rules_are_kept() {
+        let dir = nori_testdir::TempDir::new("smart-rules");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE smart_playlists(server TEXT, id TEXT, name TEXT, json TEXT, updated_ms INTEGER, PRIMARY KEY(server,id)) WITHOUT ROWID;
+            INSERT INTO smart_playlists VALUES('t','ok','Nested','{\"match\":{\"rules\":[{\"all\":false,\"rules\":[]}]}}',1),
+                                              ('t','bad','Damaged','{',2);").unwrap();
+        drop(c);
+        for _ in 0..2 {
+            let core = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+            assert_eq!(core.smart_list().unwrap().iter().map(|p| &*p.id).collect::<Vec<_>>(), ["bad", "ok"]);
+            assert!(core.smart_page("ok".into(), 5).unwrap().unwrap().songs.is_empty());
+            assert!(core.smart_edit("ok".into()).unwrap().is_none());
+            assert!(core.smart_page("bad".into(), 5).is_err());
+            assert_eq!(core.db.lock().query_row("SELECT unreadable FROM smart_playlists WHERE id='bad'", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"{");
+        }
     }
 
     #[test]
     fn save_list_delete() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
-        let def = one("genre", "is", json!("Jazz"));
-        let a = core.smart_save(String::new(), "Jazz".into(), def.clone()).unwrap();
-        let b = core.smart_save(String::new(), "Ünïcödé ✓".into(), "{}".into()).unwrap();
+        let mut edit = draft::starting_edit("").unwrap();
+        edit.name = "Jazz".into();
+        edit.rules[0].value = "Jazz".into();
+        let a = core.smart_save(edit.clone()).unwrap();
+        let b = core.smart_save(SmartEdit { name: "Ünïcödé ✓".into(), ..edit.clone() }).unwrap();
         assert!(a.starts_with("sp-") && a != b);
-        assert_eq!(core.smart_save(a.clone(), "Jazz!".into(), def.clone()).unwrap(), a);
+        edit.id = a.clone();
+        edit.name = "Jazz!".into();
+        assert_eq!(core.smart_save(edit.clone()).unwrap(), a);
+        assert_eq!(core.smart_edit(a.clone()).unwrap(), Some(edit));
         let l = core.smart_list().unwrap();
         assert_eq!(l.len(), 2);
-        assert!(l.contains(&SmartPlaylist { id: a.clone(), name: "Jazz!".into(), json: def, builtin: None }));
+        assert!(l.contains(&SmartPlaylist { id: a.clone(), name: "Jazz!".into(), builtin: None }));
+        assert_eq!(core.smart_page(a.clone(), 20).unwrap().unwrap().playlist.name, "Jazz!");
         assert!(l.iter().any(|p| p.name == "Ünïcödé ✓"));
         core.smart_delete(a).unwrap();
         core.smart_delete("missing".into()).unwrap();
@@ -313,8 +384,7 @@ pub(crate) mod tests {
             let rows = st.query_map(rusqlite::params_from_iter(cp.args), |r| r.get::<_, String>(3)).unwrap();
             rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
         };
-        let defaults = smart_defaults();
-        let of = |id: &str| defaults.iter().find(|d| d.id == id).unwrap().json.clone();
+        let of = |id: &str| builtin_rules(builtin(id).unwrap()).to_string();
         for id in ["default-most-played", "default-recently-played"] {
             let p = plan(&of(id));
             assert!(p.starts_with("SCAN s") || p.starts_with("SEARCH s "), "{id}: {p}");
@@ -388,11 +458,9 @@ pub(crate) mod tests {
     #[test]
     fn built_ins_validate_and_filter() {
         let core = library();
-        let defaults = smart_defaults();
         let run = |id: &str| {
-            let d = defaults.iter().find(|d| d.id == id).unwrap();
-            parse(&d.json).unwrap();
-            eval(&core, &d.json, &[])
+            let tree = builtin_rules(builtin(id).unwrap());
+            eval(&core, &tree.to_string(), &[])
         };
         assert_eq!(run("default-most-played"), ["dogs", "so"]);
         assert_eq!(run("default-recently-played"), ["dogs"]);

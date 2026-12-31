@@ -18,8 +18,8 @@ use crate::demux::Decoding;
 pub enum ForWords {
     /// Its next samples, of one channel, answered with [`Elsewhere::taken`].
     Samples { rate: u32, x: Vec<f32> },
-    /// That was all of it: where in it are the words of these lyrics ([`Wanted::text`])? Answered with [`Elsewhere::answered`].
-    Place { lyrics: String },
+    /// That was all of it: where in it are the words of these lyrics ([`Wanted::encoded`])? Answered with [`Elsewhere::answered`].
+    Place { lyrics: Vec<u8> },
     /// The rest does not come: what came is let go.
     Dropped,
 }
@@ -122,7 +122,7 @@ impl Elsewhere {
 
     /// The worker's answer to [`ForWords::Place`]: the lyrics with their words placed, empty when they are not what is
     /// sung, None when it broke.
-    pub fn answered(&self, song: u32, placed: Option<&str>) {
+    pub fn answered(&self, song: u32, placed: Option<Vec<u8>>) {
         let Some(Now { core, wanted, .. }) = self.over(song) else { return };
         match placed {
             Some(placed) => core.words_found(&wanted, placed),
@@ -170,7 +170,12 @@ impl Heard for Hearing {
         let Some(to) = self.to.upgrade() else { return };
         if whole {
             if to.with(self.song, |_| ()).is_some() {
-                (to.worker)(self.song, ForWords::Place { lyrics: self.wanted.text() });
+                if let Some(lyrics) = self.wanted.encoded() {
+                    (to.worker)(self.song, ForWords::Place { lyrics });
+                } else {
+                    (to.worker)(self.song, ForWords::Dropped);
+                    to.answered(self.song, None);
+                }
             }
         } else if let Some(Now { core, wanted, .. }) = to.over(self.song) {
             (to.worker)(self.song, ForWords::Dropped);

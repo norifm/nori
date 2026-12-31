@@ -62,7 +62,7 @@ impl Plugins {
     pub fn receiver(&self, id: &str, stopped: impl FnOnce() + Send + 'static) -> Option<Receiver> {
         // As for worker(), a stop must see this instance if we saw the old manifest.
         let workers = held(&self.workers);
-        let manifest = self.running().into_iter().find(|i| i.manifest.id == id && i.manifest.receives())?.manifest;
+        let manifest = self.running_manifest(id).filter(|m| m.receives())?;
         let dir = self.folder(id);
         let mark = self.marks.mark(id, safe::Caller::Receiver);
         let (send, calls) = mpsc::sync_channel(1);

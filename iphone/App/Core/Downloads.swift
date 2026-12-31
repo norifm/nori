@@ -111,13 +111,13 @@ import SwiftUI
     var title: String { head?.title ?? (waiting > 0 ? LF("%lld to go", waiting) : LF("%lld failed", failed)) }
 
     func stopAll() {
-        let go = { Ask.downloadsStopAll.go() }
+        let go = { Ask(name: .downloadsStopAll).go() }
         guard asks else { return go() }
         Nori.shared.question = Question(title: L("Stop all downloads?"), text: LP("stop_all_text", waiting + failed, "%d song that has not finished downloading leaves the queue. Songs already downloaded stay.", "%d songs that have not finished downloading leave the queue. Songs already downloaded stay."),
                                         yes: L("Stop all"), no: Say.cancel, destructive: true, accepted: go)
     }
 
-    func retryAll() { Ask.downloadsRetryFailed.go() }
+    func retryAll() { Ask(name: .downloadsRetryFailed).go() }
 }
 
 extension Say {

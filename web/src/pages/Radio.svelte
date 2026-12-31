@@ -1,10 +1,10 @@
 <script lang="ts">
   // The radio stations the server keeps, as Android's list: a new one first, then each under its logo with the
   // site it is from; a click plays it. The one playing wears the bars and the accent, and says what is on.
-  import { ask, Elsewhere, readShowing } from "../rpc";
+  import { ask, Elsewhere, latest } from "../rpc";
   import { found } from "../state/find.svelte";
   import { keyAt } from "../state/keys";
-  import { library, reading } from "../state/library.svelte";
+  import { library, libraryPage, type StationChange } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import type { Station } from "../state/types";
   import { ui } from "../state/ui.svelte";
@@ -15,9 +15,9 @@
   import Page from "../ui/Page.svelte";
   import PlayingBars from "../ui/PlayingBars.svelte";
 
-  const page = reading("radio", () => "radio", async (_, shown: (part: Station[]) => void) => (await readShowing<{ stations: Station[] }>({ kind: "stations" }, (p) => shown(p.stations ?? []))).stations ?? []);
+  const page = libraryPage("radio", () => ({ kind: "stations" }));
   let find = $state("");
-  const kept = found(() => page.data ?? [], (s) => [s.name], () => find);
+  const kept = found(() => page.data?.stations ?? [], (s) => [s.name], () => find);
 
   /** A station being added: its name and stream as typed. */
   let adding = $state(false);
@@ -33,19 +33,13 @@
     dialog?.showModal();
     first?.focus();
   });
-  $effect(() => {
-    let gone = false;
-    void ask<boolean>("station_ready", name, url).then((r) => !gone && (fits = r));
-    return () => {
-      gone = true;
-    };
-  });
+  $effect(() => latest(ask("station_ready", name, url), (ready) => (fits = ready)));
   function start() {
     name = url = "";
     adding = true;
   }
   /** Changes the server's stations; whether it took it, said when not. */
-  async function change(c: Record<string, unknown>): Promise<boolean> {
+  async function change(c: StationChange): Promise<boolean> {
     try {
       await library.change(c);
       return true;
@@ -85,7 +79,7 @@
         </li>
       {/each}
     </ul>
-  {:else}<Empty icon="antenna-signal" title={W.none.Radio} find={page.data?.length ? find : ""} />{/if}
+  {:else}<Empty icon="antenna-signal" title={W.none.Radio} find={page.data?.stations?.length ? find : ""} />{/if}
 </Page>
 
 {#if adding}

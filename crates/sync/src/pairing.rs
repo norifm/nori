@@ -33,10 +33,8 @@ use crate::short::Showing;
 const LINK: &str = "nori://pair#";
 /// How long a code lives.
 pub const CODE_MS: i64 = 5 * 60 * 1000;
-/// The original code and welcome format.
-const VERSION: u32 = 1;
-/// Older scanners would take a paired device out of its group.
-const GROUP_CODE: u32 = 2;
+/// Advertise the binary pairing exchange before either device opens the meeting.
+const VERSION: u32 = 3;
 
 /// Why pairing refused an input or stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,8 +129,7 @@ impl Code {
             Plays::ServersAndPlugins => "a",
         };
         let kind = KINDS.iter().find(|(k, _)| *k == self.kind).map_or("", |(_, text)| text);
-        let version = if self.group.as_ref().is_some_and(|(others, _)| *others > 0) { GROUP_CODE } else { VERSION };
-        let mut link = format!("{LINK}v={version}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
+        let mut link = format!("{LINK}v={VERSION}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
         if let Some((others, tag)) = &self.group {
             link.push_str(&format!("&g={others}&t={tag}"));
             if self.can_merge { link.push_str("&m=1"); }
@@ -149,7 +146,7 @@ impl Code {
             return Err(PairingRefused::Older);
         }
         let version: u32 = field("v").and_then(|v| v.parse().ok()).ok_or(NotACode)?;
-        if version > GROUP_CODE || version == GROUP_CODE && field("g").is_none() {
+        if version > VERSION {
             return Err(PairingRefused::Newer);
         }
         let text_of = |k| field(k).and_then(unb64).and_then(|b| String::from_utf8(b).ok());
@@ -164,7 +161,7 @@ impl Code {
             (Some(Ok(others)), Some(tag)) => Some((others, tag.to_string())),
             _ => return Err(NotACode),
         };
-        if version < GROUP_CODE && group.as_ref().is_some_and(|(others, _)| *others > 0) {
+        if version < VERSION {
             return Err(PairingRefused::Older);
         }
         Ok(Code {
@@ -226,7 +223,6 @@ struct Welcome {
 /// The device with the profiles: its one-time key and its name, as revealed.
 #[derive(Serialize, Deserialize)]
 struct Revealed {
-    #[serde(default)]
     merge: bool,
     key: String,
     name: String,
@@ -234,27 +230,31 @@ struct Revealed {
 
 /// What the two devices of a pairing say to each other.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "camelCase")]
-enum Meet {
+enum Meet<'a> {
     /// An unpaired scanner offers its own lock in the same meeting.
-    Request { link: String },
-    Commit { hash: String },
-    Nonce { nonce: String },
+    Request(&'a str),
+    Commit(#[serde(serialize_with = "binary")] &'a [u8]),
+    Nonce(#[serde(serialize_with = "binary")] &'a [u8]),
     /// A [`Revealed`], sealed to the new device's lock.
-    Reveal { sealed: String },
+    Reveal(#[serde(serialize_with = "binary")] &'a [u8]),
     /// The new device's yes, sealed from its lock to the revealed key.
-    Accept { sealed: String },
+    Accept(#[serde(serialize_with = "binary")] &'a [u8]),
     /// A [`Welcome`], sealed from the revealed key to the new device's lock.
-    Welcome { sealed: String },
+    Welcome(#[serde(serialize_with = "binary")] &'a [u8]),
 }
 
-impl Meet {
+/// Send one binary field so the recipient can borrow it directly from the message.
+pub(crate) fn binary<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes)
+}
+
+impl<'a> Meet<'a> {
     fn bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("a pairing message serializes")
+        rmp_serde::to_vec(self).expect("a pairing message serializes")
     }
 
-    fn read(payload: &[u8]) -> Option<Meet> {
-        serde_json::from_slice(payload).ok()
+    fn read(payload: &'a [u8]) -> Option<Self> {
+        nori_remote::lan::read_body(payload).ok()
     }
 }
 
@@ -472,8 +472,8 @@ impl Joining {
             return None;
         }
         match (meet, &self.met) {
-            (Meet::Request { link }, Met::Waiting) if self.group.is_some() => {
-                let Ok(admitting) = Admitting::read(&link, self.name.clone(), None) else { return None };
+            (Meet::Request(link), Met::Waiting) if self.group.is_some() => {
+                let Ok(admitting) = Admitting::read(link, self.name.clone(), None) else { return None };
                 let code = &admitting.code;
                 if code.meeting != self.meeting || code.server != self.server || code.group.is_some() {
                     return None;
@@ -485,16 +485,16 @@ impl Joining {
                 // Both are already present in this meeting. Keep its original deadline.
                 Some(JoinStep::Admit(Box::new(admitting)))
             }
-            (Meet::Commit { hash }, Met::Waiting) => {
-                let Some(hash) = crate::keys::bytes32(&hash) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
+            (Meet::Commit(hash), Met::Waiting) => {
+                let Ok(hash) = hash.try_into() else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
                 let nonce = random();
-                relay.send(&self.meeting, To::Member(from), Meet::Nonce { nonce: b64(&nonce) }.bytes());
+                relay.send(&self.meeting, To::Member(from), Meet::Nonce(&nonce).bytes());
                 self.met = Met::Committed { from, hash, nonce };
                 None
             }
-            (Meet::Reveal { sealed }, Met::Committed { hash, nonce, .. }) => {
+            (Meet::Reveal(sealed), Met::Committed { hash, nonce, .. }) => {
                 let (hash, nonce) = (*hash, *nonce);
-                let revealed = unb64(&sealed).and_then(|s| self.lock.open(&s, &reveal_info(&self.meeting, self.lock.key(), &nonce), None)).and_then(|p| serde_json::from_slice::<Revealed>(&p).ok());
+                let revealed = self.lock.open(sealed, &reveal_info(&self.meeting, self.lock.key(), &nonce), None).and_then(|p| crate::packed::decode::<Revealed>(&p));
                 let revealed = revealed.and_then(|r| Some((LockKey::from_text(&r.key)?, r))).filter(|(k, r)| commitment(&self.meeting, k, &r.name) == hash);
                 let Some((key, revealed)) = revealed else {
                     self.met = Met::Waiting;
@@ -513,13 +513,13 @@ impl Joining {
                 self.met = Met::Revealed { from, shake, accepted: false };
                 Some(step)
             }
-            (Meet::Welcome { sealed }, Met::Revealed { shake, accepted: true, .. }) => {
+            (Meet::Welcome(sealed), Met::Revealed { shake, accepted: true, .. }) => {
                 if now.saturating_sub(self.started) > Duration::from_millis(CODE_MS as u64) {
                     self.met = Met::Ended;
                     relay.leave(&self.meeting);
                     return Some(JoinStep::Refused(PairingRefused::Expired));
                 }
-                let welcome = unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("welcome"), Some(&shake.key))).and_then(|p| serde_json::from_slice::<Welcome>(&p).ok());
+                let welcome = self.lock.open(sealed, &shake.info("welcome"), Some(&shake.key)).and_then(|p| crate::packed::decode::<Welcome>(&p));
                 let Some(welcome) = welcome else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
                 if welcome.v > VERSION {
                     return Some(JoinStep::Refused(PairingRefused::Newer));
@@ -543,8 +543,8 @@ impl Joining {
                 let auth = welcome.auth.as_deref().and_then(AuthKey::parse);
                 Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles, destination: welcome.destination, auth }))
             }
-            (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
-            (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
+            (Meet::Welcome(_), Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
+            (Meet::Welcome(_), _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
             _ => None,
         }
     }
@@ -560,7 +560,7 @@ impl Joining {
         let Some(sealed) = shake.key.seal(yes, &shake.info("accept"), Some(&self.lock)) else {
             return false;
         };
-        relay.send(&self.meeting, To::Member(*from), Meet::Accept { sealed: b64(&sealed) }.bytes());
+        relay.send(&self.meeting, To::Member(*from), Meet::Accept(&sealed).bytes());
         *accepted = true;
         true
     }
@@ -702,8 +702,7 @@ impl Admitting {
             let code = &scanner.code;
             let mut joining = Joining::start(None, code.server.clone(), scanner.name.clone(), here, None, at, 0);
             joining.meeting = code.meeting.clone();
-            // Older peers compare this private reply to their code byte for byte. Echo the
-            // original address here only. The meeting itself uses Admitting::server().
+            // Echo the address shown in the code. The meeting itself uses Admitting::server().
             joining.link = Some(joining.offer(&code.server, code.expires_ms));
             scanner.request = Some(Box::new(joining));
         }
@@ -768,9 +767,13 @@ impl Admitting {
         if !self.present {
             return Some(self.end(relay, PairingRefused::Gone));
         }
+        let hash;
         let message = match &self.request {
-            Some(joining) => Meet::Request { link: joining.link.clone().expect("scanner made its offer") },
-            None => Meet::Commit { hash: b64(&commitment(&self.code.meeting, self.lock.key(), &self.name)) },
+            Some(joining) => Meet::Request(joining.link.as_deref().expect("scanner made its offer")),
+            None => {
+                hash = commitment(&self.code.meeting, self.lock.key(), &self.name);
+                Meet::Commit(&hash)
+            }
         };
         relay.send(&self.code.meeting, To::Everyone, message.bytes());
         self.state = AdmitState::Committed;
@@ -832,23 +835,23 @@ impl Admitting {
 
     fn message(&mut self, relay: &dyn Relay, payload: &[u8], own: Option<&Session>, servers: &[SavedServer]) -> Option<AdmitStep> {
         match (Meet::read(payload)?, self.state) {
-            (Meet::Nonce { nonce }, AdmitState::Committed) => {
-                let nonce = crate::keys::bytes32(&nonce)?;
-                let revealed = serde_json::to_vec(&Revealed { merge: self.merge, key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
+            (Meet::Nonce(nonce), AdmitState::Committed) => {
+                let nonce = nonce.try_into().ok()?;
+                let revealed = rmp_serde::to_vec(&Revealed { merge: self.merge, key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
                 // A lock no key seals to (a low-order point) was never a new device's.
                 let Some(sealed) = self.code.lock.seal(&revealed, &reveal_info(&self.code.meeting, &self.code.lock, &nonce), None) else {
                     return Some(self.end(relay, PairingRefused::NotACode));
                 };
-                relay.send(&self.code.meeting, To::Everyone, Meet::Reveal { sealed: b64(&sealed) }.bytes());
+                relay.send(&self.code.meeting, To::Everyone, Meet::Reveal(&sealed).bytes());
                 let shake = Handshake { meeting: self.code.meeting.clone(), lock: self.code.lock.clone(), new_name: self.code.name.clone(), key: self.lock.key().clone(), name: self.name.clone(), nonce };
                 let confirmation = self.confirmation(own, servers, shake.words());
                 self.shake = Some(shake);
                 self.state = AdmitState::Asking;
                 Some(AdmitStep::Confirm(confirmation))
             }
-            (Meet::Accept { sealed }, AdmitState::Asking) if !self.accepted => {
+            (Meet::Accept(sealed), AdmitState::Asking) if !self.accepted => {
                 let shake = self.shake.as_ref()?;
-                let accept = unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("accept"), Some(&shake.lock)))?;
+                let accept = self.lock.open(sealed, &shake.info("accept"), Some(&shake.lock))?;
                 self.public = match (self.merge, accept.as_slice()) {
                     (true, b"merge groups") | (false, b"yes") => None,
                     (false, bytes) if bytes.len() == 32 => Some(b64(bytes)),
@@ -885,9 +888,9 @@ impl Admitting {
         };
         let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, names: group.names.clone(), profiles, destination, auth };
         let seal = |welcome: &Welcome| {
-            let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
+            let plain = rmp_serde::to_vec_named(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
-            Meet::Welcome { sealed: b64(&sealed) }.bytes()
+            Meet::Welcome(&sealed).bytes()
         };
         let mut said = seal(&welcome);
         // Profiles too large for one frame come through sync instead, as every picture does.

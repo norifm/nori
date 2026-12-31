@@ -2,6 +2,7 @@
   // Which rows Home shows, in what order (Settings › Appearance › Home rows), as the core pages them: those
   // shown, a row taken anywhere but its switch and dragged to another place, then those not shown. A row
   // switched off goes under Not shown; switched on, it comes back at the end of those shown.
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import type { SettingRow, SettingsSection } from "../state/types";
@@ -10,10 +11,10 @@
   import { sortable } from "../ui/sortable";
 
   let rev = $state(0);
-  const page = reading("home-rows", () => rev, async () => JSON.parse(await ask<string>("settings_page", "HomeRows")) as SettingsSection[]);
+  const page = reading("home-rows", () => rev, async () => unpack(await ask("settings_page", "HomeRows")) as SettingsSection[]);
 
   async function set(setting: string, value: string) {
-    const done = await ask<boolean>("setting", setting, value);
+    const done = await ask("setting", setting, value);
     rev++;
     return done;
   }

@@ -11,7 +11,7 @@ import SwiftUI
     private(set) var volume: Int?
 
     func read() async {
-        let d = (try? await Ask.casts.answer()) as? [String: Any] ?? [:], cast = d["cast"] as? [String: Any]
+        let d = (try? await Ask(name: .casts).answer()) as? [String: Any] ?? [:], cast = d["cast"] as? [String: Any]
         now = cast.map { Place(name: $0["device"] as? String ?? "", look: $0["look"] as? String ?? "") }
         volume = cast?["volume"] as? Int
     }
@@ -121,7 +121,7 @@ struct JamRow: View {
             }
             .buttonStyle(Pressed()).disabled(guest && !known)
             if guest {
-                Pill(title: Say.leaveJam, filled: false, height: 36) { nori_ios_jam_leave() }
+                Pill(title: L("Leave"), filled: false, height: 36) { nori_ios_jam_leave() }
             } else {
                 Pill(title: L("Invite"), height: 36) { open(.invite) }.disabled(hosted.inviteURL == nil)
             }
@@ -179,7 +179,7 @@ struct JamCalls: View {
     private func answerPeer(_ allow: Bool) {
         guard peerQuestion != nil, !peerAnswered, peerPrompt != nil else { return }
         peerAnswered = true
-        HostedJam.shared.does(.jamSet("peerAnswer", allow))
+        HostedJam.shared.does(.jamSet(.peerAnswer, allow))
     }
 
     var body: some View {
@@ -275,7 +275,7 @@ struct GuestPeople: View {
                 }
             }
             .padding(.leading, Space.gutter).padding(.trailing, 8)
-            Pill(title: Say.leaveJam, filled: false) { nori_ios_jam_leave() }.frame(maxWidth: .infinity).padding(.top, 8)
+            Pill(title: L("Leave"), filled: false) { nori_ios_jam_leave() }.frame(maxWidth: .infinity).padding(.top, 8)
         }
         .listsJamCalls()
     }
@@ -284,6 +284,6 @@ struct GuestPeople: View {
 extension View {
     /// Lists who waits in the jam: they are not asked about over the app while it is on the screen.
     func listsJamCalls() -> some View {
-        onChange(of: JamCall.waiting, initial: true) { _, calls in if !calls.isEmpty { Ask.jamSeen.go() } }
+        onChange(of: JamCall.waiting, initial: true) { _, calls in if !calls.isEmpty { Ask(name: .jamSeen).go() } }
     }
 }

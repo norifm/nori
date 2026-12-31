@@ -1708,7 +1708,7 @@ fn exchange(from: &Device, to: &Device) {
     let mut said = vec![from.syncing.direct_hello().expect("paired")];
     for side in [to, from].into_iter().cycle().take(24) {
         said = side.syncing.direct_heard(said);
-        assert!(serde_json::to_vec(&said).unwrap().len() < 1 << 20, "more than a door reads");
+        assert!(nori_remote::lan::pack_frames(&said).unwrap().len() < 1 << 20, "more than a door reads");
         if said.is_empty() {
             return;
         }
@@ -1933,7 +1933,7 @@ impl crate::nearby::Doors for Doors {
     }
     fn send(&self, doors: Vec<String>, payloads: Vec<Vec<u8>>, answered: crate::nearby::Answered) {
         let door = doors.iter().filter_map(|d| d.strip_prefix("127.0.0.1:")?.parse().ok()).find_map(|port: u16| self.open.lock().unwrap().get(&port).cloned());
-        let fits = |said: &Vec<Vec<u8>>| assert!(serde_json::to_vec(said).unwrap().len() < 64 << 10, "more than a pairing door reads");
+        let fits = |said: &Vec<Vec<u8>>| assert!(nori_remote::lan::pack_frames(said).unwrap().len() < 64 << 10, "more than a pairing door reads");
         fits(&payloads);
         answered(door.map(|answer| answer(payloads)).inspect(fits));
     }
@@ -2406,12 +2406,13 @@ fn the_unpaired_notice_stands_until_closed_through_restarts_and_pairing_again_cl
     };
     unpair_pixel();
     // Upgrade an earlier copy which recorded the removal only in its pending notice.
-    let mut old: serde_json::Value = serde_json::from_str(&pixel.settings.app_value("syncGroup").unwrap()).unwrap();
-    old.as_object_mut().unwrap().remove("unpaired");
-    pixel.settings.keep_app_value("syncGroup", old.to_string());
+    let mut old = crate::group::Kept::load(&pixel.settings).unwrap();
+    old.unpaired = false; // Omitted by the old writer.
+    pixel.settings.keep_app_value("syncGroup", serde_json::to_string(&old).unwrap());
     pixel.settings.writer.flush();
     let opened = pixel.net.opened.load(Ordering::Relaxed);
     restart(true);
+    assert!(pixel.settings.app_blob("syncGroup").is_some());
     assert_eq!(pixel.net.opened.load(Ordering::Relaxed), opened);
     assert_eq!(pixel.syncing.state(), SyncState::Idle);
     assert_eq!(pixel.syncing.unpaired_by(), Some("MacBook".into()), "it stands until closed");
@@ -2592,7 +2593,7 @@ fn a_legacy_group_reconnects_in_place_and_keeps_syncing() {
     pixel.set_sync(false);
     settle(&[&pixel, &mac]);
     pixel.settings.writer.flush();
-    let saved = || serde_json::from_str::<serde_json::Value>(&pixel.settings.app_value("syncGroup").unwrap()).unwrap();
+    let saved = || crate::packed::decode::<serde_json::Value>(&pixel.settings.app_blob("syncGroup").unwrap()).unwrap();
     // A socket still using the old name cannot reach the other device.
     pixel.net.elsewhere("sync.norifm.com", &Hub::new(NOW));
     let before = saved();

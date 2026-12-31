@@ -242,8 +242,10 @@ impl Paint for Rgba {
     /// Straight alpha only: a premultiplied picture would be premultiplied again.
     fn paint_tile(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<(Arc<Image>, Option<Tile>), decode::Error> {
         let image = self.paint(decoder, bytes, width, height)?;
-        let opaque = image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-        let tile = (self.0 == Alpha::Straight).then(|| Tile { image: image.clone(), opaque });
+        let tile = (self.0 == Alpha::Straight).then(|| Tile {
+            image: image.clone(),
+            opaque: image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+        });
         Ok((image, tile))
     }
 }
@@ -251,14 +253,20 @@ impl Paint for Rgba {
 /// The answer for this exact cover and, on a network failure, an older download to stand in.
 type Done<P> = Box<dyn FnOnce(Result<P, Error>, Option<P>) + Send>;
 
+/// How far a view's picture may be looked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Fetch {
+    Allowed,
+    /// What is kept only.
+    KeptOnly,
+    /// Like `KeptOnly`, but may be smaller than requested.
+    StandIn,
+}
+
 /// What a flight makes. Only requests of the same kind share a flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Job {
-    Picture(Sized),
-    /// Like `Picture`, from what is kept only (never fetched).
-    Kept(Sized),
-    /// Like `Kept`, but may be smaller than requested.
-    StandIn(Sized),
+    Picture(Sized, Fetch),
     /// Only the file on disk ([`Loader::warm`]).
     Disk(Key),
 }
@@ -266,14 +274,22 @@ enum Job {
 impl Job {
     fn key(&self) -> Key {
         match self {
-            Job::Picture(s) | Job::Kept(s) | Job::StandIn(s) => s.key,
+            Job::Picture(s, _) => s.key,
             Job::Disk(k) => *k,
+        }
+    }
+
+    /// Both queues serve the newest view first and warm-ups last.
+    fn queue(self, queue: &mut Vec<Job>) {
+        match self {
+            Job::Picture(..) => queue.push(self),
+            Job::Disk(_) => queue.insert(0, self),
         }
     }
 
     /// Keep a square stand-in at its own size when it would be enlarged. Leave other crops alone.
     fn smaller_stand_in(self, bytes: &[u8]) -> Option<Sized> {
-        let Job::StandIn(size) = self else { return None };
+        let Job::Picture(size, Fetch::StandIn) = self else { return None };
         let h = header(bytes).ok()?;
         (h.width == h.height && h.width < size.width as usize).then_some(Sized { key: size.key, width: h.width as u32, height: h.height as u32 })
     }
@@ -308,12 +324,10 @@ impl<P> Flight<P> {
 enum FlightState {
     /// For a worker to read what is kept.
     Queued { url: String },
-    /// A worker took it.
+    /// A worker or fetch thread took it. Only that thread can finish it now.
     Running,
     /// Not kept: for a fetch thread, also while set aside ([`Jobs::locked`]).
     ToFetch { url: String },
-    /// A fetch thread took it.
-    Fetching,
     /// Waiting for a worker to decode (counted in [`Jobs::fetched`]). With `failed`, the bytes are an
     /// older download and the error explains why this version could not be fetched.
     Fetched { bytes: Vec<u8>, failed: Option<Error> },
@@ -457,7 +471,7 @@ impl<P: Paint> Leave for Inner<P> {
                 self.room.notify_one();
                 &mut jobs.queue
             }
-            FlightState::Running | FlightState::Fetching => return,
+            FlightState::Running => return,
         };
         queue.retain(|j| j != job);
         jobs.flights.remove(job);
@@ -550,15 +564,15 @@ impl<P: Paint> Loader<P> {
     /// `done` runs on a worker thread, or synchronously on a memory hit or when no thread can take it
     /// ([`Error::NoThread`]); not after the ticket is dropped (see [`Ticket`]).
     pub fn request(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Result<P::Picture, Error>) + Send + 'static) -> Ticket {
-        let key = Sized { key: Key::of(&self.inner.net, url), width, height };
-        self.ask(Job::Picture(key), url, Box::new(move |r, previous| done(previous.map_or(r, Ok))))
+        let key = Sized { key: self.key(url), width, height };
+        self.ask(key, Fetch::Allowed, url, Box::new(move |r, previous| done(previous.map_or(r, Ok))))
     }
 
     /// Only the exact picture kept on this device. A client warming its own cache must never put an
     /// older download under this version's key. A miss answers [`Error::NotKept`] without fetching.
     pub fn request_kept(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Result<P::Picture, Error>) + Send + 'static) -> Ticket {
-        let key = Sized { key: Key::of(&self.inner.net, url), width, height };
-        self.ask(Job::Kept(key), url, Box::new(move |r, _| done(r)))
+        let key = Sized { key: self.key(url), width, height };
+        self.ask(key, Fetch::KeptOnly, url, Box::new(move |r, _| done(r)))
     }
 
     /// [`Loader::request`] of a cover whose other renditions are at `stand_ins`, best first: while its
@@ -572,7 +586,7 @@ impl<P: Paint> Loader<P> {
         let mut done = done;
         if let Some(picture) = self.inner.memory.get(&own) {
             done(Ok(picture), Shown::Own);
-            return Ticket::answered(Job::Picture(own));
+            return Ticket::answered(Job::Picture(own, Fetch::Allowed));
         }
         // The callback, and whether any picture or the final answer has already arrived.
         let shared = Arc::new(Mutex::new((done, false)));
@@ -587,11 +601,8 @@ impl<P: Paint> Loader<P> {
             (None, Some(first)) => {
                 let shown = shared.clone();
                 let size = Sized { key: keys[1], ..own };
-                let job = if P::LIMIT_STAND_INS && width != 0 && width == height && nori_core::local::cover_path(first).is_none() {
-                    Job::StandIn(size)
-                } else {
-                    Job::Kept(size)
-                };
+                let limited = P::LIMIT_STAND_INS && width != 0 && width == height && nori_core::local::cover_path(first).is_none();
+                let fetch = if limited { Fetch::StandIn } else { Fetch::KeptOnly };
                 let ready = move |r, _| {
                     let mut s = shown.lock();
                     if let (Ok(picture), false) = (r, s.1) {
@@ -599,7 +610,7 @@ impl<P: Paint> Loader<P> {
                         (s.0)(Ok(picture), Shown::StandIn);
                     }
                 };
-                Some(Box::new(self.ask(job, first, Box::new(ready))))
+                Some(Box::new(self.ask(size, fetch, first, Box::new(ready))))
             }
             (None, None) => None,
         };
@@ -611,13 +622,13 @@ impl<P: Paint> Loader<P> {
             s.1 = true;
             (s.0)(r, Shown::Own);
         };
-        let mut ticket = self.ask(Job::Picture(own), url, Box::new(ready));
+        let mut ticket = self.ask(own, Fetch::Allowed, url, Box::new(ready));
         ticket.stand_in = stand_in;
         ticket
     }
 
-    fn ask(&self, job: Job, url: &str, done: Done<P::Picture>) -> Ticket {
-        let (Job::Picture(key) | Job::Kept(key) | Job::StandIn(key)) = job else { unreachable!("a view asks for a picture") };
+    fn ask(&self, key: Sized, fetch: Fetch, url: &str, done: Done<P::Picture>) -> Ticket {
+        let job = Job::Picture(key, fetch);
         let inner = &self.inner;
         if let Some(picture) = inner.memory.get(&key) {
             done(Ok(picture), None);
@@ -640,7 +651,7 @@ impl<P: Paint> Loader<P> {
                     return Ticket::answered(job);
                 }
                 v.insert(Flight::queued(url, vec![(id, done)]));
-                if !inner.enqueue(&mut jobs, job, true) {
+                if !inner.enqueue(&mut jobs, job) {
                     drop(jobs);
                     inner.deliver(job, Err(Error::NoThread), None);
                     return Ticket::answered(job);
@@ -662,12 +673,12 @@ impl<P: Paint> Loader<P> {
         if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || self.inner.dir.is_none() {
             return;
         }
-        let job = Job::Disk(Key::of(&self.inner.net, url));
+        let job = Job::Disk(self.key(url));
         let inner = &self.inner;
         let mut jobs = inner.jobs.lock();
         if let Entry::Vacant(v) = jobs.flights.entry(job) {
             v.insert(Flight::queued(url, Vec::new()));
-            if !inner.enqueue(&mut jobs, job, false) {
+            if !inner.enqueue(&mut jobs, job) {
                 jobs.flights.remove(&job);
             }
         }
@@ -720,7 +731,7 @@ impl<P: Paint> Loader<P> {
         // As many at once as a screen of covers. Once the server is away the rest are left for the next pass,
         // rather than have each wait out its connecting; a cover it can't make alone is passed over.
         let (next, away, failing) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicUsize::new(0));
-        let failed: Mutex<Vec<Error>> = Mutex::new(Vec::new());
+        let failed = Mutex::new((0usize, None));
         // Those it stopped at are not the next pass's first again.
         let from = self.inner.kept_from.load(Ordering::Relaxed);
         let work = || {
@@ -738,7 +749,8 @@ impl<P: Paint> Loader<P> {
                     away.store(true, Ordering::Relaxed);
                     self.inner.kept_from.store(from + at + 1, Ordering::Relaxed);
                 }
-                failed.lock().push(e);
+                let mut failed = failed.lock();
+                *failed = (failed.0 + 1, Some(e));
             }
         };
         thread::scope(|s| {
@@ -747,10 +759,10 @@ impl<P: Paint> Loader<P> {
             }
             work();
         });
-        let failed = failed.into_inner();
-        if let Some(e) = failed.last() {
+        let (count, last) = failed.into_inner();
+        if let Some(e) = last {
             let rest = if away.load(Ordering::Relaxed) { ", the rest left for later" } else { "" };
-            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e}){rest}", failed.len(), missing.len()));
+            nori_core::alog::info(&format!("covers: {count} of {} download covers not kept ({e}){rest}", missing.len()));
         }
     }
 
@@ -1034,25 +1046,16 @@ impl<P: Paint> Inner<P> {
         None
     }
 
-    /// Queues flight `job` (`first`: served next, else last), waking an idle worker or starting one
+    /// Queues flight `job`, waking an idle worker or starting one
     /// below the limit. False when no worker can take it: no thread started and none runs to come back to
     /// the queue. The job is then off the queue and its flight the caller's to end.
-    fn enqueue(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>, job: Job, first: bool) -> bool {
-        if first {
-            jobs.queue.push(job);
-        } else {
-            jobs.queue.insert(0, job);
+    fn enqueue(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>, job: Job) -> bool {
+        let hire = jobs.idle == 0 && jobs.returning == 0 && jobs.current < self.workers;
+        if hire && !self.hire(jobs) && jobs.workers == 0 {
+            return false;
         }
-        if jobs.idle == 0 && jobs.returning == 0 && jobs.current < self.workers {
-            if !self.hire(jobs) && jobs.workers == 0 {
-                if first {
-                    jobs.queue.pop();
-                } else {
-                    jobs.queue.remove(0);
-                }
-                return false;
-            }
-        } else {
+        job.queue(&mut jobs.queue);
+        if !hire {
             self.work.notify_one();
         }
         true
@@ -1159,8 +1162,8 @@ impl<P: Paint> Inner<P> {
                     None
                 }
                 (Job::Disk(_), Work::Decode { .. }) => None,
-                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
-                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode { bytes, failed }) => {
+                (Job::Picture(sized, _), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
+                (Job::Picture(sized, _), Work::Decode { bytes, failed }) => {
                     w.bytes = bytes;
                     let picture = self.decode(job, &sized, &mut w, None, failed.is_some())?;
                     Some(match failed {
@@ -1217,8 +1220,9 @@ impl<P: Paint> Inner<P> {
     /// fetch may end before it is back at the queue. [`Error::NoThread`] when no fetch thread started and
     /// none runs: the flight stays the worker's.
     fn to_fetch(self: &Arc<Self>, job: Job, url: String, returning: &mut bool) -> Result<(), Error> {
-        let mut jobs = self.jobs.lock();
-        let Some(f) = jobs.flights.get(&job) else { return Ok(()) };
+        let mut guard = self.jobs.lock();
+        let jobs = &mut *guard;
+        let Some(f) = jobs.flights.get_mut(&job) else { return Ok(()) };
         // Every view left while it was looked for (a warm-up has none).
         if f.waiters.is_empty() && !matches!(job, Job::Disk(_)) {
             jobs.flights.remove(&job);
@@ -1234,17 +1238,11 @@ impl<P: Paint> Inner<P> {
         if jobs.fetchers == 0 {
             return Err(Error::NoThread);
         }
-        if let Some(f) = jobs.flights.get_mut(&job) {
-            f.state = FlightState::ToFetch { url };
-        }
-        if matches!(job, Job::Disk(_)) {
-            jobs.to_fetch.insert(0, job);
-        } else {
-            jobs.to_fetch.push(job);
-        }
+        f.state = FlightState::ToFetch { url };
+        job.queue(&mut jobs.to_fetch);
         jobs.returning += 1;
         *returning = true;
-        drop(jobs);
+        drop(guard);
         #[cfg(test)]
         self.test.at(tests::Point::Handed);
         Ok(())
@@ -1257,64 +1255,51 @@ impl<P: Paint> Inner<P> {
         loop {
             let (job, url) = {
                 let mut jobs = self.jobs.lock();
-                let taken = loop {
-                    if jobs.pool == Pool::Closed {
-                        break None;
+                loop {
+                    if jobs.pool == Pool::Closed || jobs.to_fetch.is_empty() {
+                        jobs.fetchers -= 1;
+                        return;
                     }
-                    if jobs.fetched >= self.workers && !jobs.to_fetch.is_empty() {
+                    if jobs.fetched >= self.workers {
                         #[cfg(test)]
                         self.test.at(tests::Point::Full);
                         self.room.wait(&mut jobs);
                         continue;
                     }
-                    let Some(job) = jobs.to_fetch.pop() else { break None };
-                    if let Some(f) = jobs.flights.get_mut(&job) {
-                        if let FlightState::ToFetch { url } = std::mem::replace(&mut f.state, FlightState::Fetching) {
-                            break Some((job, url));
-                        }
-                    }
-                };
-                match taken {
-                    Some(t) => t,
-                    None => {
-                        jobs.fetchers -= 1;
-                        return;
+                    let job = jobs.to_fetch.pop().expect("non-empty under the lock");
+                    let Some(f) = jobs.flights.get_mut(&job) else { continue };
+                    if let FlightState::ToFetch { url } = std::mem::replace(&mut f.state, FlightState::Running) {
+                        break (job, url);
                     }
                 }
             };
             let fetched = panic::catch_unwind(AssertUnwindSafe(|| self.fetch(job.key(), &url, &waker))).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
             let mut fallback = Vec::new();
             let (fetched, failed) = match fetched {
-                Err(e) if matches!(job, Job::Picture(_)) && e.unserved() && self.previous(&url, &mut fallback) => (Ok(Some(fallback)), Some(e)),
+                Err(e) if matches!(job, Job::Picture(..)) && e.unserved() && self.previous(&url, &mut fallback) => (Ok(Some(fallback)), Some(e)),
                 other => (other, None),
             };
             let mut jobs = self.jobs.lock();
-            let Some(f) = jobs.flights.get_mut(&job) else { continue };
-            let fetched = match fetched {
-                Ok(Some(bytes)) => Ok(bytes),
-                Ok(None) if f.waiters.is_empty() && !matches!(job, Job::Disk(_)) => Ok(Vec::new()),
+            let Some(f) = jobs.flights.get(&job) else { continue };
+            // The last view left while the file was being fetched, or a warm-up not to be set aside.
+            if f.waiters.is_empty() && !matches!((job, &fetched), (Job::Disk(_), Ok(None))) {
+                jobs.flights.remove(&job);
+                continue;
+            }
+            match fetched {
                 Ok(None) if jobs.unlocking || self.unlock(&url) => {
                     jobs.unlocking = true;
                     jobs.locked.push(job);
                     jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::ToFetch { url };
-                    continue;
                 }
-                Ok(None) => Err(Error::NoThread),
-                Err(e) => Err(e),
-            };
-            let Some(f) = jobs.flights.get_mut(&job) else { continue };
-            match (job, fetched) {
-                (Job::Disk(_), _) => {
-                    jobs.flights.remove(&job);
+                Ok(None) => {
+                    drop(jobs);
+                    self.deliver(job, Err(Error::NoThread), None);
                 }
-                // Kept for later: nobody waits for it now.
-                _ if f.waiters.is_empty() => {
-                    jobs.flights.remove(&job);
-                }
-                (_, Ok(bytes)) => {
-                    // `Fetched` only while it waits in the queue, counted: else it stays `Fetching` until
+                Ok(Some(bytes)) => {
+                    // `Fetched` only while it waits in the queue, counted: else it stays `Running` until
                     // it is failed, and a view leaving it meanwhile counts nothing.
-                    let queued = self.enqueue(&mut jobs, job, true);
+                    let queued = self.enqueue(&mut jobs, job);
                     if queued {
                         jobs.fetched += 1;
                         jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes, failed };
@@ -1326,7 +1311,7 @@ impl<P: Paint> Inner<P> {
                         self.deliver(job, Err(Error::NoThread), None);
                     }
                 }
-                (_, Err(e)) => {
+                Err(e) => {
                     drop(jobs);
                     self.deliver(job, Err(e), None);
                 }
@@ -1389,8 +1374,7 @@ impl<P: Paint> Inner<P> {
     }
 
     /// Reads the kept file (a local picture's tile from its copy) and decodes it; a file not kept is handed
-    /// to a fetch thread for a [`Job::Picture`] (None: the flight goes on there) and is
-    /// [`Error::NotKept`] for a [`Job::Kept`] or [`Job::StandIn`].
+    /// to a fetch thread when allowed (None: the flight goes on there), else it is [`Error::NotKept`].
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
         // Named before the original is read: one changed meanwhile leaves a copy that is never asked for.
         let copy = self.copy_key(&url, key);
@@ -1399,7 +1383,7 @@ impl<P: Paint> Inner<P> {
         }
         match self.bytes(key.key, &url, &mut w.bytes, None) {
             Ok(()) => self.decode(job, key, w, copy, false),
-            Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
+            Err(Error::NotKept) if matches!(job, Job::Picture(_, Fetch::Allowed)) => self.to_fetch(job, url, returning).err().map(Err),
             Err(e) => Some(Err(e)),
         }
     }
@@ -1503,11 +1487,6 @@ impl<P: Paint> Inner<P> {
             return Ok(());
         }
         let Some(waker) = fetch else { return Err(Error::NotKept) };
-        self.fetched(key, url, out, waker)
-    }
-
-    /// Fetches the file at `url` into `out` and keeps it.
-    fn fetched(&self, key: Key, url: &str, out: &mut Vec<u8>, waker: &Waker) -> Result<(), Error> {
         let answer = block_on(self.net.get(url.to_owned(), self.timeout_ms), waker)?;
         self.answered(key, url, out, answer)
     }

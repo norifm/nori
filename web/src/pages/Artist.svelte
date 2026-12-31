@@ -2,14 +2,13 @@
   // The artist's releases by kind, followed by provider songs and similar artists. The header opens
   // with what the card knew while the artist and biography load independently.
   import { slide } from "svelte/transition";
-  import { ask, readShowing } from "../rpc";
+  import { read, type Pages } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
-  import { reading, sealed } from "../state/library.svelte";
+  import { detailPage, sealed } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { itemKey } from "../state/route.svelte";
-  import type { Album, Artist, Song } from "../state/types";
   import { W } from "../words";
   import { motion, still } from "../ui/motion";
   import { itemMark } from "../state/menus";
@@ -22,30 +21,15 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source }: { id: string; source?: string } = $props();
-  type Group = { kind: string; albums: number[] };
-  /** The core's `ArtistAbout`. */
-  type About = { biography: string | null; lastFm: string | null; musicbrainz: string | null; similar: Artist[] };
-  /** The artist the page is of, told from another source's of the same id. */
+  type About = Pages["artistAbout"];
   const artistKey = $derived(itemKey(id, { source }));
-  /** The about part read last, by the artist it is of. */
   let aboutRead = $state.raw<About & { of: string }>();
-  type ArtistRead = { artist: Artist; picture?: string; albums: Album[]; songs: Song[]; few: number; groups: Group[]; releaseSongs: number | null; filling: boolean };
-  type Shown = ArtistRead & { tools: string[] };
-  const page = reading(
-    "artist",
-    () => ({ id, source }),
-    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
-      const tools = async (d: ArtistRead) => ({ ...d, tools: JSON.parse(await ask<string>("page_actions", "Artist", d.songs.length, asked.id)) as string[] });
-      // With the page: a provider answers both from one read of the artist. A page without it is still the page.
-      const of = itemKey(asked.id, asked);
-      const about = (a: About) => of === artistKey && (aboutRead = { ...a, of });
-      void readShowing<About>({ kind: "artistAbout", ...asked }, about).then(about, () => {});
-      let whole = false;
-      const d = await tools(await readShowing<ArtistRead>({ kind: "artist", ...asked }, (part) => void tools(part).then((t) => !whole && shown(t))));
-      whole = true;
-      return d;
-    },
-  );
+  const page = detailPage(() => ({ kind: "artist", id, source }), () => {
+    // A provider can answer both from one read. Missing biography data never blocks the artist.
+    const of = artistKey;
+    const about = (a: About) => of === artistKey && (aboutRead = { ...a, of });
+    void read({ kind: "artistAbout", id, source }, about).then(about, () => {});
+  });
   const data = $derived(page.data);
   // Until the artist is read, what the card that opened the page knew.
   const a = $derived(data?.artist ?? known("artist", id, { source }));

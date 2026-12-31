@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { unpack } from "../records";
+  import type { Equalizer } from "../state/types";
   // A preset pasted as text (AutoEQ's ParametricEQ.txt or GraphicEQ.txt, an Equalizer APO config), as
   // Android's: read by the core into the equalizer, or, when it holds no filters, said so with the text kept.
   import { ask } from "../rpc";
   import { failure } from "../errors";
   import { W } from "../words";
 
-  let { pasted, close }: { pasted: (page: string) => void; close: () => void } = $props();
+  let { pasted, close }: { pasted: (page: Equalizer) => void; close: () => void } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let text = $state("");
@@ -18,8 +20,8 @@
     if (!text.trim() || busy) return;
     busy = true;
     try {
-      const page = await ask<string>("eq_import", text);
-      if (page === "null") wrong = W.eq.pasteNothing;
+      const page = unpack<Equalizer | null>(await ask("eq_import", text));
+      if (page === null) wrong = W.eq.pasteNothing;
       else pasted(page);
     } catch (e) {
       wrong = W.eq.pasteFailed(failure(e).detail);

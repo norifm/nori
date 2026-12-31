@@ -359,7 +359,7 @@ pub enum Op {
     Page {
         from: u32,
         count: u32,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         waits: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
@@ -1011,7 +1011,7 @@ pub enum JamSaid {
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
     Page { to: String, id: u64, page: Option<Box<HostPage>> },
-    /// A large page's JSON follows as sealed bytes. Offsets are bytes from the start of this reply.
+    /// A large page's named MessagePack follows in fragments. Offsets are bytes from the start of this reply.
     PagePart { to: String, id: u64, offset: u32, last: bool },
     /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
     Door { to: String, key: String },
@@ -1057,8 +1057,8 @@ pub struct Along {
 pub struct Mix {
     pub from: u32,
     pub into: String,
-    /// nori-player's `TransitionPlan` as JSON, for the core to read.
-    pub plan: String,
+    /// A `TransitionPlan` as MessagePack with named fields: it leaves some out. Only the playback core needs the mixer types.
+    pub plan: Vec<u8>,
     /// The outgoing side's position at the host state's timestamp, during an active mix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_ms: Option<i64>,
@@ -1078,7 +1078,7 @@ pub enum HostRead {
         offset: u32,
         genre: Option<String>,
         /// Home's new releases, by original release date. An older host ignores it and answers in `order`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         released: bool,
     },
     ByYear { from: i32, to: i32, size: u32, offset: u32 },

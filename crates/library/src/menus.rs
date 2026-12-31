@@ -6,8 +6,9 @@ use nori_model::{is_provider_id, DownloadPhase, OriginKind, PageOrigin, Playlist
 use nori_settings::settings::SwipeAction;
 
 /// Something the song menu can do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(tag = "action")]
 pub enum SongAction {
     /// The seal; `on` is what pressing it sets.
     Favourite { on: bool },
@@ -34,7 +35,7 @@ pub enum SongAction {
 }
 
 /// Where a sheet that lays the song menu out draws an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SongMenuPlace {
     /// A bare glyph beside the song's title.
@@ -48,9 +49,10 @@ pub enum SongMenuPlace {
 }
 
 /// One line of the song menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SongMenuItem {
+    #[serde(flatten)]
     pub action: SongAction,
     pub place: SongMenuPlace,
     /// Under "More".
@@ -570,12 +572,22 @@ pub fn queue_actions(songs: u32, upcoming: u32, playlists: bool, guest: bool) ->
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct PlaylistChoice {
     pub playlist: Playlist,
-    /// The songs it lacks, in the order asked: what adding to it adds. Empty when it has them all.
-    pub adds: Vec<Song>,
+    /// Indices into the original selection, in order, keeping the first occurrence of each missing song.
+    pub adds: Vec<u32>,
     /// How many of the songs it has already.
     pub holds: u32,
     /// Why it takes none of them ([`playlist_refusal`]); None when it takes them.
     pub refused: Option<PlaylistRefusal>,
+}
+
+impl PlaylistChoice {
+    /// Keep only the songs this playlist lacks, moving them out of the original selection.
+    pub fn added(&self, mut songs: Vec<Song>) -> Vec<Song> {
+        if self.adds.len() == songs.len() {
+            return songs;
+        }
+        self.adds.iter().map(|&i| std::mem::take(&mut songs[i as usize])).collect()
+    }
 }
 
 /// Why a playlist does not take some songs.
@@ -588,26 +600,50 @@ pub enum PlaylistRefusal {
 
 /// Why `playlist` does not take `songs`: nori's own takes songs of any source, a source's only its own.
 pub fn playlist_refusal(playlist: &Playlist, songs: &[Song]) -> Option<PlaylistRefusal> {
-    (!playlist.mixed && songs.iter().any(|s| s.source != playlist.source)).then(|| PlaylistRefusal::OtherSource { source: playlist.source.clone() })
+    playlist_refusals(songs.iter())(playlist)
+}
+
+fn playlist_refusals<'a>(mut songs: impl Iterator<Item = &'a Song>) -> impl Fn(&Playlist) -> Option<PlaylistRefusal> + 'a {
+    let first = songs.next();
+    let mixed = first.is_some_and(|first| songs.any(|s| s.source != first.source));
+    move |p| {
+        (!p.mixed && (mixed || first.is_some_and(|s| s.source != p.source))).then(|| PlaylistRefusal::OtherSource { source: p.source.clone() })
+    }
 }
 
 /// Each playlist with what adding `songs` to it adds: the ones it lacks, each once, a song told apart
-/// by its source and id. `held` is a playlist's songs, None when they could not be read: it is offered
+/// by its source and id. A public link's song goes into none. `held` is a playlist's songs, None when they could not be read: it is offered
 /// taking every song then.
 pub fn playlist_choices(playlists: Vec<(Playlist, Option<Vec<Song>>)>, songs: &[Song]) -> Vec<PlaylistChoice> {
-    use std::collections::HashSet;
+    use std::collections::{hash_map::Entry, HashMap};
     fn key(s: &Song) -> (Option<&str>, &str) { (s.source.as_deref(), &s.id) }
-    // A paired library returns matches for the whole selection at once. Compare ids
-    // without cloning either string or scanning the whole list again for each song.
-    let mut seen = HashSet::new();
-    let asked: Vec<_> = songs.iter().filter(|s| seen.insert(key(s))).collect();
+    let mut positions = HashMap::with_capacity(songs.len());
+    let mut asked = Vec::with_capacity(songs.len());
+    for (i, song) in songs.iter().enumerate().filter(|(_, s)| nori_model::song_starrable(&s.id)) {
+        if let Entry::Vacant(slot) = positions.entry(key(song)) {
+            slot.insert(asked.len());
+            asked.push(i as u32);
+        }
+    }
+    let refusal = playlist_refusals(asked.iter().map(|&i| &songs[i as usize]));
+    // Reuse the selection's index for every playlist. Repeated entries mark the same position.
+    let mut present = vec![false; asked.len()];
     playlists
         .into_iter()
         .map(|(playlist, held)| {
-            let matches: HashSet<_> = held.iter().flatten().map(key).filter(|k| seen.contains(k)).collect();
-            let adds: Vec<Song> = asked.iter().filter(|s| !matches.contains(&key(s))).map(|s| (*s).clone()).collect();
+            let adds = if let Some(held) = held.filter(|v| !v.is_empty()) {
+                present.fill(false);
+                for song in &held {
+                    if let Some(&i) = positions.get(&key(song)) {
+                        present[i] = true;
+                    }
+                }
+                asked.iter().zip(&present).filter_map(|(&i, &has)| (!has).then_some(i)).collect()
+            } else {
+                asked.clone()
+            };
             let holds = (asked.len() - adds.len()) as u32;
-            let refused = playlist_refusal(&playlist, songs);
+            let refused = refusal(&playlist);
             PlaylistChoice { playlist, adds, holds, refused }
         })
         .collect()
@@ -789,15 +825,15 @@ mod tests {
     fn a_playlist_choice_adds_only_the_songs_it_lacks() {
         let list = |id: &str| Playlist { id: id.into(), ..Playlist::default() };
         let songs = |v: &[&str]| v.iter().map(|s| Song::only_id(s.to_string())).collect::<Vec<_>>();
-        let ids = |v: &[Song]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        let asked = songs(&["a", "b", "a", "c"]);
+        let mut asked = songs(&["a", "b", "a", "c"]);
+        asked[0].title = "First".into();
         let got = playlist_choices(
-            vec![(list("has-none"), Some(songs(&["x"]))), (list("has-some"), Some(songs(&["c", "a"]))), (list("has-all"), Some(songs(&["c", "b", "a"]))), (list("unread"), None)],
+            vec![(list("has-none"), Some(songs(&["x"]))), (list("has-some"), Some(songs(&["c", "a", "a"]))), (list("has-all"), Some(songs(&["c", "b", "a"]))), (list("unread"), None)],
             &asked,
         );
-        let seen: Vec<(&str, Vec<String>, u32)> = got.iter().map(|c| (c.playlist.id.as_str(), ids(&c.adds), c.holds)).collect();
-        let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(seen, [("has-none", want(&["a", "b", "c"]), 0), ("has-some", want(&["b"]), 2), ("has-all", vec![], 3), ("unread", want(&["a", "b", "c"]), 0)]);
+        assert_eq!(got[0].added(asked.clone()), [asked[0].clone(), asked[1].clone(), asked[3].clone()]);
+        let seen: Vec<_> = got.into_iter().map(|c| (c.playlist.id, c.adds, c.holds)).collect();
+        assert_eq!(seen, [("has-none".into(), vec![0, 1, 3], 0), ("has-some".into(), vec![1], 2), ("has-all".into(), vec![], 3), ("unread".into(), vec![0, 1, 3], 0)]);
     }
 
     /// A source's playlist takes only its own source's songs, telling one song from another source's of
@@ -807,11 +843,14 @@ mod tests {
         let song = |id: &str, source: Option<&str>| Song { id: id.into(), source: source.map(String::from), ..Song::default() };
         let theirs = Playlist { id: "p".into(), source: Some("yt".into()), ..Playlist::default() };
         let mixed = Playlist { id: "m".into(), mixed: true, ..Playlist::default() };
-        let asked = [song("1", None), song("1", Some("yt"))];
-        let got = playlist_choices(vec![(theirs.clone(), Some(vec![song("1", Some("yt"))])), (mixed, Some(vec![song("1", Some("yt"))]))], &asked);
-        let seen: Vec<(Vec<Option<String>>, u32, Option<PlaylistRefusal>)> = got.into_iter().map(|c| (c.adds.into_iter().map(|s| s.source).collect(), c.holds, c.refused)).collect();
+        let asked = [song("1", None), song("1", Some("yt")), song("1", Some("yt"))];
+        let got = playlist_choices(vec![(theirs.clone(), Some(vec![song("1", Some("yt"))])), (mixed, Some(vec![song("1", None)]))], &asked);
+        let seen: Vec<_> = got.into_iter().map(|c| (c.adds, c.holds, c.refused)).collect();
         let refused = Some(PlaylistRefusal::OtherSource { source: Some("yt".into()) });
-        assert_eq!(seen, [(vec![None], 1, refused.clone()), (vec![None], 1, None)], "the same id of two sources is two songs");
+        assert_eq!(seen, [(vec![0], 1, refused), (vec![1], 1, None)], "the same id of two sources is two songs");
+        let shared = song(&nori_model::shared_song("https://music.example/share/x", "s9"), None);
+        let choice = playlist_choices(vec![(theirs.clone(), None)], &[shared, asked[1].clone()]).remove(0);
+        assert_eq!((choice.adds, choice.holds, choice.refused), (vec![1], 0, None), "a public link's song goes into none");
         assert_eq!(playlist_refusal(&theirs, &asked[1..]), None);
         assert_eq!(playlist_refusal(&Playlist::default(), &asked[1..]), Some(PlaylistRefusal::OtherSource { source: None }), "the profile's own takes only its own");
     }
@@ -851,6 +890,15 @@ mod tests {
         assert!(shares(false, true, "s1"), "a provider naming its songs' address");
         assert!(!shares(true, false, "s1"));
         assert!(!shares(true, true, "ext-deezer-song-1"));
+    }
+
+    #[test]
+    fn web_menu_fields_stay_on_the_action() {
+        let artist = SongAction::GoToArtist { id: "a1".into(), name: "Ann".into(), named: true };
+        let row = |action| serde_json::json!(SongMenuItem { place: place_of(&action), action, more: false, enabled: true });
+        assert_eq!(row(artist), serde_json::json!({"action":"GoToArtist","id":"a1","name":"Ann","named":true,"place":"Names","more":false,"enabled":true}));
+        assert_eq!(row(SongAction::Favourite { on: false })["on"], false);
+        assert_eq!(row(SongAction::PlayNext)["action"], "PlayNext");
     }
 
     #[test]

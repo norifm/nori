@@ -3,13 +3,20 @@
 
 import { failure } from "./errors";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
+import type { SyncState } from "./state/sync.svelte";
 import type { JamCall } from "./state/types";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
 
 /** A `SyncEvent` as the worker says it: its `kind`, its fields beside it. */
-export type SyncEventSaid = { kind: string; name?: string; refused?: string; id?: string; profile?: string; kept?: string; other?: string; removed?: string; changed?: string };
+export type SyncEventSaid =
+  | { kind: "NewDevice" | "DeviceLeft" | "Unpaired" | "UpdateOther"; name: string }
+  | { kind: "UpdateThis" | "CopyTooLarge" }
+  | { kind: "Refused"; refused: string }
+  | { kind: "Conflict"; id: string; profile: string; kept: string; other: string }
+  | { kind: "RemovedWhileChanged"; id: string; profile: string; removed: string; changed: string }
+  | { kind: "CertificateDropped"; profile: string };
 
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
@@ -47,7 +54,7 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
         case 404: return signingIn ? t("The server API wasn’t found (HTTP 404). Check the server address.") : t("The requested resource wasn’t found (HTTP 404).");
         case 429: return t("The server is receiving too many requests (HTTP 429). Try again in a moment.");
         default:
-          return e.status && e.status >= 500 ? tf("The server returned an error (HTTP %1$d). Try again later.", e.status) : tf("The server refused the request (HTTP %1$d).", e.status ?? 0);
+          return e.status >= 500 ? tf("The server returned an error (HTTP %1$d). Try again later.", e.status) : tf("The server refused the request (HTTP %1$d).", e.status);
       }
     case "api":
       switch (e.apiCode) {
@@ -555,7 +562,8 @@ export const W = localized({
   removePicture: "Remove picture",
   /** Why a picture picked for a profile's circle wasn't taken (the core's `PictureError`). */
   pictureError: (error: unknown) => {
-    switch (failure(error).failureKind) {
+    const e = failure(error);
+    switch (e.kind === "picture" && e.failureKind) {
       case "TooLarge": return t("That picture is too large");
       case "Unreadable": return t("nori can't read that picture");
       default: return t("The picture couldn't be saved");
@@ -1151,15 +1159,17 @@ export const W = localized({
   syncKeepCopy: "Keep an encrypted copy",
   syncKeepCopyDetail: "Only your devices can read it",
   /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
-  syncState: (state: string, refused?: string, retryMs?: number) => {
-    const at = retryMs ? new Date(retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-    switch (state) {
+  syncState: (v: SyncState) => {
+    switch (v.state) {
       case "Connecting": return t("Connecting");
       case "Connected": return t("Connected");
       case "Offline": return t("Offline");
       case "Resting": return t("Paused in the background");
-      case "Refused": return `${W.syncRefused[refused ?? ""] ?? ""} ${tf("Trying again at %1$s.", at)}`;
-      case "Stopped": return W.syncRefused[refused ?? ""] ?? "";
+      case "Refused": {
+        const at = v.retryMs ? new Date(v.retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+        return `${W.syncRefused[v.refused] ?? ""} ${tf("Trying again at %1$s.", at)}`;
+      }
+      case "Stopped": return W.syncRefused[v.refused] ?? "";
       default: return "";
     }
   },
@@ -1175,17 +1185,16 @@ export const W = localized({
   /** What happened in the group, by the core's `SyncEvent`. */
   syncEvent: (e: SyncEventSaid) => {
     switch (e.kind) {
-      case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
-      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
-      case "Unpaired": return tf("%1$s unpaired this device.", e.name ?? "");
+      case "NewDevice": return tf("New device paired: %1$s", e.name);
+      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name);
+      case "Unpaired": return tf("%1$s unpaired this device.", e.name);
       case "UpdateThis": return t("Update nori to keep syncing.");
-      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", e.name ?? "");
-      case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
-      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile ?? "", e.other ?? "", e.kept ?? "");
-      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile ?? "", e.removed ?? "", e.changed ?? "");
-      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile ?? "");
+      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", e.name);
+      case "Refused": return W.syncRefused[e.refused] ?? "";
+      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile, e.other, e.kept);
+      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile, e.removed, e.changed);
+      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile);
       case "CopyTooLarge": return t("Your profiles are too large for the encrypted copy.");
-      default: return "";
     }
   },
   syncUseOther: "Use the other",

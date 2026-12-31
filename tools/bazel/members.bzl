@@ -49,4 +49,5 @@ MEMBERS = ['crates/android',
  'crates/web-codecs',
  'crates/web-letters',
  'crates/web-rhythm',
- 'crates/windows-res']
+ 'crates/windows-res',
+ 'crates/words']

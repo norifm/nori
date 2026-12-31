@@ -271,6 +271,8 @@ pub(super) fn other_grids(a: &TrackAnalysis, outro: bool, evened: bool) -> Vec<T
         return Vec::new();
     }
     let bars = super::super::end_meter(a, meter) as usize;
+    // The grid in use says nothing of another stretch.
+    let ungridded = std::cell::LazyCell::new(|| TrackAnalysis { bpm_confidence: 0.0, ..a.clone() });
     let mut found = Vec::new();
     for piece in super::super::curve::pieces(beats) {
         let Some(curve) = Curve::of(piece) else { continue };
@@ -281,8 +283,7 @@ pub(super) fn other_grids(a: &TrackAnalysis, outro: bool, evened: bool) -> Vec<T
                 continue;
             }
             let own: Vec<crate::types::Beat> = beats.iter().filter(|b| (first..=last).contains(&(b.at_ms as f64))).copied().collect();
-            let unspanned = TrackAnalysis { bpm_confidence: 0.0, ..a.clone() };
-            found.extend(curve_grid(&unspanned, outro, &c, MIN_BPM_CONFIDENCE, MIN_STABILITY, bars, CURVE_GRID_BARS * bars).map(|g| if outro { TrackAnalysis { outro_beats: own, ..g } } else { TrackAnalysis { intro_beats: own, ..g } }));
+            found.extend(curve_grid(&ungridded, outro, &c, MIN_BPM_CONFIDENCE, MIN_STABILITY, bars, CURVE_GRID_BARS * bars).map(|g| if outro { TrackAnalysis { outro_beats: own, ..g } } else { TrackAnalysis { intro_beats: own, ..g } }));
         }
     }
     if outro {
@@ -290,7 +291,7 @@ pub(super) fn other_grids(a: &TrackAnalysis, outro: bool, evened: bool) -> Vec<T
     }
     if evened {
         let whole = super::super::curve::pieces(beats).max_by_key(|x| x.len()).and_then(|x| Curve::evened(x, bars)).and_then(|c| {
-            let g = curve_grid(&TrackAnalysis { bpm_confidence: 0.0, ..a.clone() }, outro, &c, MIN_BPM_CONFIDENCE, MIN_STABILITY, bars, c.points.len())?;
+            let g = curve_grid(&ungridded, outro, &c, MIN_BPM_CONFIDENCE, MIN_STABILITY, bars, c.points.len())?;
             Some(if outro { TrackAnalysis { outro_beats: c.beats(), ..g } } else { TrackAnalysis { intro_beats: c.beats(), ..g } })
         });
         found.splice(0..0, whole);
@@ -390,11 +391,11 @@ pub(super) fn measured_or_beatless(bars: &[crate::types::BarProfile], stored: &[
     let (first, last) = kept.first().zip(kept.last()).map_or((f64::MAX, f64::MIN), |(f, l)| (f.at_ms as f64, l.at_ms as f64));
     let beatless = |g0: f64, g1: f64| {
         // A quiet ending can still keep time while it slows down.
-        if stored.iter().filter(|b| b.sure && (g0..g1).contains(&(b.at_ms as f64))).count() >= PLAYING_BEATS {
+        if stored.iter().filter(|b| b.sure && (g0..g1).contains(&(b.at_ms as f64))).nth(PLAYING_BEATS - 1).is_some() {
             return false;
         }
-        let inside: Vec<_> = bars.iter().filter(|b| (b.start_ms as f64) < g1 && b.start_ms as f64 + slack > g0).collect();
-        silent(g0, g1) || (!inside.is_empty() && inside.iter().all(|b| moves::beatless(b) || b.level_db < moves::AUDIBLE_DB))
+        let mut inside = bars.iter().filter(|b| (b.start_ms as f64) < g1 && b.start_ms as f64 + slack > g0).peekable();
+        silent(g0, g1) || (inside.peek().is_some() && inside.all(|b| moves::beatless(b) || b.level_db < moves::AUDIBLE_DB))
     };
     let past = |unsteady: bool| if unsteady { 0.25 * slack } else { slack };
     let (before, after) = if first <= last {
@@ -449,7 +450,7 @@ pub(super) fn bpm_with_tag(analysis: f64, tag: f32) -> f64 {
     }
     let mut best = analysis;
     let mut best_err = (analysis - tag).abs() / tag;
-    for c in [analysis, analysis * 2.0, analysis / 2.0] {
+    for c in [analysis * 2.0, analysis / 2.0] {
         let err = (c - tag).abs() / tag;
         if err < best_err {
             best = c;

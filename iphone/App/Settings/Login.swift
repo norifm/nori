@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The login form's fields, as the library's login JSON names them.
+/// The login form's fields, as the library names them.
 struct LoginForm: Equatable {
     var texts: [String: String] = [:]
     var switches: [String: Bool] = [:]
@@ -14,9 +14,8 @@ struct LoginForm: Equatable {
         }
     }
 
-    var json: String {
-        let all = texts.merging([:]) { a, _ in a } as [String: Any]
-        return (try? JSONSerialization.data(withJSONObject: all.merging(switches) { a, _ in a })).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    var input: Input {
+        .object(texts.mapValues(Input.text).merging(switches.mapValues(Input.bool)) { text, _ in text })
     }
 
     subscript(_ key: String) -> String { get { texts[key] ?? "" } set { texts[key] = newValue } }
@@ -51,16 +50,16 @@ struct LoginPage: View {
 
     init(kind: String, editing: String? = nil, added: (() -> Void)? = nil) {
         (self.kind, self.editing, self.added) = (kind, editing, added)
-        let saved = editing.flatMap { takenJSON(nori_ios_profile_form(dataDirectory.path, $0)) as? [String: Any] }
+        let saved = editing.flatMap { takenValue(nori_ios_profile_form(dataDirectory.path, $0)) as? [String: Any] }
         var form = saved.map(LoginForm.init) ?? LoginForm(id: taken(nori_ios_new_id()) ?? "", kind: kind)
         form.switches["saved"] = editing != nil
         _form = State(initialValue: form)
         _step = State(initialValue: editing == nil ? LoginPage.step(kind) : "Form")
     }
 
-    static func step(_ kind: String) -> String { (try? Ask(name: "firstStep", fields: ["kind": kind]).send().get()) as? String ?? "Form" }
+    static func step(_ kind: String) -> String { (try? Ask(name: .firstStep, fields: ["kind": .text(kind)]).send().get()) as? String ?? "Form" }
 
-    private var fields: [[String: Any]] { takenJSON(nori_ios_form_fields(form.json)) as? [[String: Any]] ?? [] }
+    private var fields: [[String: Any]] { takenValue(nori_ios_form_fields(form.input.owned())) as? [[String: Any]] ?? [] }
 
     var body: some View {
         let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !Sources.builtIn(form["kind"]) ? words.about : words.note
@@ -87,7 +86,7 @@ struct LoginPage: View {
                             ForEach(LoginPage.parts(folded), id: \.0) { group, whats in
                                 Group(title: Say.formGroup(group)) { ForEach(whats, id: \.self) { row($0) } }
                             }
-                            Group { SwitchRow(title: Say.syncProfile, on: form.switches["syncOff"] != true) { synced($0) } }.padding(.top, 12)
+                            Group { SwitchRow(title: L("Sync this profile"), on: form.switches["syncOff"] != true) { synced($0) } }.padding(.top, 12)
                         }
                         .transition(.opacity)
                     }
@@ -121,15 +120,15 @@ struct LoginPage: View {
         .sheet(isPresented: $headers) { HeadersSheet(text: $form["headers"]) }
         .sheet(isPresented: $proxy) { ProxySheet(form: $form) }
         .alert(Say.clientCert, isPresented: Binding(get: { cert != nil }, set: { if !$0 { cert = nil } }), presenting: cert) { file in
-            SecureField(Say.clientCertPassword, text: $certPassword)
+            SecureField(L("Its password"), text: $certPassword)
             Button(Say.cancel, role: .cancel) {}
             Button(Say.save) { keepCert(file) }
         } message: { Text(certFailure.isEmpty ? $0.lastPathComponent : certFailure) }
-        .alert(Say.syncAddressTitle, isPresented: $asked) {
-            Button(Say.syncAddressAll) { keep() }
-            Button(Say.syncAddressHere) { keep(ownAddress: true) }
+        .alert(L("Use this address on all devices?"), isPresented: $asked) {
+            Button(L("All devices")) { keep() }
+            Button(L("This device only")) { keep(ownAddress: true) }
             Button(Say.cancel, role: .cancel) {}
-        } message: { Text(Say.syncAddressText) }
+        } message: { Text(L("Otherwise they keep their own.")) }
         .onAppear { advanced = editing != nil && fields.contains { f in f["advanced"] as? Bool == true && (f["what"] as? String).map { !form[$0].isEmpty || form.switches[$0] == true } ?? false } }
     }
 
@@ -161,7 +160,7 @@ struct LoginPage: View {
         }
         if p.isGroup {
             Group {
-                SwitchRow(title: Say.showSources, detail: L("Mark covers with the profile each song comes from."), on: !p.hidesSources) {
+                SwitchRow(title: L("Show source badges"), detail: L("Mark covers with the profile each song comes from."), on: !p.hidesSources) {
                     nori_ios_sources_shown(dataDirectory.path, p.id, $0)
                     Nori.shared.profilesChanged()
                 }
@@ -180,7 +179,7 @@ struct LoginPage: View {
         if on { return set(1, 0) }
         // Only what other devices have too asks about them.
         guard sync.paired, sync.synced.contains(p.id) else { return set(0, 0) }
-        Nori.shared.question = Question(title: Say.syncProfileOffTitle(p.called), text: Say.syncProfileOffText, yes: Say.syncProfileOffRemove, no: Say.syncProfileOffKeep, destructive: true, declined: { set(0, 0) }) { set(0, 1) }
+        Nori.shared.question = Question(title: Say.syncProfileOffTitle(p.called), text: L("Keep it on your other devices?"), yes: L("Remove there"), no: L("Keep there"), destructive: true, declined: { set(0, 0) }) { set(0, 1) }
     }
 
     private static func parts(_ fields: [[String: Any]]) -> [(String, [String])] {
@@ -204,7 +203,7 @@ struct LoginPage: View {
         case "url":
             let schemes = (try? Ask.urlSchemes(form[what]).send().get()) as? [String] ?? []
             VStack(alignment: .leading, spacing: 0) {
-                typed(Say.serverUrl, "", what, L("https://music.example.com"))
+                typed(L("Server URL"), "", what, L("https://music.example.com"))
                 if !schemes.isEmpty { HStack(spacing: 8) { ForEach(schemes, id: \.self) { s in Chip(title: s, on: false) { form[what] = s + form[what] } } }.padding(.horizontal, 4).padding(.bottom, 6) }
             }
             .animation(Theme.shared.motion, value: schemes)
@@ -213,16 +212,16 @@ struct LoginPage: View {
         case "jamUser": typed(L("Jam guest username"), L("Use a separate, restricted account. Requires HTTPS. Anyone admitted to a Jam can reuse its access after leaving. Revoke the guest account on your server to end access."), what, "")
         case "jamPassword": typed(L("Jam guest password"), "", what, "")
         case "name": typed(L("Name (optional)"), "", what, "")
-        case "alt": typed(Say.secondAddress, Say.secondAddressHint, what, Say.secondAddressPlaceholder)
-        case "key": typed(Say.apiKey, Say.apiKeyHint, what, "")
+        case "alt": typed(L("Second address"), L("Used when the first one doesn’t respond."), what, L("https://music.example.com"))
+        case "key": typed(Say.apiKey, L("Replaces user and password. OpenSubsonic servers only."), what, "")
         case "headers": GroupRow(Say.extraHeaders, value: Say.headers(form["headers"].split(separator: "\n").count), arrow: true) { headers = true }
-        case "legacyAuth": toggle(Say.legacyAuth, Say.legacyAuthHint, what)
-        case "selfSigned": toggle(Say.selfSigned, Say.selfSignedHint, what)
+        case "legacyAuth": toggle(L("Legacy authentication"), Say.legacyAuthHint, what)
+        case "selfSigned": toggle(L("Self-signed certificate"), Say.selfSignedHint, what)
         case "wifiOnly": toggle(L("Wi-Fi only"), L("Not over mobile data."), what)
         case "clientCert":
-            GroupRow(Say.clientCert, value: form["clientCert"].isEmpty ? Say.none : Say.clientCertImported, arrow: true) {
+            GroupRow(Say.clientCert, value: form["clientCert"].isEmpty ? Say.none : L("Imported"), arrow: true) {
                 if form["clientCert"].isEmpty { return pickCert() }
-                Nori.shared.question = Question(title: Say.clientCert, yes: Say.clientCertRemove, no: Say.cancel, destructive: true) { form["clientCert"] = ""; form["clientCertPassword"] = "" }
+                Nori.shared.question = Question(title: Say.clientCert, yes: L("Remove certificate"), no: Say.cancel, destructive: true) { form["clientCert"] = ""; form["clientCertPassword"] = "" }
             }
         case "proxy": GroupRow(Say.proxy, value: form["proxy"].isEmpty ? Say.proxyNone : form["proxy"], arrow: true) { proxy = true }
         default: EmptyView()
@@ -262,7 +261,7 @@ struct LoginPage: View {
             dismiss()
             return
         }
-        guard editing == nil || nori_ios_address_asked(form.json) == 0 else { return asked = true }
+        guard editing == nil || nori_ios_address_asked(form.input.owned()) == 0 else { return asked = true }
         keep(as_)
     }
 
@@ -280,10 +279,10 @@ struct LoginPage: View {
 
     /// Has the core check `form` and keep its profile, one just added as `added`; then why not, or nil.
     static func send(_ form: LoginForm, as added: String?, _ done: @escaping (String?) -> Void) {
-        let (json, dir) = (form.json, dataDirectory.path)
+        let dir = dataDirectory.path
         off({ () -> (Int32, String?) in
             var detail: UnsafeMutablePointer<CChar>?
-            let code = nori_ios_login(dir, json, &detail)
+            let code = nori_ios_login(dir, form.input.owned(), &detail)
             return (code, taken(detail))
         }) { code, detail in
             guard code == NORI_LOGIN_OK || code == NORI_LOGIN_KEPT else { return done(Say.failure(code, detail)) }
@@ -309,8 +308,8 @@ private struct HeadersSheet: View {
     @Environment(\.look) private var look
     @State private var typed = ""
     var body: some View {
-        SheetPage(title: Say.extraHeaders, detail: Say.extraHeadersHint) {
-            TextField("", text: $typed, prompt: Text(Say.headerPlaceholder).foregroundStyle(look.rest), axis: .vertical).lineLimit(4...8).type(16)
+        SheetPage(title: Say.extraHeaders, detail: L("One per line, as Name: value.")) {
+            TextField("", text: $typed, prompt: Text(L("Name: value")).foregroundStyle(look.rest), axis: .vertical).lineLimit(4...8).type(16)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().padding(14)
                 .background(look.raised, in: RoundedRectangle(cornerRadius: Radius.card)).padding(.horizontal, Space.gutter)
             Pill(title: Say.save, wide: true) { text = typed.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"); dismiss() }.padding(.horizontal, Space.gutter)
@@ -330,14 +329,14 @@ private struct ProxySheet: View {
     var body: some View {
         SheetPage(title: Say.proxy) {
             Group {
-                GroupField(title: Say.proxyAddress, text: $address, keyboard: .URL, submit: .next)
+                GroupField(title: L("SOCKS5 address (host:port)"), text: $address, keyboard: .URL, submit: .next)
                 GroupField(title: Say.user, text: $user, submit: .next)
                 GroupField(title: Say.password, text: $password, secret: true, done: save)
             }
             VStack(spacing: 12) {
                 if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong) }
                 Pill(title: Say.save, wide: true, action: save)
-                if !form["proxy"].isEmpty { Pill(title: Say.proxyRemove, filled: false, wide: true) { (address, user, password) = ("", "", ""); save() } }
+                if !form["proxy"].isEmpty { Pill(title: L("Remove proxy"), filled: false, wide: true) { (address, user, password) = ("", "", ""); save() } }
             }
             .padding(.horizontal, Space.gutter).padding(.top, 14)
         }
@@ -397,7 +396,7 @@ struct ProvidersPage: View {
             .padding(.top, 12)
             Group { line(id: "", glyph: Iconoir.community, Say.newGroup, L("Several profiles as one library")) { naming = true } end: { EmptyView() } }.padding(.top, 20)
         }
-        .task { offers = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
+        .task { offers = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
         .task(id: Nori.shared.changes.plugins) { (installed, off) = await Plugin.read() }
         .sheet(item: $preview) { p in InstallSheet(preview: p) { choose(p.card.id) } }
         .sheet(isPresented: $naming) { NewGroup { dismiss() } }

@@ -285,7 +285,7 @@ struct Toast: View {
 enum Tab: Int, CaseIterable {
     case home, library, settings, search
     var glyph: [GlyphPart] { [Iconoir.homeSimple, Iconoir.albumList, Iconoir.settings, Iconoir.search][rawValue] }
-    var name: String { [Say.home, Say.library, Say.settingsTitle, Say.search][rawValue] }
+    var name: String { [L("Home"), Say.library, Say.settingsTitle, Say.search][rawValue] }
 }
 
 /// Where the listener is: the tab shown, those opened so far and each one's pages. Kept apart from the views,

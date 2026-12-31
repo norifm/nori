@@ -8,13 +8,10 @@ use nori_player::outputs::SPEAKER;
 pub use nori_player::device::{ChoiceKind, DeviceRow};
 pub use nori_player::outputs::OutputPort;
 
-use nori_settings::settings::{sound_json, SoundSettings, StoredPrefs};
+use nori_settings::settings::{SoundProfile, SoundSettings, StoredPrefs};
 use nori_model::AutoEqEntry;
-use nori_model::SoundProfile;
 
-pub use nori_settings::settings_store::{LOOSE_SOUND as LOOSE, PLAYING_PROFILE as PLAYING};
-/// `app_kv` key: outputs never to be offered a curve, as a JSON list.
-pub const QUIET: &str = "quietOutputs";
+pub use nori_settings::settings_store::{LOOSE_SOUND as LOOSE, PLAYING_PROFILE as PLAYING, QUIET};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
@@ -52,7 +49,7 @@ pub struct DeviceRow {
 pub enum LooseChange {
     Keep,
     /// Store the unbound sound playing now.
-    Store { json: String },
+    Store(SoundSettings),
     Clear,
 }
 
@@ -136,7 +133,7 @@ impl DeviceCurve {
 
 /// Applies a device's sound, storing the current one as loose if it is the first replaced.
 pub fn loaded(sound: SoundSettings, current: &SoundSettings, per_output: bool, loose_kept: bool) -> (Option<SoundSettings>, LooseChange) {
-    let loose = if keep_loose(per_output, loose_kept) { LooseChange::Store { json: sound_json(current) } } else { LooseChange::Keep };
+    let loose = if keep_loose(per_output, loose_kept) { LooseChange::Store(current.clone()) } else { LooseChange::Keep };
     (Some(sound), loose)
 }
 

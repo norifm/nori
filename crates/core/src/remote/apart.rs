@@ -15,11 +15,11 @@ pub(super) struct Aparts(pub Vec<Apart>);
 
 impl Aparts {
     pub fn load(settings: &Settings) -> Aparts {
-        Aparts(settings.app_value(KEPT).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+        Aparts(settings.app_record(KEPT).ok().flatten().unwrap_or_default())
     }
 
     pub fn save(&self, settings: &Settings) {
-        settings.keep_app_value(KEPT, serde_json::to_string(&self.0).expect("plain data"));
+        settings.keep_app_record(KEPT, &self.0);
     }
 
     fn of(&self, id: &str) -> Option<&Apart> {

@@ -75,7 +75,7 @@ struct SupportPage: View {
         let nori = Nori.shared, amount = choice["amount"] as? String
         VStack(alignment: .leading, spacing: 0) {
             PushedTitle(Say.supportTitle)
-            Text(Say.supportLine).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4)
+            Text(L("nori is and always will be free. Tips are optional and don't unlock anything.")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4)
             ScrollViewReader { reader in
                 ScrollView { book.padding(.top, 24).padding(.bottom, Space.section) }
                     .scrollBounceBehavior(.basedOnSize)
@@ -84,14 +84,14 @@ struct SupportPage: View {
             }
             .frame(maxHeight: .infinity)
             if page["running"] as? Bool == true || ends != nil {
-                Group { GroupRow(Say.supportMonthly, value: ends.map { Say.supportEnds($0.formatted(.dateTime.day().month(.abbreviated))) } ?? Say.supportMonthlyOn, glyph: Iconoir.calendar, arrow: true) { typing = false; seeing = true } }
+                Group { GroupRow(Say.supportMonthly, value: ends.map { Say.supportEnds($0.formatted(.dateTime.day().month(.abbreviated))) } ?? L("On"), glyph: Iconoir.calendar, arrow: true) { typing = false; seeing = true } }
             }
             Group {
                 amounts
                 SwitchRow(title: Say.supportEveryMonth, on: monthly) { choose(monthly: $0) }
                 GroupRow(Say.supportCurrency, value: currencies.first { $0["code"] == code }.map { $0["name"] ?? code } ?? code, arrow: true) { typing = false; picking = true }
             }
-            Pill(title: amount.map { Say.supportGive($0, monthly: monthly) } ?? Say.supportChoose, wide: true) {
+            Pill(title: amount.map { Say.supportGive($0, monthly: monthly) } ?? L("Choose an amount"), wide: true) {
                 (typing, starting) = (false, true)
                 let zone = TimeZone.current
                 nori_ios_support_give(code, monthly ? 1 : 0, Int32(pick), other, Int64(Date().timeIntervalSince1970), Int32(zone.secondsFromGMT() / 60), zone.identifier)
@@ -112,7 +112,7 @@ struct SupportPage: View {
             case NORI_SUPPORT_MONTHLY:
                 withAnimation(Theme.shared.motion) { thanked = nori.support.index > 0 ? nori.support.index : nil }
                 read()
-            default: nori.say(nori.support.index == 1 ? Say.supportOtherCurrency : nori.support.text.isEmpty ? Say.supportFailed : nori.support.text)
+            default: nori.say(nori.support.index == 1 ? L("Your monthly support is in another currency") : nori.support.text.isEmpty ? L("The support service didn't answer") : nori.support.text)
             }
         }
         .sheet(isPresented: $picking) { currencySheet.environment(\.look, look) }
@@ -143,7 +143,7 @@ struct SupportPage: View {
         let offered = choice["offered"] as? [String] ?? [], least = choice["least"] as? String ?? "", most = choice["most"] as? String ?? ""
         return VStack(alignment: .leading, spacing: 0) {
             Text(Say.supportAmount).type(16).padding(.bottom, 10)
-            Choices(all: Array(offered.indices) + [-1], words: { $0 < 0 ? Say.supportOther : offered[safe: $0] ?? "" }, on: { $0 == pick }) { i in choose(pick: i); typing = i < 0 }
+            Choices(all: Array(offered.indices) + [-1], words: { $0 < 0 ? L("Other") : offered[safe: $0] ?? "" }, on: { $0 == pick }) { i in choose(pick: i); typing = i < 0 }
             if pick == -1 {
                 Hairline().padding(.top, 12)
                 HStack(spacing: 12) {
@@ -182,14 +182,14 @@ struct SupportPage: View {
                 }
                 .padding(.horizontal, 4).padding(.bottom, 8)
                 if let thanked, ends != nil { Text(Say.supportThanksMonths(thanked)).type(16).padding(.horizontal, 4).padding(.bottom, 6) }
-                Pill(title: Say.supportCard, glyph: Iconoir.creditCard, filled: false, wide: true) { nori_ios_support_manage() }
+                Pill(title: L("Card and receipts"), glyph: Iconoir.creditCard, filled: false, wide: true) { nori_ios_support_manage() }
                 if ends == nil {
                     Button { asking = true; nori_ios_support_monthly(1) } label: {
                         let rose = Color(argb: (page["stop"] as? NSNumber)?.uint32Value ?? 0xFFCC4466)
-                        HStack(spacing: 8) { Glyph(Iconoir.prohibition, 18); Text(Say.supportStop).type(16, .semibold, most: 24) }.foregroundStyle(rose).frame(maxWidth: .infinity, minHeight: 46).background(rose.opacity(0.12), in: Capsule())
+                        HStack(spacing: 8) { Glyph(Iconoir.prohibition, 18); Text(L("Stop")).type(16, .semibold, most: 24) }.foregroundStyle(rose).frame(maxWidth: .infinity, minHeight: 46).background(rose.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(Pressed()).disabled(asking).opacity(asking ? 0.38 : 1)
-                } else { Pill(title: Say.supportKeep, glyph: Iconoir.refresh, filled: false, wide: true) { asking = true; nori_ios_support_monthly(0) }.disabled(asking) }
+                } else { Pill(title: L("Keep going"), glyph: Iconoir.refresh, filled: false, wide: true) { asking = true; nori_ios_support_monthly(0) }.disabled(asking) }
             }
             .foregroundStyle(look.text)
             .padding(.horizontal, 16)
@@ -198,14 +198,14 @@ struct SupportPage: View {
 
     private func read() {
         let zone = TimeZone.current, had = page["seals"] == nil ? nil : seals.count
-        page = takenJSON(nori_ios_support(Int64(Date().timeIntervalSince1970), Int32(zone.secondsFromGMT() / 60), zone.identifier, Theme.shared.dark ? 1 : 0, Locale.current.region?.identifier ?? "")) as? [String: Any] ?? [:]
+        page = takenValue(nori_ios_support(Int64(Date().timeIntervalSince1970), Int32(zone.secondsFromGMT() / 60), zone.identifier, Theme.shared.dark ? 1 : 0, Locale.current.region?.identifier ?? "")) as? [String: Any] ?? [:]
         if choice.isEmpty { choice = page["first"] as? [String: Any] ?? [:] }
         // The newest, when several come at once.
         if let had, seals.count > had { SupportThanks.shared.seal = seals.last }
     }
 
     private func choose(currency: String? = nil, monthly: Bool? = nil, pick: Int? = nil) {
-        choice = takenJSON(nori_ios_support_choice(currency ?? code, monthly ?? self.monthly ? 1 : 0, Int32(pick ?? self.pick), other)) as? [String: Any] ?? choice
+        choice = takenValue(nori_ios_support_choice(currency ?? code, monthly ?? self.monthly ? 1 : 0, Int32(pick ?? self.pick), other)) as? [String: Any] ?? choice
     }
 }
 

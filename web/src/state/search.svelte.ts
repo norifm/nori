@@ -2,8 +2,9 @@
 // (`search_typed`, `search_showing`, `search_pick`). Every key is answered from the offline
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
+import { unpack } from "../records";
 import { failure, type Failure } from "../errors";
-import { ask, onPlayerUp, onRestart, searchMoreShowing, searchShowing } from "../rpc";
+import { ask, onPlayerUp, onRestart, stream } from "../rpc";
 import { bound } from "./library.svelte";
 import type { Found } from "./types";
 
@@ -40,11 +41,11 @@ export function results(text: string) {
 
 /** The index, the server's first matches and its full answer belong to the same edit, even when
  * the field returns to an earlier query. */
-async function show(call: (part: (json: string) => void) => Promise<string>) {
+async function show(call: (part: (bytes: Uint8Array) => void) => Promise<Uint8Array>) {
   const edit = request;
-  function apply(json: string) {
+  function apply(bytes: Uint8Array) {
     if (!edit || edit !== request) return;
-    const v: View | null = JSON.parse(json);
+    const v = unpack<View | null>(bytes);
     if (!v || v.query !== edit.query || v.state === "blank") return;
     if (v.state === "asking" && !v.kinds.length && !v.groups.length) return;
     search.view = v;
@@ -79,16 +80,16 @@ export async function typed(text: string) {
   clearTimeout(timer);
   if (!query) search.view = null;
   search.error = undefined;
-  await show(() => ask<string>("search_typed", text));
+  await show(() => ask("search_typed", text));
   if (edit !== request) return;
   if (!query) {
-    const recent = await ask<string>("search_history").catch(() => "[]");
-    if (edit === request) search.recent = JSON.parse(recent);
+    const recent = await ask("search_history").catch(() => []);
+    if (edit === request) search.recent = recent;
     return;
   }
   try {
-    const ms = await ask<number>("search_delay", query);
-    if (edit === request) timer = setTimeout(() => void show((part) => searchShowing(query, part)), ms);
+    const ms = await ask("search_delay", query);
+    if (edit === request) timer = setTimeout(() => void show((part) => stream("search_showing", [query], part)), ms);
   } catch (e) {
     if (edit === request) search.error = failure(e);
   }
@@ -113,23 +114,23 @@ export function refreshPlaylistSearch() {
   if (!query || ![search.view, ...(search.view?.groups ?? [])].some((f) => f?.playlists.length)) return;
   request = { query };
   clearTimeout(timer);
-  void show((part) => searchShowing(query, part));
+  void show((part) => stream("search_showing", [query], part));
 }
 
-/** The plugins changed: the core's search is `json` now, without the groups that went (null: it stays). */
-export const pluginsChanged = (json: string) => show(async () => json);
+/** The plugins changed: the new search excludes the groups that went (null: it stays). */
+export const pluginsChanged = (bytes: Uint8Array) => show(async () => bytes);
 
 /** The kind picked nears the end of its list: the server's next page of it, if it has one. */
 export function more() {
   const v = search.view;
   const kind = v?.kind;
   if (!kind || v.query !== request?.query || !v.moreToLoad.includes(kind) || v.loadingMore) return;
-  void show((part) => searchMoreShowing(kind, part));
+  void show((part) => stream("search_more_showing", [kind], part));
 }
 
 /** Kind chip `kind` picked, null for All. */
 export async function pick(kind: Kind | null) {
-  await show(() => ask<string>("search_pick", kind));
+  await show(() => ask("search_pick", kind));
 }
 
 /** The query in the field is worth keeping in the recent searches: it was sent, or acted on. */

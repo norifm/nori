@@ -21,7 +21,7 @@ ffi = ["dep:uniffi"]
 uniffi = { workspace = true, optional = true }
 # The platform's one GET (Transport), the covers' addresses and which of them are never kept.
 nori-core = { path = "../core", default-features = false }
-parking_lot = "0.13"
+parking_lot.workspace = true
 md-5 = "0.11"
 # The fastest pure-Rust JPEG decoder at full size (SIMD IDCT and colour conversion on x86 and NEON).
 zune-jpeg = "0.5"
@@ -37,6 +37,6 @@ gif = { version = "0.14", default-features = false, features = ["std"] }
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
 # The transport the loader tests stand in for the network with.
-async-trait = "0.1"
+async-trait.workspace = true
 # tests/perf.rs: a cover's colours after its decode.
 nori-look = { path = "../look" }

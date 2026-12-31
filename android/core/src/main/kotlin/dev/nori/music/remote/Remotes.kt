@@ -8,7 +8,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dev.nori.music.Nori
 import dev.nori.music.SafeHandler
-import dev.nori.music.data.StarKind
+import dev.nori.music.ffi.model.Starrable
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.JamCall
 import dev.nori.music.ffi.JamControls
@@ -540,7 +540,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Resolve the notification's media ID on the worker too. Forward a mirrored song or reserve it here. */
     suspend fun starWherePlaying(on: Boolean, song: () -> dev.nori.music.ffi.model.ItemKey) =
-        nori.library.star(StarKind.SONG, on) { owner ->
+        nori.library.star(Starrable.SONG, on) { owner ->
             val key = song()
             if (remoteFor(owner)?.starWherePlaying(key, on) == true) {
                 mirrorNow()
@@ -549,7 +549,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         }
 
     /** Older devices omit the source. Resolve it from this profile's queue before reserving. */
-    suspend fun starFromAfar(op: Op.Star) = nori.library.star(StarKind.SONG, op.on) { owner ->
+    suspend fun starFromAfar(op: Op.Star) = nori.library.star(Starrable.SONG, op.on) { owner ->
         val playing = remoteFor(owner) ?: return@star null
         playing.starAsked(op.id, op.source).also {
             if (it == null) dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")

@@ -17,7 +17,7 @@ use nori_player::transitions::WindowSong;
 
 use crate::apart::{Open, Turns};
 use crate::arriving::Listening;
-use crate::demux::Demuxed;
+use crate::demux::{Demuxed, Mode, Spec};
 use crate::pieces::Pieces;
 use symphonia::core::io::MediaSource;
 use crate::source::{ByteSource, Fetching, Keep, Loader, Waits};
@@ -235,7 +235,7 @@ impl<L: Library> Sources<L> {
     /// most `budget` bytes (None: its window's cap), its server waited for as `patience` says (None: as a
     /// kept loader was, a new one in full).
     #[allow(clippy::too_many_arguments)]
-    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, fail_fast: bool, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
+    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, fail_fast: bool, taker: Option<Listening>) -> Arc<Loader> {
         let stream = keep.map_or(url, |(_, key)| key);
         if let Some(loader) = self.reuse(id, stream) {
             loader.limit(budget);
@@ -253,7 +253,7 @@ impl<L: Library> Sources<L> {
             Box::new(move || store.writer_for_player(&key)) as Keep
         });
         let stream = stream.to_string();
-        let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
+        let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker, self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
         self.keep(Held { recording: Recording::Requested, song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
         loader
     }
@@ -277,7 +277,7 @@ impl<L: Library> Sources<L> {
     /// Song `id` from `from_ms` as undecoded packets; not for a live stream. `ahead`: only probed while
     /// another song plays, so it gets what that one leaves of the cap.
     pub fn open_packets(&mut self, id: &ItemKey, from_ms: i64, ahead: bool, patience: Patience) -> OpenResult {
-        self.open_as(id, from_ms, Some(ahead), patience)
+        self.open_as(id, from_ms, Mode::Packets, ahead.then(|| self.left_for(id)), patience)
     }
 
     /// Reopen the packet reader's fallback in decoding mode, without another server attempt.
@@ -303,12 +303,17 @@ impl<L: Library> Sources<L> {
         Some(at)
     }
 
-    /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
-    fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
+    /// Decoded for the engine's output.
+    fn play(&self) -> Mode {
+        Mode::Play { encoding: self.encoding, platform: self.platform }
+    }
+
+    /// Song `id` from `from_ms`. `budget`: a probe while another song plays gets what that song leaves of the cap.
+    fn open_as(&mut self, id: &ItemKey, from_ms: i64, mode: Mode, budget: Option<u64>, patience: Patience) -> OpenResult {
         if self.pending_copy.as_ref().is_some_and(|(key, _)| key == id) { self.pending_copy = None; }
         let preferred = self.preferred(id);
         if let Some(copy) = &preferred {
-            if let Ok(mut open) = self.open_located(id, copy, from_ms, packets, Patience::Short) {
+            if let Ok(mut open) = self.open_located(id, copy, from_ms, mode, budget, Patience::Short) {
                 self.library.recording_opened(id, true);
                 open.alternate = Some(copy.source.copy());
                 return Ok(open);
@@ -316,19 +321,19 @@ impl<L: Library> Sources<L> {
         }
         self.library.recording_opened(id, false);
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
-        let result = self.open_located(id, &at, from_ms, packets, patience);
+        let result = self.open_located(id, &at, from_ms, mode, budget, patience);
         if preferred.is_some() && result.is_ok() { self.keep_original(id); }
         // A browser File can outlive the file on disk. Only its first read reveals the loss.
         if result.is_err() && matches!(at.source, Source::Opened(_)) {
             if let Some(server) = self.library.after_file_error(id) {
-                return self.open_located(id, &server, from_ms, packets, patience);
+                return self.open_located(id, &server, from_ms, mode, budget, patience);
             }
         }
         result
     }
 
-    fn open_located(&mut self, id: &ItemKey, at: &Located, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
-        if packets.is_none() {
+    fn open_located(&mut self, id: &ItemKey, at: &Located, from_ms: i64, mode: Mode, budget: Option<u64>, patience: Patience) -> OpenResult {
+        if matches!(mode, Mode::Play { .. }) {
             let copy = at.source.copy();
             // Another copy than its passage was worked out from (a download came in between) is not in step with it.
             for (.., passage) in self.apart.iter().filter(|(song, other, _)| song == id && *other != copy) {
@@ -338,13 +343,9 @@ impl<L: Library> Sources<L> {
             }
             self.opened = Some((id.clone(), copy));
         }
-        let (encoding, platform, engine) = (self.encoding, self.platform, self.engine.clone());
-        let opened = |source: Box<dyn MediaSource>, hint: Option<String>| {
-            match packets {
-                Some(_) => Demuxed::open_packets(source, hint.as_deref(), from_ms, at.duration_ms),
-                None => Demuxed::open(source, hint.as_deref(), from_ms, at.duration_ms, encoding, platform),
-            }
-            .map_err(|e| (PlaybackError::Audio, e))
+        let spec = Spec::new(at.hint.as_deref(), from_ms, at.duration_ms, mode);
+        let opened = |source: Box<dyn MediaSource>, hint: Option<&str>| {
+            Demuxed::open_as(source, Spec::new(hint, from_ms, at.duration_ms, mode)).map_err(|e| (PlaybackError::Audio, e))
         };
         let open_error = |e: std::io::Error| {
             let kind = if e.kind() == std::io::ErrorKind::NotFound { PlaybackError::MissingFile } else { PlaybackError::Source };
@@ -352,7 +353,8 @@ impl<L: Library> Sources<L> {
         };
         let file = |paths: &[PathBuf]| {
             let file = Box::new(Pieces::open(paths).map_err(open_error)?);
-            opened(file, at.hint.clone().or_else(|| paths.first()?.extension().map(|e| e.to_string_lossy().into_owned())))
+            let ext = paths.first().and_then(|p| p.extension()).map(|e| e.to_string_lossy());
+            opened(file, at.hint.as_deref().or(ext.as_deref()))
         };
         let cached_file = |paths: &[PathBuf], discard: &mut dyn FnMut()| match file(paths) {
             Ok(d) if !d.cut_short() => Ok(Some(d)),
@@ -364,12 +366,7 @@ impl<L: Library> Sources<L> {
             Err(e) => Err(e),
         };
         let target_kbps = self.library.target_kbps(id);
-        let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, fallback: Option<Vec<PathBuf>>| match packets {
-            Some(_) => Demuxed::load_packets_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, target_kbps, fallback),
-            None => Demuxed::load_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform, target_kbps, fallback),
-        };
-        // Opened to play: the whole cap, whatever its budget was.
-        let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
+        let engine = self.engine.clone();
         // Release a prefetch at the old quality before reading the cache. Android supplies
         // the files directly and identifies its loader by URL.
         if let Source::Cached { key, .. } | Source::CachedFiles { url: key, .. } = &at.source {
@@ -380,7 +377,7 @@ impl<L: Library> Sources<L> {
             _ => None,
         };
         // A transcode opened mid-way is asked for from there, not read from its start up to there.
-        if let Some(f) = at.from_second.as_ref().filter(|_| packets.is_none() && cached.is_none() && self.whole(id).is_none()) {
+        if let (Some(f), Mode::Play { .. }, None, None) = (&at.from_second, mode, &cached, self.whole(id)) {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let fallback = self.library.fallback(id);
@@ -388,20 +385,20 @@ impl<L: Library> Sources<L> {
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
                 self.keep(Held { recording: Recording::Requested, song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
-                return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
+                return Ok(Demuxed::start(loader, engine, spec, secs * 1000, at.estimated, target_kbps, fallback));
             }
         }
-        match &at.source {
+        let (url, bytes, cache, taker) = match &at.source {
             Source::File(paths) => {
                 // Drop any stale network loader started ahead (e.g. before moving onto mobile data).
                 self.loaders.retain(|(held, _)| !held.is(id));
-                file(paths)
+                return file(paths);
             }
             Source::Download { open, .. } => {
                 self.loaders.retain(|(held, _)| !held.is(id));
-                opened(open().map_err(open_error)?, at.hint.clone())
+                return opened(open().map_err(open_error)?, at.hint.as_deref());
             }
-            Source::Opened(open) => opened(open().map_err(open_error)?, at.hint.clone()),
+            Source::Opened(open) => return opened(open().map_err(open_error)?, at.hint.as_deref()),
             Source::CachedFiles { url, bytes, files } => {
                 if let Some(d) = cached_file(files, &mut || {
                     self.loaders.retain(|(held, _)| !held.is(id));
@@ -409,16 +406,12 @@ impl<L: Library> Sources<L> {
                 })? {
                     return Ok(d);
                 }
-                let fallback = self.library.fallback(id);
-                let fail_fast = fallback.is_some();
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || None), from_ms, at.duration_ms, at.estimated, fallback))
+                (url, bytes, None, None)
             }
             // No stream cache to measure it from later: measured as it comes, when fetched from its start.
             Source::Url { url, bytes } => {
-                let fallback = self.library.fallback(id);
-                let fail_fast = fallback.is_some();
                 let taker = (from_ms == 0).then(|| self.taker(id, at.hint.as_deref())).flatten();
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || taker), from_ms, at.duration_ms, at.estimated, fallback))
+                (url, bytes, None, taker)
             }
             Source::Cached { url, bytes, store, key } => {
                 if let Some(path) = cached {
@@ -426,14 +419,18 @@ impl<L: Library> Sources<L> {
                         return Ok(d);
                     }
                 }
-                let fallback = self.library.fallback(id);
-                let fail_fast = fallback.is_some();
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, Some(patience), fail_fast, || None), from_ms, at.duration_ms, at.estimated, fallback))
+                (url, bytes, Some((store, key.as_str())), None)
             }
             // A live stream starts where the station is now.
-            Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false, None)),
-            Source::Live { .. } => Err((PlaybackError::Audio, "Live streams require software decoding".into())),
-        }
+            Source::Live { url, bytes } if matches!(mode, Mode::Play { .. }) => {
+                let live = Spec::new(at.hint.as_deref(), 0, None, mode);
+                return Ok(Demuxed::start(self.live(id, url, bytes), engine, live, 0, false, target_kbps, None));
+            }
+            Source::Live { .. } => return Err((PlaybackError::Audio, "Live streams require software decoding".into())),
+        };
+        let fallback = self.library.fallback(id);
+        let loader = self.loader(id, url, bytes, at.duration_ms, cache, budget, Some(patience), fallback.is_some(), taker);
+        Ok(Demuxed::start(loader, engine, spec, 0, at.estimated, target_kbps, fallback))
     }
 
     /// Song `id` to be read once more for its passage, elsewhere and while the player reads it, without asking for a byte;
@@ -448,19 +445,18 @@ impl<L: Library> Sources<L> {
         self.apart.push((id.clone(), copy.clone(), Arc::downgrade(passage)));
         let passage_ms = passage.decode_from_ms();
         let (encoding, platform) = (self.encoding, self.platform);
+        let read = move |source: Box<dyn MediaSource>, hint: Option<&str>| Demuxed::for_passage(source, hint, passage_ms, duration_ms, encoding, platform);
         let files = move |paths: Vec<PathBuf>, hint: Option<String>| -> Open {
             Box::new(move || {
                 let hint = hint.or_else(|| paths.first()?.extension().map(|e| e.to_string_lossy().into_owned()));
                 let file = Pieces::open(&paths).ok()?;
-                Demuxed::for_passage(Box::new(file), hint.as_deref(), passage_ms, duration_ms, encoding, platform).filter(|d| !d.cut_short())
+                read(Box::new(file), hint.as_deref()).filter(|d| !d.cut_short())
             })
         };
         match source {
             Source::File(paths) => return Some(files(paths, hint)),
-            Source::Download { open, .. } => return Some(Box::new(move || {
-                Demuxed::for_passage(open().ok()?, hint.as_deref(), passage_ms, duration_ms, encoding, platform).filter(|d| !d.cut_short())
-            })),
-            Source::Opened(open) => return Some(Box::new(move || Demuxed::for_passage(open().ok()?, hint.as_deref(), passage_ms, duration_ms, encoding, platform))),
+            Source::Download { open, .. } => return Some(Box::new(move || read(open().ok()?, hint.as_deref()).filter(|d| !d.cut_short()))),
+            Source::Opened(open) => return Some(Box::new(move || read(open().ok()?, hint.as_deref()))),
             Source::CachedFiles { files: paths, .. } if self.whole(id).is_none() => return Some(files(paths, hint)),
             Source::Cached { store, key, .. } => {
                 if let Some(path) = self.whole(id).is_none().then(|| store.cached(&key)).flatten() {
@@ -546,21 +542,16 @@ impl<L: Library> Sources<L> {
 
     fn prefetch(&mut self, id: &ItemKey, preferred: Option<Located>) {
         let alternate = preferred.is_some();
-        let loader = match preferred.map(Ok).unwrap_or_else(|| self.library.locate(id)) {
-            Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
-                let budget = self.left_for(id);
-                let fail_fast = self.library.fallback(id).is_some();
-                let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, fail_fast, || taker)
-            }
-            Ok(Located { source: Source::Cached { url, bytes, store, key }, duration_ms, hint, .. }) if store.cached(&key).is_none() => {
-                let budget = self.left_for(id);
-                let fail_fast = self.library.fallback(id).is_some();
-                let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, fail_fast, || taker)
-            }
+        let Some(at) = preferred.or_else(|| self.library.locate(id).ok()) else { return };
+        let (url, bytes, cache) = match &at.source {
+            Source::Url { url, bytes } => (url, bytes, None),
+            Source::Cached { url, bytes, store, key } if store.cached(key).is_none() => (url, bytes, Some((store, key.as_str()))),
             _ => return,
         };
+        let budget = self.left_for(id);
+        let fail_fast = self.library.fallback(id).is_some();
+        let taker = self.taker(id, at.hint.as_deref());
+        let loader = self.loader(id, url, bytes, at.duration_ms, cache, Some(budget), None, fail_fast, taker);
         if alternate {
             self.pending_copy = Some((id.clone(), Arc::downgrade(&loader)));
         }
@@ -596,7 +587,7 @@ impl<L: Library> Songs for Sources<L> {
     }
 
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> OpenResult {
-        self.open_as(id, from_ms, None, patience)
+        self.open_as(id, from_ms, self.play(), None, patience)
     }
 
     fn original(&mut self, id: &ItemKey, ms: i64, alternate: &str) -> Option<Demuxed> {
@@ -605,7 +596,7 @@ impl<L: Library> Songs for Sources<L> {
         self.loaders.retain(|(held, _)| held.song != *id);
         let at = self.library.locate(id).ok()?;
         if at.source.copy() == alternate { return None }
-        let open = self.open_located(id, &at, ms, None, Patience::Full).ok()?;
+        let open = self.open_located(id, &at, ms, self.play(), None, Patience::Full).ok()?;
         self.keep_original(id);
         Some(open)
     }

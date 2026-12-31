@@ -25,15 +25,25 @@ pub(super) fn loudness_gap(a: &TrackAnalysis, b: &TrackAnalysis) -> f32 {
     if a.lufs > -60.0 && b.lufs > -60.0 { (a.lufs - b.lufs).clamp(-9.0, 9.0) } else { 0.0 }
 }
 
-/// How the two tracks sound together, from the stored overlap windows.
-#[derive(Clone, Copy)]
-pub(super) struct Verdict {
-    /// Two vocals, or confident keys far apart: do not blend.
-    pub(super) clash: bool,
-    pub(super) cause: &'static str,
-    /// A large loudness or brightness gap: keep the overlap short.
-    pub(super) shorten: bool,
-    pub(super) short_cause: &'static str,
+/// Why a mix is kept short, from the stored overlap windows. Keys far apart come before voices, and either before the
+/// gaps in sound; but far keys with timbres far apart still call for a dip in the mids.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Short {
+    Keys { timbre: bool },
+    Voices,
+    Loudness,
+    Timbre,
+}
+
+impl Short {
+    pub(super) fn cause(self) -> &'static str {
+        match self {
+            Self::Keys { .. } => KEYS_FAR,
+            Self::Voices => VOCALS_OVERLAP,
+            Self::Loudness => "loudness gap",
+            Self::Timbre => "timbre mismatch",
+        }
+    }
 }
 
 /// Key confidence a key is trusted at.
@@ -50,7 +60,6 @@ pub(super) const TIMBRE_OCTAVES: f64 = 1.0;
 
 pub(super) const VOCALS_OVERLAP: &str = "vocals overlap";
 pub(super) const OVERLAP_NOTE: &str = ", vocals overlap";
-pub(super) const TIMBRE_MISMATCH: &str = "timbre mismatch";
 /// Incoming voice-band cut while the outgoing song sings: 18 dB at 1 kHz, about 6 dB at 500 Hz and 2 kHz.
 pub(super) const VOCAL_DUCK_DB: f32 = -18.0;
 /// The incoming mids let down under the outgoing song where nobody sings in them, as a DJ turns the knob: a guitar cut as
@@ -287,26 +296,19 @@ pub(super) fn sung_both_ends(a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64)
     sings_after(a, Ending::of(a, out_dur).leave(0.0) - SUNG_BARS * bar_ms(a)) && sings_before(b, b.silence_start_ms as f64 + SUNG_BARS * bar_ms(b))
 }
 
-pub(super) fn pair_gate(a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) -> Verdict {
-    let mut v = Verdict { clash: false, cause: "", shorten: false, short_cause: "" };
+pub(super) fn pair_gate(a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) -> Option<Short> {
+    let loud = a.lufs > -60.0 && b.lufs > -60.0 && (a.lufs - b.lufs).abs() > LOUD_GAP_DB;
+    let timbre = !loud && a.outro_centroid > 0.0 && b.intro_centroid > 0.0
+        && (a.outro_centroid as f64 / b.intro_centroid as f64).log2().abs() > TIMBRE_OCTAVES;
     if camelot_dist(a, b).is_some_and(|d| d >= KEY_FAR) {
-        v.clash = true;
-        v.cause = KEYS_FAR;
+        Some(Short::Keys { timbre })
     } else if sung_both_ends(a, b, out_dur) {
-        v.clash = true;
-        v.cause = VOCALS_OVERLAP;
+        Some(Short::Voices)
+    } else if loud {
+        Some(Short::Loudness)
+    } else {
+        timbre.then_some(Short::Timbre)
     }
-    if a.lufs > -60.0 && b.lufs > -60.0 && (a.lufs - b.lufs).abs() > LOUD_GAP_DB {
-        v.shorten = true;
-        v.short_cause = "loudness gap";
-    } else if a.outro_centroid > 0.0
-        && b.intro_centroid > 0.0
-        && (a.outro_centroid as f64 / b.intro_centroid as f64).log2().abs() > TIMBRE_OCTAVES
-    {
-        v.shorten = true;
-        v.short_cause = TIMBRE_MISMATCH;
-    }
-    v
 }
 
 /// A fade's filter: a soft low-pass on the outgoing song over the second half only where confident keys clash, so its
@@ -327,7 +329,7 @@ pub(super) const KEY_CLASH: i32 = 3;
 /// entrance on an incoming downbeat. No tempo change.
 pub(super) fn one_grid(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, room: Room, s: &AutoMixSettings, short: bool, why_not: &str) -> Option<TransitionPlan> {
     let Room { out_dur, in_dur, max_len, .. } = room;
-    let tail = if why_not.is_empty() { String::new() } else { format!(" ({why_not})") };
+    let tail = moves::tail(why_not);
     let ending = a.map(|x| Ending::of(x, out_dur));
     let end_a = ending.map_or(out_dur, |e| e.leave(0.0).round() as i64);
     // Gone by where the outgoing song turns quiet (its MixRamp end, `slack` after it), as an effect leaves: a fade
@@ -444,6 +446,6 @@ pub(super) fn mixramp(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, room
     };
     apply_fade_filter(&mut p, a, b, s, dur);
     p.in_gain_db = loudness_trim(a, b, s);
-    p.reason = format!("mixramp fade {:.1} s{}", dur as f64 / 1000.0, if why_not.is_empty() { String::new() } else { format!(" ({why_not})") });
+    p.reason = format!("mixramp fade {:.1} s{}", dur as f64 / 1000.0, moves::tail(why_not));
     p
 }

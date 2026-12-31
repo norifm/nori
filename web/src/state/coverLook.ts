@@ -1,6 +1,7 @@
 // A cover's page, as Android's album, artist and playlist pages and its player wear one: the page decodes a
 // small copy of the cover, the core works out its colors on the season's paper and the wash (`cover_look`).
 // Midnight wears no cover colors: then there is none.
+import { unpack } from "../records";
 import { held, heldPicture } from "./heldCover";
 import { ask } from "../rpc";
 import { today } from "./theme.svelte";
@@ -37,9 +38,9 @@ export async function coverLook(src: string): Promise<CoverLook | null> {
     g.drawImage(bitmap, 0, 0);
     bitmap.close();
     const rgba = new Uint8Array(g.getImageData(0, 0, SIDE, SIDE).data.buffer);
-    const [json, wash, own] = await ask<[string | null, Uint8ClampedArray | null, Uint8ClampedArray | null]>("cover_look", rgba, SIDE, SIDE, ...today());
-    if (!json) return null;
-    const c = JSON.parse(json) as Colors;
+    const [colors, wash, own] = await ask("cover_look", rgba, SIDE, SIDE, ...today());
+    if (!colors) return null;
+    const c = unpack<Colors>(colors);
     const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--idle:${c.idle};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent}`;
     const image = (px: Uint8ClampedArray | null) => (px && c.washSide ? new ImageData(new Uint8ClampedArray(px), c.washSide, c.washSide) : null);
     return { cover: src, vars, wash: image(wash), own: image(own), melt: c.melt };

@@ -26,7 +26,7 @@ pub fn member_secret(invite: &str, nonce: &str) -> String {
 
 /// The host proves it derived this guest's key and saw this signed join.
 fn join_reply(key: &str, target: &str) -> String {
-    format!(r#"{{"proof":"{}"}}"#, signature(key, "JOIN", target, b""))
+    signature(key, "JOIN", target, b"")
 }
 
 pub fn joined(key: &str, target: &str, body: &[u8]) -> bool {
@@ -94,6 +94,40 @@ pub fn door_order(doors: impl IntoIterator<Item = SocketAddr>, nets: &[Net]) -> 
     out
 }
 
+/// A door body carries exactly one MessagePack value. Reject a second value or a truncated tail.
+#[cfg(feature = "std")]
+pub fn read_body<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, rmp_serde::decode::Error> {
+    use rmp_serde::decode::Error;
+    use serde::Deserialize;
+    let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
+    reader.set_max_depth(128);
+    let value = T::deserialize(&mut reader)?;
+    match u8::deserialize(&mut reader) {
+        Err(Error::InvalidMarkerRead(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(value),
+        _ => Err(Error::Syntax("trailing bytes in door body".into())),
+    }
+}
+
+/// Each sealed message is a MessagePack binary value, including empty messages.
+#[cfg(feature = "std")]
+pub fn pack_frames(frames: &[Vec<u8>]) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+    use serde::Serializer;
+    struct Frame<'a>(&'a [u8]);
+    impl serde::Serialize for Frame<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(self.0)
+        }
+    }
+    let mut bytes = Vec::new();
+    rmp_serde::Serializer::new(&mut bytes).collect_seq(frames.iter().map(|f| Frame(f)))?;
+    Ok(bytes)
+}
+
+#[cfg(feature = "std")]
+pub fn unpack_frames(bytes: &[u8]) -> Result<Vec<Vec<u8>>, rmp_serde::decode::Error> {
+    Ok(read_body::<Vec<&[u8]>>(bytes)?.into_iter().map(<[u8]>::to_vec).collect())
+}
+
 /// The door listens on a socket, which a browser cannot.
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod door;
@@ -120,8 +154,8 @@ pub const SERVICE: &str = "_nori._tcp";
 /// The room a door's answers name.
 pub const ROOM: &str = "lan";
 
-/// A paired library request, including the base64 envelope around a batch of playlist edits.
-pub const LIBRARY_REQUEST_MAX: usize = 64 * 1024;
+/// Same sealed request limit as 64 KiB of base64, now sent directly.
+pub const LIBRARY_REQUEST_MAX: usize = 48 * 1024;
 
 fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];

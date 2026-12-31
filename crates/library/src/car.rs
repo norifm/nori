@@ -148,27 +148,32 @@ pub const ROOT: &str = "root";
 /// How many albums a shelf of Home lists.
 pub const SHELF: usize = 12;
 
-/// One of the tree's own folders: no subtitle and no cover.
-pub fn folder(id: &str, kind: CarFolder) -> BrowseFolder {
-    BrowseFolder {
-        id: id.into(),
-        kind: Some(kind),
-        media: CarMedia::Folder,
-        mix: None,
-        title: String::new(),
-        subtitle: None,
-        songs: None,
-        art: Vec::new(),
-        group: None,
-        style: CarStyle::List,
-        playable: false,
-        span: None,
+impl BrowseFolder {
+    fn new(id: String, media: CarMedia) -> Self {
+        Self {
+            id,
+            media,
+            kind: None,
+            mix: None,
+            title: String::new(),
+            subtitle: None,
+            songs: None,
+            art: Vec::new(),
+            group: None,
+            style: CarStyle::List,
+            playable: matches!(media, CarMedia::Album | CarMedia::Artist | CarMedia::Playlist | CarMedia::Genre),
+            span: None,
+        }
     }
 }
 
-fn styled(mut f: BrowseFolder, style: CarStyle) -> BrowseFolder {
-    f.style = style;
-    f
+/// One of the tree's own folders, with no subtitle or cover.
+pub fn folder(id: &str, kind: CarFolder) -> BrowseFolder {
+    BrowseFolder { kind: Some(kind), ..BrowseFolder::new(id.into(), CarMedia::Folder) }
+}
+
+fn grid(id: &str, kind: CarFolder) -> BrowseFolder {
+    BrowseFolder { style: CarStyle::Grid, ..folder(id, kind) }
 }
 
 fn cover(id: &Option<String>) -> Vec<String> {
@@ -180,9 +185,9 @@ fn cover(id: &Option<String>) -> Vec<String> {
 /// all that plays.
 pub fn root(limit: u32, offline: bool) -> Vec<BrowseFolder> {
     let mut tabs = vec![
-        styled(folder("home", CarFolder::Home), CarStyle::Grid),
+        grid("home", CarFolder::Home),
         folder("library", CarFolder::Library),
-        styled(folder("starred", CarFolder::Favourites), CarStyle::Grid),
+        grid("starred", CarFolder::Favourites),
         folder("downloads", CarFolder::Downloads),
     ];
     if offline {
@@ -195,11 +200,11 @@ pub fn root(limit: u32, offline: bool) -> Vec<BrowseFolder> {
 /// The library tab: the album lists, the artists, the playlists, the genres and random songs.
 pub fn library() -> Vec<BrowseFolder> {
     vec![
-        styled(folder("albums:recent", CarFolder::RecentlyPlayed), CarStyle::Grid),
-        styled(folder("albums:newest", CarFolder::RecentlyAdded), CarStyle::Grid),
-        styled(folder("albums:frequent", CarFolder::MostPlayed), CarStyle::Grid),
-        styled(folder("albums:alphabeticalByName", CarFolder::Albums), CarStyle::Grid),
-        styled(folder("artists", CarFolder::Artists), CarStyle::Grid),
+        grid("albums:recent", CarFolder::RecentlyPlayed),
+        grid("albums:newest", CarFolder::RecentlyAdded),
+        grid("albums:frequent", CarFolder::MostPlayed),
+        grid("albums:alphabeticalByName", CarFolder::Albums),
+        grid("artists", CarFolder::Artists),
         folder("playlists", CarFolder::Playlists),
         folder("genres", CarFolder::Genres),
         folder("random", CarFolder::Random),
@@ -208,35 +213,21 @@ pub fn library() -> Vec<BrowseFolder> {
 
 pub fn album_folder(a: &Album, group: Option<CarGroup>) -> BrowseFolder {
     BrowseFolder {
-        id: album_folder_id(a),
-        kind: None,
-        media: CarMedia::Album,
-        mix: None,
         title: a.name.clone(),
         subtitle: Some(a.artist.clone()),
-        songs: None,
         art: cover(&a.cover_art),
         group,
-        style: CarStyle::List,
-        playable: true,
-        span: None,
+        ..BrowseFolder::new(album_folder_id(a), CarMedia::Album)
     }
 }
 
 pub fn artist_folder(a: &Artist, group: Option<CarGroup>) -> BrowseFolder {
     BrowseFolder {
-        id: artist_folder_id(a),
-        kind: None,
-        media: CarMedia::Artist,
-        mix: None,
         title: a.name.clone(),
-        subtitle: None,
-        songs: None,
         art: cover(&a.cover_art),
         group,
         style: CarStyle::Grid,
-        playable: true,
-        span: None,
+        ..BrowseFolder::new(artist_folder_id(a), CarMedia::Artist)
     }
 }
 
@@ -257,54 +248,29 @@ fn playlist_folder_id(p: &Playlist) -> String {
 
 pub fn playlist_folder(p: &Playlist) -> BrowseFolder {
     BrowseFolder {
-        id: playlist_folder_id(p),
-        kind: None,
-        media: CarMedia::Playlist,
-        mix: None,
         title: p.name.clone(),
-        subtitle: None,
         songs: p.song_count,
         art: cover(&p.cover_art),
-        group: None,
-        style: CarStyle::List,
-        playable: true,
-        span: None,
+        ..BrowseFolder::new(playlist_folder_id(p), CarMedia::Playlist)
     }
 }
 
 pub fn genre_folder(g: &Genre) -> BrowseFolder {
     BrowseFolder {
-        id: format!("genre:{}", g.name),
-        kind: None,
-        media: CarMedia::Genre,
-        mix: None,
         title: g.name.clone(),
-        subtitle: None,
         songs: Some(g.song_count),
-        art: Vec::new(),
-        group: None,
         style: CarStyle::Grid,
-        playable: true,
-        span: None,
+        ..BrowseFolder::new(format!("genre:{}", g.name), CarMedia::Genre)
     }
 }
 
-/// A "For you" tile: its four covers as a square of four when it has them, as on Home, else its first.
+/// A "For you" tile shows four covers as a square when it has them, else its first.
 pub fn mix_folder(t: &MixTile) -> BrowseFolder {
-    let art = if t.covers.len() >= 4 { t.covers[..4].to_vec() } else { t.covers.iter().take(1).cloned().collect() };
     BrowseFolder {
-        id: format!("mix:{}", t.id),
-        kind: None,
-        media: CarMedia::Playlist,
         mix: Some(t.name),
-        title: String::new(),
-        subtitle: None,
-        songs: None,
-        art,
+        art: t.covers.iter().take(if t.covers.len() >= 4 { 4 } else { 1 }).cloned().collect(),
         group: Some(CarGroup::Mixes),
-        style: CarStyle::List,
-        playable: true,
-        span: None,
+        ..BrowseFolder::new(format!("mix:{}", t.id), CarMedia::Playlist)
     }
 }
 
@@ -328,24 +294,6 @@ fn runs(len: usize, part: impl Fn(usize, Range<usize>) -> BrowseFolder) -> Vec<B
     (0..len.div_ceil(CAR_LIST_ROWS)).map(|n| part(n, run(n, len))).collect()
 }
 
-/// Folder `id`, part of a longer list.
-fn part_folder(id: String, style: CarStyle) -> BrowseFolder {
-    BrowseFolder {
-        id,
-        kind: None,
-        media: CarMedia::Part,
-        mix: None,
-        title: String::new(),
-        subtitle: None,
-        songs: None,
-        art: Vec::new(),
-        group: None,
-        style,
-        playable: false,
-        span: None,
-    }
-}
-
 /// Folder `parent`'s page `all` as a car is sent it: whole when its rows fit one car list, else its Play
 /// and Shuffle over a folder per run of its rows, in their order.
 pub fn in_runs(parent: &str, all: BrowsePage) -> BrowsePage {
@@ -355,7 +303,7 @@ pub fn in_runs(parent: &str, all: BrowsePage) -> BrowsePage {
     }
     let folders = runs(len, |n, rows| BrowseFolder {
         span: Some(CarSpan { first: rows.start as u32 + 1, last: rows.end as u32 }),
-        ..part_folder(format!("run:{n}:{parent}"), CarStyle::List)
+        ..BrowseFolder::new(format!("run:{n}:{parent}"), CarMedia::Part)
     });
     BrowsePage { folders, actions: all.actions, ..Default::default() }
 }
@@ -406,7 +354,8 @@ pub fn a_to_z(list: &str, mut rows: Vec<BrowseFolder>, part: AzPart) -> BrowsePa
     let part_folder = |at: String, title: String, last: Option<String>| BrowseFolder {
         title,
         subtitle: last,
-        ..part_folder(format!("az:{at}:{list}"), CarStyle::Grid)
+        style: CarStyle::Grid,
+        ..BrowseFolder::new(format!("az:{at}:{list}"), CarMedia::Part)
     };
     let of = |c: char, rows: Vec<BrowseFolder>| rows.into_iter().filter(move |f| initial(&f.title) == c);
     let folders = match part {

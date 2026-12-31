@@ -34,7 +34,7 @@ tempfile = { version = "3", optional = true }
 nori-time = { path = "../time" }
 nori-player = { path = "../player", default-features = false, features = ["std"] }
 bytes = { version = "1", optional = true }
-parking_lot = "0.13"
+parking_lot.workspace = true
 hashlink = "0.12.3"
 # Containers: the format readers only. Decoding is nori-player's, so every platform hears the same samples.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "ogg", "mkv", "wav", "pcm"] }
@@ -58,15 +58,15 @@ nori-look = { path = "../look" }
 # tests/along.rs: a jam guest learning its host's clock.
 nori-remote = { path = "../remote" }
 # tests/core.rs: a transport for the core that is never asked.
-async-trait = "0.1"
+async-trait.workspace = true
 # tests/sources.rs: a database as an earlier release left it.
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { workspace = true, features = ["bundled"] }
 # tests/perf_bench.rs: the process's CPU time.
-libc = "0.2"
+libc.workspace = true
 
 # Keep background analysis below playback.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }

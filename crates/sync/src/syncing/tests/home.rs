@@ -396,6 +396,30 @@ fn reset_pairing_lets_go_of_the_key_and_the_group() {
 }
 
 #[test]
+fn a_legacy_home_pointer_is_upgraded_once_without_changing_the_group() {
+    let hub = private();
+    let key = AuthKey::parse(KEY).unwrap();
+    let group = crate::keys::GroupKey::new();
+    let old = hub.link();
+    old.join(&key.home(), RoomKind::Group);
+    let pointer = format!(r#"{{"v":1,"key":"{}"}}"#, group.text());
+    old.swap_copy(&key.home(), key.home_secret(), crate::room::Replaces::Nothing, key.home_seal().seal(crate::keys::Sealed::Home, pointer.as_bytes()));
+    old.leave(&key.home());
+    let phone = device(&hub, vec![]);
+    give(&phone, KEY, "Phone");
+    settle(&[&phone]);
+    assert_eq!(group_room(&phone), group.room());
+    let upgraded = hub.copy(&key.home()).unwrap();
+    let plain = key.home_seal().open(crate::keys::Sealed::Home, &upgraded).unwrap();
+    assert_eq!(crate::packed::decode::<(u32, String)>(&plain), Some((1, group.text())));
+    let desk = device(&hub, vec![]);
+    give(&desk, KEY, "Desktop");
+    settle(&[&phone, &desk]);
+    assert_eq!(group_room(&desk), group.room());
+    assert_eq!(hub.copy(&key.home()), Some(upgraded));
+}
+
+#[test]
 fn what_only_a_newer_nori_reads_is_said_once_and_asked_for_seldom() {
     let hub = private();
     let key = AuthKey::parse(KEY).unwrap();

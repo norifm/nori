@@ -1005,7 +1005,7 @@ impl nori_plugins::Media for Client {
     }
 
     fn cover_url(&self, id: &str, size: u32) -> Option<String> {
-        self.core.cover_address(id.to_string(), size).filter(|url| url.starts_with("http"))
+        self.core.cover_address_for(id, size).filter(|url| url.starts_with("http"))
     }
 
     /// A local profile's song, from its file here.

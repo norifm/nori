@@ -8,7 +8,6 @@ mod compositor;
 mod control;
 mod eq;
 mod form;
-mod i18n_gen;
 mod icon;
 mod import;
 mod jam;
@@ -187,7 +186,7 @@ fn run() -> Result<(), String> {
     watch::phase(watch::Phase::Settings);
     let root = std::sync::Arc::new(nori_host::desktop::Root::new(&data));
     let prefs = root.open_settings().inspect_err(|_| alog::crash(CrashEvent::SettingsOpenFailed)).map_err(|e| format!("the settings: {e}"))?;
-    i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
+    nori_words::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     if let Some(given) = &given {
         nori_host::server_given(&root.app.settings, given);
     }

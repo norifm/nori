@@ -6,7 +6,6 @@
   import { library } from "../state/library.svelte";
   import { paged } from "../state/paged.svelte";
   import { href } from "../state/route.svelte";
-  import type { Song } from "../state/types";
   import { W } from "../words";
   import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
@@ -15,7 +14,7 @@
 
   type Place = { startedMs: number; row: number };
   const page = paged("history", () => "history", async (_, after?: Place) => {
-    const p = await read<{ songs: (Song & { startedMs?: number })[]; next: Place | null }>({ kind: "history", after: after ?? null });
+    const p = await read({ kind: "history", after: after ?? null });
     return { rows: p.songs ?? [], next: p.next };
   });
   const songs = $derived(page.rows ?? []);

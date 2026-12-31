@@ -4,6 +4,23 @@ use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, Playlist, ReleaseDate
 
 use crate::runtime::types as t;
 
+/// Match WIT and host variants by name, independent of their order. A two-way
+/// conversion checks both enums for exhaustiveness from the same list.
+macro_rules! map_enum {
+    ($vis:vis $out:ident, $back:ident: $host:ty => $wit:ty, $cases:tt) => {
+        $crate::convert::map_enum!($vis $out: $host => $wit, $cases);
+        $crate::convert::map_enum!($back: $wit => $host, $cases);
+    };
+    ($vis:vis $name:ident: $from:ty => $to:ty, [$($case:ident),+ $(,)?]) => {
+        $vis fn $name(value: $from) -> $to {
+            type Source = $from;
+            type Target = $to;
+            match value { $(Source::$case => Target::$case),+ }
+        }
+    };
+}
+pub(crate) use map_enum;
+
 fn explicit_in(e: t::Explicit) -> ExplicitStatus {
     match e {
         t::Explicit::Unknown => ExplicitStatus::Unmarked,

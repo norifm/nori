@@ -56,14 +56,15 @@ fn a_malformed_download_row_leaves_the_others() {
 #[test]
 fn a_damaged_stored_row_leaves_the_others_listed() {
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+    core.profile_save_sound("good".into(), settings::StoredPrefs::default().sound()).unwrap();
     core.db
         .lock()
         .execute_batch(
-            "INSERT INTO profiles(name, json, outputs) VALUES('good', '{}', ''), ('bad', '{}', x'00');
+            "INSERT INTO profiles(name, sound, outputs) SELECT 'bad', sound, x'00' FROM profiles WHERE name='good';
              INSERT INTO searches(server, query, ts) VALUES('t', 'good', 2), ('t', x'00', 1);
-             INSERT INTO smart_playlists(server, id, name, json, updated_ms) VALUES('t', 'good', 'Good', '{}', 2), ('t', 'bad', x'00', '{}', 1);
+             INSERT INTO smart_playlists(server, id, name, packed, updated_ms) VALUES('t', 'good', 'Good', x'80', 2), ('t', 'bad', x'00', x'80', 1);
              INSERT INTO mix_excluded(server, song_id) VALUES('t', 'good'), ('t', x'00');
-             INSERT INTO favorites_here(server, kind, id, record, sealed_ms) VALUES('t', 2, 'good', '{}', 2), ('t', 9, 'bad', '{}', 1);",
+             INSERT INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES('t', 2, 'good', x'80', 2), ('t', 9, 'bad', x'80', 1);",
         )
         .unwrap();
     assert_eq!(core.profiles().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>(), ["good"], "sound profiles");
@@ -109,7 +110,7 @@ fn queue_and_cache_round_trip() {
 #[test]
 fn a_device_is_bound_to_one_profile() {
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
-    let p = |name: &str, outputs: &[&str]| SoundProfile { name: name.into(), json: "{}".into(), outputs: outputs.iter().map(|s| s.to_string()).collect() };
+    let p = |name: &str, outputs: &[&str]| SoundProfile { name: name.into(), sound: settings::StoredPrefs::default().sound(), outputs: outputs.iter().map(|s| s.to_string()).collect() };
     core.profile_save(p("IEM", &["USB: DAC", "Wired headphones"])).unwrap();
     core.profile_save(p("Flat", &[])).unwrap();
     core.profile_bind("USB: DAC".into(), Some("Flat".into())).unwrap();

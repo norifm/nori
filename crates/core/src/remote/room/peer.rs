@@ -13,7 +13,6 @@ use super::{GuestLock, HostSource, JamSaid, Remote, RoomJam, Way};
 use crate::client::Client;
 use futures_channel::{mpsc, oneshot};
 use futures_util::{future::{select, Either}, StreamExt};
-use nori_remote::jam::By;
 use nori_tasks::Tasks;
 use nori_time::Duration;
 use std::sync::{Arc, Weak};
@@ -75,8 +74,7 @@ impl Client {
         let remote = self.core.remote.lock().upgrade()?;
         let i = remote.inner.lock();
         let r = i.room_jam.as_ref().filter(|r| !r.hosts())?;
-        let state = i.joined()?.1?.state.as_ref()?;
-        let entry = state.entries.iter().find(|e| e.sequence == Some(seq))?;
+        let entry = i.joined()?.state.entries.iter().find(|e| e.sequence == Some(seq))?;
         if r.given.get(&entry.id) != Some(if relay { &Way::Relay } else { &Way::Peer }) { return None }
         Some(PeerSong { relay, total: Default::default(), remote: Arc::downgrade(&remote), room: Arc::downgrade(&r.room), seq })
     }
@@ -103,10 +101,7 @@ impl PeerSong {
             // still reports the previous one. A permanent refusal would skip it.
             let remote = self.remote.upgrade().ok_or(PeerFailure::Unavailable)?;
             let i = remote.inner.lock();
-            let current = i.joined().and_then(|(_, host)| {
-                let state = host?.state.as_ref()?;
-                state.entries.iter().find(|e| Some(e.index) == state.index)?.sequence
-            });
+            let current = i.joined().and_then(|h| h.state.entries.iter().find(|e| Some(e.index) == h.state.index)?.sequence);
             if current != Some(self.seq) { return Err(PeerFailure::Unavailable) }
         }
         part
@@ -118,7 +113,7 @@ impl PeerSong {
         let mut reads = {
             let mut i = remote.inner.lock();
             if i.listening() != crate::remote::Listening::Playing { return None }
-            let music = i.joined()?.1?.state.as_ref()?.jam.as_ref()?.music.as_ref()?;
+            let music = i.joined()?.jam.music.as_ref()?;
             let lock = GuestLock::from_text(music.peer.as_deref()?)?;
             let r = i.room_jam.as_mut().filter(|r| r.inside && r.peer_consent == Some(true) && Weak::ptr_eq(&self.room, &Arc::downgrade(&r.room)))?;
             let host = r.host?;
@@ -166,7 +161,7 @@ impl Remote {
     pub(super) fn wait_for_peer(&self, music: &super::JamMusic, id: &str) -> bool {
         let mut i = self.inner.lock();
         if i.listening() != crate::remote::Listening::Playing { return true }
-        let current = i.joined().and_then(|(_, host)| super::super::song_at(host?.state.as_ref()?)) == Some(id);
+        let current = i.joined().and_then(|h| super::super::song_at(h.state)) == Some(id);
         let Some(r) = i.room_jam.as_mut().filter(|r| r.inside) else { return true };
         if r.peer_consent == Some(true) && music.peer.is_some() { return false }
         if !current || r.host.is_none() { return true }
@@ -194,7 +189,7 @@ impl Remote {
 
     pub(super) fn requested_peer(&self, from: u32, member: &str, on: bool) {
         let mut i = self.inner.lock();
-        if !i.hosted().is_some_and(|h| h.along && h.peer && h.jam.role(By::Member(member)).is_some()) { return }
+        if !i.host.as_deref().is_some_and(|h| h.peer && h.listener(member)) { return }
         let Some(r) = i.room_jam.as_mut().filter(|r| r.inside && r.peer_consent.is_none()) else { return };
         let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
         g.needs_peer = on;
@@ -205,7 +200,7 @@ impl Remote {
 
     pub(in crate::remote) fn answer_peer_prompt(self: &Arc<Self>, allow: bool) {
         let mut i = self.inner.lock();
-        let host_ready = i.joined().and_then(|(_, h)| h?.state.as_ref()?.jam.as_ref()?.music.as_ref()?.peer.as_ref()).is_some();
+        let host_ready = i.joined().is_some_and(|h| h.jam.music.as_ref().is_some_and(|m| m.peer.is_some()));
         let Some(r) = i.room_jam.as_mut().filter(|r| r.inside && r.peer_prompt) else { return };
         let hosting = r.hosts();
         r.peer_consent = Some(allow);
@@ -226,7 +221,7 @@ impl Remote {
     pub(super) fn peer_source(&self, id: &str, relay: bool) -> Option<HostSource> {
         let i = self.inner.lock();
         if !relay && i.room_jam.as_ref()?.peer_consent != Some(true) { return None }
-        let st = i.joined()?.1?.state.as_ref()?;
+        let st = i.joined()?.state;
         let turn = st.entries.iter().find(|e| Some(e.index) == st.index).map_or(0, |e| e.turn);
         let seq = st.entries.iter().filter(|e| e.id == id).min_by_key(|e| e.turn.wrapping_sub(turn))?.sequence?;
         Some(HostSource { url: format!("{PREFIX}{}{seq}", if relay { "relay/" } else { "" }), parts: None })
@@ -240,7 +235,7 @@ impl Remote {
 
     pub(super) fn peer_offer(self: &Arc<Self>, from: u32, member: String, id: u64, tail: &[u8]) {
         let mut i = self.inner.lock();
-        if !i.hosted().is_some_and(|h| h.along && h.peer && h.jam.role(By::Member(&member)).is_some()) { return }
+        if !i.host.as_deref().is_some_and(|h| h.peer && h.listener(&member)) { return }
         let Some(r) = i.room_jam.as_mut().filter(|r| r.inside && r.peer_consent == Some(true)) else { return };
         if tail.len() > MAX_SDP + 256 { return }
         match r.peers.get(&from) {
@@ -336,7 +331,7 @@ impl Connection {
                     };
                     if !read.reply.is_canceled() {
                         ticket += 1;
-                        link.send(serde_json::to_vec(&(ticket, read.seq, read.from)).ok()?)?;
+                        link.send(rmp_serde::to_vec(&(ticket, read.seq, read.from)).ok()?)?;
                         // Cancel only before the header. Once a response starts, drain its bounded frames.
                         let first = select(events.next(), read.reply.cancellation()).await;
                         if let Either::Left((Some(Event::Data(header)), _)) = first {
@@ -351,7 +346,7 @@ impl Connection {
                         Some(event) => event,
                         None => events.next().await?,
                     }) else { return None };
-                    let (ticket, seq, from) = serde_json::from_slice::<(u64, u64, u64)>(&request).ok()?;
+                    let (ticket, seq, from) = rmp_serde::from_slice::<(u64, u64, u64)>(&request).ok()?;
                     // A newer range means the loader canceled this one before it started arriving.
                     match select(Box::pin(self.range(seq, from)), events.next()).await {
                         Either::Left((part, _)) => link.send(packet(ticket, part))?,
@@ -376,8 +371,8 @@ impl Connection {
         let i = remote.inner.lock();
         let r = i.room_jam.as_ref().filter(|r| r.inside && self.current(r))?;
         let guest = &r.guests.get(&self.number)?.member.id;
-        let h = i.hosted()?;
-        if r.peer_consent != Some(true) || !h.along || !h.peer || &r.peers.get(&self.number)?.member != guest || h.jam.role(By::Member(guest)).is_none() { return None }
+        let h = i.host.as_deref()?;
+        if r.peer_consent != Some(true) || !h.peer || &r.peers.get(&self.number)?.member != guest || !h.listener(guest) { return None }
         let key = remote.audio_key(&i, seq)?;
         Some((remote.client.clone(), key))
     }
@@ -475,7 +470,7 @@ mod tests {
                 assert!(matches!(guest_events.next().await, Some(Event::Ready)));
                 assert!(matches!(host_events.next().await, Some(Event::Ready)));
                 let transfer = |ticket, result| {
-                    listener.send(serde_json::to_vec(&(ticket, 7u64, 42u64)).unwrap()).unwrap();
+                    listener.send(rmp_serde::to_vec(&(ticket, 7u64, 42u64)).unwrap()).unwrap();
                     sender.send(packet(ticket, result)).unwrap();
                 };
                 transfer(1, Err(PeerFailure::Denied));
@@ -483,7 +478,7 @@ mod tests {
                 assert_eq!(receive(&mut guest_events, first, 1, 42).await.unwrap(), Err(PeerFailure::Denied));
                 transfer(2, Ok(((0..PART).map(|i| i as u8).collect(), Some(PART as u64 + 42))));
                 let Some(Event::Data(request)) = host_events.next().await else { panic!("no request") };
-                assert_eq!(serde_json::from_slice::<(u64, u64, u64)>(&request).unwrap(), (1, 7, 42));
+                assert_eq!(rmp_serde::from_slice::<(u64, u64, u64)>(&request).unwrap(), (1, 7, 42));
                 let Some(Event::Data(first)) = guest_events.next().await else { panic!("no data") };
                 let (bytes, total) = receive(&mut guest_events, first, 2, 42).await.unwrap().unwrap();
                 assert_eq!(total, Some(PART as u64 + 42));

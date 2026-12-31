@@ -1,6 +1,6 @@
 //! The jam this device hosts, kept so its app comes back to it after it went without a word: it crashed, the
 //! system ended it, or its browser tab was loaded again. Quitting nori or opening another profile ends the jam.
-//! The same text, sealed, hands the jam to another of my devices.
+//! The same record as JSON, sealed, hands the jam to another of my devices, which may run an older nori.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +21,10 @@ const ALONE_MS: i64 = 15 * 60_000;
 const STAMP_MS: i64 = 60_000;
 
 #[derive(Serialize, Deserialize)]
-struct Kept<J> {
-    link: String,
+struct Kept<J, Text = String> {
+    link: Text,
     /// The profile it plays from.
-    profile: String,
+    profile: Text,
     /// Its key and its host's private key ([`JamSeal::kept_text`]).
     seal: String,
     along: bool,
@@ -105,11 +105,17 @@ fn withdrawn(h: &Hosted) -> u64 {
     first(h.offered_as + 1, 0)
 }
 
+#[derive(Serialize, Deserialize)]
+struct Saved<K> {
+    at_ms: i64,
+    kept: K,
+}
+
 /// What was last written of the hosted jam, and when, Unix ms.
 #[derive(Default)]
 pub(super) struct Written {
     at_ms: i64,
-    jam: String,
+    jam: Vec<u8>,
 }
 
 /// The jam to come back to, until its room is entered.
@@ -121,7 +127,7 @@ pub(super) struct Returning {
 impl Returning {
     /// Whether the jam still runs: someone is in its room, or it was left only now.
     pub(super) fn runs(&self, present: usize, now_ms: i64) -> bool {
-        present > 0 || now_ms - self.at_ms <= ALONE_MS
+        present > 0 || now_ms.saturating_sub(self.at_ms) <= ALONE_MS
     }
 }
 
@@ -130,17 +136,17 @@ pub(super) fn keep(settings: &Settings, profile: &str, seal: &JamSeal, h: &mut H
     let said = if h.withdrawing { withdrawn(h) } else { seal.said() };
     let (generation, starts) = (Some(said >> 48), said >> 32 & STARTS_MOST);
     let Some(seal) = seal.kept_text() else { return };
-    let kept = Kept { link: h.link.clone(), profile: profile.to_string(), seal, along: h.along, nearby: h.nearby, jam: &h.jam, generation, starts, offered_as: h.offered_as };
-    let jam = serde_json::to_string(&kept).expect("a jam serializes");
+    let kept = Kept { link: h.link.as_str(), profile, seal, along: h.along, nearby: h.nearby, jam: &h.jam, generation, starts, offered_as: h.offered_as };
+    let Ok(jam) = crate::db::pack(&kept) else { return };
     if h.written.jam == jam && now_ms - h.written.at_ms < STAMP_MS {
         return;
     }
-    settings.keep_app_value(KEPT, format!("{now_ms}\n{jam}"));
+    settings.keep_app_record(KEPT, &Saved { at_ms: now_ms, kept });
     h.written = Written { at_ms: now_ms, jam };
 }
 
 pub(super) fn forget(settings: &Settings) {
-    if settings.app_value(KEPT).is_some() {
+    if settings.has_app_value(KEPT) {
         settings.forget_app_value(KEPT);
     }
 }
@@ -148,11 +154,9 @@ pub(super) fn forget(settings: &Settings) {
 /// A jam as another of my devices hands it over by `until`: what its next host needs, `out` naming the songs
 /// that wait as the devices name them to each other. A secret: only ever sealed ([`nori_sync::HandoffKey`]).
 /// With which jam and generation it is, for the receipt; `h` keeps that it was offered.
-pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option<&[bool]>, out: impl FnMut(&mut Song)) -> Option<(String, String)> {
+pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option<&[bool]>, out: impl FnMut(&mut Song)) -> Option<(Vec<u8>, String)> {
     let next = next_offer(seal, h)?;
-    let jam = serde_json::to_string(&h.jam).ok()?;
-    let mut jam: Jam = serde_json::from_str(&jam).ok()?;
-    jam.taking_over(&h.jam);
+    let mut jam = h.jam.handed_over();
     if let (Some(rows), Some(by)) = (rows, &mut jam.by_index) {
         let mut saved = std::mem::take(by);
         for (now, (old, _)) in rows.iter().enumerate().filter(|(_, keep)| **keep).enumerate() {
@@ -163,9 +167,9 @@ pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option
     }
     jam.each_waiting(out);
     let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
-    let text = serde_json::to_string(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
+    let bytes = rmp_serde::to_vec_named(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
     h.offered_as = next;
-    Some((text, named(seal, next)))
+    Some((bytes, named(seal, next)))
 }
 
 /// Which jam `seal`'s is, as generation `generation`'s host hosts it.
@@ -208,15 +212,15 @@ const TAKEN_KEPT: usize = 16;
 
 /// Those of [`TAKEN`] not known to have lapsed by now.
 fn taken_before(settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Vec<(String, u64, Until)> {
-    let mut taken: Vec<(String, u64, Until)> = settings.app_value(TAKEN).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let mut taken: Vec<(String, u64, Until)> = settings.app_record(TAKEN).ok().flatten().unwrap_or_default();
     taken.retain(|(_, _, until)| until.passed(server_us, unix_ms) != Some(true));
     taken
 }
 
 impl Offered {
     /// What [`handoff`] wrote, `name` naming its songs as this device does.
-    pub(super) fn from_text(text: &str, name: impl FnMut(&mut Song)) -> Option<Offered> {
-        let Handoff { mut jam, until, guests } = serde_json::from_str(text).ok()?;
+    pub(super) fn decode(bytes: &[u8], name: impl FnMut(&mut Song)) -> Option<Offered> {
+        let Handoff { mut jam, until, guests } = rmp_serde::from_slice(bytes).ok()?;
         jam.jam.each_waiting(name);
         let generation = jam.generation.filter(|g| *g < 0xffff)?;
         Some(Offered { taken: Taken::of(jam, generation, 0)?, until, guests })
@@ -250,7 +254,7 @@ impl Offered {
     pub(super) fn take(self, settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Taken {
         let mut taken = taken_before(settings, server_us, unix_ms);
         taken.push((self.taken.seal.room().as_str().to_string(), generation(&self.taken.seal), self.until));
-        settings.keep_app_value(TAKEN, serde_json::to_string(&taken).expect("plain data"));
+        settings.keep_app_record(TAKEN, &taken);
         self.taken
     }
 }
@@ -258,16 +262,15 @@ impl Offered {
 /// The jam `profile` hosted here when its app went: its server, its seal with its words numbered on, and
 /// the rest. `instance`: the process's, higher each start, which an older nori numbered them by.
 pub(super) fn left(settings: &Settings, profile: &str, instance: u64) -> Option<(String, JamSeal, Returning)> {
-    let text = settings.app_value(KEPT)?;
-    let read = |text: &str| -> Option<(i64, Kept<Jam>)> {
+    let read = settings.app_record_from(KEPT, |text| {
         let (at_ms, kept) = text.split_once('\n')?;
-        Some((at_ms.parse().ok()?, serde_json::from_str(kept).ok()?))
-    };
-    let Some((at_ms, mut kept)) = read(&text) else {
-        crate::alog::info("remote: the hosted jam kept cannot be read");
+        Some(Saved::<Kept<Jam>> { at_ms: at_ms.parse().ok()?, kept: serde_json::from_str(kept).ok()? })
+    });
+    let Some(saved) = crate::db::Undecodable::new(KEPT).kept(read).ok()? else {
         forget(settings);
         return None;
     };
+    let Saved { at_ms, mut kept } = saved?;
     if kept.profile != profile {
         return None;
     }
@@ -279,7 +282,7 @@ pub(super) fn left(settings: &Settings, profile: &str, instance: u64) -> Option<
     }
     // An offer made just before the app went may not have been written: the next one is past it too.
     kept.offered_as = kept.offered_as.max(generation) + 2;
-    settings.keep_app_value(KEPT, format!("{at_ms}\n{}", serde_json::to_string(&kept).ok()?));
+    settings.keep_app_record(KEPT, &Saved { at_ms, kept: &kept });
     let starts = kept.starts;
     let Taken { server, seal, hosted } = Taken::of(kept, generation, starts)?;
     Some((server, seal, Returning { hosted: Box::new(hosted), at_ms }))
@@ -304,9 +307,15 @@ mod tests {
         (seal, Hosted::new(jam, link))
     }
 
+    fn edit(settings: &Settings, change: impl FnOnce(&mut Kept<Jam>)) {
+        let mut saved: Saved<Kept<Jam>> = settings.app_record(KEPT).unwrap().unwrap();
+        change(&mut saved.kept);
+        settings.keep_app_record(KEPT, &saved);
+    }
+
     fn offered(seal: &JamSeal, h: &mut Hosted, until: Until) -> Offered {
-        let (text, named) = handoff(seal, h, until, None, |_| {}).unwrap();
-        let offered = Offered::from_text(&text, |_| {}).unwrap();
+        let (bytes, named) = handoff(seal, h, until, None, |_| {}).unwrap();
+        let offered = Offered::decode(&bytes, |_| {}).unwrap();
         assert_eq!(offered.named(), named, "both name the same offer");
         offered
     }
@@ -328,8 +337,8 @@ mod tests {
         let by = host.jam.by_index.as_mut().unwrap();
         by.insert(0, ("same".into(), "First".into()));
         by.insert(2, ("same".into(), "Second".into()));
-        let (text, _) = handoff(&seal, &mut host, UNTIL, Some(&[false, true, true]), |_| {}).unwrap();
-        let next = Offered::from_text(&text, |_| {}).unwrap();
+        let (bytes, _) = handoff(&seal, &mut host, UNTIL, Some(&[false, true, true]), |_| {}).unwrap();
+        let next = Offered::decode(&bytes, |_| {}).unwrap();
         let by = next.taken.hosted.jam.by_index.unwrap();
         assert_eq!(by.len(), 1);
         assert_eq!(by[&1].1, "Second");
@@ -345,8 +354,7 @@ mod tests {
         let (seal, mut h) = hosted();
         let mut late = offered(&seal, &mut h, UNTIL).take(&desk, Some(0), 0);
         keep(&phone, "home", &seal, &mut h, 0);
-        let never_written = phone.app_value(KEPT).unwrap().replace("\"offered_as\":2", "\"offered_as\":0");
-        phone.keep_app_value(KEPT, never_written);
+        edit(&phone, |kept| assert_eq!(std::mem::take(&mut kept.offered_as), 2));
         let (_, died, mut back) = left(&phone, "home", 100).unwrap();
         assert!(died.said() > seal.said() && died.said() < late.seal.said(), "died while it offered");
         assert!(offered(&died, &mut back.hosted, UNTIL).taken.seal.said() > late.seal.said(), "and offers it again");
@@ -363,14 +371,17 @@ mod tests {
         assert!(offered(&seal, &mut h, UNTIL).taken.seal.said() > seal.said(), "offered again");
 
         // No number is said twice, so there is a last start.
-        desk.keep_app_value(KEPT, desk.app_value(KEPT).unwrap().replace("\"starts\":3", "\"starts\":65534"));
-        let kept = desk.app_value(KEPT).unwrap();
+        edit(&desk, |kept| assert_eq!(std::mem::replace(&mut kept.starts, STARTS_MOST - 1), 3));
+        let kept = desk.app_blob(KEPT).unwrap();
         assert!(left(&desk, "home", 70_001).unwrap().1.said() < seal.said());
         assert!(left(&desk, "home", 70_001).is_none());
 
         // Kept by a nori that numbered its words by its starts alone.
-        let kept = kept.replace("\"generation\":2", "\"old\":2").replace("\"starts\":65534", "\"starts\":0");
-        desk.keep_app_value(KEPT, kept);
+        desk.keep_app_blob(KEPT, kept);
+        edit(&desk, |kept| {
+            assert_eq!(kept.generation.take(), Some(2));
+            kept.starts = 0;
+        });
         assert!(left(&desk, "home", 70_002).unwrap().1.said() > 70_002 << 32);
     }
 
@@ -397,17 +408,44 @@ mod tests {
     fn a_jam_taken_is_remembered_until_its_offer_lapsed() {
         let dir = nori_testdir::TempDir::new("taken-jams");
         let desk = settings(&dir, "desk.db");
-        let mut texts = (0..TAKEN_KEPT).map(|_| hosted()).map(|(seal, mut h)| handoff(&seal, &mut h, UNTIL, None, |_| {}).unwrap().0).collect::<Vec<_>>();
-        let read = |text: &String| Offered::from_text(text, |_| {}).unwrap();
-        for text in &texts {
-            assert!(!read(text).over(&desk, Some(0), 0));
-            read(text).take(&desk, Some(0), 0);
+        let mut offers = (0..TAKEN_KEPT).map(|_| hosted()).map(|(seal, mut h)| handoff(&seal, &mut h, UNTIL, None, |_| {}).unwrap().0).collect::<Vec<_>>();
+        let read = |bytes: &[u8]| Offered::decode(bytes, |_| {}).unwrap();
+        for bytes in &offers {
+            assert!(!read(bytes).over(&desk, Some(0), 0));
+            read(bytes).take(&desk, Some(0), 0);
         }
         let (seal, mut h) = hosted();
         let next = offered(&seal, &mut h, Until::Server(9_000_000));
         assert!(next.over(&desk, Some(3_000_000), 0), "one more than it remembers");
-        texts.retain(|text| !read(text).over(&desk, Some(3_000_000), 0));
-        assert!(texts.is_empty(), "taken again: {}", texts.len());
+        offers.retain(|bytes| !read(bytes).over(&desk, Some(3_000_000), 0));
+        assert!(offers.is_empty(), "taken again: {}", offers.len());
         assert!(!next.over(&desk, Some(3_000_001), 0), "the others lapsed");
+    }
+
+    #[test]
+    fn an_old_jam_keeps_its_profile_and_time_through_migration_and_restart() {
+        let dir = nori_testdir::TempDir::new("jam-upgrade");
+        let path = dir.join("app.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let seal = JamSeal::hosting();
+        let link = nori_remote::invite_link("https://sync.example", &seal.key_text(), &seal.host_text());
+        let jam = Jam::new(seal.room().as_str().into(), "invite".into(), "host".into(), "Phone".into());
+        let kept = serde_json::json!({ "link": link, "profile": "mine", "seal": seal.kept_text(), "along": false, "nearby": true, "jam": jam });
+        settings.keep_app_value(KEPT, format!("123\n{kept}"));
+        settings.writer.flush();
+        assert!(left(&settings, "other", 0).is_none());
+        assert!(settings.app_blob(KEPT).is_some());
+        drop(settings);
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let (_, resumed, returning) = left(&settings, "mine", 0).unwrap();
+        assert_eq!(resumed.room(), seal.room());
+        assert!(!returning.hosted.along && returning.hosted.nearby);
+        assert!(returning.runs(0, 123 + ALONE_MS));
+        assert!(!returning.runs(0, 124 + ALONE_MS));
+        settings.keep_app_blob(KEPT, vec![0x81]);
+        assert!(left(&settings, "mine", 0).is_none());
+        assert!(!settings.has_app_value(KEPT));
     }
 }

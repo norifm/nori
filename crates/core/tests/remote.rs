@@ -23,7 +23,7 @@ use nori_core::sync::{Came, Here, PairingView, Plays, ProfilesSynced, Reach as S
 use nori_sync::hub::HubSockets;
 use nori_core::{Core, ServerConfig, Song};
 use nori_model::LyricsTiming;
-use nori_remote::wire::{Body, DeviceKind, DeviceState, GroupSaid, Member, Op, Refusal, Role};
+use nori_remote::wire::{Answer, Body, DeviceKind, DeviceState, Event, GroupSaid, JamSaid, Member, Op, Outgoing, Refusal, Role, Unreachable};
 use nori_tasks::{Busy, Native, Tasks};
 use parking_lot::Mutex;
 
@@ -197,7 +197,7 @@ impl Transport for Relay {
             }
             let late = self.door_late.load(Ordering::Relaxed) && request.url.contains("noriRemote.poll");
             if request.url.contains("noriRemote.library") {
-                self.library_posts.lock().push(request.json.as_ref().map_or(0, String::len));
+                self.library_posts.lock().push(request.body.as_ref().unwrap().len());
             }
             if request.url.contains("noriRemote.send") {
                 self.posts.lock().push(request.clone());
@@ -220,9 +220,10 @@ impl Transport for Relay {
             }
             if let (true, Ok(answer)) = (polled, &mut answer) {
                 if let Some(op) = self.forged.lock().take() {
-                    let mut said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
-                    said["events"] = serde_json::json!([{ "seq": 1, "room": "", "from": "", "body": Body::Command { id: 900 + self.posts.lock().len() as u64, jam: None, op: Box::new(op) } }]);
-                    answer.body = serde_json::to_vec(&said).unwrap();
+                    let mut said: Answer = rmp_serde::from_slice(&answer.body).unwrap();
+                    let body = Body::Command { id: 900 + self.posts.lock().len() as u64, jam: None, op: Box::new(op) };
+                    said.events = vec![Event { seq: 1, room: String::new(), from: String::new(), body }];
+                    answer.body = rmp_serde::to_vec_named(&said).unwrap();
                 }
             }
             return answer;
@@ -368,10 +369,16 @@ impl Relay {
 
     /// `request` for `target` over `r`, kept for the next once answered.
     fn exchange_on(&self, mut r: BufReader<std::net::TcpStream>, port: u16, target: &str, request: &Exchange) -> Result<TransportResponse, TransportError> {
-        let (method, body) = request.json.as_deref().map_or(("GET", ""), |b| ("POST", b));
+        let method = request.method().name();
+        let body = request.body.as_deref().unwrap_or_default();
+        if method == "POST" {
+            let kind = if target.starts_with("/rest/noriRemote.library?") { "application/octet-stream" } else { "application/msgpack" };
+            assert_eq!(request.headers["Content-Type"], kind);
+        }
         let read = |e: std::io::Error| TransportError::Failed { kind: FailureKind::Interrupted, detail: Some(e.to_string()) };
         let range = request.headers.get("Range").map_or_else(String::new, |r| format!("Range: {r}\r\n"));
-        write!(r.get_mut(), "{method} {target} HTTP/1.1\r\n{range}Content-Length: {}\r\n\r\n{body}", body.len()).map_err(read)?;
+        write!(r.get_mut(), "{method} {target} HTTP/1.1\r\n{range}Content-Length: {}\r\n\r\n", body.len()).map_err(read)?;
+        r.get_mut().write_all(body).map_err(read)?;
         let mut line = String::new();
         r.read_line(&mut line).map_err(read)?;
         let Some(status) = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()) else { return Err(read(std::io::ErrorKind::UnexpectedEof.into())) };
@@ -776,13 +783,13 @@ impl Device {
     /// Its app goes without a word (a crash): nothing it does at its end gets out or is kept.
     fn died(self) {
         let settings = &self.core.session.settings;
-        let jam = settings.app_value(HOSTED);
+        let jam = settings.app_blob(HOSTED);
         let (_, net) = self.group.as_ref().expect("its sockets");
         net.blackhole(true);
         net.drop_all();
         self.remote.clone().stop();
         if let Some(jam) = jam {
-            settings.keep_app_value(HOSTED, jam);
+            settings.keep_app_blob(HOSTED, jam);
         }
         settings.writer.flush();
     }
@@ -1934,10 +1941,16 @@ fn a_paired_library_pages_long_indexes_and_detail_views() {
     }).collect();
     nori_core::db::index(&mut db.lock(), &artists, &albums, &songs).unwrap();
     {
+        #[derive(serde::Serialize)]
+        struct List {
+            name: String,
+            songs: [&'static str; 1],
+        }
         let c = db.lock();
         for i in 0..2001 {
-            let list = format!(r#"{{"name":"Night bus {i:04} {}","songs":["local-10"]}}"#, "Archives ".repeat(18));
-            nori_core::db::kv_put(&c, &format!("local_list/{i:04}"), &list).unwrap();
+            // Names alone cross the MessagePack page limit, below the 2,048-row limit.
+            let list = List { name: format!("Night bus {i:04} {}", "Archives ".repeat(28)), songs: ["local-10"] };
+            nori_core::db::kv_store(&c, &format!("local_list/{i:04}"), &list).unwrap();
         }
     }
     let frames = Arc::new(Mutex::new(Vec::new()));
@@ -6067,7 +6080,7 @@ fn a_jam_moves_between_my_devices_with_its_guests() {
             guest.until("what plays there", |r| r.jam_view()?.queue.filter(|q| q.playing && q.entries.iter().any(|e| e.id == "s1")));
         }
         assert!(cy.until("Cy still waits", |r| r.jam_view().filter(|v| v.host() == name)).waiting);
-        assert_eq!([&phone, &desk, &tv].iter().filter(|d| d.core.session.settings.app_value(HOSTED).is_some()).count(), 1, "{name}: one device keeps the jam");
+        assert_eq!([&phone, &desk, &tv].iter().filter(|d| d.core.session.settings.has_app_value(HOSTED)).count(), 1, "{name}: one device keeps the jam");
         eventually(&relay, "one host and three guests in the room", || relay.sync.members(&room_of(&link)) == 4);
     };
 
@@ -6249,15 +6262,15 @@ fn a_host_that_died_handing_its_jam_over_does_not_host_it_again() {
     let guest = Device::guest(&relay, link.clone(), "Bo");
     hosted_by(&guest, "Phone");
     phone.remote.clone().pick(Some(desk.remote.id()));
-    let offered = phone.core.session.settings.app_value(HOSTED).expect("kept until the desk has it");
+    let offered = phone.core.session.settings.app_blob(HOSTED).expect("kept until the desk has it");
     plays_on(&desk);
     hosted_by(&guest, "Desk");
     phone.until("the jam gone", |r| r.jam_view().filter(|v| v.device.is_some()));
-    phone.core.session.settings.keep_app_value(HOSTED, offered);
+    phone.core.session.settings.keep_app_blob(HOSTED, offered);
     phone.died();
 
     let phone = start();
-    eventually(&relay, "the phone lets go", || phone.core.session.settings.app_value(HOSTED).is_none());
+    eventually(&relay, "the phone lets go", || !phone.core.session.settings.has_app_value(HOSTED));
     assert!(phone.remote.jam_view().is_none_or(|v| v.device.is_some()));
     relay.sim.pass(Duration::from_secs(5));
     assert!(desk.remote.jam_view().is_some_and(|v| v.hosting && v.device.is_none()));
@@ -6325,7 +6338,8 @@ fn a_recorded_handoff_brings_no_jam_back() {
     phone.remote.clone().pick(Some(desk.remote.id()));
     plays_on(&desk);
     phone.until("the jam gone", |r| r.jam_view().filter(|v| v.device.is_some()));
-    let mut recorded = relay.posts.lock().iter().find(|p| p.json.as_ref().is_some_and(|j| j.contains("\"jam\":"))).cloned().expect("handed over at the door");
+    let hands_jam = |body: &Vec<u8>| matches!(rmp_serde::from_slice(body), Ok(Outgoing { body: Some(Body::Command { op, .. }), .. }) if matches!(*op, Op::Replace { jam: Some(_), .. }));
+    let mut recorded = relay.posts.lock().iter().find(|p| p.body.as_ref().is_some_and(hands_jam)).cloned().expect("handed over at the door");
     desk.remote.clone().jam_close();
     desk.died();
 
@@ -6334,7 +6348,7 @@ fn a_recorded_handoff_brings_no_jam_back() {
     assert_eq!(relay.lan_exchange(&recorded).unwrap().status, 200, "the door takes the request");
     relay.sim.settle();
     assert!(desk.ops.try_recv().is_err(), "what plays there is left alone");
-    assert!(desk.remote.jam_view().is_none() && desk.core.session.settings.app_value(HOSTED).is_none());
+    assert!(desk.remote.jam_view().is_none() && !desk.core.session.settings.has_app_value(HOSTED));
     relay.close();
 }
 
@@ -6388,13 +6402,15 @@ fn a_new_host_is_known_by_its_word_in_the_jams_room() {
     let Some(nori_core::remote::Invite::Sync { server, .. }) = nori_core::remote::parse_invite(&link) else { panic!("{link}") };
     tab.syncing.jam_open(server, seal.room(), true, ears.clone());
     let me = relay.sim.until("in the room", || ears.0.lock().iter().find_map(|h| match h { nori_sync::JamHeard::Entered { me, .. } => Some(*me), _ => None }));
-    let word = serde_json::to_vec(&nori_remote::wire::JamSaid::Members { epoch: 1 }).unwrap();
+    let mut word = rmp_serde::to_vec_named(&JamSaid::Members { epoch: 1 }).unwrap();
+    // Sealed with a key the guest does not know, so it says who it is.
+    serde::Serializer::serialize_bytes(&mut rmp_serde::Serializer::new(&mut word), b"state").unwrap();
     assert!(tab.syncing.jam_say(None, seal.seal(&word, me, None).unwrap()));
     relay.sim.until("the guest says who it is", || ears.0.lock().iter().find_map(|h| match h {
-        nori_sync::JamHeard::Said { payload, .. } => seal.open(payload).filter(|(said, by)| matches!(by, nori_sync::Signed::Guest { signed, .. } if signed.session == seal.session()) && String::from_utf8_lossy(said).contains("hello")),
+        nori_sync::JamHeard::Said { payload, .. } => seal.open(payload).filter(|(said, by)| matches!(by, nori_sync::Signed::Guest { signed, .. } if signed.session == seal.session()) && matches!(rmp_serde::from_slice(said), Ok(JamSaid::Hello { .. }))),
         _ => None,
     }));
-    eventually(&relay, "the phone lets go", || phone.core.session.settings.app_value(HOSTED).is_none());
+    eventually(&relay, "the phone lets go", || !phone.core.session.settings.has_app_value(HOSTED));
     assert!(guest.shown.ended.lock().is_empty());
     relay.close();
 }
@@ -6408,7 +6424,7 @@ fn greetings(relay: &Relay, link: &str, lost: &'static [usize]) -> Arc<Mutex<Vec
     let heard = said.clone();
     relay.sync.lose(move |p| {
         let Some((plain, nori_sync::Signed::Host(by))) = seal.open(p) else { return false };
-        if !String::from_utf8_lossy(&plain).contains(r#""t":"here""#) { return false }
+        if !matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Here)) { return false }
         let mut heard = heard.lock();
         heard.push(by.seq >> 48);
         lost.contains(&(heard.len() - 1))
@@ -6465,11 +6481,19 @@ fn unwritten(relay: &Arc<Relay>, dir: &nori_testdir::TempDir, kind: DeviceKind, 
     d
 }
 
-/// What an app that ended now would find of the jam it hosts.
-fn written(d: &Device) -> Option<serde_json::Value> {
+/// The turn at hosting an app that ended now would find its jam kept with.
+fn written(d: &Device) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        kept: Kept,
+    }
+    #[derive(serde::Deserialize)]
+    struct Kept {
+        generation: u64,
+    }
     let db = d.core.session.settings.app_db().unwrap();
-    let kept: String = db.lock().query_row("SELECT value FROM app_kv WHERE key='hostedJam'", [], |r| r.get(0)).ok()?;
-    serde_json::from_str(kept.split_once('\n')?.1).ok()
+    let kept: Vec<u8> = db.lock().query_row("SELECT value FROM app_kv WHERE key='hostedJam'", [], |r| r.get(0)).ok()?;
+    rmp_serde::from_slice::<Saved>(&kept).ok().map(|s| s.kept.generation)
 }
 
 /// A device that takes a jam writes so before it enters the jam's room.
@@ -6491,10 +6515,11 @@ fn a_jam_taken_is_written_before_its_room_is_entered() {
     plays_on(&desk);
     hosted_by(&guest, "Desk");
     assert_eq!(*there.lock(), Some(2), "the phone and Bo in the room as it was written");
-    assert_eq!(written(&desk).expect("the jam")["generation"], 2);
+    assert_eq!(written(&desk), Some(2));
     let db = desk.core.session.settings.app_db().unwrap();
-    let taken: String = db.lock().query_row("SELECT value FROM app_kv WHERE key='takenJams'", [], |r| r.get(0)).unwrap();
-    assert!(taken.contains(room_of(&link).as_str()));
+    let taken: Vec<u8> = db.lock().query_row("SELECT value FROM app_kv WHERE key='takenJams'", [], |r| r.get(0)).unwrap();
+    let room = room_of(&link);
+    assert!(taken.windows(room.as_str().len()).any(|w| w == room.as_str().as_bytes()));
     relay.close();
 }
 
@@ -6523,7 +6548,7 @@ fn an_offer_taken_back_is_written_before_it_is_said() {
     tab.say(Some(&phone), GroupSaid::Event { from: "tab".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::HostsAJam) }, at: None });
     eventually(&relay, "the phone's word that it hosts on", || !said.lock().is_empty());
     assert_eq!((*before.lock(), &said.lock()[..]), (Some(0), &[3][..]));
-    assert_eq!(written(&phone).expect("the jam")["generation"], 3);
+    assert_eq!(written(&phone), Some(3));
     relay.close();
 }
 
@@ -7127,7 +7152,7 @@ fn a_host_whose_app_died_comes_back_to_its_jam() {
     let host = start();
     relay.sim.pass(Duration::from_secs(10));
     assert!(host.remote.jam_view().is_none(), "nobody waits for it");
-    assert!(host.core.session.settings.app_value(HOSTED).is_none());
+    assert!(!host.core.session.settings.has_app_value(HOSTED));
     relay.close();
 }
 
@@ -8128,11 +8153,31 @@ impl Intruder {
 
     /// Everything it can read of what it heard: what opens with the invite and its lock, and the states
     /// that open with the keys it was told among it.
-    fn read(&self) -> String {
-        let words: Vec<(serde_json::Value, Vec<u8>)> = self.heard().iter().filter_map(|(_, p)| said_and_tail(&self.seal.open(p)?.0)).collect();
-        let keys: Vec<nori_sync::JamEpoch> = words.iter().filter_map(|(v, _)| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
-        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).filter_map(|b| nori_sync::unpack_state::<serde_json::Value>(&b)).map(|v| v.to_string());
-        words.iter().map(|(v, _)| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
+    fn read(&self) -> Vec<JamSaid> {
+        let words: Vec<_> = self.heard().iter().filter_map(|(_, p)| self.seal.open(p)).map(|(plain, _)| {
+            let mut reader = rmp_serde::Deserializer::from_read_ref(&plain);
+            let said: JamSaid = serde::Deserialize::deserialize(&mut reader).unwrap();
+            let tail: &[u8] = if matches!(said, JamSaid::Members { .. }) { serde::Deserialize::deserialize(&mut reader).unwrap() } else { &[] };
+            (said, tail.to_vec())
+        }).collect();
+        let keys: Vec<_> = words.iter().filter_map(|(said, _)| match said {
+            JamSaid::Key { key, .. } => nori_sync::JamEpoch::from_text(key),
+            _ => None,
+        }).collect();
+        let mut read = Vec::new();
+        for (said, tail) in words {
+            if matches!(said, JamSaid::Members { .. }) {
+                if let Some(plain) = keys.iter().find_map(|k| k.open(&tail)) {
+                    read.push(JamSaid::State { state: nori_sync::unpack_state(&plain).unwrap() });
+                }
+            }
+            read.push(said);
+        }
+        read
+    }
+
+    fn reads_title(&self, title: &str) -> bool {
+        self.read().iter().any(|said| matches!(said, JamSaid::State { state } if state.entries.iter().any(|e| e.title == title)))
     }
 
     fn say(&self, to: Option<u32>, payload: Vec<u8>) {
@@ -8140,13 +8185,13 @@ impl Intruder {
     }
 
     /// Says `said` signed with its own key.
-    fn tell(&self, said: serde_json::Value) {
+    fn tell(&self, said: JamSaid) {
         self.tell_as(&self.key, self.me(), said);
     }
 
     /// Says `said` signed with `guest`'s key, as member `me`, in the host's session now.
-    fn tell_as(&self, guest: &nori_sync::JamGuest, me: u32, said: serde_json::Value) {
-        self.say(None, self.seal.seal_guest(said.to_string().as_bytes(), me, guest, self.session()));
+    fn tell_as(&self, guest: &nori_sync::JamGuest, me: u32, said: JamSaid) {
+        self.say(None, self.seal.seal_guest(&rmp_serde::to_vec_named(&said).unwrap(), me, guest, self.session()));
     }
 
     /// The host's session, from the newest of its words heard.
@@ -8159,16 +8204,9 @@ impl Intruder {
 
     /// Says it is guest `guest`, named `name`.
     fn hello(&self, guest: &nori_sync::JamGuest, name: &str) {
-        let member = serde_json::json!({ "id": guest.id(), "name": name, "kind": "guest", "state": null });
-        self.tell_as(guest, self.me(), serde_json::json!({ "t": "hello", "member": member, "lock": self.seal.lock_text() }));
+        let member = Member { id: guest.id(), name: name.into(), kind: DeviceKind::Guest, state: None };
+        self.tell_as(guest, self.me(), JamSaid::Hello { member: Box::new(member), lock: self.seal.lock_text(), requests_share: false });
     }
-}
-
-/// A word said in a jam's room as JSON, and the bytes that follow it.
-fn said_and_tail(plain: &[u8]) -> Option<(serde_json::Value, Vec<u8>)> {
-    let mut words = serde_json::Deserializer::from_slice(plain).into_iter::<serde_json::Value>();
-    let said = words.next()?.ok()?;
-    Some((said, plain[words.byte_offset()..].to_vec()))
 }
 
 /// Every message the sync server passes from now on, as the server sees it.
@@ -8186,7 +8224,7 @@ fn tapped(relay: &Relay) -> Arc<Mutex<Vec<Vec<u8>>>> {
 fn hellos(link: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
     let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
-    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| matches!(signed, nori_sync::Signed::Guest { .. }) && String::from_utf8_lossy(&plain).contains(r#""t":"hello""#))).cloned().collect()
+    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| matches!(signed, nori_sync::Signed::Guest { .. }) && matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Hello { .. })))).cloned().collect()
 }
 
 /// The songs the device's player was told to add, since last asked.
@@ -8208,12 +8246,13 @@ fn no_one_in_a_jams_room_takes_another_guests_place() {
     let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
     host.remote.clone().jam_act(Op::Promote { member: dee_id.clone(), admin: true });
     dee.until("Dee an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.role == Role::Admin)));
-    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None }).unwrap();
+    let request = |id: &str| JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None };
 
     let dee_hello = hellos(&link, &seen.lock()).pop().expect("Dee's hello");
     mallory.say(None, dee_hello);
     mallory.tell(request("s8"));
-    mallory.tell(serde_json::json!({ "t": "hello", "member": { "id": dee_id, "name": "Dee", "kind": "guest", "state": null } }));
+    let member = Member { id: dee_id, name: "Dee".into(), kind: DeviceKind::Guest, state: None };
+    mallory.tell(JamSaid::Hello { member: Box::new(member), lock: mallory.seal.lock_text(), requests_share: false });
     mallory.tell(request("s9"));
     relay.sim.pass(Duration::from_secs(2));
     assert_eq!(added(&host), Vec::<String>::new(), "nothing asked as Dee goes in");
@@ -8250,7 +8289,7 @@ fn a_guests_hello_said_again_on_its_number_reused_is_no_one() {
     mallory.say(None, dee_hello);
     relay.sim.pass(Duration::from_secs(2));
     assert_eq!(host.remote.jam_view().unwrap().members.len(), 1, "Mallory is not Dee");
-    assert!(!mallory.read().contains(r#""S1""#), "and reads nothing");
+    assert!(!mallory.reads_title("S1"), "and reads nothing");
     relay.close();
 }
 
@@ -8268,7 +8307,7 @@ fn a_guest_whose_key_was_lost_asks_for_it_again() {
     let heard = asked.clone();
     relay.sync.lose(move |p| match seal.open(p) {
         Some((plain, _)) => {
-            if String::from_utf8_lossy(&plain).contains(r#""t":"noKey""#) {
+            if matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::NoKey)) {
                 heard.store(true, Ordering::Relaxed);
             }
             false
@@ -8296,12 +8335,12 @@ fn only_guests_let_in_read_the_jams_state() {
     host.until("Mallory in", |r| r.jam_view().filter(|v| v.members.len() == 2));
     let _gus = Device::guest(&relay, link.clone(), "Gus");
     host.until("Gus in", |r| r.jam_view().filter(|v| v.members.len() == 3));
-    eventually(&relay, "Mallory, let in, reads the queue", || mallory.read().contains(r#""S1""#));
+    eventually(&relay, "Mallory, let in, reads the queue", || mallory.reads_title("S1"));
 
     // The relay starts broadcasting to each arrival before its Hello reaches the host.
     let before = silent.heard().len();
     host.playing(&["s2"], 0);
-    eventually(&relay, "the admitted guest hears the next song", || mallory.read().contains(r#""S2""#));
+    eventually(&relay, "the admitted guest hears the next song", || mallory.reads_title("S2"));
     assert_eq!(silent.heard().len(), before, "no playback while the host is waiting for Hello");
 
     host.remote.clone().jam_act(Op::Kick { member: key.id() });
@@ -8312,15 +8351,15 @@ fn only_guests_let_in_read_the_jams_state() {
     let _bo = Device::guest(&relay, link, "Bo");
     host.until("Bo waits", |r| r.jam_view().filter(|v| !v.knocking.is_empty()));
     relay.sim.pass(Duration::from_secs(2));
-    assert!(!silent.read().contains(r#""S1""#) && !silent.read().contains(r#""S3""#), "one that never said who it is reads nothing");
-    assert!(!mallory.read().contains(r#""S3""#), "sent out, Mallory reads nothing new");
+    assert!(!silent.reads_title("S1") && !silent.reads_title("S3"), "one that never said who it is reads nothing");
+    assert!(!mallory.reads_title("S3"), "sent out, Mallory reads nothing new");
     mallory.hello(&key, "Mallory");
     let before = host.remote.jam_view().unwrap().guests;
-    mallory.tell_as(&key, mallory.me(), serde_json::json!({"t":"unreachable", "why":"noPlugin"}));
+    mallory.tell_as(&key, mallory.me(), JamSaid::Unreachable { why: Unreachable::NoPlugin });
     host.playing(&["s4"], 0);
     relay.sim.pass(Duration::from_secs(2));
     assert_eq!(host.remote.jam_view().unwrap().guests, before);
-    assert!(!mallory.read().contains(r#""S4""#), "sent out, it stays out");
+    assert!(!mallory.reads_title("S4"), "sent out, it stays out");
     relay.close();
 }
 
@@ -8336,7 +8375,7 @@ fn a_guest_sent_out_while_the_host_was_away_reads_nothing_after() {
     let key = nori_sync::JamGuest::default();
     mallory.hello(&key, "Mallory");
     host.until("Mallory in", |r| r.jam_view().filter(|v| v.members.len() == 2));
-    eventually(&relay, "Mallory, let in, reads the queue", || mallory.read().contains(r#""S1""#));
+    eventually(&relay, "Mallory, let in, reads the queue", || mallory.reads_title("S1"));
 
     relay.sync.wall(true);
     host.group.as_ref().unwrap().1.drop_all();
@@ -8346,7 +8385,7 @@ fn a_guest_sent_out_while_the_host_was_away_reads_nothing_after() {
     eventually(&relay, "the host back", || relay.sync.members(&room) == 2);
     host.playing(&["s4"], 0);
     relay.sim.pass(Duration::from_secs(2));
-    assert!(!mallory.read().contains(r#""S4""#), "sent out, Mallory reads nothing new");
+    assert!(!mallory.reads_title("S4"), "sent out, Mallory reads nothing new");
     relay.close();
 }
 
@@ -8371,7 +8410,7 @@ fn a_hosts_word_said_again_by_another_is_dropped() {
     assert_eq!(gus.remote.jam_view().and_then(|v| v.queue?.index), Some(1), "not rolled back");
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s5".into(), ..Default::default() } });
     host.until("Gus's request reaches the host", |r| r.jam_view().filter(|v| v.pending.len() == 1));
-    let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains("\"command\""))).count();
+    let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Command { .. })))).count();
     assert_eq!(commands, 0, "Gus's way to the host stays the host's");
     relay.close();
 }
@@ -8406,7 +8445,7 @@ fn a_word_the_server_makes_an_admins_is_dropped() {
 
     let mallory_n = mallory.me();
     relay.sync.misroute(move |from, _| nori_sync::hub::Misrouted { from: if from == mallory_n { dee_n } else { from }, to_everyone: false });
-    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 9, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None }).unwrap();
+    let request = |id: &str| JamSaid::Command { id: 9, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None };
     mallory.tell_as(&mallory.key, dee_n, request("s8"));
     mallory.tell(request("s9"));
     dee_words.into_iter().for_each(|p| mallory.say(None, p));
@@ -8428,8 +8467,8 @@ fn what_the_host_tells_one_guest_reads_nowhere_else() {
     let gus = Device::guest(&relay, link, "Gus");
     gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
     relay.sim.pass(Duration::from_secs(2));
-    let read = mallory.read();
-    assert!(!read.contains(r#""S1""#) && !read.contains(r#""t":"key""#) && !read.contains(r#""t":"door""#), "{read}");
+    assert!(!mallory.reads_title("S1"));
+    assert!(!mallory.read().iter().any(|said| matches!(said, JamSaid::Key { .. } | JamSaid::Door { .. })));
     relay.close();
 }
 

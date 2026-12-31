@@ -471,7 +471,8 @@ extern "system" fn request(mut env: JNIEnv, _: JClass, h: jlong, url: JString, s
         let Some(loader) = loader(h) else { return 0 };
         let Ok(waiter) = env.new_global_ref(&waiter) else { return 0 };
         let (w, h) = (width.max(0) as u32, height.max(0) as u32);
-        let stand_ins = strings(&mut env, &stand_ins);
+        let n = if kept != 0 { 0 } else { env.get_array_length(&stand_ins).unwrap_or(0) };
+        let stand_ins: Vec<_> = (0..n).filter_map(|i| crate::string_at(&mut env, &stand_ins, i).ok()).collect();
         let ticket = with_str(&env, &url, |url| {
             if kept != 0 {
                 loader.request_kept(url, w, h, move |r| deliver(&waiter, r, Shown::Own))
@@ -481,22 +482,6 @@ extern "system" fn request(mut env: JNIEnv, _: JClass, h: jlong, url: JString, s
         });
         ticket.map_or(0, |t| Box::into_raw(Box::new(t)) as jlong)
     })
-}
-
-/// The strings of `array`, none for null.
-fn strings(env: &mut JNIEnv, array: &JObjectArray) -> Vec<String> {
-    if array.is_null() {
-        return Vec::new();
-    }
-    let n = env.get_array_length(array).unwrap_or(0);
-    (0..n)
-        .filter_map(|i| {
-            let s = JString::from(env.get_object_array_element(array, i).ok()?);
-            let out = with_str(env, &s, str::to_string);
-            let _ = env.delete_local_ref(s);
-            out
-        })
-        .collect()
 }
 
 /// Which of the pictures Kotlin keeps of a cover's addresses stands in while its own comes: `kept[i]` the
@@ -545,7 +530,7 @@ extern "system" fn warm(env: JNIEnv, _: JClass, h: jlong, url: JString) {
 extern "system" fn keep_only(env: JNIEnv, _: JClass, h: jlong, owner: JString, urls: JString) {
     nori_core::door::door(|| {
         let Some(loader) = loader(h) else { return };
-        let (Some(owner), Some(urls)) = (with_str(&env, &owner, str::to_owned), with_str(&env, &urls, |u| u.lines().map(str::to_owned).collect::<Vec<_>>())) else { return };
+        let (Some(owner), Some(urls)) = (crate::string(&env, &owner), with_str(&env, &urls, |u| u.lines().map(str::to_owned).collect::<Vec<_>>())) else { return };
         loader.keep_only(&owner, &urls);
     })
 }
@@ -599,11 +584,6 @@ struct Colours {
     argb: Vec<u32>,
 }
 
-/// Bits of [`colours`]'s result.
-const PLAIN: jint = 1;
-const WASH: jint = 2;
-const BLACK: jint = 4;
-
 /// Page colours (`look::page`) for the cover at `url`, decoded to fit `side` x `side` without a Bitmap:
 /// its page into `out` and `wash`, AMOLED black into `black`, each when not null (one decode for
 /// both). With `kept`, from the file kept on disk only (a miss is 0, and the file is fetched for next time).
@@ -629,19 +609,9 @@ extern "system" fn colours(env: JNIEnv, _: JClass, h: jlong, url: JString, side:
             }
             c.argb.clear();
             c.argb.reserve_exact(w * h);
-            c.argb.extend(c.rgba.as_chunks::<4>().0.iter().map(|p| u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])));
-            let mut answer = 0;
-            if !out.is_null() {
-                answer |= match crate::look::page(&env, &c.argb, w, h, false, &out, &wash) {
-                    0 => 0,
-                    1 => PLAIN,
-                    _ => PLAIN | WASH,
-                };
-            }
-            if !black.is_null() && crate::look::page(&env, &c.argb, w, h, true, &black, &JObject::null()) != 0 {
-                answer |= BLACK;
-            }
-            answer
+            c.argb.extend(c.rgba.as_chunks::<4>().0.iter().map(crate::look::argb));
+            let plain = crate::look::page(&env, &c.argb, w, h, false, &out, &wash);
+            plain | crate::look::page(&env, &c.argb, w, h, true, &black, &JObject::null())
         }))
         .unwrap_or_else(|_| {
             c = Colours::default();

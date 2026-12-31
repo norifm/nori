@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
-use nori_settings::settings_model::{specs, value_of};
+use nori_settings::settings::{band_from, load, save, server_json, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, AwakeWhen, MaxRate, PrefRecord, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
+use nori_settings::settings_model::{controls, options, value_of, values, SettingControl};
 
 fn golden_path() -> String {
     format!("{}/testdata/stored_format.txt", std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -185,14 +185,14 @@ fn stored(v: &PrefValue) -> String {
         PrefValue::Big { v } => format!("long {v}"),
         PrefValue::Decimal { v } => format!("float {v:?}"),
         PrefValue::Text { v } => format!("text {v:?}"),
-    }
-}
-
-/// JSON fields compared as JSON, since key order is not stable.
-fn normal(key: &str, v: &PrefValue) -> String {
-    match (key, v) {
-        ("servers" | "listPrefs", PrefValue::Text { v }) => format!("json {}", serde_json::from_str::<serde_json::Value>(v).unwrap()),
-        _ => stored(v),
+        // Keep comparing the structured values with their original golden text.
+        PrefValue::Record { v } => match v.as_ref() {
+            PrefRecord::Servers(servers) => format!("json {}", serde_json::Value::Array(servers.iter().map(server_json).collect())),
+            PrefRecord::ListPrefs(m) => format!("json {}", serde_json::json!(m)),
+            PrefRecord::AutoDownloadLibraries(ids) => format!("text {:?}", serde_json::json!(ids).to_string()),
+            PrefRecord::Support(s) => format!("text {:?}", serde_json::json!(s).to_string()),
+            PrefRecord::DownloadFolders(f) => format!("text {:?}", serde_json::json!([f.selected, f.previous]).to_string()),
+        },
     }
 }
 
@@ -206,11 +206,20 @@ fn section(title: &str, rows: BTreeMap<String, String>) -> String {
 
 fn render() -> String {
     let p = sample();
-    let saved = |p: &StoredPrefs| save(p).iter().map(|(k, v)| (k.clone(), normal(k, v))).collect::<BTreeMap<_, _>>();
-    let values = specs().iter().map(|s| (s.name.clone(), format!("{:?}", value_of(&p, &s.name).unwrap()))).collect();
-    let spec_rows = specs()
-        .iter()
-        .map(|s| (s.name.clone(), format!("{:?} {:?} {:?}..{:?} default {:?}", s.kind, s.options, s.min, s.max, s.default)))
+    let saved = |p: &StoredPrefs| save(p).iter().map(|(k, v)| (k.clone(), stored(v))).collect::<BTreeMap<_, _>>();
+    let values = values(&p).map(|(name, value)| (name.to_owned(), format!("{value:?}"))).collect();
+    let defaults = StoredPrefs::default();
+    let spec_rows = controls(&defaults)
+        .map(|(name, control)| {
+            let (kind, min, max) = match control {
+                SettingControl::Switch { .. } => ("Switch", 0.0, 0.0),
+                SettingControl::Choice { .. } => ("Choice", 0.0, 0.0),
+                SettingControl::Flags { .. } => ("Flags", 0.0, 0.0),
+                SettingControl::Level { min, max, .. } => ("Level", min, max),
+            };
+            let default = value_of(&defaults, name).unwrap();
+            (name.to_owned(), format!("{kind} {:?} {min:?}..{max:?} default {default:?}", options(name)))
+        })
         .collect();
     [
         section("stored, every setting changed", saved(&p)),

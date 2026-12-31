@@ -39,17 +39,14 @@ internal fun kindWords() = dev.nori.music.app.ui.say.resources.let { r ->
 class RemoteViewModel(app: Application) : NoriViewModel(app) {
     private val remotes = nori.remotes
 
-    private val _devices = MutableStateFlow<List<RemoteDevice>>(emptyList())
-    /** The account's other devices with their states, nearby ones first. */
-    val devices: StateFlow<List<RemoteDevice>> = _devices.asStateFlow()
-
-    private val _names = MutableStateFlow<List<String>>(emptyList())
-    /** [devices]' names as the picker lists them, told apart where two share one (the core's `device_names`). */
-    val names: StateFlow<List<String>> = _names.asStateFlow()
-
-    private val _outputs = MutableStateFlow<List<dev.nori.music.ffi.ReachedOutput>>(emptyList())
-    /** What other devices can cast to and this phone cannot, each once. */
-    val outputs: StateFlow<List<dev.nori.music.ffi.ReachedOutput>> = _outputs.asStateFlow()
+    /** One read of the picker, so each device has the name the core chose for that list. */
+    data class Devices(
+        val devices: List<RemoteDevice> = emptyList(),
+        val names: List<String> = emptyList(),
+        val outputs: List<dev.nori.music.ffi.ReachedOutput> = emptyList(),
+    )
+    private val _devices = MutableStateFlow(Devices())
+    val devices = _devices.asStateFlow()
 
     /** The jam this phone hosts or is a guest in. */
     val jam: StateFlow<JamView?> = remotes.jam
@@ -77,10 +74,6 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** The devices sheet opened or closed: while open, the jams shown nearby are listed too. */
     fun lookForJams(on: Boolean) = nori.sync.lookForJams(on)
 
-    /** Whether a jam can be started here; song, album and playlist menus offer "Start a Jam" only then. */
-    val canStartJam: StateFlow<Boolean> = remotes.jamStart.map { it == dev.nori.music.ffi.JamStart.OFFERED }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
     /** The songs this guest asked for that the host has not decided on yet, by id. */
     val asked: StateFlow<Set<String>> = remotes.jam.map { j -> j?.takeIf { !it.hosting }?.let { v -> v.pending.filter { it.from == v.you }.map { it.song.id }.toSet() }.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
@@ -98,18 +91,10 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun refresh() = remotes.ask({ r ->
-        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, r.me(), kindWords()) })
-    }) { shown ->
-        _outputs.value = shown.outputs
-        _devices.value = shown.devices.first
-        _names.value = shown.devices.second
-    }
-
-    /** What one read of the remote shows. */
-    private class Shown(
-        val outputs: List<dev.nori.music.ffi.ReachedOutput>,
-        val devices: Pair<List<RemoteDevice>, List<String>>,
-    )
+        val outputs = r.outputs()
+        val devices = r.devices()
+        Devices(devices, dev.nori.music.ffi.deviceNames(devices, r.me(), kindWords()), outputs)
+    }) { _devices.value = it }
 
     /** A sheet that shows devices is on screen (true) or gone (false): other devices are followed while it is. */
     fun watch(on: Boolean) {

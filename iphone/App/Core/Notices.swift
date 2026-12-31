@@ -19,7 +19,7 @@ final class CrashWatch: NSObject, MXMetricManagerSubscriber {
         } else if let hang = payload.hangDiagnostics?.last { (what, trace) = ("Not responding: \(hang.hangDuration)", hang.callStackTree) } else { return }
         let ended = payload.timeStampEnd, text = "\(what)\n\(CrashWatch.frames(trace))\n\n## Ended\n\(ended.formatted(.iso8601))"
         Task { @MainActor in
-            guard (try? await Ask(name: "crashFirst", fields: ["at": Int64(ended.timeIntervalSince1970 * 1000)]).answer()) as? Bool == true else { return }
+            guard (try? await Ask(name: .crashFirst, fields: ["at": .signed(Int64(ended.timeIntervalSince1970 * 1000))]).answer()) as? Bool == true else { return }
             Nori.shared.say(L("nori closed unexpectedly"), action: L("Report")) { CrashWatch.report(text) }
         }
     }
@@ -38,7 +38,7 @@ final class CrashWatch: NSObject, MXMetricManagerSubscriber {
     @MainActor private static func report(_ crash: String) {
         Task {
             let fields = ["version": AboutRows.version, "platform": AboutRows.platform, "crash": crash]
-            guard let d = (try? await Ask(name: "crashLink", fields: fields).answer()) as? [String: String], let link = d["link"].flatMap(URL.init(string:)) else { return Nori.shared.say(Say.failed) }
+            guard let d = (try? await Ask(name: .crashLink, fields: fields.mapValues(Input.text)).answer()) as? [String: String], let link = d["link"].flatMap(URL.init(string:)) else { return Nori.shared.say(Say.failed) }
             // The link carries only what fits: the whole of it goes with it on the clipboard.
             UIPasteboard.general.string = d["whole"]
             await UIApplication.shared.open(link)
@@ -120,7 +120,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         if asked { state = .checking }
         Task {
             do {
-                guard let d = try await Ask(name: "updateCheck", fields: ["asked": asked]).answer() as? [String: Any] else { return state = was }
+                guard let d = try await Ask(name: .updateCheck, fields: ["asked": .bool(asked)]).answer() as? [String: Any] else { return state = was }
                 let version = d["version"] as? String ?? "", page = d["page"] as? String ?? ""
                 switch d["state"] as? String {
                 case "UpToDate": state = .latest(version)
@@ -130,14 +130,14 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
                     offers = d["skipped"] as? Bool != true
                 default: state = was
                 }
-            } catch { state = asked ? .failed((error as? Ask.Failure)?.said(during: "") ?? "") : was }
+            } catch { state = asked ? .failed(Say.failure(error, during: "")) : was }
         }
     }
 
     func later() {
         guard case .available(let u) = state else { return }
         withAnimation(Theme.shared.motion) { offers = false }
-        Ask(name: "updateLater", fields: ["version": u.version]).go()
+        Ask(name: .updateLater, fields: ["version": .text(u.version)]).go()
     }
 
     /// AltStore, or a store like it, asked for the new version; its page where there is none.
@@ -145,7 +145,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         guard case .available(let u) = state else { return }
         withAnimation(Theme.shared.motion) { offers = false }
         Task {
-            _ = try? await Ask(name: "updateInstalling").answer()
+            _ = try? await Ask(name: .updateInstalling).answer()
             for store in ["altstore", "sidestore"] {
                 var link = URLComponents()
                 (link.scheme, link.host, link.queryItems) = (store, "install", [URLQueryItem(name: "url", value: u.file)])
@@ -160,7 +160,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
 
     /// What the update that brought this version changed, once.
     func changelog() async {
-        guard let d = (try? await Ask(name: "changelog").answer()) as? [String: Any], let notes = d["notes"] as? String, !notes.isEmpty else { return }
+        guard let d = (try? await Ask(name: .changelog).answer()) as? [String: Any], let notes = d["notes"] as? String, !notes.isEmpty else { return }
         Nori.shared.question = Question(title: LF("New in nori %@", d["version"] as? String ?? ""), text: notes, yes: Say.ok, no: "") {}
     }
 

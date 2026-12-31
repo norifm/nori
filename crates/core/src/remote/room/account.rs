@@ -2,7 +2,6 @@
 //! Never put credentials in the invite, a state snapshot, or the guest's saved profiles.
 use super::{server_base, JamMusic, JamSaid, Remote, ServerKind};
 use crate::settings::SavedServer;
-use nori_remote::jam::By;
 use std::sync::Arc;
 
 pub(super) type Cache = Arc<futures_util::lock::Mutex<Option<(SavedServer, SavedServer)>>>;
@@ -93,7 +92,7 @@ impl Remote {
     pub(super) fn give_account(self: &Arc<Self>, from: u32, member: String) {
         let access = {
             let mut i = self.inner.lock();
-            if !i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some()) { return }
+            if !i.host.as_deref().is_some_and(|h| h.listener(&member)) { return }
             let Some(r) = i.room_jam.as_mut() else { return };
             let Some(g) = r.guests.get_mut(&from) else { return };
             if g.account_pending { return }
@@ -105,12 +104,12 @@ impl Remote {
             let login = me.guest_login();
             let mut cache = access.lock().await;
             let grant = match &login {
-                Some(p) => me.grant(p, &mut cache).await.and_then(|g| serde_json::to_vec(&g).ok()),
+                Some(p) => me.grant(p, &mut cache).await.and_then(|g| rmp_serde::to_vec_named(&g).ok()),
                 None => None,
             };
             drop(cache);
             let mut i = me.inner.lock();
-            let allowed = i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some());
+            let allowed = i.host.as_deref().is_some_and(|h| h.listener(&member));
             let Some(r) = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.grant, &access)) else { return };
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
             g.account_pending = false;
@@ -153,7 +152,7 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             let Some(r) = i.room_jam.as_mut().filter(|r| matches!(r.access, Access::Waiting(_))) else { return };
-            r.access = serde_json::from_slice(tail).map_or(Access::Unavailable, Access::Ready);
+            r.access = rmp_serde::from_slice(tail).map_or(Access::Unavailable, Access::Ready);
         }
         self.follow_lead();
     }

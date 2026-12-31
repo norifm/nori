@@ -91,16 +91,46 @@ const HELD_LONG_US: i64 = 30_000_000;
 /// connected, or whose channel reset, can be talked to.
 const OFFER_AGAIN: [Duration; 4] = [Duration::from_millis(1_000), Duration::from_millis(3_000), Duration::from_millis(8_000), Duration::from_millis(20_000)];
 
-/// One device's offer state: whether an offer is running, its retry schedule, and consecutive channel losses.
+#[derive(Default, PartialEq, Eq)]
+enum OfferPhase {
+    #[default]
+    Idle,
+    Offering,
+    Waiting,
+}
+
+/// One device's offer, retry schedule and consecutive channel losses.
 #[derive(Default)]
 struct Attempts {
-    offering: bool,
+    phase: OfferPhase,
     /// Bumped whenever a retry schedule ends or restarts so an earlier sleeping timer stops at once.
     schedule: u64,
-    /// A retry timer for `schedule` is waiting to fire.
-    waiting: bool,
     tries: usize,
     losses: u32,
+}
+
+impl Attempts {
+    fn waiting_on(&self, schedule: u64) -> bool {
+        self.phase == OfferPhase::Waiting && self.schedule == schedule
+    }
+
+    /// A late reply must leave a newer timer alone.
+    fn finish_offer(&mut self) {
+        if self.phase == OfferPhase::Offering {
+            self.phase = OfferPhase::Idle;
+        }
+    }
+
+    /// Cancel a sleeping retry, leaving an offer in progress alone.
+    fn reset_retries(&mut self) -> bool {
+        self.schedule += 1;
+        self.tries = 0;
+        if self.phase != OfferPhase::Waiting {
+            return false;
+        }
+        self.phase = OfferPhase::Idle;
+        true
+    }
 }
 
 /// Which plugin controls which connected device, and each device's offer and retry state.
@@ -124,56 +154,47 @@ impl Controls {
         c.len() != had
     }
 
-    /// Starts offering `device`, unless a plugin controls it or an offer or a retry timer is already
-    /// under way.
-    fn start_offer(&self, device: &str) -> bool {
-        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-        let a = map.entry(device.to_string()).or_default();
-        if a.offering || a.waiting || self.of(device).is_some() {
+    /// Only a new offer can claim an idle device, and only its current timer can claim a waiting one.
+    fn start_offer(&self, device: &str, retry: Option<u64>) -> bool {
+        let mut map = crate::held(&self.attempts);
+        let a = match (map.get_mut(device), retry) {
+            (None, None) => map.entry(device.to_string()).or_default(),
+            (Some(a), None) if a.phase == OfferPhase::Idle => a,
+            (Some(a), Some(schedule)) if a.waiting_on(schedule) => a,
+            _ => return false,
+        };
+        if self.lock().iter().any(|c| c.device.id == device) {
             return false;
         }
-        a.offering = true;
-        true
-    }
-
-    /// Claims the scheduled retry for `device` if `schedule` is still current and waiting, and no plugin
-    /// controls it.
-    fn retry_due(&self, device: &str, schedule: u64) -> bool {
-        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(a) = map.get_mut(device) else { return false };
-        if a.schedule != schedule || !a.waiting || a.offering || self.of(device).is_some() {
-            return false;
-        }
-        a.waiting = false;
-        a.offering = true;
+        a.phase = OfferPhase::Offering;
         true
     }
 
     fn waiting_on(&self, device: &str, schedule: u64) -> bool {
-        self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get(device).is_some_and(|a| a.schedule == schedule && a.waiting)
+        crate::held(&self.attempts).get(device).is_some_and(|a| a.waiting_on(schedule))
     }
 
     /// The active offer of `device` ended without scheduling a retry.
     fn finish_offer(&self, device: &str) {
-        if let Some(a) = self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get_mut(device) {
-            a.offering = false;
+        if let Some(a) = crate::held(&self.attempts).get_mut(device) {
+            a.finish_offer();
         }
     }
 
     /// Ends the active offer of `device` and, if tries remain, schedules the next wait atomically.
     fn schedule_retry(&self, device: &str) -> Option<(Duration, u64)> {
-        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = crate::held(&self.attempts);
         let a = map.entry(device.to_string()).or_default();
-        a.offering = false;
+        a.finish_offer();
         let wait = OFFER_AGAIN.get(a.tries).copied()?;
         a.tries += 1;
-        a.waiting = true;
+        a.phase = OfferPhase::Waiting;
         Some((wait, a.schedule))
     }
 
     /// `device` lost its channel, having held it for a good while or not; how many it has lost in a row.
     fn lost_channel(&self, device: &str, held_long: bool) -> u32 {
-        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = crate::held(&self.attempts);
         let a = map.entry(device.to_string()).or_default();
         a.losses = if held_long { 1 } else { a.losses + 1 };
         a.losses
@@ -181,7 +202,7 @@ impl Controls {
 
     /// `device` starts again with no channels lost.
     fn forgive(&self, device: &str) {
-        if let Some(a) = self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get_mut(device) {
+        if let Some(a) = crate::held(&self.attempts).get_mut(device) {
             a.losses = 0;
         }
     }
@@ -193,16 +214,7 @@ impl Controls {
 
     /// `device` has all its tries again, canceling any sleeping retry timer.
     fn fresh_tries(&self, device: &str) {
-        let was = {
-            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-            let a = map.entry(device.to_string()).or_default();
-            let was = a.waiting;
-            a.tries = 0;
-            a.waiting = false;
-            a.schedule += 1;
-            was
-        };
-        if was {
+        if crate::held(&self.attempts).entry(device.to_string()).or_default().reset_retries() {
             self.changed.notify();
         }
     }
@@ -210,15 +222,11 @@ impl Controls {
     /// `device` disconnected: clears its offer, tries, losses and any sleeping retry timer.
     fn disconnected(&self, device: &str) {
         let was = {
-            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut map = crate::held(&self.attempts);
             let a = map.entry(device.to_string()).or_default();
-            let was = a.waiting;
-            a.offering = false;
-            a.tries = 0;
-            a.waiting = false;
+            a.finish_offer();
             a.losses = 0;
-            a.schedule += 1;
-            was
+            a.reset_retries()
         };
         if was {
             self.changed.notify();
@@ -227,17 +235,10 @@ impl Controls {
 
     /// Cancels every waiting retry timer (watching stopped).
     fn clear_retries(&self) {
-        let had = {
-            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut had = false;
-            for a in map.values_mut() {
-                had |= a.waiting;
-                a.waiting = false;
-                a.tries = 0;
-                a.schedule += 1;
-            }
-            had
-        };
+        let mut had = false;
+        for a in crate::held(&self.attempts).values_mut() {
+            had |= a.reset_retries();
+        }
         if had {
             self.changed.notify();
         }
@@ -255,7 +256,7 @@ impl Controls {
     /// `plugin` controls `device`, unless another already does; whether it does now. Its offer ends in
     /// the same step, so no other offer starts between.
     fn take(&self, device: &BtDevice, plugin: &str, now_us: i64) -> bool {
-        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = crate::held(&self.attempts);
         let mut c = self.lock();
         let taken = match c.iter().find(|c| c.device.id == device.id) {
             Some(c) => c.plugin == plugin,
@@ -265,7 +266,7 @@ impl Controls {
             }
         };
         if let Some(a) = map.get_mut(&device.id) {
-            a.offering = false;
+            a.finish_offer();
         }
         taken
     }
@@ -283,23 +284,7 @@ impl Controls {
     }
 }
 
-fn noise_in(n: dc::Noise) -> Noise {
-    match n {
-        dc::Noise::Off => Noise::Off,
-        dc::Noise::Canceling => Noise::Canceling,
-        dc::Noise::Transparency => Noise::Transparency,
-        dc::Noise::Adaptive => Noise::Adaptive,
-    }
-}
-
-fn noise_out(n: Noise) -> dc::Noise {
-    match n {
-        Noise::Off => dc::Noise::Off,
-        Noise::Canceling => dc::Noise::Canceling,
-        Noise::Transparency => dc::Noise::Transparency,
-        Noise::Adaptive => dc::Noise::Adaptive,
-    }
-}
+crate::convert::map_enum!(noise_out, noise_in: Noise => dc::Noise, [Off, Canceling, Transparency, Adaptive]);
 
 fn reported(s: Option<dc::DeviceState>) -> Reported {
     let Some(s) = s else { return Reported::default() };
@@ -434,7 +419,7 @@ impl Plugins {
 
     /// The enabled plugins reaching `device` that extend `point`, in their order.
     fn reaching(&self, device: &BtDevice, point: &str) -> Vec<String> {
-        self.running().into_iter().filter(|i| i.manifest.extends(point) && i.manifest.reaches_device(device)).map(|i| i.manifest.id.clone()).collect()
+        self.running_ids(|m| m.extends(point) && m.reaches_device(device))
     }
 
     fn live_worker(&self, id: &str) -> Option<Worker> {
@@ -453,26 +438,12 @@ impl Plugins {
         }
     }
 
-    /// Offers `device` to the plugins that may control it, unless one does or an offer or retry is already under way.
-    fn offer(&self, device: BtDevice) {
-        if self.controls.start_offer(&device.id) {
-            self.offer_now(device);
-        }
-    }
-
-    /// Offers `device` when its scheduled retry timer fires, if that schedule is still current.
-    fn retry_offer(&self, id: &str, schedule: u64) {
-        let Some(device) = self.radio.connected().into_iter().find(|d| d.id == id) else {
-            return;
-        };
-        if !self.controls.retry_due(id, schedule) {
+    /// Offers `device` to the plugins that may control it, at first sight or when its retry timer fires.
+    fn offer(&self, device: BtDevice, retry: Option<u64>) {
+        if !self.controls.start_offer(&device.id, retry) {
             return;
         }
-        self.offer_now(device);
-    }
-
-    fn offer_now(&self, device: BtDevice) {
-        let askers: Vec<(String, Worker)> = self.reaching(&device, "device-control").into_iter().filter_map(|id| Some((id.clone(), self.worker(&id)?))).collect();
+        let askers: Vec<_> = self.workers_for(self.reaching(&device, "device-control")).collect();
         if askers.is_empty() {
             self.controls.finish_offer(&device.id);
             return;
@@ -482,7 +453,7 @@ impl Plugins {
 
     /// Whether plugin `id` is running and `device` still connected.
     fn may_control(&self, id: &str, device: &str) -> bool {
-        self.running().iter().any(|i| i.manifest.id == id) && self.radio.connected().iter().any(|d| d.id == device)
+        self.runs(id) && self.radio.connected().iter().any(|d| d.id == device)
     }
 
     /// Offers `device` again in a while, if it has tries left and is still connected by then; out of tries,
@@ -505,7 +476,9 @@ impl Plugins {
                 return;
             }
             if let Some(p) = me.upgrade() {
-                p.retry_offer(&device.id, schedule);
+                if let Some(current) = p.radio.connected().into_iter().find(|d| d.id == device.id) {
+                    p.offer(current, Some(schedule));
+                }
             }
         };
         self.tasks().spawn(Box::pin(task));
@@ -568,7 +541,7 @@ impl Plugins {
         if let Some(output) = output {
             self.tell_but(Hook::DeviceConnected, &output.by_id, || hooks::Event::DeviceConnected(device.name.clone()));
         }
-        self.offer(device);
+        self.offer(device, None);
     }
 
     /// `plugin`'s instance is a new one, which knows nothing of the devices the last controlled: they are
@@ -602,7 +575,7 @@ impl Plugins {
     /// lets its devices go.
     pub(crate) fn rewatch(&self) {
         let Some(platform) = self.radio.platform() else { return };
-        let enabled: Vec<String> = self.running().into_iter().filter(|i| i.manifest.reaches_devices()).map(|i| i.manifest.id.clone()).collect();
+        let enabled = self.running_ids(crate::Manifest::reaches_devices);
         let outputs_heard = self.hears(Hook::DeviceConnected) || self.output_connected.read().unwrap_or_else(PoisonError::into_inner).is_some();
         let want = !enabled.is_empty() || (self.bluetooth_outputs.load(Ordering::Relaxed) && outputs_heard);
         let was = std::mem::replace(&mut *self.watching.lock().unwrap_or_else(PoisonError::into_inner), want);
@@ -634,7 +607,7 @@ impl Plugins {
                 if self.controls.of(&d.id).is_none() {
                     self.controls.fresh_tries(&d.id);
                 }
-                self.offer(d);
+                self.offer(d, None);
             }
         }
         if !let_go.is_empty() {
@@ -867,13 +840,13 @@ mod tests {
         let c = Controls::default();
         let d = BtDevice { id: "a".into(), name: "WH".into(), services: Vec::new(), vendor: None, product: None };
         assert!(c.take(&d, "one", 0));
-        assert!(!c.start_offer("a"), "controlled");
+        assert!(!c.start_offer("a", None), "controlled");
         assert!(c.let_go("one"));
-        assert!(c.start_offer("a"));
-        assert!(!c.start_offer("a"), "an offer is under way");
+        assert!(c.start_offer("a", None));
+        assert!(!c.start_offer("a", None), "an offer is under way");
         assert!(c.take(&d, "one", 0));
         assert!(c.let_go("one"));
-        assert!(c.start_offer("a"), "taking it ended its offer");
+        assert!(c.start_offer("a", None), "taking it ended its offer");
     }
 
     #[test]

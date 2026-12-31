@@ -56,11 +56,18 @@ pub(super) struct Placement {
 
 impl Placement {
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        match std::fs::read(path) {
+            Ok(bytes) => rmp_serde::from_slice(&bytes).unwrap_or_default(),
+            // The first normal exit writes the new file. Leave the old one recoverable.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::read(path.with_extension("json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+            }
+            Err(_) => Self::default(),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        let bytes = rmp_serde::to_vec(self).map_err(std::io::Error::other)?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(tmp, path)
@@ -144,7 +151,7 @@ impl Placement {
         let (Some(mut bounds), Some(screen)) = (self.normal, screen) else { return fallback };
         let (width, height) = screen.size;
         let (w, h) = bounds.size;
-        if w < MIN_SIZE.0 || h < MIN_SIZE.1 || w > width || h > height {
+        if !(MIN_SIZE.0..=width).contains(&w) || !(MIN_SIZE.1..=height).contains(&h) {
             return fallback;
         }
         let (left, top) = screen.origin;
@@ -253,7 +260,7 @@ mod tests {
     #[test]
     fn reopening_a_fullscreen_or_maximized_window_keeps_its_normal_bounds() {
         let dir = TempDir::new("window-placement");
-        let path = dir.join("window.json");
+        let path = dir.join("window.msgpack");
         let bounds = Bounds { size: (1050.0, 615.0), position: Some((-2100, 218)) };
         let mut placement = Placement::load(&path);
         placement.update(Mode::Windowed, || bounds);
@@ -270,15 +277,28 @@ mod tests {
     }
 
     #[test]
+    fn old_placement_is_used_only_until_the_first_save() {
+        let dir = TempDir::new("window-placement");
+        let path = dir.join("window.msgpack");
+        std::fs::write(dir.join("window.json"), br#"{"normal":{"size":[1050.5,615.0],"position":[-2100,218]},"mode":"Maximized"}"#).unwrap();
+        let mut placement = Placement::load(&path);
+        assert_eq!(placement.normal, Some(Bounds { size: (1050.5, 615.0), position: Some((-2100, 218)) }));
+        assert_eq!(placement.mode, Mode::Maximized);
+        placement.mode = Mode::Windowed;
+        placement.save(&path).unwrap();
+        assert_eq!(Placement::load(&path), placement);
+    }
+
+    #[test]
     fn unusable_placement_falls_back_to_the_first_window() {
         let dir = TempDir::new("window-placement");
-        let path = dir.join("window.json");
-        std::fs::write(&path, b"{").unwrap();
+        let path = dir.join("window.msgpack");
+        std::fs::write(&path, [0x92]).unwrap();
         let screen = Screen { origin: (0, 0), size: (1366.0, 768.0), scale: 1.0 };
         let fallback = Bounds { size: first_size(Some(screen.size)), position: None };
         let mut placement = Placement::load(&path);
         assert_eq!(placement.fit(Some(&screen)), fallback);
-        for size in [(0.0, 0.0), (1800.0, 1100.0)] {
+        for size in [(0.0, 0.0), (1800.0, 1100.0), (f64::NAN, 620.0)] {
             placement.normal = Some(Bounds { size, position: Some((0, 0)) });
             assert_eq!(placement.fit(Some(&screen)), fallback);
         }

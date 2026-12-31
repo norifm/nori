@@ -7,35 +7,24 @@ enum WidgetKind {
     static let listeningJournal = "dev.nori.desktop.widgets.listening-journal"
 }
 
-struct WidgetSnapshot: Codable, Sendable {
-    let schemaVersion: Int
-    let updatedAtMs: Int64
-    let appRunning: Bool
+struct WidgetSnapshot: Decodable, Sendable {
     let theme: LookSnapshot
     let nowPlaying: NowPlayingSnapshot?
     let queue: QueueSnapshot
     let journal: JournalSnapshot
 }
 
-struct LookSnapshot: Codable, Sendable {
-    let dark: Bool
-    let midnight: Bool
-    let coversTint: Bool
+struct LookSnapshot: Decodable, Sendable {
     let page: UInt32
-    let surface: UInt32
     let ink: UInt32
     let quiet: UInt32
     let accent: UInt32
-    let onAccent: UInt32
-    let pill: UInt32
-    let pillInk: UInt32
     let hairline: UInt32
     let veil13: UInt32
     let veil6: UInt32
 }
 
-struct NowPlayingSnapshot: Codable, Sendable {
-    let songId: String
+struct NowPlayingSnapshot: Decodable, Sendable {
     let title: String
     let artist: String
     let album: String
@@ -43,7 +32,8 @@ struct NowPlayingSnapshot: Codable, Sendable {
     let source: String?
     let coverFile: String?
     let playing: Bool
-    let buffering: Bool
+    /// Whether the position moves. A jam can keep playing while a guest's own listening is paused.
+    let clockRunning: Bool
     let durationMs: Int64
     let positionMs: Int64
     let positionAtMs: Int64
@@ -51,12 +41,10 @@ struct NowPlayingSnapshot: Codable, Sendable {
     let favorite: Bool
     let remoteDevice: String?
     let coverLook: LookSnapshot?
-    // Older snapshots only have the local play button state.
-    var clockRunning: Bool? = nil
 
     // Anchor the bar to the playback clock so copies refreshed at different times agree.
     var progressInterval: ClosedRange<Date>? {
-        guard clockRunning ?? playing, !buffering, durationMs > 0, speed > 0 else { return nil }
+        guard clockRunning, durationMs > 0, speed > 0 else { return nil }
         let at = Date(timeIntervalSince1970: Double(positionAtMs) / 1000)
         let msPerSecond = 1000 * Double(speed)
         let position = min(max(positionMs, 0), durationMs)
@@ -73,32 +61,26 @@ struct NowPlayingSnapshot: Codable, Sendable {
     }
 }
 
-struct QueueSnapshot: Codable, Sendable {
+struct QueueSnapshot: Decodable, Sendable {
     let revision: String
     let shuffle: Bool
-    let repeatMode: String
+    enum RepeatMode: String, Decodable, Sendable { case off, all, one }
+    let repeatMode: RepeatMode
     let from: String?
-    let total: Int
     let upcoming: [QueueRowSnapshot]
-
-    enum CodingKeys: String, CodingKey {
-        case revision, shuffle, from, total, upcoming
-        case repeatMode = "repeat"
-    }
 }
 
-struct QueueRowSnapshot: Codable, Sendable, Identifiable {
+struct QueueRowSnapshot: Decodable, Sendable, Identifiable {
     let index: Int
-    let orderPos: Int
     let title: String
     let artist: String
     let durationMs: Int64
     let coverFile: String?
 
-    var id: String { "\(orderPos)-\(index)" }
+    var id: Int { index }
 }
 
-struct JournalSnapshot: Codable, Sendable {
+struct JournalSnapshot: Decodable, Sendable {
     let totalMs: Int64
     let plays: UInt32
     let activeDays: UInt32
@@ -107,31 +89,27 @@ struct JournalSnapshot: Codable, Sendable {
     let recentPlays: [RecentPlaySnapshot]
 }
 
-struct JournalDaySnapshot: Codable, Sendable, Identifiable {
+struct JournalDaySnapshot: Decodable, Sendable, Identifiable {
     let label: String
     let weekday: UInt8
     let ms: Int64
-    let plays: UInt32
     let isToday: Bool
 
     var id: Int { Int(weekday) * 10 + (isToday ? 1 : 0) }
 }
 
-struct TopAlbumSnapshot: Codable, Sendable, Identifiable {
+struct TopAlbumSnapshot: Decodable, Sendable, Identifiable {
     let id: String
     let source: String?
     let title: String
     let artist: String
     let plays: UInt32
-    let listenedMs: Int64
     let coverFile: String?
 }
 
-struct RecentPlaySnapshot: Codable, Sendable, Identifiable {
+struct RecentPlaySnapshot: Decodable, Sendable, Identifiable {
     let title: String
     let artist: String
-    let albumId: String?
-    let source: String?
     let playedAtMs: Int64
     let coverFile: String?
 
@@ -152,9 +130,9 @@ enum WidgetStore {
     }
 
     static func loadSnapshot() -> WidgetSnapshot? {
-        let url = baseDirectory.appendingPathComponent("snapshot.json")
+        let url = baseDirectory.appendingPathComponent("snapshot.plist")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
+        return try? PropertyListDecoder().decode(WidgetSnapshot.self, from: data)
     }
 
     /// Loads a cached cover image from `covers/<file>`, downsampling via ImageIO so WidgetKit
@@ -181,45 +159,27 @@ enum WidgetStore {
     /// even before the user opens nori for the first time.
     static func placeholderSnapshot(dark: Bool = true) -> WidgetSnapshot {
         let theme = LookSnapshot(
-            dark: dark,
-            midnight: false,
-            coversTint: true,
             page: dark ? 0xFF0C_0C0C : 0xFFF1_EFF3,
-            surface: dark ? 0xFF17_171D : 0xFFF8_F6FA,
             ink: dark ? 0xFFEB_EBEB : 0xFF24_1F27,
             quiet: dark ? 0xFFA2_9EA8 : 0xFF6B_6470,
             accent: dark ? 0xFFD8_D0E8 : 0xFF46_4050,
-            onAccent: dark ? 0xFF14_1210 : 0xFFFF_FFFF,
-            pill: dark ? 0xFFEB_EBEB : 0xFF24_1F27,
-            pillInk: dark ? 0xFF0C_0C0C : 0xFFF1_EFF3,
             hairline: dark ? 0x24EB_EBEB : 0x2424_1F27,
             veil13: dark ? 0x21EB_EBEB : 0x2124_1F27,
             veil6: dark ? 0x0FEB_EBEB : 0x0F24_1F27
         )
         let coverLook = LookSnapshot(
-            dark: dark,
-            midnight: false,
-            coversTint: true,
             page: dark ? 0xFF18_1C28 : 0xFFE9_ECF4,
-            surface: dark ? 0xFF22_2838 : 0xFFF4_F6FA,
             ink: dark ? 0xFFF0_F2F8 : 0xFF1A_1F2E,
             quiet: dark ? 0xFFA8_B2C8 : 0xFF56_6078,
             accent: dark ? 0xFFD8_D0E8 : 0xFF3E_62AD,
-            onAccent: dark ? 0xFF14_1210 : 0xFFFF_FFFF,
-            pill: dark ? 0xFFF0_F2F8 : 0xFF1A_1F2E,
-            pillInk: dark ? 0xFF18_1C28 : 0xFFE9_ECF4,
             hairline: dark ? 0x26F0_F2F8 : 0x261A_1F2E,
             veil13: dark ? 0x22F0_F2F8 : 0x221A_1F2E,
             veil6: dark ? 0x10F0_F2F8 : 0x101A_1F2E
         )
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         return WidgetSnapshot(
-            schemaVersion: 1,
-            updatedAtMs: nowMs,
-            appRunning: true,
             theme: theme,
             nowPlaying: NowPlayingSnapshot(
-                songId: "sample-1",
                 title: "Midnight Pretenders",
                 artist: "Tomoko Aran",
                 album: "Fuyu Kukan",
@@ -227,11 +187,11 @@ enum WidgetStore {
                 source: nil,
                 coverFile: nil,
                 playing: true,
-                buffering: false,
+                clockRunning: true,
                 durationMs: 344_000,
                 positionMs: 132_000,
                 positionAtMs: nowMs,
-                speed: 1.0,
+                speed: 1,
                 favorite: true,
                 remoteDevice: nil,
                 coverLook: coverLook
@@ -239,15 +199,14 @@ enum WidgetStore {
             queue: QueueSnapshot(
                 revision: "sample",
                 shuffle: false,
-                repeatMode: "off",
+                repeatMode: .off,
                 from: "Fuyu Kukan",
-                total: 9,
                 upcoming: [
-                    QueueRowSnapshot(index: 1, orderPos: 1, title: "I'm In Love", artist: "Tomoko Aran", durationMs: 288_000, coverFile: nil),
-                    QueueRowSnapshot(index: 2, orderPos: 2, title: "Body to Body", artist: "Tomoko Aran", durationMs: 262_000, coverFile: nil),
-                    QueueRowSnapshot(index: 3, orderPos: 3, title: "Lonely Night", artist: "Tomoko Aran", durationMs: 311_000, coverFile: nil),
-                    QueueRowSnapshot(index: 4, orderPos: 4, title: "Slow Nights", artist: "Tomoko Aran", durationMs: 245_000, coverFile: nil),
-                    QueueRowSnapshot(index: 5, orderPos: 5, title: "Hoshikuzu", artist: "Tomoko Aran", durationMs: 274_000, coverFile: nil),
+                    QueueRowSnapshot(index: 1, title: "I'm In Love", artist: "Tomoko Aran", durationMs: 288_000, coverFile: nil),
+                    QueueRowSnapshot(index: 2, title: "Body to Body", artist: "Tomoko Aran", durationMs: 262_000, coverFile: nil),
+                    QueueRowSnapshot(index: 3, title: "Lonely Night", artist: "Tomoko Aran", durationMs: 311_000, coverFile: nil),
+                    QueueRowSnapshot(index: 4, title: "Slow Nights", artist: "Tomoko Aran", durationMs: 245_000, coverFile: nil),
+                    QueueRowSnapshot(index: 5, title: "Hoshikuzu", artist: "Tomoko Aran", durationMs: 274_000, coverFile: nil),
                 ]
             ),
             journal: JournalSnapshot(
@@ -255,23 +214,23 @@ enum WidgetStore {
                 plays: 84,
                 activeDays: 7,
                 days: [
-                    JournalDaySnapshot(label: "T", weekday: 1, ms: 2_800_000, plays: 10, isToday: false),
-                    JournalDaySnapshot(label: "W", weekday: 2, ms: 4_200_000, plays: 15, isToday: false),
-                    JournalDaySnapshot(label: "T", weekday: 3, ms: 1_900_000, plays: 7, isToday: false),
-                    JournalDaySnapshot(label: "F", weekday: 4, ms: 5_100_000, plays: 18, isToday: false),
-                    JournalDaySnapshot(label: "S", weekday: 5, ms: 3_600_000, plays: 12, isToday: false),
-                    JournalDaySnapshot(label: "S", weekday: 6, ms: 2_400_000, plays: 8, isToday: false),
-                    JournalDaySnapshot(label: "M", weekday: 0, ms: 4_120_000, plays: 14, isToday: true),
+                    JournalDaySnapshot(label: "T", weekday: 1, ms: 2_800_000, isToday: false),
+                    JournalDaySnapshot(label: "W", weekday: 2, ms: 4_200_000, isToday: false),
+                    JournalDaySnapshot(label: "T", weekday: 3, ms: 1_900_000, isToday: false),
+                    JournalDaySnapshot(label: "F", weekday: 4, ms: 5_100_000, isToday: false),
+                    JournalDaySnapshot(label: "S", weekday: 5, ms: 3_600_000, isToday: false),
+                    JournalDaySnapshot(label: "S", weekday: 6, ms: 2_400_000, isToday: false),
+                    JournalDaySnapshot(label: "M", weekday: 0, ms: 4_120_000, isToday: true),
                 ],
                 topAlbums: [
-                    TopAlbumSnapshot(id: "a1", source: nil, title: "Fuyu Kukan", artist: "Tomoko Aran", plays: 24, listenedMs: 6_800_000, coverFile: nil),
-                    TopAlbumSnapshot(id: "a2", source: nil, title: "Mint Jams", artist: "Casiopea", plays: 18, listenedMs: 5_100_000, coverFile: nil),
-                    TopAlbumSnapshot(id: "a3", source: nil, title: "Scenery", artist: "Ryo Fukui", plays: 12, listenedMs: 3_400_000, coverFile: nil),
+                    TopAlbumSnapshot(id: "a1", source: nil, title: "Fuyu Kukan", artist: "Tomoko Aran", plays: 24, coverFile: nil),
+                    TopAlbumSnapshot(id: "a2", source: nil, title: "Mint Jams", artist: "Casiopea", plays: 18, coverFile: nil),
+                    TopAlbumSnapshot(id: "a3", source: nil, title: "Scenery", artist: "Ryo Fukui", plays: 12, coverFile: nil),
                 ],
                 recentPlays: [
-                    RecentPlaySnapshot(title: "Midnight Pretenders", artist: "Tomoko Aran", albumId: "a1", source: nil, playedAtMs: nowMs - 180_000, coverFile: nil),
-                    RecentPlaySnapshot(title: "Domino Line", artist: "Casiopea", albumId: "a2", source: nil, playedAtMs: nowMs - 900_000, coverFile: nil),
-                    RecentPlaySnapshot(title: "Early Summer", artist: "Ryo Fukui", albumId: "a3", source: nil, playedAtMs: nowMs - 2_400_000, coverFile: nil),
+                    RecentPlaySnapshot(title: "Midnight Pretenders", artist: "Tomoko Aran", playedAtMs: nowMs - 180_000, coverFile: nil),
+                    RecentPlaySnapshot(title: "Domino Line", artist: "Casiopea", playedAtMs: nowMs - 900_000, coverFile: nil),
+                    RecentPlaySnapshot(title: "Early Summer", artist: "Ryo Fukui", playedAtMs: nowMs - 2_400_000, coverFile: nil),
                 ]
             )
         )

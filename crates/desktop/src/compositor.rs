@@ -789,7 +789,7 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
     gpu.prepare();
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
     let shared = Rc::new(Shared {
-        window_file: data.join("window.json"),
+        window_file: data.join("window.msgpack"),
         gpu: Rc::new(gpu),
         clock: FrameClock::new(),
         layers: RefCell::new(Vec::new()),

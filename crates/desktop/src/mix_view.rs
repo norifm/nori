@@ -1,5 +1,5 @@
 //! Draw the static score once. Scrolling and the live cursor only move Slint layers.
-use crate::i18n_gen::tr;
+use nori_words::tr;
 use crate::{AppWindow, MixFact, MixPoint, MixTrack, MixValue};
 use nori_core::mix_view::{MixAnalysis, MixKey, MixLane, MixMove, MixPage, MixScreen, MixView};
 use skia_safe::{paint::Style, AlphaType, Color, ColorType, ImageInfo, Paint, PathBuilder};

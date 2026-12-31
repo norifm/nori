@@ -7,7 +7,7 @@ import org.junit.Test
 
 /** The selection bar's state: picked rows end with back and with any change of page. */
 class SelectionTest {
-    private fun picked() = Selection<String> { it }
+    private fun picked() = Selection { item: String -> item }
 
     @Test fun `a long press picks and a second one puts back`() {
         val s = picked()

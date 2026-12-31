@@ -4,6 +4,7 @@
   // in; once `ready`, what follows this place fades in over the sketch as it fades out, and nothing moves.
   // An answer inside the quick-load time is simply there. nori's Motion setting asking for less makes each
   // change direct. Its place is a box of no height, so the page's margins and its own rules run as before.
+  import { unpack } from "../records";
   import { tick } from "svelte";
   import { fade } from "svelte/transition";
   import { ask } from "../rpc";
@@ -20,8 +21,8 @@
     parts = undefined;
     let gone = false;
     const wait = setTimeout(async () => {
-      const json = await ask<string>("sketch", reading, known).catch(() => null);
-      if (!gone && json) parts = JSON.parse(json);
+      const sketch = await ask("sketch", reading, known).then(unpack<Part[]>).catch(() => null);
+      if (!gone && sketch) parts = sketch;
     }, motion.quickLoadMs);
     return () => {
       gone = true;

@@ -14,7 +14,7 @@ use crate::runtime;
 /// The manifest kept beside an installed plugin.
 pub(crate) const MANIFEST: &str = "manifest.bin";
 /// The [`Record`] kept beside an installed plugin.
-const RECORD: &str = "package.json";
+const RECORD: &str = "package.msgpack";
 
 /// A package of a plugin's: its files' [`digest`], and the key that signed it (hex; None: unsigned).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,7 +24,7 @@ pub struct PackageId {
     pub key: Option<String>,
 }
 
-/// What an installed plugin's folder says of the package in it (`package.json`): written into the folder
+/// What an installed plugin's folder says of the package in it (`package.msgpack`): written into the folder
 /// an install puts in place, so it goes when the package does, and rewritten only by an approval checked
 /// against it ([`allow`]). The one place the pipes a plugin may open are kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,17 +92,19 @@ pub(crate) fn record(folder: &Path) -> Option<Record> {
 /// Removes the record of the plugin in `folder` first: a folder that can't all be removed then keeps no
 /// pipes allowed for a later install of the same author's package.
 pub(crate) fn remove(folder: &Path) -> std::io::Result<()> {
-    match fs::remove_file(folder.join(RECORD)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    for name in ["package.json", RECORD] {
+        match fs::remove_file(folder.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
     fs::remove_dir_all(folder)
 }
 
 /// [`record`], a record that can't be read an error.
 pub(crate) fn read_record(folder: &Path) -> std::io::Result<Option<Record>> {
-    match fs::read(folder.join(RECORD)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::other),
+    match crate::metadata(&folder.join(RECORD)) {
+        Ok(record) => Ok(Some(record)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -111,18 +113,16 @@ pub(crate) fn read_record(folder: &Path) -> std::io::Result<Option<Record>> {
 /// Whether install `mark` (`Record::installed`) is the one in plugin folder `folder`; "" stands for a folder
 /// from before records.
 pub(crate) fn installs(folder: &Path, mark: &str) -> bool {
-    match fs::read(folder.join(RECORD)) {
-        Ok(bytes) => serde_json::from_slice::<Record>(&bytes).is_ok_and(|r| r.installed == mark),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => mark.is_empty() && folder.join(MANIFEST).exists(),
+    match read_record(folder) {
+        Ok(Some(r)) => r.installed == mark,
+        Ok(None) => mark.is_empty() && folder.join(MANIFEST).exists(),
         Err(_) => false,
     }
 }
 
 /// `r` written whole as `folder`'s record: it takes the place of the one there at once.
 fn keep_record(folder: &Path, r: &Record) -> std::io::Result<()> {
-    let part = folder.join(format!("{RECORD}.part"));
-    fs::write(&part, serde_json::to_vec(r).expect("a record serializes"))?;
-    fs::rename(&part, folder.join(RECORD))
+    crate::save_metadata(&folder.join(RECORD), r)
 }
 
 /// Lets plugin `id`, installed under `root`, reach any public host, while its package is `shown`, the
@@ -462,10 +462,33 @@ fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Finishes or undoes what installs that stopped (nori stopped during one) left under `root`.
-pub(crate) fn recover(root: &Path) {
-    if let Ok(_installing) = installing(root) {
-        recovered(root);
+pub(crate) fn recover(root: &Path) -> std::io::Result<crate::Index> {
+    let path = root.join(crate::INDEX);
+    let Ok(_installing) = installing(root) else { return crate::metadata(&path) };
+    recovered(root);
+    let index = crate::metadata(&path)?;
+    // Convert the index last. A stopped conversion retries with the old index.
+    if !path.exists() && migrate_records(root).is_ok() && crate::save_metadata(&path, &index).is_ok() {
+        let _ = fs::remove_file(root.join("index.json"));
     }
+    Ok(index)
+}
+
+/// Use the installed folders, including plugins missing from a damaged index. The install lock
+/// keeps a conversion from overwriting a newer package's grants.
+fn migrate_records(root: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if !entry.file_type()?.is_dir() || !dir.join(MANIFEST).is_file() || dir.join(RECORD).exists() {
+            continue;
+        }
+        if let Some(record) = read_record(&dir)? {
+            keep_record(&dir, &record)?;
+            let _ = fs::remove_file(dir.join("package.json"));
+        }
+    }
+    Ok(())
 }
 
 /// [`recover`], the plugins folder held: an installed version set aside goes back or gives the new one
@@ -547,6 +570,27 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_conversion_keeps_the_installed_package_and_its_grants() {
+        let root = nori_testdir::TempDir::new("plugin-records");
+        let folder = installed(root.path());
+        let mut old = record(&folder).unwrap();
+        old.any_host = true;
+        fs::write(folder.join("package.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        fs::remove_file(folder.join(RECORD)).unwrap();
+        fs::write(root.path().join("index.json"), b"{}").unwrap();
+        let blocked = root.path().join("index.msgpack.part");
+        fs::create_dir(&blocked).unwrap();
+        recover(root.path()).unwrap();
+        assert!(root.path().join("index.json").exists());
+        assert!(!folder.join("package.json").exists());
+        fs::remove_dir(blocked).unwrap();
+        recover(root.path()).unwrap();
+        assert!(!root.path().join("index.json").exists());
+        assert_eq!(record(&folder), Some(old));
+        kept(&folder);
+    }
+
+    #[test]
     fn an_install_stopped_after_any_step_leaves_the_plugin_and_its_data() {
         for stop in 0..=STEPS.len() {
             let root = nori_testdir::TempDir::new("plugins-install-stopped");
@@ -608,7 +652,7 @@ mod tests {
             assert!(std::time::Instant::now() < until, "never staged");
             std::thread::yield_now();
         }
-        let index: serde_json::Value = serde_json::from_slice(&fs::read(root.path().join("index.json")).unwrap()).unwrap();
+        let index: serde_json::Value = crate::metadata(&root.path().join(crate::INDEX)).unwrap();
         assert_eq!(index["plugin"][0]["enabled"], false, "listed off before its package goes in");
         drop(held);
         assert_eq!(install.join().unwrap(), Ok(()));

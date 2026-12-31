@@ -10,22 +10,19 @@ struct WidgetProgressTest {
         precondition(earlier.progressInterval == start...start.addingTimeInterval(6))
         precondition(later.progressInterval == earlier.progressInterval)
 
-        let paused = snapshot(playing: false)
         // A muted guest sees the host's playhead, but the button still offers Play.
-        var json = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(paused)) as! [String: Any]
-        json["clockRunning"] = true
-        let muted = try! JSONDecoder().decode(NowPlayingSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
-        precondition(!muted.playing && muted.progressInterval == earlier.progressInterval)
-        precondition(paused.progressInterval == nil && paused.progressFraction == 0.5)
-        precondition(snapshot(buffering: true).progressInterval == nil)
+        precondition(snapshot(playing: false).progressInterval == earlier.progressInterval)
+        // Paused, buffering or closed: the desktop says the clock stands still.
+        let still = snapshot(clockRunning: false)
+        precondition(still.progressInterval == nil && still.progressFraction == 0.5)
         precondition(snapshot(speed: 0).progressInterval == nil)
         precondition(snapshot(duration: 0).progressInterval == nil)
     }
 
     private static func snapshot(position: Int64 = 6_000, at: Int64 = 13_000, playing: Bool = true,
-                                 buffering: Bool = false, speed: Float = 2, duration: Int64 = 12_000) -> NowPlayingSnapshot {
-        NowPlayingSnapshot(songId: "track", title: "", artist: "", album: "", albumId: nil, source: nil,
-                           coverFile: nil, playing: playing, buffering: buffering, durationMs: duration,
+                                 clockRunning: Bool = true, speed: Float = 2, duration: Int64 = 12_000) -> NowPlayingSnapshot {
+        NowPlayingSnapshot(title: "", artist: "", album: "", albumId: nil, source: nil,
+                           coverFile: nil, playing: playing, clockRunning: clockRunning, durationMs: duration,
                            positionMs: position, positionAtMs: at, speed: speed, favorite: false,
                            remoteDevice: nil, coverLook: nil)
     }

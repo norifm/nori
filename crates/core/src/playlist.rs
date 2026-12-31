@@ -139,8 +139,9 @@ pub(crate) mod tests {
             core.playlist_save(0).unwrap();
             assert_eq!(core.load_queue().unwrap().origin, None);
             for origin in ["", r#","origin":{"kind":"Nebula","id":"x"}"#] {
-                let json = format!(r#"{{"songs":[{{"id":"sv1"}}],"index":0,"position":0{origin}}}"#);
-                nori_db::kv_put(&core.db.lock(), "queue", &json).unwrap();
+                let json = format!(r#"{{"rows":[[0,1]],"index":0,"position":0{origin}}}"#);
+                let data = nori_db::pack(&serde_json::from_str::<serde_json::Value>(&json).unwrap()).unwrap();
+                nori_db::kv_put(&core.db.lock(), "queue", &data).unwrap();
                 let q = core.load_queue().unwrap();
                 assert_eq!((q.songs.len(), q.origin), (1, None), "{origin}");
             }
@@ -259,17 +260,17 @@ pub(crate) mod tests {
         core.session.set(vec![], None, false, None);
         core.playlist_save(0).unwrap();
         assert!(!core.queue_saved().unwrap(), "an emptied queue");
-        nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":"qs1"}"#).unwrap();
+        nori_db::kv_put(&core.db.lock(), "queue", &[0xff_u8]).unwrap();
         assert!(!core.queue_saved().unwrap(), "a save load_queue cannot read");
-        nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":[{"id":""}]}"#).unwrap();
-        assert!(!core.queue_saved().unwrap(), "an old inline queue without a song id");
+        nori_db::kv_put(&core.db.lock(), "queue", &nori_db::pack(&serde_json::json!({ "index": 0 })).unwrap()).unwrap();
+        assert!(!core.queue_saved().unwrap(), "a queue without songs");
     }
 
     #[test]
     fn songs_rewritten_only_when_the_queue_changes() {
         let core = core(&["radio:1", "w1", "w2", "w3"], 1);
         core.session.register(["w1", "w2", "w3"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
-        let songs = || nori_db::kv_get(&core.db.lock(), "queue").unwrap();
+        let songs = || core.db.lock().query_row("SELECT value FROM kv WHERE server=sid() AND key='queue'", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
         core.playlist_save(0).unwrap();
         let first = songs();
         core.session.moved_to(3);
@@ -320,6 +321,13 @@ pub(crate) mod tests {
         let ids = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (a, b) = (app(&["a1", "a2", "a3"], 0), app(&["b1", "b2"], 0));
         a.playlist_save(0).unwrap();
+        {
+            // While another writer replaces the songs, a reader sees the last complete queue.
+            let mut c = a.db.lock();
+            let tx = c.transaction().unwrap();
+            tx.execute("DELETE FROM queue_songs", []).unwrap();
+            assert_eq!(b.read_queue().unwrap().songs.len(), 3);
+        }
         b.playlist_save(0).unwrap();
         a.session.moved_to(2);
         a.playlist_save(500).unwrap();
@@ -342,7 +350,7 @@ pub(crate) mod tests {
         core.session.register(names.iter().chain(&["new"]).map(|id| crate::Song { id: id.to_string(), title: "as queued".into(), ..Default::default() }).collect());
         core.playlist_save(0).unwrap();
         let shown = || core.read_queue().unwrap().songs.into_iter().map(|s| format!("{}{}", s.id, if s.title == "untouched" { "" } else { "*" })).collect::<Vec<_>>();
-        let touch = || core.db.lock().execute("UPDATE queue_songs SET song=json_set(song, '$.title', 'untouched')", []).unwrap();
+        let touch = || core.db.lock().execute("UPDATE queue_songs SET title='untouched'", []).unwrap();
         assert_eq!(touch(), 6);
         core.session.take(1, vec![ItemKey::own("new")], vec![Hand::Next]);
         core.playlist_save(0).unwrap();
@@ -375,7 +383,7 @@ pub(crate) mod tests {
         let dir = nori_testdir::TempDir::new("queue-put-back");
         let path = dir.join("nori.db").to_string_lossy().to_string();
         let start = || crate::Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
-        let touch = |core: &crate::Core, mark: &str| core.db.lock().execute("UPDATE queue_songs SET song=json_set(song, '$.path', ?1)", [mark]).unwrap();
+        let touch = |core: &crate::Core, mark: &str| core.db.lock().execute("UPDATE queue_songs SET path=?1", [mark]).unwrap();
         let written = |core: &crate::Core, mark: &str| core.read_queue().unwrap().songs.into_iter().filter(|s| s.path.as_deref() != Some(mark)).map(|s| s.id).collect::<Vec<_>>();
         let first = start();
         let names = ["p0", "p1", "p2"].map(ItemKey::own);
@@ -431,19 +439,68 @@ pub(crate) mod tests {
         }
     }
 
-    /// The queue a nori from before `queue_songs` saved, its songs in the list itself, is read, and stored
-    /// as this one does with the next save.
+    /// Before queue_songs the list itself contained the songs.
     #[test]
     fn a_queue_saved_with_its_songs_in_it_is_read() {
-        let core = core(&["o1", "o2"], 1);
-        nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":[{"id":"o1"},{"id":"o2"}],"index":0,"position":7,"queued":[1],"stamp":"x"}"#).unwrap();
-        nori_db::kv_put(&core.db.lock(), "queue_place", r#"{"index":1,"position":90,"stamp":"x"}"#).unwrap();
+        let dir = nori_testdir::TempDir::new("queue-inline");
+        let path = dir.join("nori.db").display().to_string();
+        nori_db::open_app(&path).unwrap().execute_batch(r#"
+            CREATE TABLE kv(server TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY(server,key)) WITHOUT ROWID;
+            INSERT INTO kv VALUES
+                ('t','queue','{"songs":[{"id":"o1"},{"id":"o2"}],"index":0,"position":7,"queued":[1],"stamp":"x"}'),
+                ('t','queue_place','{"index":1,"position":90,"stamp":"x"}');
+        "#).unwrap();
+        let core = crate::Core::new(path, "t".into(), Arc::default()).unwrap();
+        core.session.set(vec![ItemKey::own("o1"), ItemKey::own("o2")], Some(1), false, None);
+        assert!(nori_db::kv_get(&core.db.lock(), "queue_place").unwrap().is_none());
         assert!(core.queue_saved().unwrap());
         let read = || core.load_queue().map(|q| (q.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), q.index, q.position_ms, q.queued)).unwrap();
         assert_eq!(read(), (vec!["o1".to_string(), "o2".into()], 1, 90, vec![1]));
         core.playlist_save(95).unwrap();
         assert_eq!(read(), (vec!["o1".to_string(), "o2".into()], 1, 95, vec![]));
-        assert!(!nori_db::kv_get(&core.db.lock(), "queue").unwrap().unwrap().contains("o1"), "no song is in the list");
+    }
+
+    #[test]
+    fn upgrading_a_queue_keeps_row_identity_and_only_its_own_place() {
+        let dir = nori_testdir::TempDir::new("queue-upgrade");
+        let path = dir.join("nori.db").display().to_string();
+        {
+            let c = nori_db::open_app(&path).unwrap();
+            c.execute_batch(r#"
+                CREATE TABLE kv(server TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY(server,key)) WITHOUT ROWID;
+                CREATE TABLE queue_songs(server TEXT, id INTEGER, song TEXT NOT NULL, PRIMARY KEY(server,id)) WITHOUT ROWID;
+                INSERT INTO kv VALUES
+                    ('a','queue','{"rows":[[1,2],[0,1],[3,1]],"index":2,"position":8,"order":[2,3,1,0],"repeat":1,"queued":[0,3],"auto":[2],"stamp":"a"}'),
+                    ('a','queue_place','{"index":1,"position":500,"stamp":"a"}'),
+                    ('b','queue','{"rows":[[0,1]],"position":7,"stamp":"b"}'),
+                    ('b','queue_place','{"index":0,"position":99,"stamp":"old"}'),
+                    ('c','queue','{"songs":"damaged"}');
+                INSERT INTO queue_songs VALUES
+                    ('a',0,'{"id":"s","title":"First"}'),
+                    ('a',1,'{"id":"t"}'),
+                    ('a',2,'{"id":"s","title":"Second","starred":true,"starredAt":123}'),
+                    ('a',3,'{"id":'),
+                    ('b',0,'{"id":"s","title":"Other"}');
+                CREATE TRIGGER stop_upgrade BEFORE DELETE ON kv WHEN OLD.key='queue_place'
+                    BEGIN SELECT RAISE(ABORT, 'stopped'); END;
+            "#).unwrap();
+            assert!(nori_db::open(&path, "a").is_err());
+            assert!(c.column_exists(None, c"queue_songs", c"song").unwrap());
+            assert!(!c.table_exists(None, c"queue_place").unwrap());
+            c.execute_batch("DROP TRIGGER stop_upgrade").unwrap();
+        }
+        let open = |server: &str| crate::Core::new(path.clone(), server.into(), Arc::default()).unwrap();
+        let upgraded = open("a");
+        let kept: String = upgraded.db.lock().query_row("SELECT value FROM kv WHERE server='c' AND key='queue'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, r#"{"songs":"damaged"}"#);
+        let damaged = upgraded.db.lock().query_row("SELECT unreadable FROM queue_songs WHERE server=sid() AND id=3", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+        assert_eq!(damaged, br#"{"id":"#);
+        let a = upgraded.load_queue().unwrap();
+        assert_eq!(a.songs.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect::<Vec<_>>(), [("t", ""), ("s", "Second"), ("s", "First")]);
+        assert_eq!((a.index, a.position_ms, a.songs[1].starred_at), (1, 500, Some(123)));
+        assert_eq!((a.order, a.repeat, a.queued, a.auto), (Some(vec![2, 1, 0]), 1, vec![0], vec![2]));
+        let b = open("b").load_queue().unwrap();
+        assert_eq!((b.songs[0].title.as_str(), b.position_ms), ("Other", 7));
     }
 
     #[test]
@@ -451,7 +508,7 @@ pub(crate) mod tests {
         let core = core(&["p"], 0);
         core.session.register(vec![crate::Song::only_id("p".into())]);
         core.playlist_save(10).unwrap();
-        nori_db::kv_put(&core.db.lock(), "queue_place", "{").unwrap();
+        core.db.lock().execute("UPDATE queue_place SET stamp=NULL", []).unwrap();
         assert_eq!(core.load_queue().unwrap().position_ms, 10);
         core.playlist_save(40).unwrap();
         assert_eq!(core.load_queue().unwrap().position_ms, 40);
@@ -467,20 +524,25 @@ pub(crate) mod tests {
         let read = || core.load_queue().map(|q| (q.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), q.index)).unwrap();
         let sql = |sql: &str| core.db.lock().execute(sql, []).unwrap();
         sql("DELETE FROM queue_songs WHERE id=0");
-        sql("UPDATE queue_songs SET song='{\"id\":' WHERE id=2");
+        sql("UPDATE queue_songs SET title=CAST(X'FF' AS TEXT) WHERE id=2");
         assert!(core.queue_saved().unwrap(), "a later song can still resume");
         assert_eq!(read(), (vec!["d1".to_string(), "d3".into(), "d4".into()], 1), "d3 stays the song playing");
         sql("DELETE FROM queue_songs WHERE id=4");
         assert_eq!(read(), (vec!["d1".to_string(), "d3".into()], 1), "a missing last row keeps the earlier songs");
+        sql("DELETE FROM queue_songs WHERE id=2");
         sql("UPDATE queue_songs SET id=id+10 WHERE id IN (1, 3)");
         assert!(!core.queue_saved().unwrap(), "the only readable songs are outside the saved runs");
         assert_eq!(read(), (vec![], 0));
         sql("UPDATE queue_songs SET id=id-10 WHERE id IN (11, 13)");
         assert!(core.queue_saved().unwrap());
-        sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,4000000000]]')) WHERE key='queue'");
+        let runs = |count: u32| {
+            let data = nori_db::pack(&serde_json::json!({ "rows": [[0, count]] })).unwrap();
+            nori_db::kv_put(&core.db.lock(), "queue", &data).unwrap();
+        };
+        runs(4_000_000_000);
         assert!(!core.queue_saved().unwrap(), "a rejected run cannot resume even with a readable song");
         assert_eq!(read(), (vec![], 0));
-        sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,10000]]')) WHERE key='queue'");
+        runs(10_000);
         sql("UPDATE queue_songs SET id=10000 WHERE id=3");
         assert_eq!(read(), (vec![], 0), "a high row id does not justify expanding a damaged run");
         // The library cleared for another account: what was stored is gone, so nothing is stored over it.

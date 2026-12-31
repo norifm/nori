@@ -28,18 +28,7 @@ pub enum Route {
 }
 
 impl From<Route> for t::Route {
-    fn from(r: Route) -> t::Route {
-        match r {
-            Route::Speaker => t::Route::Speaker,
-            Route::Wired => t::Route::Wired,
-            Route::Bluetooth => t::Route::Bluetooth,
-            Route::Usb => t::Route::Usb,
-            Route::Car => t::Route::Car,
-            Route::Hdmi => t::Route::Hdmi,
-            Route::Cast => t::Route::Cast,
-            Route::Other => t::Route::Other,
-        }
-    }
+    crate::convert::map_enum!(from: Route => t::Route, [Speaker, Wired, Bluetooth, Usb, Car, Hdmi, Cast, Other]);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,22 +156,8 @@ fn found_out(f: &Found) -> t::Item {
     }
 }
 
-fn kind_in(k: t::ItemKind) -> ItemKind {
-    match k {
-        t::ItemKind::Song => ItemKind::Song,
-        t::ItemKind::Album => ItemKind::Album,
-        t::ItemKind::Artist => ItemKind::Artist,
-        t::ItemKind::Playlist => ItemKind::Playlist,
-    }
-}
-
-fn repeat_out(r: Repeat) -> s::Repeat {
-    match r {
-        Repeat::Off => s::Repeat::Off,
-        Repeat::All => s::Repeat::All,
-        Repeat::One => s::Repeat::One,
-    }
-}
+crate::convert::map_enum!(kind_in: t::ItemKind => ItemKind, [Song, Album, Artist, Playlist]);
+crate::convert::map_enum!(pub(crate) repeat_out, repeat_in: Repeat => s::Repeat, [Off, All, One]);
 
 impl Host {
     /// Whether its manifest grants `p`; a call without it is logged and refused.
@@ -296,12 +271,7 @@ impl s::Host for Host {
     }
 
     fn set_repeat(&mut self, repeat: s::Repeat) {
-        let repeat = match repeat {
-            s::Repeat::Off => Repeat::Off,
-            s::Repeat::All => Repeat::All,
-            s::Repeat::One => Repeat::One,
-        };
-        self.control(Control::SetRepeat { repeat });
+        self.control(Control::SetRepeat { repeat: repeat_in(repeat) });
     }
 
     fn add(&mut self, ids: Vec<String>, next: bool) -> Result<(), t::Error> {

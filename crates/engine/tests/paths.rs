@@ -1622,7 +1622,7 @@ fn offload_follows_queue_edits() {
         rig.run(100);
     }
     let songs: Vec<String> = rig.events.lock().iter().filter_map(|e| if let Event::Song { id, .. } = e { Some(id.id.clone()) } else { None }).collect();
-    assert!(!songs.iter().any(|id| id == "b") && songs.iter().any(|id| id == "c"), "b went, c followed a: {songs:?}");
+    assert!(songs.iter().all(|id| id != "b") && songs.iter().any(|id| id == "c"), "b went, c followed a: {songs:?}");
     rig.engine.stop();
 }
 

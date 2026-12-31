@@ -23,7 +23,7 @@ nori-time = { path = "../time", optional = true }
 uniffi = { workspace = true, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 # The core's error says what the database said.
-rusqlite = { version = "0.40", features = ["bundled", "functions"], optional = true }
+rusqlite = { workspace = true, features = ["bundled", "functions"], optional = true }
 thiserror = { version = "2", optional = true }
 # The player's own records (the equalizer's bands, AutoMix's analyses, the audio policy), described
 # again here for uniffi.
@@ -31,4 +31,4 @@ nori-player = { path = "../player", default-features = false }
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
-serde_json = "1"
+serde_json.workspace = true

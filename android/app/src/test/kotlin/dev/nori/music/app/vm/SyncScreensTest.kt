@@ -19,13 +19,13 @@ class SyncScreensTest {
 
     @Test fun `the new device keeps its code after a key it waits on`() {
         for (reason in listOf(PairingRefused.Tampered, PairingRefused.Spent)) {
-            assertEquals(PairStep.Code(code.link, code.short, reason), pairStep(PairingView.Refused(reason), PairRole.SHOWS, code))
+            assertEquals(PairStep.Code(code.link, code.short, reason), pairStep(PairingView.Refused(reason), PairSide.SHOW, code))
         }
     }
 
     @Test fun `a code that ran out offers a new one only on the device that showed it`() {
-        assertEquals(PairStep.RanOut, pairStep(PairingView.Refused(PairingRefused.Expired), PairRole.SHOWS, code))
-        assertEquals(PairStep.Refused(PairingRefused.Expired), pairStep(PairingView.Refused(PairingRefused.Expired), PairRole.TAKES, null))
+        assertEquals(PairStep.RanOut, pairStep(PairingView.Refused(PairingRefused.Expired), PairSide.SHOW, code))
+        assertEquals(PairStep.Refused(PairingRefused.Expired), pairStep(PairingView.Refused(PairingRefused.Expired), PairSide.TAKE, null))
     }
 
     @Test fun `every other step is the core's`() {
@@ -46,18 +46,18 @@ class SyncScreensTest {
             PairingView.Refused(PairingRefused.NoDevice("https://sync.example")) to PairStep.Refused(PairingRefused.NoDevice("https://sync.example")),
             PairingView.Refused(PairingRefused.Server(Refusal.DAILY_WALL)) to PairStep.Refused(PairingRefused.Server(Refusal.DAILY_WALL)),
         )
-        for ((view, step) in table) assertEquals(step, pairStep(view, PairRole.TAKES, code))
+        for ((view, step) in table) assertEquals(step, pairStep(view, PairSide.TAKE, code))
         // A refusal the shown code cannot outlive stays a refusal on the new device too.
-        assertEquals(PairStep.Refused(PairingRefused.SyncOff), pairStep(PairingView.Refused(PairingRefused.SyncOff), PairRole.SHOWS, code))
+        assertEquals(PairStep.Refused(PairingRefused.SyncOff), pairStep(PairingView.Refused(PairingRefused.SyncOff), PairSide.SHOW, code))
     }
 
     @Test fun `a screen opened later takes up the pairing under way`() {
         val c = Confirmation("MacBook", 3u, null, listOf("a", "b", "c"), false)
-        assertEquals(PairRole.SHOWS, pairRole(code))
-        assertEquals(PairRole.TAKES, pairRole(PairingView.Confirm(c)))
-        assertEquals(PairRole.SHOWS, pairRole(PairingView.Join("MacBook", c.words)))
-        assertEquals(PairRole.SHOWS, pairRole(PairingView.Waiting("MacBook", PairSide.SHOW)))
-        assertEquals(PairRole.TAKES, pairRole(PairingView.Waiting("Pixel", PairSide.TAKE)))
+        assertEquals(PairSide.SHOW, pairRole(code))
+        assertEquals(PairSide.TAKE, pairRole(PairingView.Confirm(c)))
+        assertEquals(PairSide.SHOW, pairRole(PairingView.Join("MacBook", c.words)))
+        assertEquals(PairSide.SHOW, pairRole(PairingView.Waiting("MacBook", PairSide.SHOW)))
+        assertEquals(PairSide.TAKE, pairRole(PairingView.Waiting("Pixel", PairSide.TAKE)))
         for (view in listOf(PairingView.Idle, PairingView.Starting, PairingView.Sent, PairingView.Paired, PairingView.Refused(PairingRefused.Gone))) {
             assertEquals(null, pairRole(view))
         }

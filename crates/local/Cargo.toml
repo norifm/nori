@@ -16,7 +16,7 @@ testing = ["nori-player/synth"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 nori-model = { path = "../model" }
 # Which codecs nori decodes, so a file it cannot play is left out.
 nori-player = { path = "../player", default-features = false, features = ["std"] }

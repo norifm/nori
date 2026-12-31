@@ -3,6 +3,7 @@
   // pick from, then the picked one's fields (`scrobbler_kinds`), its address folded under Advanced. A
   // service signing in on its page opens it for the user to allow nori, then Done signs in; the core
   // does both (`Client::scrobbler_approval`, `Client::sign_in_scrobbler`).
+  import { pack, unpack } from "../records";
   import { ask } from "../rpc";
   import type { ScrobblerField, ScrobblerKindForm } from "../state/types";
   import { W } from "../words";
@@ -48,12 +49,12 @@
     if (!asks || !ready || busy) return;
     busy = true;
     said = "";
-    const fields = JSON.stringify(typed);
+    const fields = pack(typed);
     // Opened while the click still counts as the user's, or the browser blocks it; pointed at the page once known.
     const tab = browser && !approval ? window.open("", "_blank") : null;
     try {
       if (browser && !approval) {
-        const a = JSON.parse(await ask<string>("scrobbler_approval", asks.kind, fields)) as { token: string; page: string };
+        const a = unpack(await ask("scrobbler_approval", asks.kind, fields)) as { token: string; page: string };
         approval = a;
         browserFailed = !tab || tab.closed;
         if (tab && !tab.closed) {

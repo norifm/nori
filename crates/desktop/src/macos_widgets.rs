@@ -5,12 +5,12 @@
 use std::collections::{hash_map::RandomState, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::hash::BuildHasher;
-use std::io::{self, BufRead, BufReader, Read as _, Write};
+use std::io::{self, Read as _, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use nori_core::browse::{StatsPeriod, StatsSource};
 use nori_core::Keyed;
@@ -50,124 +50,115 @@ pub enum WidgetRoute {
     Album { id: String, source: Option<String> },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WidgetSnapshot {
-    pub schema_version: u32,
-    pub updated_at_ms: i64,
-    pub app_running: bool,
-    pub theme: LookSnapshot,
-    pub now_playing: Option<NowPlayingSnapshot>,
-    pub queue: QueueSnapshot,
-    pub journal: JournalSnapshot,
+struct WidgetSnapshot {
+    theme: LookSnapshot,
+    now_playing: Option<NowPlayingSnapshot>,
+    queue: QueueSnapshot,
+    journal: JournalSnapshot,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LookSnapshot {
-    pub dark: bool,
-    pub midnight: bool,
-    pub covers_tint: bool,
-    pub page: u32,
-    pub surface: u32,
-    pub ink: u32,
-    pub quiet: u32,
-    pub accent: u32,
-    pub on_accent: u32,
-    pub pill: u32,
-    pub pill_ink: u32,
-    pub hairline: u32,
-    pub veil_13: u32,
-    pub veil_6: u32,
+struct LookSnapshot {
+    page: u32,
+    ink: u32,
+    quiet: u32,
+    accent: u32,
+    hairline: u32,
+    veil_13: u32,
+    veil_6: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NowPlayingSnapshot {
-    pub song_id: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub album_id: Option<String>,
-    pub source: Option<String>,
-    pub cover_file: Option<String>,
-    pub playing: bool,
-    /// The Jam can keep playing while a guest's own listening is paused.
-    pub clock_running: Option<bool>,
-    pub buffering: bool,
-    pub duration_ms: i64,
-    pub position_ms: i64,
-    pub position_at_ms: i64,
-    pub speed: f32,
-    pub favorite: bool,
-    pub remote_device: Option<String>,
-    pub cover_look: Option<LookSnapshot>,
+struct NowPlayingSnapshot {
+    title: String,
+    artist: String,
+    album: String,
+    album_id: Option<String>,
+    source: Option<String>,
+    cover_file: Option<String>,
+    playing: bool,
+    /// Whether the position moves. A jam can keep playing while a guest's own listening is paused.
+    clock_running: bool,
+    duration_ms: i64,
+    position_ms: i64,
+    position_at_ms: i64,
+    speed: f32,
+    favorite: bool,
+    remote_device: Option<String>,
+    cover_look: Option<LookSnapshot>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QueueSnapshot {
-    pub revision: String,
-    pub shuffle: bool,
-    pub repeat: String,
-    pub from: Option<String>,
-    pub total: usize,
-    pub upcoming: Vec<QueueRowSnapshot>,
+enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QueueRowSnapshot {
-    pub index: usize,
-    pub order_pos: usize,
-    pub title: String,
-    pub artist: String,
-    pub duration_ms: i64,
-    pub cover_file: Option<String>,
+struct QueueSnapshot {
+    revision: String,
+    shuffle: bool,
+    repeat_mode: RepeatMode,
+    from: Option<String>,
+    upcoming: Vec<QueueRowSnapshot>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct JournalSnapshot {
-    pub total_ms: i64,
-    pub plays: u32,
-    pub active_days: u32,
-    pub days: Vec<JournalDaySnapshot>,
-    pub top_albums: Vec<TopAlbumSnapshot>,
-    pub recent_plays: Vec<RecentPlaySnapshot>,
+struct QueueRowSnapshot {
+    index: usize,
+    title: String,
+    artist: String,
+    duration_ms: i64,
+    cover_file: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct JournalDaySnapshot {
-    pub label: String,
-    pub weekday: u8,
-    pub ms: i64,
-    pub plays: u32,
-    pub is_today: bool,
+struct JournalSnapshot {
+    total_ms: i64,
+    plays: u32,
+    active_days: u32,
+    days: Vec<JournalDaySnapshot>,
+    top_albums: Vec<TopAlbumSnapshot>,
+    recent_plays: Vec<RecentPlaySnapshot>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TopAlbumSnapshot {
-    pub id: String,
-    pub source: Option<String>,
-    pub title: String,
-    pub artist: String,
-    pub plays: u32,
-    pub listened_ms: i64,
-    pub cover_file: Option<String>,
+struct JournalDaySnapshot {
+    label: String,
+    weekday: u8,
+    ms: i64,
+    is_today: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecentPlaySnapshot {
-    pub title: String,
-    pub artist: String,
-    pub album_id: Option<String>,
-    pub source: Option<String>,
-    pub played_at_ms: i64,
-    pub cover_file: Option<String>,
+struct TopAlbumSnapshot {
+    id: String,
+    source: Option<String>,
+    title: String,
+    artist: String,
+    plays: u32,
+    cover_file: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentPlaySnapshot {
+    title: String,
+    artist: String,
+    played_at_ms: i64,
+    cover_file: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -197,8 +188,6 @@ enum WidgetCommand {
 struct SharedState {
     system_dark: bool,
     now_cover: Option<CoverColours>,
-    cached_journal: JournalSnapshot,
-    last_snapshot: Option<WidgetSnapshot>,
 }
 
 struct Inner {
@@ -212,6 +201,8 @@ struct Inner {
     closed: AtomicBool,
     wake: (Mutex<bool>, Condvar),
     state: Mutex<SharedState>,
+    // The writer and intent handlers update the same file. Keep their I/O off the UI state lock.
+    snapshot: Mutex<WidgetSnapshot>,
 }
 
 pub struct Bridge {
@@ -220,10 +211,11 @@ pub struct Bridge {
 
 impl Bridge {
     /// Schedules a player/queue/cover snapshot update (coalesced on the worker thread).
-    pub fn player_changed(&self, now_cover: Option<CoverColours>, system_dark: bool) {
+    pub fn player_changed(&self, now_cover: Option<&CoverColours>, system_dark: bool) {
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.now_cover = now_cover;
+            // The widget needs only the colors, never the desktop's blurred pixels.
+            st.now_cover = now_cover.map(|c| CoverColours { wash: None, ..*c });
             st.system_dark = system_dark;
         }
         self.mark(DIRTY_PLAYER);
@@ -263,20 +255,14 @@ impl Drop for Bridge {
         }
         let _ = UnixStream::connect(&self.inner.sock_path);
         let _ = std::fs::remove_file(&self.inner.sock_path);
-        // Mark app closed and paused so widgets never display a stale Pause button.
-        if let Ok(mut st) = self.inner.state.lock() {
-            if let Some(mut snap) = st.last_snapshot.take() {
-                snap.app_running = false;
-                snap.updated_at_ms = now_ms();
-                if let Some(np) = snap.now_playing.as_mut() {
-                    np.playing = false;
-                    np.clock_running = Some(false);
-                    np.buffering = false;
-                }
-                let _ = write_snapshot(&self.inner.dir, &snap);
-                reload_widgets(Some(KIND_NOW_PLAYING));
-                reload_widgets(Some(KIND_UP_NEXT));
-            }
+        // A widget left on screen after quit must show Play and a still progress bar.
+        let mut snap = self.inner.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(np) = snap.now_playing.as_mut().filter(|np| np.playing || np.clock_running) {
+            np.playing = false;
+            np.clock_running = false;
+            let _ = write_snapshot(&self.inner.dir, &snap);
+            reload_widgets(Some(KIND_NOW_PLAYING));
+            reload_widgets(Some(KIND_UP_NEXT));
         }
     }
 }
@@ -308,12 +294,8 @@ fn start_in(h: Handle, tx: Tx, session_id: u64, dir: PathBuf, sock_path: PathBuf
         dirty: AtomicU8::new(DIRTY_ALL),
         closed: AtomicBool::new(false),
         wake: (Mutex::new(true), Condvar::new()),
-        state: Mutex::new(SharedState {
-            system_dark: false,
-            now_cover: None,
-            cached_journal: JournalSnapshot::default(),
-            last_snapshot: None,
-        }),
+        state: Mutex::new(SharedState { system_dark: false, now_cover: None }),
+        snapshot: Mutex::default(),
     });
 
     // Background snapshot writer (coalesces bursts, never blocks UI).
@@ -394,68 +376,55 @@ impl Inner {
         let today = Today::now();
         let prefs = self.h.core.session.settings.prefs(|p| p.clone());
         let plain_look = look::plain(&self.h.core.session, &prefs, system_dark, today);
-        let dark = look::is_dark(&prefs, system_dark);
-        let midnight = prefs.theme == nori_core::settings::ThemeMode::Midnight;
         let covers_tint = prefs.theme.covers_tint_pages();
-        let theme_snap = look_snapshot(&plain_look, dark, midnight, covers_tint);
+        let theme = look_snapshot(&plain_look);
 
         let now = self.h.now();
-        let now_playing = now.song.as_ref().map(|song| {
+        let position_ms = now.position_now().max(0);
+        let position_at_ms = nori_core::db::now_ms();
+        let now_playing = now.song.map(|song| {
             let cover_file = song.cover_art.as_deref().and_then(|id| self.export_cover(id, 480));
             let cover_look = now_cover.as_ref().filter(|_| covers_tint).map(|c| {
                 let l = look::cover(&self.h.core.session, &prefs, system_dark, today, c);
-                look_snapshot(&l, dark, midnight, covers_tint)
+                look_snapshot(&l)
             });
-            let remote_device = (!matches!(self.h.playback(), nori_host::player::Playback::Here))
-                .then(|| now.device.clone())
-                .flatten()
-                .filter(|d| !d.is_empty());
+            let favorite = self.h.song_starred(&song.key(), song.starred);
             NowPlayingSnapshot {
-                song_id: song.id.clone(),
                 title: words::title(&song.title).to_string(),
-                artist: song.artist.clone(),
+                artist: song.artist,
                 album: words::album(&song.album, song.album_id.as_deref()).to_string(),
-                album_id: song.album_id.clone(),
-                source: song.source.clone(),
+                album_id: song.album_id,
+                source: song.source,
                 cover_file,
                 playing: now.playing,
-                clock_running: Some(now.state == nori_engine::State::Playing),
-                buffering: now.buffering,
+                clock_running: now.state == nori_engine::State::Playing && !now.buffering,
                 duration_ms: song.duration as i64 * 1000,
-                position_ms: now.position_now().max(0),
-                position_at_ms: now_ms(),
+                position_ms,
+                position_at_ms,
                 speed: now.pace,
-                favorite: self.h.song_starred(&song.key(), song.starred),
-                remote_device,
+                favorite,
+                remote_device: now.device.filter(|d| !d.is_empty()),
                 cover_look,
             }
         });
 
         let queue = self.build_queue();
 
-        let journal = if bits & DIRTY_LIBRARY != 0 {
-            let journal = self.build_journal();
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).cached_journal = journal.clone();
-            journal
-        } else {
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).cached_journal.clone()
-        };
-
-        let snap = WidgetSnapshot {
-            schema_version: 1,
-            updated_at_ms: now_ms(),
-            app_running: true,
-            theme: theme_snap,
-            now_playing,
-            queue,
-            journal,
-        };
+        let journal = (bits & DIRTY_LIBRARY != 0).then(|| self.build_journal());
+        let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        snap.theme = theme;
+        snap.now_playing = now_playing;
+        snap.queue = queue;
+        if let Some(journal) = journal {
+            snap.journal = journal;
+        }
 
         if write_snapshot(&self.dir, &snap).is_ok() {
             self.prune_covers(&snap);
-            if let Ok(mut st) = self.state.lock() {
-                st.last_snapshot = Some(snap);
-            }
+            drop(snap);
             if bits & DIRTY_THEME != 0 {
                 reload_widgets(None);
             } else {
@@ -478,46 +447,23 @@ impl Inner {
     fn build_queue(&self) -> QueueSnapshot {
         let q = self.h.queue_shown(None);
         let revision = self.queue_revision(&q);
-        let now_pos = q.rows.now.max(-1);
-        let start = (now_pos + 1).max(0) as usize;
-        let upcoming = q
-            .rows
-            .order
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(6)
-            .filter_map(|(order_pos, &index)| {
-                let song = q.songs.get(index as usize)?;
-                Some(QueueRowSnapshot {
-                    index: index as usize,
-                    order_pos,
-                    title: words::title(&song.title).to_string(),
-                    artist: song.artist.clone(),
-                    duration_ms: song.duration as i64 * 1000,
-                    cover_file: song.cover_art.as_deref().and_then(|id| self.export_cover(id, 240)),
-                })
-            })
-            .collect();
-        let repeat = match q.view.repeat {
-            1 => "all",
-            2 => "one",
-            _ => "off",
+        let upcoming = q.upcoming().take(5).map(|(index, song)| QueueRowSnapshot {
+            index: index as usize,
+            title: words::title(&song.title).to_string(),
+            artist: song.artist.clone(),
+            duration_ms: song.duration as i64 * 1000,
+            cover_file: song.cover_art.as_deref().and_then(|id| self.export_cover(id, 240)),
+        }).collect();
+        let repeat_mode = match q.view.repeat {
+            1 => RepeatMode::All,
+            2 => RepeatMode::One,
+            _ => RepeatMode::Off,
         };
-        QueueSnapshot {
-            revision,
-            shuffle: q.view.shuffle,
-            repeat: repeat.into(),
-            from: q.rows.from.clone(),
-            total: q.view.len as usize,
-            upcoming,
-        }
+        QueueSnapshot { revision, shuffle: q.view.shuffle, repeat_mode, from: q.rows.from, upcoming }
     }
 
     fn build_journal(&self) -> JournalSnapshot {
-        let now_s = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now_s = nori_core::db::now_ms() / 1000;
         let offset_s = nori_core::library::local_offset_s(now_s);
         let tz_offset_ms = (offset_s * 1000) as i32;
 
@@ -560,7 +506,6 @@ impl Inner {
                     title: a.name,
                     artist,
                     plays: a.plays,
-                    listened_ms: a.listened_ms,
                     cover_file: a.cover_art.as_deref().and_then(|id| self.export_cover(id, 240)),
                 }
             })
@@ -568,12 +513,10 @@ impl Inner {
 
         let recent_plays = recent_entries
             .into_iter()
-            .take(4)
+            .take(2)
             .map(|e| RecentPlaySnapshot {
                 title: words::title(&e.song.title).to_string(),
                 artist: e.song.artist,
-                album_id: e.song.album_id,
-                source: e.song.source,
                 played_at_ms: e.started_ms,
                 cover_file: e.song.cover_art.as_deref().and_then(|id| self.export_cover(id, 160)),
             })
@@ -618,33 +561,17 @@ impl Inner {
     }
 
     fn prune_covers(&self, snap: &WidgetSnapshot) {
-        let mut keep = HashSet::new();
-        if let Some(np) = &snap.now_playing {
-            if let Some(f) = &np.cover_file {
-                keep.insert(f.clone());
-            }
-        }
-        for row in &snap.queue.upcoming {
-            if let Some(f) = &row.cover_file {
-                keep.insert(f.clone());
-            }
-        }
-        for a in &snap.journal.top_albums {
-            if let Some(f) = &a.cover_file {
-                keep.insert(f.clone());
-            }
-        }
-        for r in &snap.journal.recent_plays {
-            if let Some(f) = &r.cover_file {
-                keep.insert(f.clone());
-            }
-        }
         let covers_dir = self.dir.join("covers");
         let Ok(entries) = std::fs::read_dir(&covers_dir) else { return };
         let files: Vec<_> = entries.flatten().collect();
         if files.len() <= 64 {
             return;
         }
+        let keep: HashSet<_> = snap.now_playing.iter().filter_map(|np| np.cover_file.as_deref())
+            .chain(snap.queue.upcoming.iter().filter_map(|row| row.cover_file.as_deref()))
+            .chain(snap.journal.top_albums.iter().filter_map(|album| album.cover_file.as_deref()))
+            .chain(snap.journal.recent_plays.iter().filter_map(|play| play.cover_file.as_deref()))
+            .collect();
         for e in files {
             if let Some(name) = e.file_name().to_str() {
                 if !keep.contains(name) {
@@ -658,16 +585,14 @@ impl Inner {
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let mut bytes = Vec::new();
-        BufReader::new((&stream).take(16_385)).read_until(b'\n', &mut bytes)?;
-        let result = match serde_json::from_slice::<WidgetCommand>(&bytes) {
-            Ok(cmd) => self.run_command(cmd),
-            Err(_) => Err("Invalid widget command"),
-        };
-        let reply = match result {
-            Ok(()) => serde_json::json!({"ok": true}),
-            Err(err) => serde_json::json!({"ok": false, "error": err}),
-        };
-        stream.write_all(reply.to_string().as_bytes())
+        (&stream).take(16_385).read_to_end(&mut bytes)?;
+        if bytes.len() <= 16_384 {
+            if let Ok(cmd) = plist::from_bytes::<WidgetCommand>(&bytes) {
+                let _ = self.run_command(cmd);
+            }
+        }
+        // Acknowledge receipt even for a refusal. Retrying a toggle can undo it.
+        stream.write_all(&[1])
     }
 
     fn run_command(&self, cmd: WidgetCommand) -> Result<(), &'static str> {
@@ -734,47 +659,32 @@ impl Inner {
     }
 }
 
-fn look_snapshot(look: &Look, dark: bool, midnight: bool, covers_tint: bool) -> LookSnapshot {
+fn look_snapshot(look: &Look) -> LookSnapshot {
     let t = look.table();
     LookSnapshot {
-        dark,
-        midnight,
-        covers_tint,
         page: t[dress::BACKGROUND],
-        surface: t[dress::SURFACE_CONTAINER],
         ink: t[dress::ON],
         quiet: t[dress::ON_VARIANT],
         accent: t[dress::ACCENT],
-        on_accent: t[dress::ON_PRIMARY],
-        pill: t[dress::PILL],
-        pill_ink: t[dress::PILL_INK],
         hairline: t[dress::OUTLINE_VARIANT],
         veil_13: t[dress::VEIL_13],
         veil_6: t[dress::VEIL_6],
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// Computes the last 7 local calendar days ending on today, oldest first.
-pub(crate) fn build_seven_days(entries: &[nori_core::HistoryEntry], now_s: i64, offset_s: i64) -> Vec<JournalDaySnapshot> {
+fn build_seven_days(entries: &[nori_core::HistoryEntry], now_s: i64, offset_s: i64) -> Vec<JournalDaySnapshot> {
     const DAY_S: i64 = 86_400;
     const LABELS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
     let today_day = (now_s + offset_s).div_euclid(DAY_S);
     let first_day = today_day - 6;
 
     let mut ms = [0i64; 7];
-    let mut plays = [0u32; 7];
     for e in entries {
         let local_day = (e.started_ms.div_euclid(1000) + offset_s).div_euclid(DAY_S);
         let idx = local_day - first_day;
         if (0..7).contains(&idx) {
             ms[idx as usize] += e.heard_ms.max(0);
-            plays[idx as usize] += 1;
         }
     }
 
@@ -787,7 +697,6 @@ pub(crate) fn build_seven_days(entries: &[nori_core::HistoryEntry], now_s: i64, 
                 label: LABELS[weekday].into(),
                 weekday: weekday as u8,
                 ms: ms[i],
-                plays: plays[i],
                 is_today: i == 6,
             }
         })
@@ -815,10 +724,11 @@ fn copy_cover_file(dir: &Path, url: &str, src: &Path) -> Option<String> {
 }
 
 fn write_snapshot(dir: &Path, snap: &WidgetSnapshot) -> io::Result<()> {
-    let json = serde_json::to_vec(snap).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    plist::to_writer_binary(&mut bytes, snap).map_err(io::Error::other)?;
     let tmp = dir.join(format!(".snapshot.{}.tmp", std::process::id()));
-    let dst = dir.join("snapshot.json");
-    std::fs::write(&tmp, &json)?;
+    let dst = dir.join("snapshot.plist");
+    std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, &dst)
 }
 
@@ -923,53 +833,35 @@ mod tests {
         assert_eq!(days.len(), 7);
         assert!(days[6].is_today);
         assert!(!days[5].is_today);
-        assert_eq!(days[6].plays, 2);
         assert_eq!(days[6].ms, 420_000);
-        assert_eq!(days[4].plays, 1);
         assert_eq!(days[4].ms, 300_000);
-        assert_eq!(days.iter().map(|d| d.plays).sum::<u32>(), 3);
+        assert_eq!(days.iter().map(|d| d.ms).sum::<i64>(), 720_000);
     }
 
     #[test]
     fn write_snapshot_is_atomic_and_round_trips() {
         let dir = nori_testdir::TempDir::new("macos-widgets-snap");
         let snap = WidgetSnapshot {
-            schema_version: 1,
-            updated_at_ms: 12345,
-            app_running: true,
-            theme: LookSnapshot {
-                dark: true,
-                midnight: false,
-                covers_tint: true,
-                page: 0xFF0C_0C0C,
-                surface: 0xFF17_171D,
-                ink: 0xFFEB_EBEB,
-                quiet: 0xFF9E_9EA8,
-                accent: 0xFFD8_D0E8,
-                on_accent: 0xFF14_1210,
-                pill: 0xFFEB_EBEB,
-                pill_ink: 0xFF0C_0C0C,
-                hairline: 0x24EB_EBEB,
-                veil_13: 0x21EB_EBEB,
-                veil_6: 0x0FEB_EBEB,
-            },
-            now_playing: None,
-            queue: QueueSnapshot::default(),
-            journal: JournalSnapshot::default(),
+            theme: LookSnapshot { page: 0xFF0C_0C0C, ..Default::default() },
+            queue: QueueSnapshot { from: Some("冬".into()), repeat_mode: RepeatMode::One, ..Default::default() },
+            ..Default::default()
         };
         write_snapshot(dir.path(), &snap).unwrap();
-        let path = dir.path().join("snapshot.json");
+        let path = dir.path().join("snapshot.plist");
         // A widget that already opened the file finishes reading the old snapshot.
-        let reader = std::fs::File::open(&path).unwrap();
-        let stopped = WidgetSnapshot { app_running: false, updated_at_ms: 23456, ..snap };
-        write_snapshot(dir.path(), &stopped).unwrap();
-        let parsed: WidgetSnapshot = serde_json::from_reader(reader).unwrap();
-        assert_eq!(parsed.theme.page, 0xFF0C_0C0C);
-        assert_eq!(parsed.updated_at_ms, 12345);
-        assert!(parsed.app_running);
+        let mut reader = std::fs::File::open(&path).unwrap();
+        write_snapshot(dir.path(), &WidgetSnapshot::default()).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.starts_with(b"bplist00"));
+        let parsed: WidgetSnapshot = plist::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.theme.page, snap.theme.page);
+        assert!(parsed.now_playing.is_none());
+        assert_eq!(parsed.queue.from, snap.queue.from);
+        assert!(matches!(parsed.queue.repeat_mode, RepeatMode::One));
 
-        let current: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(current["updatedAtMs"], 23456);
-        assert_eq!(current["appRunning"], false);
+        let current: WidgetSnapshot = plist::from_file(&path).unwrap();
+        assert_eq!(current.theme.page, 0);
+        assert!(current.queue.from.is_none());
     }
 }

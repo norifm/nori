@@ -343,10 +343,8 @@ pub(crate) mod tests {
         fake.route("getSimilarSongs2", &songs_json("similarSongs2", &["ext-deezer-song-1"]));
         let got: Vec<String> = block(c.artist_radio("ar".into())).unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(got[0], "hit");
-        let rest = sorted(got[1..].to_vec());
-        for expected in ["deep", "b1", "b2"] {
-            assert!(rest.iter().any(|id| id == expected), "missing {expected} in {rest:?}");
-        }
+        let rest = &got[1..];
+        assert!(["deep", "b1", "b2"].iter().all(|song| rest.iter().any(|id| id == song)), "{rest:?}");
         assert!(!rest.iter().any(|id| id == "left-out" || id.starts_with("ext-")), "{rest:?}");
         let asked = fake.asked();
         assert!(asked.iter().any(|u| u.contains("getSimilarSongs2") && u.contains("id=ar&")), "{asked:?}");

@@ -5592,7 +5592,7 @@ fn next_while_waiting_for_the_network_waits_for_the_next_songs_server() {
     *rig.server.refusing.lock() = Some((502, (rig.now_ms() + 5_000) * 1_000_000));
     rig.engine.next();
     assert!(rig.wait_for(20, Rig::ended), "{:?}", rig.events.lock());
-    assert!(!failures(&rig).0.iter().any(|id| id == "b"), "{:?}", rig.events.lock());
+    assert!(failures(&rig).0.iter().all(|id| id != "b"), "{:?}", rig.events.lock());
     assert!(!rig.server.refused_at("b").is_empty(), "the 502 was met");
     let heard = rig.heard.lock();
     assert!(heard.len() >= b.len() && heard[heard.len() - b.len()..] == b[..], "b whole, last");

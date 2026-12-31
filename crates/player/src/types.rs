@@ -941,7 +941,8 @@ pub struct TransitionPlan {
     pub out_rates: Vec<Rate>,
     /// Where the incoming song takes the foreground, in overlap time. Older
     /// plans and unmeasured tracks use the crossing of the two faders.
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    // The positional wire plan needs a slot here even when only the reason follows.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub takeover_ms: Option<i64>,
     /// The outgoing song plays on without its singer from here, ms of the song, between two lines: the incoming one sings.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]

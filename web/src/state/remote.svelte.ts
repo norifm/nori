@@ -1,6 +1,7 @@
 // Jams, as Spotify and the Android app have them, and moving the music between the account's devices
 // ("Play On"). The rules are the core's (the remote in the player worker); this reads them and asks.
 
+import { pack, same, unpack } from "../records";
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
 import { W } from "../words";
@@ -12,7 +13,7 @@ import { library, syncIndex } from "./library.svelte";
 import { forgetSearch } from "./search.svelte";
 import { player } from "./player.svelte";
 import { sources } from "./sources.svelte";
-import { go } from "./route.svelte";
+import { go, startOver } from "./route.svelte";
 import { ui } from "./ui.svelte";
 import type { Devices, Jam, Song } from "./types";
 
@@ -33,7 +34,7 @@ class Remote {
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
   expanded = false;
-  private keys = ["", ""];
+  private keys: Uint8Array[] = [];
 
   can(control: keyof NonNullable<Jam["controls"]>) {
     return !this.jam?.guest || !!this.jam.controls?.[control];
@@ -42,17 +43,17 @@ class Remote {
   /** Reads the jam and the devices; each drawn again only when it changed. */
   async read() {
     if (!rpc.player) return;
-    const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds), JSON.stringify(ui.output ? this.devices.places?.order ?? [] : []), this.expanded)]);
-    if (j !== this.keys[0]) {
+    const [j, d] = await Promise.all([ask("jam"), ask("devices", pack(W.kinds), pack(ui.output ? this.devices.places?.order ?? [] : []), this.expanded)]);
+    if (!same(j, this.keys[0])) {
       this.keys[0] = j;
-      const jam = (this.jam = JSON.parse(j) as Jam | null);
+      const jam = (this.jam = unpack(j) as Jam | null);
       facts.jam = jam && { start: jam.start, hosting: jam.hosting, guest: jam.guest, members: jam.members.length, pending: jam.pending.length, listening: jam.listening, link: jam.link };
     }
-    if (d !== this.keys[1]) {
+    if (!same(d, this.keys[1])) {
       this.keys[1] = d;
       // The first read may have run in the core worker, before the player could see the owner.
       const waited = this.libraryWaits;
-      this.devices = JSON.parse(d);
+      this.devices = unpack(d);
       facts.devices = this.devices;
       if (waited && !this.libraryWaits) library.changed();
     }
@@ -81,9 +82,9 @@ class Remote {
     return this.move("connect", id);
   }
 
-  private async move(call: string, ...args: string[]) {
+  private async move(call: "pick" | "disconnect" | "connect", id: string) {
     try {
-      await this.act(() => ask(call, ...args));
+      await this.act(() => ask(call, id));
       await player.refresh();
     } catch (e) {
       if (!(e instanceof rpc.Elsewhere)) ui.say(W.playbackFailed(e));
@@ -93,7 +94,7 @@ class Remote {
   /** Joins the jam `link` invites to: "joined" (the guest's profile is open), "own" or "ended". */
   async join(link: string, name: string): Promise<string> {
     await rpc.playerUp();
-    const said = await ask<string>("jam_join", link.trim(), name.trim() || W.jamGuestName);
+    const said = await ask("jam_join", link.trim(), name.trim() || W.jamGuestName);
     if (said === "joined") {
       this.nativeInvite = publicApp ? nativeJam(link) : "";
       this.joined();
@@ -103,7 +104,7 @@ class Remote {
 
   async leave() {
     this.nativeInvite = "";
-    if (await ask<boolean>("jam_leave")) this.joined();
+    if (await ask("jam_leave")) this.joined();
     else location.reload();
   }
 
@@ -147,6 +148,14 @@ class Remote {
     void player.refresh().catch(rpc.unlessElsewhere);
     void this.read().catch(rpc.unlessElsewhere);
     void syncIndex();
+  }
+
+  /** A saved profile opened from the list or the top bar. A group edited in place stays on Settings. */
+  opened(destination: "home" | "settings" = "home") {
+    this.switched();
+    ui.profilesRev++;
+    void folder.opened();
+    if (destination === "home") startOver();
   }
 
   /** The devices or the jam's sheet lists everyone and everything that waits. */

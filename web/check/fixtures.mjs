@@ -6,7 +6,7 @@ export function albumList(page) {
   return page.evaluate(async () => {
     const all = [];
     for (let offset = 0; offset !== null; ) {
-      const answer = JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 500, offset })));
+      const answer = await window.read({ kind: "albums", sort: "alphabeticalByName", size: 500, offset });
       all.push(...answer.albums);
       offset = answer.next;
     }
@@ -23,3 +23,11 @@ export function fixture(albums, name, artist) {
 
 /** Album `name` by `artist` of `page`'s server. */
 export const album = async (page, name, artist) => fixture(await albumList(page), name, artist);
+
+/** Cross Chrome's evaluation boundary with plain objects. Encode and decode records in the page. */
+export function callWorker(page, call, ...args) {
+  return page.evaluate(async (method, args) => {
+    const value = await window.ask(method, ...args.map((a) => a && typeof a === "object" && !Array.isArray(a) ? window.pack(a) : a));
+    return value instanceof Uint8Array ? window.unpack(value) : value;
+  }, call, args);
+}

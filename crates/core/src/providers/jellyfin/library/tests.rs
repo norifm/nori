@@ -242,3 +242,14 @@ fn paging_frequent_albums_keeps_jellyfins_order_within_ties() {
     assert_eq!(ids, ["z", "a", "b"]);
     assert_eq!(wire.asked().len(), 7);
 }
+
+#[test]
+fn pages_kept_as_json_by_an_earlier_beta_still_open() {
+    let list = Playlist { id: "p".into(), name: "Road".into(), song_count: Some(1), ..Default::default() };
+    let songs = vec![Song { id: "a".into(), title: "One".into(), starred: true, ..Default::default() }];
+    let kept = (list, songs);
+    for raw in [serde_json::to_vec(&kept).unwrap(), crate::db::pack(&kept).unwrap()] {
+        let Page::PlaylistPage { v } = parse(&Read::PlaylistById { id: "p".into() }, &raw).unwrap() else { panic!("no playlist") };
+        assert_eq!((v.playlist.name.as_str(), v.songs), ("Road", kept.1.clone()));
+    }
+}

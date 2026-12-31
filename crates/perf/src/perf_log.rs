@@ -36,7 +36,7 @@ const STATES: [(&str, &str); 7] = [
 /// Excluded from battery figures.
 const CHARGING: &str = "charging";
 
-/// One recorded stretch, stored as JSON with the historical short keys. `uah`: charge used per the
+/// One recorded stretch, stored as named MessagePack with the historical short keys. `uah`: charge used per the
 /// battery counter (None if the phone has none); `pct`: battery level drop. Optional fields are None
 /// (or empty) in rows recorded before they existed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,20 +274,50 @@ pub struct PerfDevice {
 
 // Storage.
 
-fn table(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS perf_stretches(ended_ms INTEGER NOT NULL, row TEXT NOT NULL)")
+fn packed(stretch: &PerfStretch) -> rusqlite::Result<Vec<u8>> {
+    rmp_serde::to_vec_named(stretch).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn add(c: &Connection, ended_ms: i64, row: &str) -> rusqlite::Result<()> {
+fn table(c: &Connection) -> rusqlite::Result<()> {
+    // SQLite already caches the schema for this connection.
+    if c.column_exists(None, c"perf_stretches", c"data")? {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    let legacy = tx.column_exists(None, c"perf_stretches", c"row")?;
+    if legacy {
+        tx.execute_batch("ALTER TABLE perf_stretches RENAME TO perf_stretches_json")?;
+    }
+    tx.execute_batch("CREATE TABLE perf_stretches(ended_ms INTEGER NOT NULL, data BLOB, unreadable BLOB) STRICT")?;
+    if legacy {
+        // Keep insertion order for equal timestamps. Damaged rows age out with the rest of the log.
+        let mut read = tx.prepare("SELECT CAST(ended_ms AS INTEGER), CAST(row AS BLOB) FROM perf_stretches_json ORDER BY rowid")?;
+        let mut rows = read.query([])?;
+        let mut put = tx.prepare("INSERT INTO perf_stretches(ended_ms, data, unreadable) VALUES(?1, ?2, ?3)")?;
+        while let Some(row) = rows.next()? {
+            let ended_ms: i64 = row.get(0)?;
+            let bytes = row.get_ref(1)?.as_blob()?;
+            let (data, unreadable) = match serde_json::from_slice(bytes) {
+                Ok(stretch) => (Some(packed(&stretch)?), None),
+                Err(_) => (None, Some(bytes)),
+            };
+            put.execute(params![ended_ms, data, unreadable])?;
+        }
+        tx.execute_batch("DROP TABLE perf_stretches_json")?;
+    }
+    tx.commit()
+}
+
+fn add(c: &Connection, ended_ms: i64, data: &[u8]) -> rusqlite::Result<()> {
     table(c)?;
-    c.execute("INSERT INTO perf_stretches(ended_ms, row) VALUES(?1, ?2)", params![ended_ms, row])?;
-    c.execute("DELETE FROM perf_stretches WHERE ended_ms < ?1", [ended_ms - KEEP_MS])?;
+    c.prepare_cached("INSERT INTO perf_stretches(ended_ms, data) VALUES(?1, ?2)")?.execute(params![ended_ms, data])?;
+    c.prepare_cached("DELETE FROM perf_stretches WHERE ended_ms < ?1")?.execute([ended_ms - KEEP_MS])?;
     Ok(())
 }
 
-fn rows(c: &Connection, since_ms: i64) -> rusqlite::Result<Vec<String>> {
+fn rows(c: &Connection, since_ms: i64) -> rusqlite::Result<Vec<Vec<u8>>> {
     table(c)?;
-    let mut st = c.prepare("SELECT row FROM perf_stretches WHERE ended_ms >= ?1 ORDER BY ended_ms, rowid")?;
+    let mut st = c.prepare_cached("SELECT data FROM perf_stretches WHERE ended_ms >= ?1 AND data IS NOT NULL ORDER BY ended_ms, rowid")?;
     let out = st.query_map([since_ms], |r| r.get(0))?.collect();
     out
 }
@@ -297,8 +327,7 @@ fn rows(c: &Connection, since_ms: i64) -> rusqlite::Result<Vec<String>> {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn perf_log_add(ended_ms: i64, stretch: PerfStretch) {
     let Some(db) = app().and_then(|a| a.app_db()) else { return };
-    let Ok(row) = serde_json::to_string(&stretch) else { return };
-    let written = add(&db.lock(), ended_ms, &row);
+    let written = packed(&stretch).and_then(|data| add(&db.lock(), ended_ms, &data));
     if let Err(e) = written {
         nori_model::alog::info(&format!("perf log: could not write: {e}"));
     }
@@ -307,12 +336,19 @@ pub fn perf_log_add(ended_ms: i64, stretch: PerfStretch) {
 /// Stretches that ended at or after `since_ms`, oldest first; unreadable rows are skipped.
 fn perf_log_rows(since_ms: i64) -> Vec<PerfStretch> {
     let Some(db) = app().and_then(|a| a.app_db()) else { return Vec::new() };
+    // Release the shared app database before decoding a whole report.
     let read = rows(&db.lock(), since_ms);
-    parsed(read.unwrap_or_default())
+    match read {
+        Ok(data) => parsed(data),
+        Err(e) => {
+            nori_model::alog::info(&format!("perf log: could not read: {e}"));
+            Vec::new()
+        }
+    }
 }
 
-fn parsed(rows: Vec<String>) -> Vec<PerfStretch> {
-    rows.iter().filter_map(|r| serde_json::from_str(r).ok()).collect()
+fn parsed(rows: Vec<Vec<u8>>) -> Vec<PerfStretch> {
+    rows.into_iter().filter_map(|r| rmp_serde::from_slice(&r).ok()).collect()
 }
 
 /// "Start fresh": deletes all stretches, crashes, the self test and break logs, and resets the timeline.
@@ -320,7 +356,9 @@ fn parsed(rows: Vec<String>) -> Vec<PerfStretch> {
 pub fn perf_log_clear() {
     let Some(db) = app().and_then(|a| a.app_db()) else { return };
     let c = db.lock();
-    let tables = [(table(&c), "perf_stretches"), (crash_table(&c), "perf_crashes"), (selftest_table(&c), "perf_selftest"), (break_log_table(&c), "perf_break_logs")];
+    // Either schema can be cleared directly, without migrating discarded stretches.
+    let _ = c.execute("DELETE FROM perf_stretches", []);
+    let tables = [(crash_table(&c), "perf_crashes"), (selftest_table(&c), "perf_selftest"), (break_log_table(&c), "perf_break_logs")];
     for (made, name) in tables {
         if made.is_ok() {
             let _ = c.execute(&format!("DELETE FROM {name}"), []);
@@ -1757,38 +1795,53 @@ mod tests {
     }
 
     #[test]
-    fn rows_kept() {
-        let c = Connection::open_in_memory().unwrap();
-        assert!(rows(&c, 0).unwrap().is_empty(), "no table yet");
-        add(&c, 1_000, "a").unwrap();
-        add(&c, 2_000, "b").unwrap();
-        assert_eq!(rows(&c, 0).unwrap(), vec!["a", "b"]);
-        assert_eq!(rows(&c, 1_500).unwrap(), vec!["b"]);
-        // The full 14 days are kept, including a stretch right at the cutoff.
-        let fortnight = 14 * 24 * 60 * 60 * 1_000;
-        add(&c, 2_000 + fortnight, "c").unwrap();
-        assert_eq!(rows(&c, 0).unwrap(), ["b", "c"]);
-        add(&c, 2_001 + fortnight, "d").unwrap();
-        assert_eq!(rows(&c, 0).unwrap(), ["c", "d"]);
-
-        // Legacy row round trips.
+    fn migrates_stretches_once() {
+        let dir = nori_testdir::TempDir::new("perf");
+        let path = dir.join("app.db");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE perf_stretches(ended_ms INTEGER NOT NULL, row TEXT NOT NULL)").unwrap();
         // A row as the former Kotlin recorder wrote it.
         let old = r#"{"s":"off-playing","t0":1700000000000,"ms":600000,"cpu":1200,"wk":3000,"al":2048,"gc":1,"pss":150000,"uah":42000,"pct":1,"gma":152.5,"tmin":301,"tmax":305,"fr":0,"jk":0,"worst":41.5,"cfg":"engine exoplayer, on the CPU"}"#;
-        let s = &parsed(vec![old.into(), "not a stretch".into()])[..];
-        assert_eq!(s.len(), 1, "unreadable row skipped");
-        assert_eq!((s[0].state.as_str(), s[0].uah, s[0].gauge_ma, s[0].worst_ms), ("off-playing", Some(42_000), Some(152.5), 41.5));
-        let back: serde_json::Value = serde_json::from_str(&serde_json::to_string(&s[0]).unwrap()).unwrap();
-        assert_eq!(back, serde_json::from_str::<serde_json::Value>(old).unwrap());
-        let none = PerfStretch { uah: None, gauge_ma: None, ..s[0].clone() };
-        assert!(!serde_json::to_string(&none).unwrap().contains("uah"));
-        let why = PerfStretch {
+        let recent = PerfStretch {
             threads: vec![PerfThreadUse { name: "nori-track".into(), cpu_ms: 3, wakeups: 90, born: true }],
             out: Some(output()),
             rx: Some(1),
             tx: Some(0),
-            ..s[0].clone()
+            ..stretch("charging", 60_000)
         };
-        assert_eq!(parsed(vec![serde_json::to_string(&why).unwrap()]), [why]);
+        c.execute("INSERT INTO perf_stretches VALUES(1000, ?1), (1000, x'ff'), (1000, ?2)", params![old, serde_json::to_string(&recent).unwrap()]).unwrap();
+        let kept = parsed(rows(&c, 0).unwrap());
+        assert_eq!(kept.len(), 2);
+        assert_eq!((kept[0].state.as_str(), kept[0].uah, kept[0].gauge_ma, kept[0].worst_ms), ("off-playing", Some(42_000), Some(152.5), 41.5));
+        assert_eq!(kept[0], serde_json::from_str::<PerfStretch>(old).unwrap());
+        assert_eq!(kept[1], recent);
+        assert_eq!(c.query_row("SELECT unreadable FROM perf_stretches WHERE data IS NULL", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), [0xff]);
+        drop(c);
+
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(parsed(rows(&c, 1_000).unwrap()), kept);
+        assert_eq!(c.total_changes(), 0, "reopen leaves migrated stretches alone");
+        assert!(rows(&c, 1_001).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rows_kept() {
+        let c = Connection::open_in_memory().unwrap();
+        assert!(rows(&c, 0).unwrap().is_empty(), "no table yet");
+        let a = stretch("off-playing", 6_000);
+        let b = stretch("charging", 8_000);
+        add(&c, 1_000, &packed(&a).unwrap()).unwrap();
+        add(&c, 1_500, &[0xff]).unwrap();
+        add(&c, 2_000, &packed(&b).unwrap()).unwrap();
+        assert_eq!(parsed(rows(&c, 1_500).unwrap()), std::slice::from_ref(&b));
+        assert_eq!(parsed(rows(&c, 0).unwrap()), [a, b.clone()]);
+        // The full 14 days are kept, including a stretch right at the cutoff.
+        let fortnight = 14 * 24 * 60 * 60 * 1_000;
+        let (at_cutoff, past) = (stretch("off-paused", 9_000), stretch("off-playing", 10_000));
+        add(&c, 2_000 + fortnight, &packed(&at_cutoff).unwrap()).unwrap();
+        assert_eq!(parsed(rows(&c, 0).unwrap()), [b, at_cutoff.clone()]);
+        add(&c, 2_001 + fortnight, &packed(&past).unwrap()).unwrap();
+        assert_eq!(parsed(rows(&c, 0).unwrap()), [at_cutoff, past]);
 
         // Break logs keep latest.
         let c = Connection::open_in_memory().unwrap();
@@ -1899,7 +1952,7 @@ mod tests {
         assert_eq!(s.mem.as_ref().map(|m| m.native_kb), Some(80 * 1024));
         let lines: Vec<String> = page(vec![s.clone()], None).stretches[0].detail.lines().map(String::from).collect();
         assert!(lines.last().unwrap().starts_with("memory: PSS 100 MB = Java 20, native 80,"), "{lines:?}");
-        let back: PerfStretch = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
         assert_eq!(back.mem, s.mem);
 
         // Offloaded stretch reports wake lock and engine wakeups.
@@ -1919,7 +1972,7 @@ mod tests {
         s.wake_lock_ms = Some(12_000);
         s.engine_wakeups = Some(180);
         s.data_requests = Some(150);
-        let back: PerfStretch = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         let line = stretch_line(&s);
         assert!(
@@ -2114,7 +2167,7 @@ mod tests {
             s.evx = dropped;
             s.out = Some(PerfOutput { offloaded: true, ..output() });
             s.offloaded_ms = Some(2_700_000);
-            let back: PerfStretch = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
             assert_eq!(back, s);
             let printed = event_lines(&s);
             assert_eq!(printed[0], "(5 earlier events not kept)");

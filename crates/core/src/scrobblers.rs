@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::params;
+use rusqlite::{params, params_from_iter, ToSql};
 use serde_json::{json, Value};
 
 use crate::client::{Client, NetResult};
@@ -59,7 +59,7 @@ pub enum ScrobblerField {
 }
 
 impl ScrobblerField {
-    /// Its name in a form sent as JSON.
+    /// Its name in the iPhone and web forms.
     pub fn id(self) -> &'static str {
         match self {
             Self::Token => "token",
@@ -132,11 +132,9 @@ pub fn scrobbler_help_page(kind: ScrobblerKind) -> Option<String> {
     }
 }
 
-/// [`scrobbler_kinds`] with how each signs in, its help page and [`scrobbler_fields`], for a client
-/// reading JSON: `[{kind, signIn: "form"|"browser", help, fields: [{id, required, advanced}]}]`, each by its `id`.
-pub fn scrobbler_kinds_json() -> String {
-    let kinds: Vec<Value> = scrobbler_kinds()
-        .into_iter()
+/// Sign-in instructions and ordered fields shared by the iPhone and web forms.
+pub fn scrobbler_kinds_value() -> Value {
+    ScrobblerKind::ALL.iter().copied()
         .map(|k| {
             let fields: Vec<Value> = scrobbler_fields(k).into_iter().map(|a| json!({ "id": a.field.id(), "required": a.required, "advanced": a.advanced })).collect();
             let sign_in = match scrobbler_sign_in(k) {
@@ -145,21 +143,25 @@ pub fn scrobbler_kinds_json() -> String {
             };
             json!({ "kind": k.id(), "signIn": sign_in, "help": scrobbler_help_page(k), "fields": fields })
         })
-        .collect();
-    Value::from(kinds).to_string()
+        .collect()
 }
 
 /// What `form` holds in `field`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn scrobbler_form_value(form: &ScrobblerForm, field: ScrobblerField) -> String {
-    match field {
-        ScrobblerField::Token | ScrobblerField::ApiKey => &form.key,
-        ScrobblerField::Secret => &form.secret,
-        ScrobblerField::User => &form.user,
-        ScrobblerField::Password => &form.password,
-        ScrobblerField::Address => &form.url,
+    form.get(field).to_owned()
+}
+
+impl ScrobblerForm {
+    fn get(&self, field: ScrobblerField) -> &str {
+        match field {
+            ScrobblerField::Token | ScrobblerField::ApiKey => &self.key,
+            ScrobblerField::Secret => &self.secret,
+            ScrobblerField::User => &self.user,
+            ScrobblerField::Password => &self.password,
+            ScrobblerField::Address => &self.url,
+        }
     }
-    .clone()
 }
 
 /// `form` with `value` in `field`.
@@ -178,13 +180,12 @@ pub fn scrobbler_form_with(mut form: ScrobblerForm, field: ScrobblerField, value
 /// Whether every field `form`'s kind needs is filled.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn scrobbler_form_ready(form: &ScrobblerForm) -> bool {
-    scrobbler_fields(form.kind).into_iter().all(|a| !a.required || !scrobbler_form_value(form, a.field).trim().is_empty())
+    scrobbler_fields(form.kind).into_iter().all(|a| !a.required || !form.get(a.field).trim().is_empty())
 }
 
 impl ScrobblerForm {
-    /// A `kind` form from JSON naming each field by [`ScrobblerField::id`], and the token `approved` on
-    /// the service's page; None for an unknown kind.
-    pub fn from_json(kind: &str, fields: &Value, approved: &str) -> Option<ScrobblerForm> {
+    /// Read fields by [`ScrobblerField::id`] with the service’s approval token. Unknown kinds return None.
+    pub fn from_fields(kind: &str, fields: &Value, approved: &str) -> Option<ScrobblerForm> {
         let kind = ScrobblerKind::from_id(kind)?;
         let form = ScrobblerForm { kind, approved: approved.into(), ..Default::default() };
         Some(scrobbler_fields(kind).into_iter().fold(form, |form, a| scrobbler_form_with(form, a.field, fields[a.field.id()].as_str().unwrap_or_default().to_string())))
@@ -365,13 +366,35 @@ impl Core {
 
     /// Drops plays too old to send and those of accounts no longer on.
     fn waiting_trim(&self, on: &[SavedScrobbler], now_ms: i64) -> rusqlite::Result<()> {
-        let ids = |of: &dyn Fn(ScrobblerKind) -> bool| Value::from(on.iter().filter(|a| of(a.kind)).map(|a| a.id.as_str()).collect::<Vec<_>>()).to_string();
-        self.db.lock().execute(
-            "DELETE FROM scrobbles_waiting WHERE server=sid() AND (account NOT IN (SELECT value FROM json_each(?1))
-               OR ?2 - at_ms >= CASE WHEN account IN (SELECT value FROM json_each(?3)) THEN ?4 ELSE ?5 END)",
-            params![ids(&|_| true), now_ms, ids(&|k| k == ScrobblerKind::LastFm), OLDEST_MS, OLDEST_ELSEWHERE_MS],
-        )?;
-        Ok(())
+        let sql = |enabled: &str, lastfm: &str| format!(
+            "DELETE FROM scrobbles_waiting WHERE server=sid() AND
+               (?1 - at_ms >= CASE WHEN account IN ({lastfm}) THEN {OLDEST_MS} ELSE {OLDEST_ELSEWHERE_MS} END OR account NOT IN ({enabled}))"
+        );
+        let mut c = self.db.lock();
+        // Keep even two copies of each id below SQLite's historical limit of 999 parameters.
+        if on.len() < 500 {
+            let lastfm = on.iter().filter(|a| a.kind == ScrobblerKind::LastFm);
+            let slots = |n| {
+                let mut params = "?,".repeat(n);
+                params.pop();
+                params
+            };
+            let query = sql(&slots(on.len()), &slots(lastfm.clone().count()));
+            let ids = lastfm.chain(on).map(|a| &a.id as &dyn ToSql);
+            let args = std::iter::once(&now_ms as &dyn ToSql).chain(ids);
+            c.prepare_cached(&query)?.execute(params_from_iter(args))?;
+            return Ok(());
+        }
+        let tx = c.transaction()?;
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS active_scrobblers(id TEXT, lastfm INTEGER); DELETE FROM temp.active_scrobblers;")?;
+        {
+            let mut add = tx.prepare_cached("INSERT INTO temp.active_scrobblers VALUES(?1, ?2)")?;
+            for a in on {
+                add.execute(params![a.id, a.kind == ScrobblerKind::LastFm])?;
+            }
+        }
+        tx.execute(&sql("SELECT id FROM temp.active_scrobblers", "SELECT id FROM temp.active_scrobblers WHERE lastfm"), [now_ms])?;
+        tx.commit()
     }
 }
 
@@ -924,24 +947,23 @@ mod tests {
         assert_eq!((field(&f, "username"), field(&f, "authToken"), field(&f, "password")), (Some("Ann"), Some(token.as_str()), None));
     }
 
-    /// Each kind's form is ready once every field it asks but the address is filled; a form sent as JSON
-    /// keeps only those fields.
+    /// Each kind keeps only its own fields. Only the address may be blank.
     #[test]
     fn a_form_asks_each_kinds_fields() {
         let full = json!({ "token": "t", "apiKey": "k", "secret": "s", "user": "u", "password": "p", "address": "" });
         for kind in ScrobblerKind::ALL {
-            let form = ScrobblerForm::from_json(kind.id(), &full, "").unwrap();
+            let form = ScrobblerForm::from_fields(kind.id(), &full, "").unwrap();
             assert!(scrobbler_form_ready(&form), "{kind:?}");
             for f in scrobbler_fields(kind).into_iter().filter(|a| a.required).map(|a| a.field) {
                 assert!(!scrobbler_form_ready(&scrobbler_form_with(form.clone(), f, " ".into())), "{kind:?} without {f:?}");
             }
         }
-        let libre = ScrobblerForm::from_json("librefm", &full, "").unwrap();
+        let libre = ScrobblerForm::from_fields("librefm", &full, "").unwrap();
         assert_eq!((libre.key.as_str(), libre.secret.as_str(), libre.user.as_str()), ("", "", "u"));
-        let lastfm = ScrobblerForm::from_json("lastfm", &full, "tk").unwrap();
+        let lastfm = ScrobblerForm::from_fields("lastfm", &full, "tk").unwrap();
         assert_eq!((lastfm.key.as_str(), lastfm.user.as_str(), lastfm.approved.as_str()), ("k", "", "tk"));
-        assert_eq!(ScrobblerForm::from_json("listenbrainz", &full, "").unwrap().key, "t");
-        assert!(ScrobblerForm::from_json("other", &full, "").is_none());
+        assert_eq!(ScrobblerForm::from_fields("listenbrainz", &full, "").unwrap().key, "t");
+        assert!(ScrobblerForm::from_fields("other", &full, "").is_none());
     }
 
     #[test]
@@ -1132,6 +1154,31 @@ mod tests {
         let left: Vec<(String, String)> = c.core.db.lock().prepare("SELECT account, title FROM scrobbles_waiting").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         assert_eq!(left, [("fm".to_string(), "Tb".to_string())]);
+    }
+
+    #[test]
+    fn waiting_limits_apply_once_per_account_and_only_to_this_profile() {
+        for copies in [1, 1_000] {
+            let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+            let now = OLDEST_ELSEWHERE_MS;
+            let track = Track::of(&song("1")).unwrap();
+            for id in ["fm", "lb", "off", "other"] {
+                for age in [OLDEST_MS - 1, OLDEST_MS, OLDEST_ELSEWHERE_MS] {
+                    core.waiting_add(id, &track, now - age).unwrap();
+                }
+            }
+            core.db.lock().execute("UPDATE scrobbles_waiting SET server='s' WHERE account='other'", []).unwrap();
+            let mut accounts = vec![SavedScrobbler { id: "fm".into(), ..listenbrainz() }; copies];
+            accounts.extend([lastfm(), listenbrainz()]);
+            core.waiting_trim(&accounts, now).unwrap();
+            assert_eq!(core.waiting("fm").unwrap().len(), 1);
+            assert_eq!(core.waiting("lb").unwrap().len(), 2);
+            assert!(core.waiting("off").unwrap().is_empty());
+            core.waiting_trim(&[], now).unwrap();
+            let left: i64 = core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE server='s'", [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 3);
+            assert!(core.waiting("lb").unwrap().is_empty());
+        }
     }
 
     #[test]

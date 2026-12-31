@@ -325,7 +325,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: Load.Failed?, 
     val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
     val keys = rememberRowKeys(detail?.songs.orEmpty())
     val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
-    val albumStarred = rememberSeal(dev.nori.music.data.StarKind.ALBUM, album.key, album.starred, actions)
+    val albumStarred = rememberSeal(dev.nori.music.ffi.model.Starrable.ALBUM, album.key, album.starred, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(album.coverArt, CoverSize.FULL),
@@ -467,7 +467,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: Load.Failed?, acti
     }
     val songs = rememberSealed(ui?.detail?.songs.orEmpty(), actions)
     val top = rememberSealed(ui?.top.orEmpty(), actions)
-    val artistStarred = rememberSeal(dev.nori.music.data.StarKind.ARTIST, artist.key, artist.starred, actions)
+    val artistStarred = rememberSeal(dev.nori.music.ffi.model.Starrable.ARTIST, artist.key, artist.starred, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(artist.coverArt, CoverSize.FULL),
@@ -664,7 +664,7 @@ private fun PlaylistPage(
             // account can't keep it (the core's `favorites.rs`).
             val record = detail?.playlist?.starred ?: playlist.starred
             if (record != null) {
-                val sealed = rememberSeal(dev.nori.music.data.StarKind.PLAYLIST, playlist.key, record, actions)
+                val sealed = rememberSeal(dev.nori.music.ffi.model.Starrable.PLAYLIST, playlist.key, record, actions)
                 FavoriteButton(sealed) { actions.sealPlaylist(playlist, !sealed) }
             }
         },
@@ -697,7 +697,7 @@ private fun PlaylistPage(
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = matching, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> if (shown.rowsEditable) actions.rowEdits(playlist, own, shown.place(at)) else null }, keys = rowKeys, reorder = reorder,
+                    pageWhole = whole, removal = { at -> if (shown.rowsEditable) actions.rowRemoval(playlist, own, shown.place(at)) else null }, keys = rowKeys, reorder = reorder,
                 )
                 if (shown.detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }

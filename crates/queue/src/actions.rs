@@ -62,17 +62,27 @@ pub enum ShufflePlan {
 /// Shuffles `songs` with artists and albums spread apart (`mixes::weighted_shuffle_order`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn shuffle_plan(songs: Vec<Song>) -> ShufflePlan {
-    plan_shuffle(songs, seed_now())
+    plan_shuffle(&songs, seed_now())
 }
 
 /// Two songs or fewer cannot be spread: the player's shuffle.
-fn plan_shuffle(songs: Vec<Song>, seed: u64) -> ShufflePlan {
-    if songs.is_empty() {
-        ShufflePlan::Empty
-    } else if songs.len() > 2 {
-        ShufflePlan::Order { order: mixes::weighted_shuffle_order(&songs, seed).into_iter().map(|i| i as u32).collect() }
-    } else {
-        ShufflePlan::PlayerShuffle
+fn plan_shuffle(songs: &[Song], seed: u64) -> ShufflePlan {
+    match songs.len() {
+        0 => ShufflePlan::Empty,
+        1 | 2 => ShufflePlan::PlayerShuffle,
+        _ => ShufflePlan::Order { order: mixes::weighted_shuffle_order(songs, seed).into_iter().map(|i| i as u32).collect() },
+    }
+}
+
+impl Session {
+    /// Start a list at the picked index, or shuffle the whole list when no index was picked.
+    pub fn start_songs(&self, songs: Vec<Song>, start: Option<u32>, origin: Option<nori_model::PageOrigin>) -> crate::playlist::QueueChange {
+        let plan = start.is_none().then(|| plan_shuffle(&songs, seed_now()));
+        let ids = self.register_keys(songs);
+        match plan {
+            Some(ShufflePlan::Order { order }) => self.set_shuffled(ids, order, None, origin),
+            _ => self.set(ids, start, start.is_none(), origin),
+        }
     }
 }
 
@@ -80,11 +90,9 @@ fn plan_shuffle(songs: Vec<Song>, seed: u64) -> ShufflePlan {
 /// ones, up to [`RADIO`] songs. None when nothing follows the seed.
 pub fn radio_queue(seed: Song, songs: impl IntoIterator<Item = Song>, excluded: &[ItemKey]) -> Option<Vec<Song>> {
     let mut seen = std::collections::HashSet::from([seed.key()]);
-    let rest: Vec<Song> = songs.into_iter().filter(|s| !s.is_provider() && !excluded.contains(&s.key()) && seen.insert(s.key())).collect();
-    if rest.is_empty() {
-        return None;
-    }
-    Some(std::iter::once(seed).chain(rest).take(RADIO as usize).collect())
+    let rest = songs.into_iter().filter(|s| !s.is_provider() && !excluded.iter().any(|id| s.is(id)) && seen.insert(s.key()));
+    let queue: Vec<_> = std::iter::once(seed).chain(rest).take(RADIO as usize).collect();
+    (queue.len() > 1).then_some(queue)
 }
 
 /// A debug test-bridge reference: `album:<id>`, `song:<id>`, `search:<text>`, `downloaded:<n>` (n-th newest
@@ -166,17 +174,17 @@ mod tests {
     #[test]
     fn shuffle_spreads_artists_and_keeps_each_entry() {
         let songs = [("a", "A"), ("a", "A"), ("b", "B"), ("c", "B")].map(|(id, artist)| song(id, "t", artist, "b", "", 0));
-        assert_eq!(plan_shuffle(vec![], 1), ShufflePlan::Empty);
-        assert_eq!(plan_shuffle(songs[..1].to_vec(), 1), ShufflePlan::PlayerShuffle);
-        assert_eq!(plan_shuffle(songs[..2].to_vec(), 1), ShufflePlan::PlayerShuffle);
-        let ShufflePlan::Order { mut order } = plan_shuffle(songs.to_vec(), 9) else { panic!("expected a play order") };
+        assert_eq!(plan_shuffle(&[], 1), ShufflePlan::Empty);
+        assert_eq!(plan_shuffle(&songs[..1], 1), ShufflePlan::PlayerShuffle);
+        assert_eq!(plan_shuffle(&songs[..2], 1), ShufflePlan::PlayerShuffle);
+        let ShufflePlan::Order { mut order } = plan_shuffle(&songs, 9) else { panic!("expected a play order") };
         let artists: Vec<_> = order.iter().map(|&i| songs[i as usize].artist.as_str()).collect();
         assert!(artists.windows(2).all(|pair| pair[0] != pair[1]), "{artists:?}");
         order.sort_unstable();
         assert_eq!(order, [0, 1, 2, 3], "both entries of song a play once");
 
         let distinct: Vec<_> = (0..6).map(|i| song(&i.to_string(), "t", &format!("A{}", i % 2), "b", "", 0)).collect();
-        assert_ne!(plan_shuffle(distinct.clone(), 0), plan_shuffle(distinct, 9), "the seed changes the order");
+        assert_ne!(plan_shuffle(&distinct, 0), plan_shuffle(&distinct, 9), "the seed changes the order");
     }
 
     #[test]

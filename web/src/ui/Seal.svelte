@@ -4,12 +4,12 @@
   // outline in the quiet ink; a favorite it is the stamped seal in the accent, stamped down when the
   // click made it one. A seal that changes by itself (another song) is drawn, not stamped. Its glyph is the
   // size of the glyphs beside it (its row sets them), so its line is theirs; its target is 48 px.
-  import { library } from "../state/library.svelte";
+  import type { Starrable } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { what, id, source, on }: { what: "song" | "album" | "artist" | "playlist"; id: string; source: string | null | undefined; on: boolean } = $props();
+  let { what, id, source, on }: { what: Starrable; id: string; source: string | null | undefined; on: boolean } = $props();
   let stamp = $state(false);
 
   // A favorite taken off ends the stamp.
@@ -28,7 +28,7 @@
   onclick={(e) => {
     e.stopPropagation();
     stamp = !on;
-    void library.change({ kind: "star", what, id, source: source ?? undefined, on: !on }).then(() => player.refresh());
+    void player.star(what, id, source, !on);
   }}><Icon name={on ? "sealed" : "seal"} /></button
 >
 

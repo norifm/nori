@@ -2,10 +2,12 @@
   // The main list keeps the group as one profile. Its accounts are ordered separately within each
   // role, while the core owns the saved order and which accounts may change role.
   import type { Tween } from "svelte/motion";
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { folder } from "../state/folder.svelte";
   import { reading } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
+  import { profileName } from "../state/sources.svelte";
   import type { Place, Profile, ProfileRow } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -34,7 +36,7 @@
   const page = reading("settings", () => group.id, async (id) => {
     // Refresh with the parent list so the two reads see the same saved membership.
     void members;
-    return JSON.parse(await ask<string>("profile", id)) as { playback: Choice[]; candidates: Profile[] };
+    return unpack<{ playback: Choice[]; candidates: Profile[] }>(await ask("profile", id));
   });
   const accounts = $derived((page.data?.playback ?? []).flatMap((choice) => {
     const profile = members.find((p) => p.id === choice.id);
@@ -66,7 +68,7 @@
   function changeRole(choice: Choice) {
     return save(async () => {
       await ui.opening(async () => {
-        if (await ask<boolean>("group_playback_only", group.id, choice.id, !choice.on)) {
+        if (await ask("group_playback_only", group.id, choice.id, !choice.on)) {
           remote.switched();
           void folder.opened();
         }
@@ -89,7 +91,7 @@
     if (to < 0 || to >= list.length || from === to) return;
     const { profile } = list[from];
     return save(async () => {
-      const target = JSON.parse(await ask<string>("group_member_place", group.id, profile.id, to)) as Place | null;
+      const target = unpack<Place | null>(await ask("group_member_place", group.id, profile.id, to));
       return !!target && place(profile, target);
     });
   }
@@ -140,7 +142,7 @@
       <button class="mark" disabled={!editable} data-hint aria-label={W.profileIcon} onclick={() => pick(group)}>
         <ProfileMark icon={group.icon} letter={group.letter} kind={group.kind} picture={group.picture} side={36} />
       </button>
-      <h2 class="clip" id="group-title">{group.label || W.provider(group.kind)}</h2>
+      <h2 class="clip" id="group-title">{profileName(group)}</h2>
       {#if editable}<button class="glyph" data-hint aria-label={W.editGroup} onclick={() => edit(group.id)}><Icon name="edit-pencil" /></button>{/if}
       <button class="glyph" data-hint aria-label={W.close} onclick={dismiss}><Icon name="xmark" /></button>
     </header>
@@ -186,7 +188,7 @@
         <div class="group add">
           <button class="group-row" id="group-add-profile" aria-haspopup="menu" disabled={busy}
             onclick={(e) => ui.drop(e, page.data!.candidates.map((p) => ({
-              label: p.label || W.provider(p.kind), line: p.user, mark: p, run: () => save(() => place(p, { group: group.id, before: null })),
+              label: profileName(p), line: p.user, mark: p, run: () => save(() => place(p, { group: group.id, before: null })),
             })))}><Icon name="plus" />{W.addProfiles}</button>
         </div>
       {/if}

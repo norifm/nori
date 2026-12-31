@@ -5,7 +5,6 @@ mod app;
 mod art;
 mod backend;
 mod chrome;
-mod i18n_gen;
 mod keys;
 mod lyrics;
 mod menu;
@@ -96,7 +95,7 @@ pub(crate) fn held_or_said(opened: Result<folder::Opened, folder::FolderError>) 
 
 fn run() {
     // The settings' language comes once they are read; the terminal may end before.
-    i18n_gen::set_language(nori_core::settings::Language::System.resolve(&nori_core::settings::system_locale_from_env()));
+    nori_words::set_language(nori_core::settings::Language::System.resolve(&nori_core::settings::system_locale_from_env()));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--sync") {
         sync_control::main(args);

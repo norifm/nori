@@ -87,8 +87,13 @@ pub(crate) fn own_address(cover: &str, size: u32) -> Option<String> {
 /// for a letter without a picture, and for a picture still on its way from another device.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_picture(data_dir: String, profile: crate::settings::SavedServer, size: u32) -> Option<String> {
+    profile_picture_in(std::path::Path::new(&data_dir), &profile, size)
+}
+
+/// Resolve the picture without copying a saved profile or its credentials.
+pub fn profile_picture_in(data_dir: &std::path::Path, profile: &crate::settings::SavedServer, size: u32) -> Option<String> {
     match profile.icon {
-        crate::settings::ProfileIcon::Picture => crate::pictures::profile_picture_path(std::path::Path::new(&data_dir), &profile).filter(|p| p.exists()).map(|p| crate::local::cover_address(&p.to_string_lossy())),
+        crate::settings::ProfileIcon::Picture => crate::pictures::profile_picture_path(data_dir, profile).filter(|p| p.exists()).map(|p| crate::local::cover_address(&p.to_string_lossy())),
         crate::settings::ProfileIcon::Letter => profile.picture.as_deref().and_then(|p| own_address(p, size)),
         _ => None,
     }
@@ -153,26 +158,7 @@ impl Core {
     /// provider's image server keeps ready for `size` ([`ready_size`]), else as the provider of the source
     /// it names ([`crate::Keyed::of_source`]) makes it. None for a source the profile does not have.
     pub fn cover_address(&self, id: String, size: u32) -> Option<String> {
-        if id.starts_with("file://") && self.rules.read().asks {
-            return None;
-        }
-        let key = crate::ItemKey::from_text(&id);
-        let hosted = self.provider.read().hosted;
-        if let Some(source) = &key.source {
-            match self.source(source) {
-                Some(member) => return member.core.cover_address(key.id, size),
-                // A paired player may have no copy of this group member.
-                // HTTPS artwork is self-contained. Never treat a foreign file
-                // path or an opaque server id as an address on this device.
-                None if key.id.starts_with("https://") => return own_address(&key.id, size),
-                // A member of the host's group, which the host finds by the whole name.
-                None if hosted => {}
-                None => return None,
-            }
-        }
-        let provider = self.provider();
-        let own = own_address(&key.id, ready_size(provider.cover_sizes(), size));
-        Some(own.unwrap_or_else(|| provider.cover_address(self, if hosted { &id } else { &key.id }, size)))
+        self.cover_address_for(&id, size)
     }
 
     /// What the cover addresses of each of the profile's sources start with: its own first, then each
@@ -185,6 +171,30 @@ impl Core {
 }
 
 impl Core {
+    /// Resolve a row's cover without copying its key or source.
+    pub fn cover_address_for(&self, id: &str, size: u32) -> Option<String> {
+        if id.starts_with("file://") && self.rules.read().asks {
+            return None;
+        }
+        let (own, source) = crate::ItemKey::parts(id);
+        let hosted = self.provider.read().hosted;
+        if let Some(source) = source {
+            match self.source(source) {
+                Some(member) => return member.core.cover_address_for(own, size),
+                // A paired player may have no copy of this group member.
+                // HTTPS artwork is self-contained. Never treat a foreign file
+                // path or an opaque server id as an address on this device.
+                None if own.starts_with("https://") => return own_address(own, size),
+                // A member of the host's group, which the host finds by the whole name.
+                None if hosted => {}
+                None => return None,
+            }
+        }
+        let provider = self.provider();
+        let address = own_address(own, ready_size(provider.cover_sizes(), size));
+        Some(address.unwrap_or_else(|| provider.cover_address(self, if hosted { id } else { own }, size)))
+    }
+
     /// The addresses of `arts` at both sizes ([`cover_wants`]).
     pub(crate) fn cover_urls(&self, arts: Vec<String>) -> Vec<String> {
         let mut urls: Vec<String> = cover_wants(arts).into_iter().filter_map(|w| self.cover_address(w.id, w.size)).collect();
@@ -197,8 +207,8 @@ impl Core {
     /// that stand in while it comes ([`cover_stand_ins`]), but not its own again (a provider's picture
     /// of one size only). None for a source the profile does not have.
     pub fn cover_addresses(&self, id: &str, px: u32) -> Option<(String, Vec<String>)> {
-        let own = self.cover_address(id.to_string(), cover_rendition(px))?;
-        let stand_ins = cover_stand_ins(px).into_iter().filter_map(|s| self.cover_address(id.to_string(), s)).filter(|a| *a != own).collect();
+        let own = self.cover_address_for(id, cover_rendition(px))?;
+        let stand_ins = cover_stand_ins(px).into_iter().filter_map(|s| self.cover_address_for(id, s)).filter(|a| *a != own).collect();
         Some((own, stand_ins))
     }
 }

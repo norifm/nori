@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pack, unpack, same } from "../records";
   import { keyAt } from "../state/keys";
   // Every album in the order `sort` (the server's name for it), or with `favorites` the starred ones, read a
   // page after another once the first is in: a grid of cards or, in the Artist order (`artistRows`), a shelf
@@ -8,7 +9,7 @@
   import type { Snippet } from "svelte";
   import { untrack } from "svelte";
   import * as rpc from "../rpc";
-  import { ask, askShowing } from "../rpc";
+  import { ask, latest, paged } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { itemHref, itemKey } from "../state/route.svelte";
@@ -25,10 +26,10 @@
   let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet } = $props();
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
-  const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
+  const filterBytes = $derived(filterEmpty(metaFilter) ? undefined : pack(metaFilter));
   type GridPage = { albums?: Album[]; more?: boolean } | null;
   const page = (first: boolean, shown: (part: GridPage) => void = () => {}) =>
-    askShowing<GridPage>("album_page_showing", [list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope)], shown);
+    paged("album_page_showing", [list, sort, favorites, first, filterBytes, reversed, scope && pack(scope)], shown);
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
   const first = reading(top, () => top, (_, shown: (part: GridPage) => void) => page(true, shown));
@@ -40,19 +41,19 @@
   });
   /** The pages after the first, and the question they answer. */
   let rest = $state.raw<Album[]>([]);
-  const question = $derived(JSON.stringify([sort, reversed, favorites, metaJson, scope]));
-  let restOf = "";
+  const question = $derived({ sort, reversed, favorites, filterBytes, scope });
+  let restOf: typeof question | undefined;
   /** The worker the grid was last read anew for. */
   let of = rpc.workers;
   $effect(() => {
     const p = first.data;
     // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
     // short would lose the place in it. Another order or filter starts over.
-    const same = restOf === untrack(() => question);
+    const unchanged = same(restOf, untrack(() => question));
     restOf = untrack(() => question);
-    const before = same ? untrack(() => rest.length) : 0;
+    const before = unchanged ? untrack(() => rest.length) : 0;
     let read: Album[] = [];
-    if (!same || !p?.more) rest = read;
+    if (!unchanged || !p?.more) rest = read;
     let gone = false;
     void (async () => {
       // An album the server moved between two pages comes once.
@@ -96,11 +97,8 @@
   $effect(() => {
     const all = albums;
     if (sort !== "artistRows" || !all.length) return void (grouped = { of: all, starts: [] });
-    let gone = false;
-    void ask<string>("artist_rows", JSON.stringify(all.map((a) => ({ id: a.id, artist: a.artist, artistId: a.artistId })))).then((s) => !gone && (grouped = { of: all, starts: JSON.parse(s) }));
-    return () => {
-      gone = true;
-    };
+    const fields = all.map((a) => ({ id: a.id, artist: a.artist, artistId: a.artistId }));
+    return latest(ask("artist_rows", pack(fields)), (s) => (grouped = { of: all, starts: unpack(s) }));
   });
   // The starts cut only the albums they were found in: a newer list waits for its own.
   const shelves = $derived.by(() => {

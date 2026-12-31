@@ -2,98 +2,63 @@
 
 use serde::Deserialize;
 
-use crate::cache_policy::Page;
+use crate::cache_policy::{Page, Read};
 use crate::client::NetResult;
 use crate::{lyrics, Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, CoreError, DiscTitle, Directory, Genre, MusicFolder, PlayQueue, Playlist, PlaylistDetail, RadioStation, Result, SearchResult, ServerInfo, Song, Starred};
 
-/// How an answer becomes a page.
-#[derive(Clone, Copy)]
-pub(super) enum Parser {
-    AlbumList,
-    Artists,
-    Album,
-    AlbumSongs,
-    Artist,
-    ArtistInfo,
-    Songs,
-    OneSong,
-    Playlists,
-    Playlist,
-    PlaylistSongs,
-    Starred,
-    Genres,
-    Radio,
-    Lyrics,
-    Indexes,
-    Directory,
-    Search,
-    Folders,
-    Status,
-    Share,
-    Queue,
-}
-
 /// Parses a cached `getPlaylists` response body without a client.
 pub(crate) fn playlists(body: &[u8]) -> Option<Vec<Playlist>> {
-    match page(Parser::Playlists, parse(body).ok()?).ok()? {
+    match page(&Read::PlaylistList, parse(body).ok()?).ok()? {
         Page::Playlists { v } => Some(v),
         _ => None,
     }
 }
 
-/// `r` as the page `parser` makes of it.
-pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
-    Ok(match parser {
-        Parser::AlbumList => Page::Albums { v: r.album_list2.unwrap_or_default().album },
-        Parser::Artists => Page::Artists { v: r.artists.unwrap_or_default().artists() },
-        Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().folders() },
-        Parser::Album => Page::AlbumPage { v: r.album()?.into() },
-        Parser::AlbumSongs => Page::Songs { v: r.album()?.song },
-        Parser::Artist => Page::ArtistPage { v: listed(r.artist.filter(|a| !a.artist.id.is_empty()), "artist")?.into() },
-        Parser::ArtistInfo => Page::About { v: r.artist_info2.unwrap_or_default().into() },
-        Parser::Songs => Page::Songs { v: r.songs() },
-        Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
-        Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist.into_iter().filter(|p| !crate::jam_share::is_jam_playlist(&p.playlist.name)).map(|p| p.with_cover(&r.kind).playlist).collect() },
-        Parser::Playlist => {
+/// Read a response directly, including from the cache, without rebuilding request parameters.
+pub(super) fn page(read: &Read, r: Response) -> NetResult<Page> {
+    Ok(match read {
+        Read::SearchMore { kind: crate::search::SearchKind::Playlists, .. }
+        | Read::HomeFeed | Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums => {
+            return Err(crate::transport::NetError::Parse { reason: "This page has no Subsonic endpoint".into() });
+        }
+        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } => Page::Albums { v: r.album_list2.unwrap_or_default().album },
+        Read::ArtistIndex => Page::Artists { v: r.artists.unwrap_or_default().artists() },
+        Read::FolderIndex => Page::Artists { v: r.indexes.unwrap_or_default().folders() },
+        Read::AlbumById { .. } => Page::AlbumPage { v: r.album()?.into() },
+        Read::AlbumSongs { .. } => Page::Songs { v: r.album()?.song },
+        Read::ArtistById { .. } => Page::ArtistPage { v: listed(r.artist.filter(|a| !a.artist.id.is_empty()), "artist")?.into() },
+        Read::ArtistAbout { .. } | Read::SimilarArtists { .. } => Page::About { v: r.artist_info2.unwrap_or_default().into() },
+        Read::RandomSongs { .. } | Read::SongsByGenre { .. } | Read::SimilarSongs { .. } | Read::SimilarToArtist { .. } | Read::TopSongs { .. } => Page::Songs { v: r.songs() },
+        Read::SongById { .. } => Page::OneSong { v: r.songs().into_iter().next() },
+        Read::PlaylistList => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist.into_iter().filter(|p| !crate::jam_share::is_jam_playlist(&p.playlist.name)).map(|p| p.with_cover(&r.kind).playlist).collect() },
+        Read::PlaylistById { .. } => {
             // One naming none is no playlist either: kept, it would empty the page.
             let p = listed(r.playlist.filter(|p| !p.playlist.id.is_empty()), "playlist")?.with_cover(&r.kind);
             Page::PlaylistPage { v: PlaylistDetail::new(p.playlist, dated_songs(p.entry)) }
         }
-        Parser::PlaylistSongs => Page::Songs { v: dated_songs(listed(r.playlist, "playlist")?.entry) },
-        Parser::Starred => Page::StarredPage { v: r.starred2.unwrap_or_default().into() },
-        Parser::Genres => {
+        Read::PlaylistSongs { .. } => Page::Songs { v: dated_songs(listed(r.playlist, "playlist")?.entry) },
+        Read::StarredItems => Page::StarredPage { v: r.starred2.unwrap_or_default().into() },
+        Read::GenreList => {
             let mut v = r.genres.unwrap_or_default().genre;
             v.sort_by_key(|g| std::cmp::Reverse(g.song_count));
             Page::Genres { v }
         }
-        Parser::Radio => Page::Stations { v: r.internet_radio_stations.unwrap_or_default().station },
-        Parser::Lyrics => Page::LyricsPage { v: lyrics::build(r.lyrics_list.unwrap_or_default().structured_lyrics) },
-        Parser::Directory => Page::DirectoryPage { v: r.directory.unwrap_or_default().into() },
-        Parser::Search => Page::Found { v: listed(r.search_result3, "searchResult3")?.into() },
-        Parser::Folders => Page::Folders { v: r.music_folders.unwrap_or_default().music_folder },
-        Parser::Status => Page::Status { v: r.server() },
-        Parser::Share => {
+        Read::RadioList => Page::Stations { v: r.internet_radio_stations.unwrap_or_default().internet_radio_station },
+        Read::LyricsBySong { .. } => Page::LyricsPage { v: lyrics::build(r.lyrics_list.unwrap_or_default().structured_lyrics) },
+        Read::FolderById { .. } => Page::DirectoryPage { v: r.directory.unwrap_or_default().into() },
+        Read::Search { .. } | Read::SearchMore { .. } | Read::SongPage { .. } => Page::Found { v: listed(r.search_result3, "searchResult3")?.into() },
+        Read::MusicFolders => Page::Folders { v: r.music_folders.unwrap_or_default().music_folder },
+        Read::Ping | Read::NowPlaying { .. } => Page::Status { v: r.server() },
+        Read::ShareLink { .. } => {
             let url = r.shares.and_then(|s| s.share.into_iter().next()).map(|s| s.url).filter(|u| !u.is_empty());
             Page::ShareUrl { v: url.ok_or(CoreError::Parse { reason: "The server did not return a share URL".into() })? }
         }
-        Parser::Queue => {
+        Read::PullQueue => {
             let q = r.play_queue.unwrap_or_default();
             let by = q.changed_by.clone();
             Page::Queue { v: q.into(), by }
         }
     })
-}
-
-/// The share a `createShare` answer made: its id and the address of its page, as the server names it.
-pub(super) fn made_share(body: &[u8]) -> Result<(String, String)> {
-    let share = parse(body)?.shares.and_then(|s| s.share.into_iter().next()).filter(|s| !s.id.is_empty());
-    share.map(|s| (s.id, s.url)).ok_or(CoreError::Parse { reason: "no share in response".into() })
-}
-
-/// The playlist an answer holds (`createPlaylist`'s, `getPlaylist`'s): its id and its songs, in order.
-pub(super) fn playlist(body: &[u8]) -> Result<(String, Vec<Song>)> {
-    let p = parse(body)?.playlist.filter(|p| !p.playlist.id.is_empty()).ok_or(CoreError::Parse { reason: "no playlist in response".into() })?;
-    Ok((p.playlist.id, dated_songs(p.entry)))
 }
 
 pub(super) fn playback_reports(body: &[u8]) -> Result<bool> {
@@ -123,6 +88,18 @@ fn listed<T>(list: Option<T>, name: &str) -> Result<T> {
 }
 
 impl Response {
+    /// The share's id and the address of its page, as the server names it.
+    pub(super) fn made_share(self) -> Result<(String, String)> {
+        let share = self.shares.and_then(|s| s.share.into_iter().next()).filter(|s| !s.id.is_empty());
+        share.map(|s| (s.id, s.url)).ok_or_else(|| CoreError::Parse { reason: "no share in response".into() })
+    }
+
+    /// Jam shares only need the playlist and song ids, in order.
+    pub(super) fn playlist(self) -> Result<(String, Vec<String>)> {
+        let p = self.playlist.filter(|p| !p.playlist.id.is_empty()).ok_or_else(|| CoreError::Parse { reason: "no playlist in response".into() })?;
+        Ok((p.playlist.id, p.entry.into_iter().map(|s| s.item.id).collect()))
+    }
+
     /// What the server says it is; its name (`navidrome`) empty when it gives none.
     pub(super) fn server(&self) -> ServerInfo {
         ServerInfo { version: self.version.clone(), server_type: self.kind.clone(), server_version: self.server_version.clone(), open_subsonic: self.open_subsonic }
@@ -269,22 +246,16 @@ struct PlaylistWire {
     entry: Vec<Dated<Song>>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Albums {
-    album: Vec<Album>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Songs {
-    song: Vec<Song>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Index {
-    artist: Vec<Artist>,
+// Subsonic wraps each array in an object. An empty object means an empty
+// list, while the enclosing Option still distinguishes a missing answer.
+macro_rules! lists {
+    ($($name:ident { $field:ident: $item:ty })*) => {$(
+        #[derive(Deserialize, Default)]
+        #[serde(default, rename_all = "camelCase")]
+        struct $name {
+            $field: Vec<$item>,
+        }
+    )*};
 }
 
 #[derive(Deserialize, Default)]
@@ -294,23 +265,16 @@ struct Artists {
     shortcut: Option<Vec<Artist>>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Playlists {
-    playlist: Vec<PlaylistWire>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Genres {
-    genre: Vec<Genre>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Stations {
-    #[serde(rename = "internetRadioStation")]
-    station: Vec<RadioStation>,
+lists! {
+    Albums { album: Album }
+    Songs { song: Song }
+    Index { artist: Artist }
+    Playlists { playlist: PlaylistWire }
+    Genres { genre: Genre }
+    Stations { internet_radio_station: RadioStation }
+    LyricsList { structured_lyrics: lyrics::Structured }
+    Folders { music_folder: MusicFolder }
+    Shares { share: Share }
 }
 
 #[derive(Deserialize, Default)]
@@ -322,18 +286,6 @@ struct ArtistInfoWire {
     large_image_url: Option<String>,
     medium_image_url: Option<String>,
     similar_artist: Vec<Artist>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct LyricsList {
-    structured_lyrics: Vec<lyrics::Structured>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct Folders {
-    music_folder: Vec<MusicFolder>,
 }
 
 /// getMusicDirectory mixes folders and songs in one `child` list, told apart by `isDir`.
@@ -361,12 +313,6 @@ struct AlbumInfoWire {
     large_image_url: String,
     medium_image_url: String,
     small_image_url: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Shares {
-    share: Vec<Share>,
 }
 
 #[derive(Deserialize, Default)]
@@ -562,7 +508,6 @@ impl Artists {
     }
 }
 
-
 impl From<Found> for SearchResult {
     fn from(mut f: Found) -> Self {
         // octo-fiesta puts zero in search3 even for artists with releases in getArtist.
@@ -683,7 +628,7 @@ mod tests {
             let item = serde_json::json!({"id":"road", "coverArt":id, "changed":changed});
             let body = serde_json::json!({"subsonic-response":{"status":"ok", "type":kind, "playlists":{"playlist":[item]}, "playlist":item}}).to_string();
             let list = playlists(body.as_bytes()).unwrap();
-            let Page::PlaylistPage { v } = page(Parser::Playlist, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("playlist") };
+            let Page::PlaylistPage { v } = page(&Read::PlaylistById { id: "road".into() }, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("playlist") };
             assert_eq!(list[0].cover_art, v.playlist.cover_art);
             list[0].cover_art.clone().unwrap()
         };
@@ -698,8 +643,8 @@ mod tests {
     fn playlist_songs_keep_when_they_were_starred() {
         let body = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"loved","entry":[
             {"id":"a","title":"A","starred":"2026-03-01T10:00:00.5Z"},{"id":"b","title":"B"},{"id":"c","title":"C","starred":"someday"}]}}}"#;
-        for parser in [Parser::Playlist, Parser::PlaylistSongs] {
-            let songs = match page(parser, parse(body.as_bytes()).unwrap()).unwrap() {
+        for read in [Read::PlaylistById { id: "loved".into() }, Read::PlaylistSongs { id: "loved".into() }] {
+            let songs = match page(&read, parse(body.as_bytes()).unwrap()).unwrap() {
                 Page::PlaylistPage { v } => v.songs,
                 Page::Songs { v } => v,
                 _ => panic!("songs"),
@@ -714,13 +659,17 @@ mod tests {
     #[test]
     fn an_answer_without_its_list_is_an_error() {
         const BARE: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
-        for parser in [Parser::Search, Parser::Playlists, Parser::Playlist, Parser::PlaylistSongs, Parser::Album, Parser::AlbumSongs, Parser::Artist] {
-            assert!(page(parser, parse(BARE.as_bytes()).unwrap()).is_err());
+        for read in [
+            Read::Search { query: String::new(), songs: 1, albums: 1, artists: 1 }, Read::PlaylistList,
+            Read::PlaylistById { id: "p1".into() }, Read::PlaylistSongs { id: "p1".into() },
+            Read::AlbumById { id: "al1".into() }, Read::AlbumSongs { id: "al1".into() }, Read::ArtistById { id: "ar1".into() },
+        ] {
+            assert!(page(&read, parse(BARE.as_bytes()).unwrap()).is_err());
         }
         assert!(found(BARE.as_bytes()).is_err());
         let empty = r#"{"subsonic-response":{"status":"ok","searchResult3":{},"playlists":{},"playlist":{"id":"p1","name":"Road"}}}"#;
-        assert!(matches!(page(Parser::Playlists, parse(empty.as_bytes()).unwrap()), Ok(Page::Playlists { v }) if v.is_empty()));
-        assert!(matches!(page(Parser::PlaylistSongs, parse(empty.as_bytes()).unwrap()), Ok(Page::Songs { v }) if v.is_empty()));
+        assert!(matches!(page(&Read::PlaylistList, parse(empty.as_bytes()).unwrap()), Ok(Page::Playlists { v }) if v.is_empty()));
+        assert!(matches!(page(&Read::PlaylistSongs { id: "p1".into() }, parse(empty.as_bytes()).unwrap()), Ok(Page::Songs { v }) if v.is_empty()));
         assert!(found(empty.as_bytes()).unwrap().songs.is_empty());
     }
 
@@ -757,13 +706,13 @@ mod tests {
             r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","type":"Subtidal","openSubsonic":true,
             "starred2":{lists},"searchResult3":{lists},"albumList2":{{"album":[{album}]}},"playlist":{{"id":"p1","name":"P","entry":[{song}]}}}}}}"#
         );
-        let read = |parser| page(parser, parse(body.as_bytes()).unwrap()).unwrap();
+        let read = |asked| page(&asked, parse(body.as_bytes()).unwrap()).unwrap();
         let at = Some(1_796_119_200_000);
-        let Page::StarredPage { v } = read(Parser::Starred) else { panic!("favorites") };
+        let Page::StarredPage { v } = read(Read::StarredItems) else { panic!("favorites") };
         assert_eq!((v.artists[0].starred_at, v.albums[0].starred_at, v.songs[0].starred_at), (at, at, at));
-        let Page::Songs { v } = read(Parser::PlaylistSongs) else { panic!("a playlist's songs") };
+        let Page::Songs { v } = read(Read::PlaylistSongs { id: "p1".into() }) else { panic!("a playlist's songs") };
         assert_eq!((v[0].starred, v[0].starred_at), (true, at));
-        let Page::Albums { v } = read(Parser::AlbumList) else { panic!("albums") };
+        let Page::Albums { v } = read(Read::FavouriteAlbums { size: 1 }) else { panic!("albums") };
         assert!(v[0].starred);
         let found = found(body.as_bytes()).unwrap();
         assert!(found.artists[0].starred && found.albums[0].starred && found.songs[0].starred);
@@ -777,10 +726,10 @@ mod tests {
         let body = r#"{"subsonic-response":{"status":"ok","type":"Subtidal","serverVersion":"1.2.0","starred2":{
             "artist":[{"id":"ar9","name":"Artist A","starred":"2023-01-15T10:00:00.000Z","starredAt":"2023-01-15T10:00:00.000Z","starred":"2023-01-15T10:00:00.000Z"}],
             "album":[{"id":"al456","name":"Album One","starred":"2023-01-15T10:00:00.000Z","starred":"2023-01-15T10:00:00.000Z"}]}}}"#;
-        let Page::StarredPage { v } = page(Parser::Starred, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
+        let Page::StarredPage { v } = page(&Read::StarredItems, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
         assert_eq!((v.artists[0].starred_at, v.albums[0].starred_at), (Some(1_673_776_800_000), Some(1_673_776_800_000)));
         let undated = body.replace("2023-01-15T10:00:00.000Z", "not a date");
-        let Page::StarredPage { v } = page(Parser::Starred, parse(undated.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
+        let Page::StarredPage { v } = page(&Read::StarredItems, parse(undated.as_bytes()).unwrap()).unwrap() else { panic!("favorites") };
         assert!(v.artists[0].starred && v.artists[0].starred_at.is_none());
         for conflicting in [r#""starred":"2024-01-15T10:00:00.000Z""#, r#""starred":false"#, r#""id":"other""#] {
             let invalid = body.replacen(r#""starred":"2023-01-15T10:00:00.000Z""#, conflicting, 1);
@@ -794,7 +743,7 @@ mod tests {
             "artist":[{"id":"ar1","name":"Bjork","starred":"2026-12-01T10:00:00Z"}],
             "album":[{"id":"al1","name":"Debut","starred":"2026-12-02T10:00:00.5Z"},{"id":"al2","name":"Post"}],
             "song":[{"id":"s1","title":"Human Behaviour","starred":"not a date"}]}}}"#;
-        let Ok(Page::StarredPage { v }) = page(Parser::Starred, parse(body.as_bytes()).unwrap()) else { panic!("a favorites page") };
+        let Ok(Page::StarredPage { v }) = page(&Read::StarredItems, parse(body.as_bytes()).unwrap()) else { panic!("a favorites page") };
         assert_eq!(v.artists[0].starred_at, Some(1_796_119_200_000));
         assert_eq!(v.albums.iter().map(|a| (a.starred, a.starred_at)).collect::<Vec<_>>(), [(true, Some(1_796_205_600_500)), (true, None)], "a favorite without a date is starred still");
         assert_eq!((v.songs[0].starred, v.songs[0].starred_at), (true, None));

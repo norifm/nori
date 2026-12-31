@@ -138,7 +138,7 @@ impl RemotePlayer for HostPlayer {
             Op::Remove { index, .. } => h.remove_here(index as usize),
             Op::Clear => h.clear_here(),
             Op::RestoreCleared => {
-                h.restore_all_here();
+                h.restore_here(None);
             }
             Op::RestoreQueue { id } => h.restore_previous_here(id),
             Op::DismissQueue { id, back } => {
@@ -350,7 +350,7 @@ impl Media {
     pub(crate) fn new(mpris: Arc<nori_mpris::Mpris>, covers: Option<Arc<nori_covers::loader::Loader>>, core: Arc<nori_core::Core>) -> Media {
         let read = covers.map(|covers| {
             Arc::new(move |id: &str| {
-                let url = core.cover_address(id.to_string(), nori_core::covers::cover_rendition(NOW_COVER_PX))?;
+                let url = core.cover_address_for(id, nori_core::covers::cover_rendition(NOW_COVER_PX))?;
                 read_cover(&covers, &url)
             }) as Arc<ReadCover>
         });

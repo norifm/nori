@@ -10,7 +10,7 @@ use std::path::Path;
 
 use nori_model::{Album, Artist, ArtistRef, ReleaseDate, Song};
 
-use crate::tags::Tags;
+use crate::tags::{extend_unique, Tags};
 use crate::Fnv;
 
 /// A music file as a scan kept it.
@@ -44,19 +44,17 @@ pub fn song_row(id: &str) -> Option<i64> {
 }
 
 fn album_id(key: &str) -> String {
-    format!("local-al-{}", Fnv::hex(key))
-}
-
-fn artist_id(name: &str) -> String {
-    format!("local-ar-{}", Fnv::hex(&name.to_lowercase()))
+    format!("local-al-{:016x}", Fnv::of(key))
 }
 
 /// Names a cover picture goes by beside the music, the most likely first.
 const COVER_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
 
 /// Cover candidate state for a single directory while scanning pictures in slice order.
-#[derive(Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 enum DirCover<'a> {
+    #[default]
+    Empty,
     /// Exactly one non-standard picture seen so far.
     Only(&'a String),
     /// Two or more non-standard pictures seen and no standard cover name yet.
@@ -66,86 +64,71 @@ enum DirCover<'a> {
 }
 
 impl<'a> DirCover<'a> {
-    fn consider(current: Option<Self>, path: &'a String) -> Self {
+    fn consider(&mut self, path: &'a String) {
         let rank = Path::new(path)
             .file_stem()
             .and_then(|s| s.to_str())
             .and_then(|stem| COVER_NAMES.iter().position(|n| stem.eq_ignore_ascii_case(n)));
-        match (current, rank) {
-            (Some(DirCover::Named(best, prev)), Some(r)) if best <= r => DirCover::Named(best, prev),
-            (_, Some(r)) => DirCover::Named(r, path),
-            (None, None) => DirCover::Only(path),
-            (Some(DirCover::Only(_)), None) => DirCover::MultipleUnnamed,
-            (Some(state), None) => state,
-        }
+        *self = match (*self, rank) {
+            (Self::Named(best, _), Some(r)) if best <= r => return,
+            (_, Some(r)) => Self::Named(r, path),
+            (Self::Empty, None) => Self::Only(path),
+            (Self::Only(_), None) => Self::MultipleUnnamed,
+            _ => return,
+        };
     }
 
-    fn resolve(self) -> Option<&'a String> {
-        match self {
-            DirCover::Only(p) | DirCover::Named(_, p) => Some(p),
-            DirCover::MultipleUnnamed => None,
+    fn resolve(&self) -> Option<&'a String> {
+        match *self {
+            Self::Only(p) | Self::Named(_, p) => Some(p),
+            Self::Empty | Self::MultipleUnnamed => None,
         }
     }
 }
 
 /// Pre-indexed folder covers, built in one pass over `pictures` so each directory lookup is O(1).
-struct FolderCovers<'a> {
-    by_dir: HashMap<&'a Path, DirCover<'a>>,
+fn folder_covers(pictures: &[String]) -> HashMap<&Path, DirCover<'_>> {
+    let mut by_dir = HashMap::<_, DirCover>::new();
+    for p in pictures {
+        if let Some(parent) = Path::new(p).parent() {
+            by_dir.entry(parent).or_default().consider(p);
+        }
+    }
+    by_dir
 }
 
-impl<'a> FolderCovers<'a> {
-    fn new(pictures: &'a [String]) -> Self {
-        let mut by_dir: HashMap<&'a Path, DirCover<'a>> = HashMap::new();
-        for p in pictures {
-            let Some(parent) = Path::new(p).parent() else { continue };
-            by_dir
-                .entry(parent)
-                .and_modify(|state| *state = DirCover::consider(Some(*state), p))
-                .or_insert_with(|| DirCover::consider(None, p));
-        }
-        Self { by_dir }
+/// The cover beside `songs`. An album tagged across several folders can have pictures in any of them:
+/// one in an album's folder comes before one beside a disc, each in song order.
+fn album_cover<'a>(covers: &HashMap<&Path, DirCover<'a>>, songs: &[&Entry]) -> Option<&'a String> {
+    if covers.is_empty() {
+        return None;
     }
-
-    fn get(&self, dir: &Path) -> Option<&'a String> {
-        self.by_dir.get(dir).and_then(|state| state.resolve())
-    }
-
-    fn for_album(&self, songs: &[&Entry]) -> Option<&'a String> {
-        if self.by_dir.is_empty() {
-            return None;
+    let cover = |dir: &Path| covers.get(dir).and_then(DirCover::resolve);
+    let mut disc_cover = None;
+    let mut last_dir = None;
+    for song in songs {
+        let Some(dir) = Path::new(&song.path).parent() else { continue };
+        if last_dir.replace(dir) == Some(dir) {
+            continue;
         }
-        // Keep the first disc picture in song order, but a tagged album can span
-        // several folders and any album folder takes precedence over a disc.
-        let mut disc_cover = None;
-        let mut last_dir = None;
-        for song in songs {
-            let Some(dir) = Path::new(&song.path).parent() else { continue };
-            if last_dir == Some(dir) {
-                continue;
-            }
-            last_dir = Some(dir);
-            let album = album_dir(&song.path);
-            if let Some(cover) = self.get(album) {
-                return Some(cover);
-            }
-            if dir != album && disc_cover.is_none() {
-                disc_cover = self.get(dir);
-            }
+        if let Some(found) = cover(album_dir(&song.path)) {
+            return Some(found);
         }
-        disc_cover
+        disc_cover = disc_cover.or_else(|| cover(dir));
     }
+    disc_cover
 }
 
 /// The cover among `pictures` for the music in `dir`: one named as covers are, else the folder's only
 /// picture.
 pub fn folder_cover<'a>(dir: &Path, pictures: &'a [String]) -> Option<&'a String> {
-    let mut state: Option<DirCover<'a>> = None;
+    let mut state = DirCover::Empty;
     for p in pictures {
         if Path::new(p).parent() == Some(dir) {
-            state = Some(DirCover::consider(state, p));
+            state.consider(p);
         }
     }
-    state.and_then(DirCover::resolve)
+    state.resolve()
 }
 
 /// Whether a folder's name says it holds one disc of an album ("CD 2", "Disc1", "disk-3").
@@ -200,11 +183,10 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
     for e in entries {
         albums.entry(album_key(e, root)).or_default().push(e);
     }
-    let covers = FolderCovers::new(pictures);
+    let covers = folder_covers(pictures);
     let mut lib = Library { songs: Vec::with_capacity(entries.len()), albums: Vec::with_capacity(albums.len()), artists: Vec::new() };
-    let mut artists: BTreeMap<String, Artist> = BTreeMap::new();
-    // Index of the first song in `lib.songs` crediting each artist, for O(1) fallback artist cover lookup.
-    let mut first_song: HashMap<String, usize> = HashMap::new();
+    // Numeric order is the order of the fixed-width hex IDs.
+    let mut artists = BTreeMap::new();
     for (key, mut songs) in albums {
         songs.sort_by(|a, b| {
             (a.tags.disc.unwrap_or(1), a.tags.track.unwrap_or(u32::MAX), a.path.as_str())
@@ -213,75 +195,62 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         let first = songs[0];
         let id = album_id(&key);
         let name = album_name(first).into_owned();
-        let folder_cover = covers.for_album(&songs).cloned();
-        let cover = folder_cover.clone().or_else(|| songs.iter().find(|e| e.tags.picture).map(|e| e.path.clone())).or_else(|| found(&first.path));
-        let album_artist = first.tags.album_artist.as_deref().map(|by| credit(&mut artists, by));
-        let mut genres: HashMap<&str, usize> = HashMap::new();
-        let mut groupings: HashMap<&str, usize> = HashMap::new();
-        let mut moods: Vec<String> = Vec::new();
-        let mut release_types: Vec<String> = Vec::new();
+        let folder_cover = album_cover(&covers, &songs);
+        let cover = folder_cover.cloned().or_else(|| songs.iter().find(|e| e.tags.picture).map(|e| e.path.clone())).or_else(|| found(&first.path));
+        // Credited before the songs' artists, so the artist goes by the album's spelling.
+        let album_artist = first.tags.album_artist.as_ref().map(|by| credit(&mut artists, by).named(by));
+        let album_start = lib.songs.len();
+        let mut genres = HashMap::new();
+        let mut groupings = HashMap::new();
+        let mut moods = Vec::new();
+        let mut release_types = Vec::new();
+        let mut seconds = 0;
         for e in &songs {
-            if let Some(g) = &e.tags.genre {
+            let tags = &e.tags;
+            if let Some(g) = tags.genre.as_deref() {
                 *genres.entry(g).or_default() += 1;
             }
-            if let Some(g) = &e.tags.grouping {
+            if let Some(g) = tags.grouping.as_deref() {
                 *groupings.entry(g).or_default() += 1;
             }
-            for m in &e.tags.moods {
-                if !moods.iter().any(|x| x.eq_ignore_ascii_case(m)) {
-                    moods.push(m.clone());
-                }
-            }
-            for r in &e.tags.release_types {
-                if !release_types.iter().any(|x| x.eq_ignore_ascii_case(r)) {
-                    release_types.push(r.clone());
-                }
-            }
+            extend_unique(&mut moods, tags.moods.iter().map(String::as_str));
+            extend_unique(&mut release_types, tags.release_types.iter().map(String::as_str));
+            let refs = tags.artists.iter().map(|name| {
+                let credited = credit(&mut artists, name);
+                credited.first_song.get_or_insert(lib.songs.len());
+                credited.named(name)
+            }).collect();
+            // A song's own picture shows unless its folder has one.
+            let own = (folder_cover.is_none() && tags.picture).then(|| e.path.clone());
+            let song = song(e, &id, &name, refs, own.or_else(|| cover.clone()));
+            seconds += song.duration;
+            lib.songs.push(song);
         }
-        let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
-        let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
+        let common = |counts: HashMap<&str, usize>| {
+            counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_owned())
+        };
         let year = songs.iter().filter_map(|e| e.tags.display_year()).min().unwrap_or(0);
         let earliest = |pick: fn(&Entry) -> Option<ReleaseDate>| {
             songs.iter().copied().filter_map(pick).min_by_key(|d| (d.year, d.month.is_none(), d.day.is_none(), d.month, d.day))
         };
         let release_date = earliest(|e| e.tags.release_date);
         let original_release_date = earliest(|e| e.tags.original_release_date);
-        let album_start = lib.songs.len();
-        let mut seconds = 0;
-        for e in &songs {
-            let refs: Vec<ArtistRef> = e.tags.artists.iter().map(|a| credit(&mut artists, a)).collect();
-            // A song's own picture shows unless its folder has one.
-            let own = (folder_cover.is_none() && e.tags.picture).then(|| e.path.clone());
-            let song = song(e, &id, &name, refs, own.or_else(|| cover.clone()));
-            let song_idx = lib.songs.len();
-            for r in &song.artists {
-                if !first_song.contains_key(&r.id) {
-                    first_song.insert(r.id.clone(), song_idx);
-                }
-            }
-            seconds += song.duration;
-            lib.songs.push(song);
-        }
-        let flagged = songs.iter().any(|e| e.tags.compilation);
-        let (by, by_id, compilation) = match album_artist {
-            Some(by) => (by.name, Some(by.id), flagged),
-            None => {
-                // Reuse the songs' case-insensitive artist IDs and keep the first spelling in track order.
-                let mut seen = HashSet::new();
-                let mut names = Vec::new();
-                for artist in lib.songs[album_start..].iter().flat_map(|s| &s.artists) {
-                    if seen.insert(&artist.id) {
-                        names.push(artist.name.as_str());
-                    }
-                }
-                let by_id = if names.len() == 1 { seen.into_iter().next().cloned() } else { None };
-                (names.join(", "), by_id, flagged || names.len() > 1)
-            }
+        // Without a tagged album artist, everyone credited once, as first spelled in track order.
+        let mut seen = HashSet::new();
+        let by: Vec<&ArtistRef> = match &album_artist {
+            Some(by) => vec![by],
+            None => lib.songs[album_start..].iter().flat_map(|s| &s.artists).filter(|a| seen.insert(&a.id)).collect(),
         };
-        if let Some(a) = by_id.as_ref().and_then(|id| artists.get_mut(id)) {
-            a.album_count = Some(a.album_count.unwrap_or(0) + 1);
-            a.cover_art = a.cover_art.take().or_else(|| cover.clone());
-        }
+        let by_id = if let [one] = by[..] {
+            let artist = &mut credit(&mut artists, &one.name).artist;
+            *artist.album_count.get_or_insert(0) += 1;
+            artist.cover_art = artist.cover_art.take().or_else(|| cover.clone());
+            Some(one.id.clone())
+        } else {
+            None
+        };
+        let compilation = by.len() > 1 || songs.iter().any(|e| e.tags.compilation);
+        let by = by.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
         lib.albums.push(
             Album {
                 id,
@@ -294,8 +263,8 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
                 year,
                 release_date,
                 original_release_date,
-                genre,
-                grouping,
+                genre: common(genres),
+                grouping: common(groupings),
                 moods,
                 release_types,
                 is_compilation: compilation,
@@ -305,22 +274,34 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
             .dressed(),
         );
     }
-    for (id, a) in &mut artists {
-        if a.cover_art.is_none() {
-            a.cover_art = first_song.get(id).and_then(|&i| lib.songs[i].cover_art.clone());
+    lib.artists = artists.into_values().map(|Credit { mut artist, first_song }| {
+        if artist.cover_art.is_none() {
+            artist.cover_art = first_song.and_then(|i| lib.songs[i].cover_art.clone());
         }
-    }
-    lib.artists = artists.into_values().collect();
+        artist
+    }).collect();
     lib
 }
 
-/// The artist called `name`, among `artists` from now on.
-fn credit(artists: &mut BTreeMap<String, Artist>, name: &str) -> ArtistRef {
-    let id = artist_id(name);
-    if !artists.contains_key(&id) {
-        artists.insert(id.clone(), Artist { id: id.clone(), name: name.to_string(), album_count: Some(0), ..Default::default() });
+struct Credit {
+    artist: Artist,
+    /// Fallback when no album of their own has a cover, even if the first song has no picture.
+    first_song: Option<usize>,
+}
+
+impl Credit {
+    /// This artist, as a tag spells `name`.
+    fn named(&self, name: &str) -> ArtistRef {
+        ArtistRef { id: self.artist.id.clone(), name: name.to_owned() }
     }
-    ArtistRef { id, name: name.to_string() }
+}
+
+fn credit<'a>(artists: &'a mut BTreeMap<u64, Credit>, name: &str) -> &'a mut Credit {
+    let key = Fnv::of(&name.to_lowercase());
+    artists.entry(key).or_insert_with(|| Credit {
+        artist: Artist { id: format!("local-ar-{key:016x}"), name: name.to_owned(), album_count: Some(0), ..Default::default() },
+        first_song: None,
+    })
 }
 
 /// `e`'s song on album `album_id` named `album`, crediting `artists`, with `cover`.
@@ -527,9 +508,9 @@ mod tests {
         ];
         for (dir, pics, expected) in cases {
             let owned: Vec<String> = pics.iter().map(|s| (*s).to_string()).collect();
-            let index = FolderCovers::new(&owned);
+            let index = folder_covers(&owned);
             assert_eq!(folder_cover(Path::new(dir), &owned).map(String::as_str), *expected, "folder_cover({dir}, {pics:?})");
-            assert_eq!(index.get(Path::new(dir)).map(String::as_str), *expected, "FolderCovers({dir}, {pics:?})");
+            assert_eq!(index.get(Path::new(dir)).and_then(DirCover::resolve).map(String::as_str), *expected, "folder_covers({dir}, {pics:?})");
         }
 
         // A later album folder beats even a named cover beside the first disc.

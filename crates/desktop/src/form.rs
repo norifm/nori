@@ -4,6 +4,7 @@
 //! user and a password the form shows plainly), every other option a line of a group, those the kind
 //! folds away under Advanced settings in the core's parts (`form_sections`), each under its group's name.
 
+use nori_words::tr;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -100,7 +101,7 @@ impl Form {
         use FormField::*;
         let [title, hint, placeholder] = words::form_option(what);
         let p = &self.typed;
-        let set = |set: bool, value: String| if set { value } else { words::nothing_set().to_string() };
+        let set = |set: bool, value: String| if set { value } else { tr("None").to_string() };
         let (kind, text, on) = match what {
             Name => (0, p.name.clone(), false),
             Address => (0, p.url.clone(), false),
@@ -115,7 +116,7 @@ impl Form {
             LegacyAuth => (2, String::new(), p.legacy_auth),
             SelfSigned => (2, String::new(), p.allow_self_signed),
             WifiOnly => (2, String::new(), p.wifi_only),
-            ClientCert => (3, set(!p.client_cert.is_empty(), words::cert_set().into()), false),
+            ClientCert => (3, set(!p.client_cert.is_empty(), tr("Imported").into()), false),
             Proxy => (3, set(p.proxy.is_some(), nori_core::proxy::proxy_address(p.proxy.clone())), false),
         };
         let secret = matches!(what, Password | JamPassword);
@@ -235,7 +236,7 @@ impl Form {
         let path = path.trim();
         if path.is_empty() {
             match self.typed.client_cert.is_empty() {
-                true => ui.set_login_cert_error(words::cert_file_missing().into()),
+                true => ui.set_login_cert_error(tr("Type the path of a .p12 file.").into()),
                 false => ui.set_login_cert_open(false),
             }
             return;
@@ -537,14 +538,14 @@ mod tests {
         s.press_on(&s.line("Client certificate"));
         assert!(s.said("Client certificate") && !s.said("Remove certificate"), "its sheet, nothing to remove");
         s.click("Save");
-        assert!(s.said(words::cert_file_missing()));
+        assert!(s.said(tr("Type the path of a .p12 file.")));
         s.sheet_typed(0, p12.to_str().unwrap());
         s.sheet_typed(1, "wrong");
         s.click("Save");
         assert!(s.said(words::cert_error(nori_core::cert::CertError::Password)), "the sheet stays and says why");
         s.sheet_typed(1, "secret");
         s.click("Save");
-        assert_eq!(s.value("Client certificate"), words::cert_set());
+        assert_eq!(s.value("Client certificate"), tr("Imported"));
         let p = s.draft(None);
         assert!(p.client_cert.starts_with("p1-") && p.client_cert_password == "secret", "{p:?}");
         assert!(data.path().join("certs").join(&p.client_cert).exists(), "kept by the profile's id");

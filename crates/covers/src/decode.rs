@@ -133,98 +133,93 @@ fn orientation_of(bytes: &[u8], format: Format) -> u8 {
     }
 }
 
-// The walkers use checked adds: on 32-bit targets a 4 GB length could wrap back inside the file.
+// Walk the remaining slice so even a 4 GB chunk length cannot wrap an offset on 32-bit targets.
+fn jpeg_marker(mut bytes: &[u8]) -> Option<(u8, &[u8])> {
+    // Skip fill bytes before a marker.
+    while bytes.get(1) == Some(&0xFF) {
+        bytes = &bytes[1..];
+    }
+    let [0xFF, marker, rest @ ..] = bytes else { return None };
+    Some((*marker, rest))
+}
 
-fn span(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
-    bytes.get(at..at.checked_add(len)?)
+/// Segment payload and the following marker. The length includes its own two bytes.
+fn jpeg_segment(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let len = u16::from_be_bytes(*bytes.first_chunk()?) as usize;
+    Some((bytes.get(2..len.max(2))?, bytes.get(len..)?))
 }
 
 fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut at = 2usize;
+    let mut rest = bytes.get(2..)?;
     loop {
-        // Skip fill bytes before a marker.
-        while bytes.get(at.checked_add(1)?) == Some(&0xFF) {
-            at += 1;
+        let (marker, segment) = jpeg_marker(rest)?;
+        if matches!(marker, 0xDA | 0xD9) {
+            return None; // SOS or EOI: no EXIF after this.
         }
-        let [0xFF, marker] = *span(bytes, at, 2)? else { return None };
-        // SOS or EOI: no EXIF after this.
-        if marker == 0xDA || marker == 0xD9 {
-            return None;
-        }
-        let len = u16::from_be_bytes(span(bytes, at + 2, 2)?.try_into().ok()?) as usize;
-        // The length includes its own two bytes.
-        let data = span(bytes, at + 4, len.saturating_sub(2))?;
+        let (data, tail) = jpeg_segment(segment)?;
         if marker == 0xE1 {
             if let Some(tiff) = data.strip_prefix(b"Exif\0\0") {
                 return Some(tiff);
             }
         }
-        at = at.checked_add(2 + len)?;
+        rest = tail;
     }
 }
 
 /// True for a sequential (SOF0/SOF1) multi-component JPEG whose first scan has fewer components
 /// than the frame (non-interleaved/planar). zune-jpeg 0.5 mis-decodes these with green chroma bands.
 fn is_non_interleaved_jpeg(bytes: &[u8]) -> bool {
-    let mut at = 2usize;
-    let mut frame_comps: Option<u8> = None;
-    loop {
-        while bytes.get(at.checked_add(1).unwrap_or(bytes.len())) == Some(&0xFF) {
-            at += 1;
-        }
-        let Some(&[0xFF, marker]) = span(bytes, at, 2) else { return false };
-        if marker == 0xD9 {
-            return false;
-        }
-        if matches!(marker, 0x01 | 0xD0..=0xD8) {
-            at = at.saturating_add(2);
-            continue;
-        }
-        let Some(len_bytes) = span(bytes, at + 2, 2) else { return false };
-        let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
-        let Some(data) = span(bytes, at + 4, len.saturating_sub(2)) else { return false };
+    let mut rest = bytes.get(2..).unwrap_or_default();
+    let mut frame_comps = None;
+    while let Some((marker, segment)) = jpeg_marker(rest) {
         match marker {
-            0xC0 | 0xC1 => {
-                frame_comps = data.get(5).copied();
+            0xC2 | 0xD9 => return false,
+            0x01 | 0xD0..=0xD8 => {
+                rest = segment;
+                continue;
             }
-            0xC2 => return false,
+            _ => {}
+        }
+        let Some((data, tail)) = jpeg_segment(segment) else { return false };
+        match marker {
+            0xC0 | 0xC1 => frame_comps = data.get(5).copied(),
             0xDA => {
                 let scan_comps = data.first().copied().unwrap_or(0);
                 return frame_comps.is_some_and(|n| n > 1 && scan_comps < n);
             }
             _ => {}
         }
-        let Some(next) = at.checked_add(2 + len) else { return false };
-        at = next;
+        rest = tail;
     }
+    false
 }
 
 fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut at = 8usize;
+    let mut rest = bytes.get(8..)?;
     loop {
-        let len = u32::from_be_bytes(span(bytes, at, 4)?.try_into().ok()?) as usize;
-        let kind = span(bytes, at.checked_add(4)?, 4)?;
-        if kind == b"IDAT" || kind == b"IEND" {
-            return None;
+        let (len, chunk) = rest.split_first_chunk()?;
+        let (kind, data) = chunk.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        match kind {
+            b"IDAT" | b"IEND" => return None,
+            b"eXIf" => return data.get(..len),
+            _ => rest = data.get(len..)?.get(4..)?, // Skip the CRC.
         }
-        if kind == b"eXIf" {
-            return span(bytes, at + 8, len);
-        }
-        at = at.checked_add(len)?.checked_add(12)?;
     }
 }
 
 fn webp_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut at = 12usize;
+    let mut rest = bytes.get(12..)?;
     loop {
-        let kind = span(bytes, at, 4)?;
-        let len = u32::from_le_bytes(span(bytes, at.checked_add(4)?, 4)?.try_into().ok()?) as usize;
+        let (kind, chunk) = rest.split_first_chunk::<4>()?;
+        let (len, data) = chunk.split_first_chunk()?;
+        let len = u32::from_le_bytes(*len) as usize;
         if kind == b"EXIF" {
-            let data = span(bytes, at + 8, len)?;
+            let data = data.get(..len)?;
             return Some(data.strip_prefix(b"Exif\0\0").unwrap_or(data));
         }
         // Chunks are padded to even length.
-        at = at.checked_add(len)?.checked_add(8 + (len & 1))?;
+        rest = data.get(len..)?.get(len & 1..)?;
     }
 }
 
@@ -235,24 +230,15 @@ fn orientation(tiff: &[u8]) -> u16 {
         Some(b"MM\0*") => false,
         _ => return 0,
     };
-    let u16_at = |at: usize| span(tiff, at, 2).map(|b| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
-    let u32_at = |at: usize| {
-        span(tiff, at, 4).map(|b| {
-            let b = [b[0], b[1], b[2], b[3]];
-            (if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) as usize
-        })
-    };
-    let Some(dir) = u32_at(4) else { return 0 };
-    let Some(entries) = u16_at(dir) else { return 0 };
-    // The whole IFD must lie in the block, so the offsets below cannot wrap.
-    if dir.checked_add(2 + entries as usize * 12).is_none_or(|end| end > tiff.len()) {
-        return 0;
-    }
-    (0..entries as usize)
-        .map(|i| dir + 2 + i * 12)
-        .find(|&e| u16_at(e) == Some(0x0112))
-        .and_then(|e| u16_at(e + 8))
-        .unwrap_or(0)
+    let word = |bytes| if little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) };
+    let Some(&offset) = tiff[4..].first_chunk() else { return 0 };
+    let dir = if little { u32::from_le_bytes(offset) } else { u32::from_be_bytes(offset) };
+    let Some((&count, entries)) = tiff.get(dir as usize..).and_then(|d| d.split_first_chunk()) else { return 0 };
+    // Only trust the tag if the whole directory fits.
+    let Some(entries) = entries.get(..word(count) as usize * 12) else { return 0 };
+    entries.as_chunks::<12>().0.iter()
+        .find(|e| word([e[0], e[1]]) == 0x0112)
+        .map_or(0, |e| word([e[8], e[9]]))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

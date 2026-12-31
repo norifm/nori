@@ -43,7 +43,7 @@ import SwiftUI
     var line: String { call ?? Say.listening(joined) }
 
     func read() async {
-        let d = (try? await Ask.jamHosted.answer()) as? [String: Any] ?? [:], jam = d["jam"] as? [String: Any]
+        let d = (try? await Ask(name: .jamHosted).answer()) as? [String: Any] ?? [:], jam = d["jam"] as? [String: Any]
         let person = { (m: [String: Any]) in Person(id: m["id"] as? String ?? "", name: m["name"] as? String ?? "", role: m["role"] as? String ?? "guest") }
         withAnimation(Theme.shared.motion) {
             (start, on, homeOnly) = (d["start"] as? String ?? "", jam != nil, d["homeOnly"] as? String)
@@ -218,7 +218,7 @@ struct JamSheet: View {
         case .start: Say.startJam
         case .invite: L("Invite to your Jam")
         case .guest: Say.jamOf(Nori.shared.jam?.host ?? "")
-        case .join: Say.joinJam
+        case .join: L("Join a Jam")
         case .people: Say.yourJam
         }
     }
@@ -262,24 +262,24 @@ private struct JamChoices: View {
     let start: Binding<[String: Bool]>?
     @Environment(\.look) private var look
 
-    private func on(_ what: String) -> Bool { (start?.wrappedValue ?? HostedJam.shared.set)[what] ?? false }
-    private func turn(_ what: String, _ on: Bool) { if let start { start.wrappedValue[what] = on } else { HostedJam.shared.does(.jamSet(what, on)) } }
+    private func on(_ what: Ask.JamSetting) -> Bool { (start?.wrappedValue ?? HostedJam.shared.set)[what.rawValue] ?? false }
+    private func turn(_ what: Ask.JamSetting, _ on: Bool) { if let start { start.wrappedValue[what.rawValue] = on } else { HostedJam.shared.does(.jamSet(what, on)) } }
 
     var body: some View {
         Group {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L("Who can join")).type(16).foregroundStyle(look.text)
-                Choices(all: [false, true], words: { $0 ? L("Ask me first") : L("Anyone with the link") }, on: { $0 == on("askFirst") }) { turn("askFirst", $0) }
+                Choices(all: [false, true], words: { $0 ? L("Ask me first") : L("Anyone with the link") }, on: { $0 == on(.askFirst) }) { turn(.askFirst, $0) }
             }
             .padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-            row("along", L("Let guests listen along"), L("Music plays on their devices too"))
-            if HostedJam.shared.remoteSongs || HostedJam.shared.set["remoteSongsOffered"] == true { row("remoteSongs", L("Allow remote songs"), L("Guests can request songs from external providers")) }
-            row("nearby", L("Show to people nearby"), L("Anyone on your network can join"))
-            if start == nil { row("autoAccept", L("Auto-accept song requests"), L("New requests go straight to the queue")) }
+            row(.along, L("Let guests listen along"), L("Music plays on their devices too"))
+            if HostedJam.shared.remoteSongs || HostedJam.shared.set["remoteSongsOffered"] == true { row(.remoteSongs, L("Allow remote songs"), L("Guests can request songs from external providers")) }
+            row(.nearby, L("Show to people nearby"), L("Anyone on your network can join"))
+            if start == nil { row(.autoAccept, L("Auto-accept song requests"), L("New requests go straight to the queue")) }
         }
     }
 
-    private func row(_ what: String, _ title: String, _ detail: String) -> some View { SwitchRow(title: title, detail: detail, on: on(what)) { turn(what, $0) } }
+    private func row(_ what: Ask.JamSetting, _ title: String, _ detail: String) -> some View { SwitchRow(title: title, detail: detail, on: on(what)) { turn(what, $0) } }
 }
 
 /// A jam's settings before it starts, how guests get the music, and Start a Jam.
@@ -312,7 +312,7 @@ private struct JamStartPage: View {
                             Haptics.done()
                             await HostedJam.shared.read()
                             dismiss()
-                        } catch { failure = (error as? Ask.Failure)?.said(during: L("Could not start the Jam.")) ?? Say.failed }
+                        } catch { failure = Say.failure(error, during: L("Could not start the Jam.")) }
                         busy = false
                     }
                 }

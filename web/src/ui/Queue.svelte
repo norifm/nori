@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { unpack } from "../records";
   import { keyAt } from "../state/keys";
   // The queue in play order: what played (dimmed), the song heard, what plays next. A click plays a
   // song, its button beside takes it out, and a song is dragged anywhere on its row to another place among
@@ -31,7 +32,7 @@
   /** What the whole queue takes (the core's `queue_actions`). */
   let offers = $state<string[]>([]);
   $effect(() => {
-    void ask<string>("queue_actions", rows.filter((s) => !s.unsealed).length, after, !!remote.jam?.guest).then((j) => (offers = JSON.parse(j) as string[]));
+    void ask("queue_actions", rows.filter((s) => !s.unsealed).length, after, !!remote.jam?.guest).then((j) => (offers = unpack(j) as string[]));
   });
   /** AutoMix and autofill as the device playing the queue has them (the core's `queue_settings`); none in a
    * jam. Asked again after a setting changes, here (`ui.settingsRev`) or on that device (`now.modes`). */
@@ -41,7 +42,7 @@
   $effect(() => {
     void ui.settingsRev;
     void plays;
-    void ask<string>("queue_settings").then((j) => (settings = JSON.parse(j) as QueueSetting[]));
+    void ask("queue_settings").then((j) => (settings = unpack(j) as QueueSetting[]));
   });
   /** Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first). */
   const modes = $derived([...settings].sort((a, b) => Number(a.name === "autoMix") - Number(b.name === "autoMix")));

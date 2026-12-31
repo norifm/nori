@@ -1,6 +1,7 @@
 // Reactive UI language state for the web client.
 // English is built in (zero extra bytes); other locales lazy-load their compact JSON bundle on demand.
 
+import { unpack } from "../records";
 import { ask } from "../rpc";
 
 export type LocaleBundle = {
@@ -9,12 +10,7 @@ export type LocaleBundle = {
   a?: Record<string, string[]>;
 };
 
-const loaders: Record<string, () => Promise<{ default: LocaleBundle }>> = {
-  es: () => import("../i18n/es.json") as Promise<{ default: LocaleBundle }>,
-  pl: () => import("../i18n/pl.json") as Promise<{ default: LocaleBundle }>,
-  "zh-Hans": () => import("../i18n/zh-Hans.json") as Promise<{ default: LocaleBundle }>,
-  "zh-Hant": () => import("../i18n/zh-Hant.json") as Promise<{ default: LocaleBundle }>,
-};
+const loaders = import.meta.glob<{ default: LocaleBundle }>("../i18n/*.json");
 
 /** The core's answer for the language spoken (crates/web `language`). */
 type Spoken = { tag: string; plurals: string[] };
@@ -31,7 +27,7 @@ class I18n {
   async apply({ tag, plurals }: Spoken): Promise<void> {
     const ticket = ++this.seq;
     if (typeof document !== "undefined") document.documentElement.lang = tag;
-    const loader = loaders[tag];
+    const loader = loaders[`../i18n/${tag}.json`];
     if (!loader) {
       this.lang = "en";
       this.dict = {};
@@ -69,7 +65,7 @@ export const i18n = new I18n();
 /** Asks the core which language to speak (the setting, resolved against the browser's) and loads it. */
 export async function refreshLanguage(): Promise<void> {
   try {
-    await i18n.apply(JSON.parse(await ask<string>("language", navigator.language ?? "")));
+    await i18n.apply(unpack(await ask("language", navigator.language ?? "")));
   } catch {
     // The worker did not answer: the page stays in the language it speaks.
   }

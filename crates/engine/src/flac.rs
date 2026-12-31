@@ -4,7 +4,7 @@
 //! song still arriving. The song then reads as its stream info followed by the frames from that one
 //! ([`Landed`]).
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 
 use symphonia::core::io::MediaSource;
 
@@ -40,7 +40,7 @@ const BACK_MS: u64 = 250;
 pub(crate) fn head(source: &mut dyn MediaSource) -> io::Result<Option<Head>> {
     source.seek(SeekFrom::Start(0))?;
     let mut magic = [0u8; 4];
-    if read_up_to(source, &mut magic)? < 4 || &magic != b"fLaC" {
+    if !crate::source::read_header(source, &mut magic)? || &magic != b"fLaC" {
         return Ok(None);
     }
     let (mut at, mut info, mut points) = (4u64, None, Vec::new());
@@ -237,24 +237,10 @@ fn crc8(b: &[u8]) -> u8 {
     })
 }
 
-/// Reads until `buf` is full or the source ends; returns the bytes read.
-fn read_up_to(source: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match source.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::io::{Cursor, Read};
 
     use crate::testing::flac;
 

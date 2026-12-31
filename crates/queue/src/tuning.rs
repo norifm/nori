@@ -51,34 +51,29 @@ pub enum Tuning {
 impl Tuning {
     /// Sound page `page` came in sight. Returns the buffer to switch to, if it changes.
     pub fn shown(&mut self, page: SoundPage) -> Option<Buffer> {
-        let pages = self.pages() + 1;
-        let was = self.buffer();
-        *self = match self {
-            Tuning::Shallow { .. } => Tuning::Shallow { pages },
-            _ if page == SoundPage::Plugin => Tuning::Shallow { pages },
-            _ => Tuning::Untouched { pages },
-        };
-        self.switch(was)
+        match self {
+            Tuning::Deep => *self = Tuning::Untouched { pages: 1 },
+            Tuning::Untouched { pages } | Tuning::Shallow { pages } => *pages += 1,
+        }
+        if page == SoundPage::Plugin { self.edited() } else { None }
     }
 
     /// A sound setting changed; only while a sound page is in sight does it count.
     pub fn edited(&mut self) -> Option<Buffer> {
-        let was = self.buffer();
-        if let Tuning::Untouched { pages } = *self {
-            *self = Tuning::Shallow { pages };
-        }
-        self.switch(was)
+        let Tuning::Untouched { pages } = *self else { return None };
+        *self = Tuning::Shallow { pages };
+        Some(Buffer::Shallow)
     }
 
     /// A sound page left sight; with none left, the deep buffer comes back.
     pub fn left(&mut self) -> Option<Buffer> {
-        let was = self.buffer();
-        *self = match *self {
-            Tuning::Deep | Tuning::Untouched { pages: 0..=1 } | Tuning::Shallow { pages: 0..=1 } => Tuning::Deep,
-            Tuning::Untouched { pages } => Tuning::Untouched { pages: pages - 1 },
-            Tuning::Shallow { pages } => Tuning::Shallow { pages: pages - 1 },
-        };
-        self.switch(was)
+        match self {
+            Tuning::Untouched { pages } | Tuning::Shallow { pages } if *pages > 1 => {
+                *pages -= 1;
+                None
+            }
+            _ => (std::mem::take(self).buffer() == Buffer::Shallow).then_some(Buffer::Deep),
+        }
     }
 
     /// Whether a change on a page in sight would switch the buffer: the client then watches for one.
@@ -91,18 +86,6 @@ impl Tuning {
             Tuning::Shallow { .. } => Buffer::Shallow,
             Tuning::Deep | Tuning::Untouched { .. } => Buffer::Deep,
         }
-    }
-
-    fn pages(&self) -> u32 {
-        match *self {
-            Tuning::Deep => 0,
-            Tuning::Untouched { pages } | Tuning::Shallow { pages } => pages,
-        }
-    }
-
-    fn switch(&self, was: Buffer) -> Option<Buffer> {
-        let now = self.buffer();
-        (now != was).then_some(now)
     }
 }
 

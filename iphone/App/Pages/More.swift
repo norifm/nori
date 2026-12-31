@@ -120,7 +120,7 @@ struct StatsPage: View {
                 Hairline().padding(.horizontal, Space.gutter)
                 Rankings(data: d, list: page.list, fromServer: fromServer)
                 if let hour = d["hour"] as? Int {
-                    SectionTitle(text: Say.whenYouListen)
+                    SectionTitle(text: L("When you listen"))
                     if let day = d["weekday"] as? Int, let name = StatsPage.days[safe: day] {
                         Text(LF("Most plays on %1$@", name)).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter)
                     }
@@ -305,13 +305,13 @@ struct SmartEditor: View {
     private struct Rule: Identifiable, Equatable {
         let id = UUID()
         var field = "genre", op = "contains", value = ""
-        var sent: [String: String] { ["field": field, "op": op, "value": value] }
+        var sent: Input { .object(["field": .text(field), "op": .text(op), "value": .text(value)]) }
     }
     private struct RuleGroup: Identifiable, Equatable {
         let id = UUID()
         var all: Bool
         var rules: [Rule]
-        var sent: [String: Any] { ["all": all, "rules": rules.map(\.sent)] }
+        var sent: Input { .object(["all": .bool(all), "rules": .array(rules.map(\.sent))]) }
     }
     /// What the form holds; `id` is the one it saves over, empty for a new one, as a ready made one opened is.
     private struct Draft: Equatable { var id = "", name = "", all = true, rules: [Rule] = [], groups: [RuleGroup] = [], sort = "random", descending = false, limit = "" }
@@ -373,7 +373,7 @@ struct SmartEditor: View {
         .onDisappear { Turns.asks[tab] = nil }
         .task {
             guard !read else { return }
-            schema = (try? await Ask.smartSchema.answer()) as? [String: Any] ?? [:]
+            schema = (try? await Ask(name: .smartSchema).answer()) as? [String: Any] ?? [:]
             guard let d = (try? await Ask.smartOpen(id).answer()) as? [String: Any] else { unshown = true; return }
             draft = Draft(id: d["id"] as? String ?? "", name: (d["builtin"] as? Int).map(Say.smart) ?? d["name"] as? String ?? "", all: d["all"] as? Bool ?? true,
                           rules: rules(d), groups: (d["groups"] as? [[String: Any]] ?? []).map { RuleGroup(all: $0["all"] as? Bool ?? true, rules: rules($0)) },
@@ -425,9 +425,13 @@ struct SmartEditor: View {
 
     private func save() {
         let name = draft.name.trimmingCharacters(in: .whitespaces)
-        let sent: [String: Any] = ["id": draft.id, "name": name.isEmpty ? L("Smart playlist") : name, "all": draft.all, "rules": draft.rules.map(\.sent), "groups": draft.groups.map(\.sent), "sort": draft.sort, "descending": draft.descending, "limit": Int(draft.limit) ?? 0]
+        let sent: [String: Input] = [
+            "id": .text(draft.id), "name": .text(name.isEmpty ? L("Smart playlist") : name), "all": .bool(draft.all),
+            "rules": .array(draft.rules.map(\.sent)), "groups": .array(draft.groups.map(\.sent)),
+            "sort": .text(draft.sort), "descending": .bool(draft.descending), "limit": .int(Int(draft.limit) ?? 0)
+        ]
         Task {
-            do { _ = try await Ask.smartSave(sent).answer(); Haptics.done(); Nori.shared.playlistsChanged(); Turns.asks[tab] = nil; dismiss() } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+            do { _ = try await Ask.smartSave(sent).answer(); Haptics.done(); Nori.shared.playlistsChanged(); Turns.asks[tab] = nil; dismiss() } catch { failure = Say.failure(error, during: Say.failed) }
         }
     }
 }
@@ -497,7 +501,7 @@ struct ImportPage: View {
                 if failure.isEmpty { Sketch(kind: NORI_PAGE_SONGS) } else { Empty(title: failure).padding(.top, 80) }
             } else {
                 PushedTitle(text: called) {
-                    WordButton(title: answering ? Say.done : Say.createPlaylist) { if answering { finish() } else { name = called; naming = true } }.disabled(!answering && d["ready"] as? Bool != true)
+                    WordButton(title: answering ? Say.done : L("Create playlist")) { if answering { finish() } else { name = called; naming = true } }.disabled(!answering && d["ready"] as? Bool != true)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     if looked < rows.count {
@@ -535,7 +539,7 @@ struct ImportPage: View {
         }
     }
 
-    private func read() { d = takenJSON(nori_ios_import_review()) as? [String: Any] ?? [:] }
+    private func read() { d = takenValue(nori_ios_import_review()) as? [String: Any] ?? [:] }
 
     private func match() {
         guard !matching else { return }
@@ -579,7 +583,7 @@ private struct ImportRow: View {
 
     var body: some View {
         let song = (row["song"] as? [String: Any]).map(Item.init), line = song?.subtitle ?? row["s"] as? String ?? ""
-        let state = [2: Say.importNotFound, 3: Say.importLeftOut][row["state"] as? Int ?? 0]
+        let state = [2: Say.importNotFound, 3: L("Left out")][row["state"] as? Int ?? 0]
         HStack(spacing: 0) {
             Cover(id: song?.cover ?? "", side: 44).overlay(alignment: .bottomTrailing) { if let mark = song?.mark { SourceMark(mark: mark) } }.padding(.trailing, 12)
             VStack(alignment: .leading, spacing: 0) {
@@ -616,7 +620,7 @@ private struct StandIns: View {
                         if songs.isEmpty { Empty(title: Say.importNotFound) }
                         ForEach(songs.indices, id: \.self) { i in ImportRow(row: ["song": songs[i], "state": 1]).held(tap: { choose(Int32(i)) }) }
                     } else { Sketch(kind: NORI_PAGE_SEARCH) }
-                    SheetRow(title: Say.leaveOut, glyph: Iconoir.xmark) { choose(-1) }.padding(.horizontal, Space.gutter - Space.groupInset)
+                    SheetRow(title: L("Leave out"), glyph: Iconoir.xmark) { choose(-1) }.padding(.horizontal, Space.gutter - Space.groupInset)
                 }
             }
             .frame(height: (UIApplication.shared.window?.bounds.height ?? 800) * 0.6)
@@ -644,7 +648,7 @@ struct FileLists: View {
     let lists: [[String: Any]]
     let pick: (Int) -> Void
     var body: some View {
-        SheetPage(title: Say.playlistsInFile) {
+        SheetPage(title: L("Playlists in this file")) {
             Group { ForEach(lists.indices, id: \.self) { i in GroupRow(Say.importName(lists[i]["name"] as? String), detail: Say.songs(lists[i]["songs"] as? Int ?? 0), arrow: true) { pick(i) } } }
         }
     }
@@ -665,7 +669,7 @@ struct AboutRows: View {
             if let ends = SignatureNotice.expiry() { GroupRow(L("Signed until"), value: ends.formatted(date: .abbreviated, time: .shortened)) }
             GroupRow(L("Report a problem"), detail: L("Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue")) {
                 Task {
-                    guard let path = try? await Ask(name: "report", fields: ["header": AboutRows.header]).answer() as? String else { return Nori.shared.say(L("The report could not be written")) }
+                    guard let path = try? await Ask(name: .report, fields: ["header": .text(AboutRows.header)]).answer() as? String else { return Nori.shared.say(L("The report could not be written")) }
                     log = URL(fileURLWithPath: path)
                 }
             }
@@ -673,7 +677,7 @@ struct AboutRows: View {
         .sheet(item: $log) { ActivityView(items: [$0]) } } else {
         Group(title: L("Under the hood")) { ForEach(AboutRows.hood, id: \.name) { GroupRow($0.name, detail: $0.words) } }
         Group(title: L("Open source")) {
-            GroupRow(Say.freeSoftware, detail: L("AGPL-3.0 license · Copyright (c) 2026 norifm"), value: "AGPL-3.0")
+            GroupRow(L("nori is free software"), detail: L("AGPL-3.0 license · Copyright (c) 2026 norifm"), value: "AGPL-3.0")
             GroupRow(Say.licences, detail: L("The libraries, fonts and data this app is made of, and their terms")) { push(.licences) }
         } }
     }
@@ -715,10 +719,10 @@ struct AboutRows: View {
 struct LicencesPage: View {
     @Environment(\.push) private var push
     var body: some View {
-        let d = takenJSON(nori_ios_credits()) as? [String: Any] ?? [:]
+        let d = takenValue(nori_ios_credits()) as? [String: Any] ?? [:]
         SettingsScroll {
             PushedTitle(Say.licences)
-            ForEach([(Say.rustCore, "core"), (Say.fontsAndData, "data")], id: \.1) { title, key in
+            ForEach([(L("Rust core"), "core"), (L("Fonts and data"), "data")], id: \.1) { title, key in
                 let rows = d[key] as? [[String: Any]] ?? []
                 Group(title: title) {
                     ForEach(rows.indices, id: \.self) { i in
@@ -737,7 +741,7 @@ struct LicencePage: View {
     let file: String
     var body: some View {
         let lines = name.split(separator: "\n", maxSplits: 1).map(String.init)
-        let text = file.isEmpty ? Say.noLicenceText : Bundle.main.path(forResource: file, ofType: "txt", inDirectory: "licences").flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? Say.licenceUnreadable
+        let text = file.isEmpty ? L("No license text to reproduce.") : Bundle.main.path(forResource: file, ofType: "txt", inDirectory: "licences").flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? L("The license text could not be read.")
         SettingsScroll {
             PushedTitle(lines.first ?? "")
             Text((lines.count > 1 ? lines[1] + "\n\n" : "") + text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).padding(.horizontal, Space.gutter)

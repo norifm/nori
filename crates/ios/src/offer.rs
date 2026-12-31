@@ -1,14 +1,13 @@
 //! The queue another device or app left on the server, offered at the top of Home (`offer::Offered`):
 //! asked when Home comes into sight, played where it was left or turned down, and then not offered again.
 
-use std::ffi::c_char;
 use std::sync::Mutex;
 
 use nori_core::library::QueueBy;
 use nori_core::offer::Offered;
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::pages::owned;
+use crate::value::owned;
 use crate::session::with_session;
 
 /// The offer Home shows. A global: the C entry points carry no handle.
@@ -32,10 +31,10 @@ fn shown() -> (Option<nori_core::ItemKey>, bool) {
     .unwrap_or((None, false))
 }
 
-/// Asks the server for a queue to offer and keeps it, as JSON to free: `{song, index, count, app}` (`app` the
+/// Asks the server for a queue to offer and keeps it, as an owned result: `{song, index, count, app}` (`app` the
 /// name of the app that left it, null for nori), or null for none. Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_queue_offer() -> *mut c_char {
+pub extern "C" fn nori_ios_queue_offer() -> *mut Value {
     nori_core::door::door(|| {
         with_session(|s| s.queue_offer()).map_or(std::ptr::null_mut(), offered)
     })
@@ -43,14 +42,14 @@ pub extern "C" fn nori_ios_queue_offer() -> *mut c_char {
 
 /// [`nori_ios_queue_offer`] as the server last answered, without asking it: at once.
 #[no_mangle]
-pub extern "C" fn nori_ios_queue_offer_kept() -> *mut c_char {
+pub extern "C" fn nori_ios_queue_offer_kept() -> *mut Value {
     nori_core::door::door(|| {
         with_session(|s| s.queue_offer_kept()).map_or(std::ptr::null_mut(), offered)
     })
 }
 
-/// `found` kept as the offer, as JSON to free, or null when it does not stand.
-fn offered(found: Option<nori_core::library::QueueOffer>) -> *mut c_char {
+/// `found` kept as the offer, as an owned result, or null when it does not stand.
+fn offered(found: Option<nori_core::library::QueueOffer>) -> *mut Value {
     let (here, playing) = shown();
     let mut kept = offer();
     let Some(o) = kept.found(found, here, playing) else { return std::ptr::null_mut() };
@@ -59,7 +58,7 @@ fn offered(found: Option<nori_core::library::QueueOffer>) -> *mut c_char {
         QueueBy::Nori => None,
         QueueBy::App { name } => Some(name.clone()),
     };
-    owned(&json!({
+    owned(json!({
         "song": crate::pages::song_json(song, o.index as usize), "index": o.index, "count": o.songs.len(), "app": app,
     }))
 }

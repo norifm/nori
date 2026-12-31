@@ -150,13 +150,9 @@ impl media::Host for Host {
     }
 }
 
-fn encoding(e: audio_out::Encoding) -> Encoding {
-    match e {
-        audio_out::Encoding::Pcm16 => Encoding::Pcm16,
-        audio_out::Encoding::Wav => Encoding::Wav,
-        audio_out::Encoding::Flac => Encoding::Flac,
-    }
-}
+crate::convert::map_enum!(encoding: audio_out::Encoding => Encoding, [Pcm16, Wav, Flac]);
+crate::convert::map_enum!(look_in: cast::Look => CastLook, [Speaker, Headphones, Phone, Tv]);
+crate::convert::map_enum!(kind_in: cast::Kind => CastKind, [Sink, Target]);
 
 impl audio_out::Host for Host {
     fn to_socket(&mut self, socket: Resource<Tcp>, e: audio_out::Encoding, rate: Option<u32>, channels: Option<u8>, pace: audio_out::Pace) -> Result<(), types::Error> {
@@ -190,13 +186,7 @@ impl audio_out::Host for Host {
 
 impl cast::Host for Host {
     fn show_as(&mut self, id: String, look: cast::Look) {
-        let look = match look {
-            cast::Look::Speaker => CastLook::Speaker,
-            cast::Look::Headphones => CastLook::Headphones,
-            cast::Look::Phone => CastLook::Phone,
-            cast::Look::Tv => CastLook::Tv,
-        };
-        self.lan.show_as(&self.id, id, look);
+        self.lan.show_as(&self.id, id, look_in(look));
     }
 
     fn offer(&mut self, targets: Vec<cast::Target>) {
@@ -204,11 +194,7 @@ impl cast::Host for Host {
     }
 
     fn start(&mut self, kind: cast::Kind, device_name: String) {
-        let kind = match kind {
-            cast::Kind::Sink => CastKind::Sink,
-            cast::Kind::Target => CastKind::Target,
-        };
-        self.lan.start_cast(&self.id, kind, device_name, None);
+        self.lan.start_cast(&self.id, kind_in(kind), device_name, None);
     }
 
     fn report(&mut self, playing: bool, position_ms: u64, volume: Option<u8>) {

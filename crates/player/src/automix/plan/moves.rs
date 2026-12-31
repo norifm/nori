@@ -43,6 +43,13 @@ pub(super) struct Pair<'a> {
     pub why_not: &'a str,
 }
 
+impl Pair<'_> {
+    /// [`beat_of`] the outgoing song, for a move that filters or adds an effect: none with effects off.
+    fn effect_beat(&self) -> Option<(f64, bool)> {
+        beat_of(self.a).filter(|_| self.s.filter_effects)
+    }
+}
+
 /// Worth of each move before what it costs, roughly how good it sounds when it fits: a song that stops on a last hit
 /// ringing out a bar or more ends on its stop, the next song coming in under the ring; then a beatless blend, more the
 /// longer it runs; a reverb where it fits; a stop with no ring to start under where none of those does, before the quick
@@ -84,7 +91,8 @@ pub(super) fn repeat_cost(kind: TransitionKind, style: MixStyle) -> f64 {
     }
 }
 
-fn tail(why_not: &str) -> String {
+/// Why the pair is not beat-matched, as a reason ends with it.
+pub(super) fn tail(why_not: &str) -> String {
     if why_not.is_empty() { String::new() } else { format!(" ({why_not})") }
 }
 
@@ -161,40 +169,54 @@ pub(super) fn kick(b: &BarProfile) -> bool {
 /// Where the outgoing song's closing run of beatless bars starts, ms, when it is at least [`BEATLESS_MIN_BARS`]
 /// long and reaches its end.
 fn beatless_tail(a: &TrackAnalysis) -> Option<f64> {
-    let bars = &a.outro_bars;
-    let audible: Vec<&BarProfile> = bars.iter().rev().skip_while(|b| b.level_db < AUDIBLE_DB).collect();
-    let n = audible.iter().take_while(|b| beatless(b)).count();
-    (n >= BEATLESS_MIN_BARS).then(|| audible[n - 1].start_ms as f64)
+    let mut run = a.outro_bars.iter().rev().skip_while(|b| b.level_db < AUDIBLE_DB).take_while(|b| beatless(b));
+    let first = run.nth(BEATLESS_MIN_BARS - 1)?;
+    Some(run.last().unwrap_or(first).start_ms as f64)
 }
 
 /// Where the incoming song's opening run of beatless bars ends, ms, when it is at least [`BEATLESS_MIN_BARS`] long.
 fn beatless_head(b: &TrackAnalysis) -> Option<f64> {
-    let bars: Vec<&BarProfile> = b.intro_bars.iter().skip_while(|x| x.level_db < AUDIBLE_DB).collect();
-    let n = bars.iter().take_while(|x| beatless(x)).count();
-    let end = match bars.get(n) {
-        Some(x) => x.start_ms as f64,
-        None => bars.last().map(|x| x.start_ms as f64 + bar_ms(b))?,
-    };
-    (n >= BEATLESS_MIN_BARS).then_some(end)
+    let mut bars = b.intro_bars.iter().skip_while(|x| x.level_db < AUDIBLE_DB).peekable();
+    let mut run = std::iter::from_fn(|| bars.next_if(|x| beatless(x)));
+    let first = run.nth(BEATLESS_MIN_BARS - 1)?;
+    let last = run.last().unwrap_or(first);
+    Some(bars.next().map_or_else(|| last.start_ms as f64 + bar_ms(b), |x| x.start_ms as f64))
 }
 
 const BEATLESS_MIN_BARS: usize = 4;
 /// The longest beatless overlap.
 const BEATLESS_MAX_MS: f64 = 30_000.0;
 
-/// A downbeat the outgoing song leaves on.
-#[derive(Clone, Copy, Debug)]
+/// What a handover leaves on.
+#[derive(Clone, Copy, PartialEq)]
+enum ExitKind {
+    /// A downbeat.
+    Beat,
+    /// A downbeat on a four-bar line of the outro.
+    Phrase,
+    /// The last word ([`last_word`]), wherever it falls.
+    Word,
+}
+
+impl ExitKind {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Beat => "",
+            Self::Phrase => ", on the outro phrase",
+            Self::Word => ", off its last word",
+        }
+    }
+}
+
 struct Exit {
     at: f64,
-    on_line: bool,
-    /// Off the last word ([`last_word`]), not a downbeat.
-    word: bool,
+    kind: ExitKind,
 }
 
 /// Downbeats of `a` to leave on, best first: the latest before its music ends or turns quiet (an effect on a dying
 /// fade-out leaves a hole), else a four-bar line of its outro within four bars of that, with nothing sung from
 /// `unsung` before it, enough left in it to work on, and the skip cap kept when its dry sound falls over `fall`.
-fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> Vec<Exit> {
+fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> impl Iterator<Item = Exit> + '_ {
     let bpb = bar_beats(a);
     let bar = bpb as f64 * beat;
     let ending = Ending::of(a, out_dur);
@@ -203,7 +225,7 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
     let limit = quiet.map_or(end, |q| q.min(end));
     let bars = Bars::leaving(a, beat);
     let last = bars.before(limit);
-    let on_line = |x: f64| {
+    let on_line = move |x: f64| {
         a.outro_start_ms > 0 && {
             let lines = (x - a.outro_start_ms as f64) / (4.0 * bar);
             lines >= -0.01 && (lines - lines.round()).abs() < 0.01
@@ -215,16 +237,16 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
     // or a singer following a fade can fall below the level used to mark the last word.
     let closing = sings_after(a, limit.min(ending.exit) - 4.0 * bar);
     let lined = all.iter().take(if closing { 1 } else { 4 }).copied().find(|&x| on_line(x));
-    lined.into_iter().chain(all.iter().copied().filter(|&x| Some(x) != lined)).map(|x| Exit { at: x, on_line: on_line(x), word: false }).collect()
+    lined.into_iter().chain(all.into_iter().filter(move |&x| Some(x) != lined))
+        .map(move |at| Exit { at, kind: if on_line(at) { ExitKind::Phrase } else { ExitKind::Beat } })
 }
 
 /// Where a handover leaves: the best of [`exits`] that `fits`, else, where the singing runs to the song's stop or
 /// end, off its last word ([`last_word`]).
 fn leave(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64, fits: impl Fn(f64) -> bool) -> Option<Exit> {
     exits(a, out_dur, beat, fall, unsung)
-        .into_iter()
         .find(|x| fits(x.at))
-        .or_else(|| last_word(a, out_dur, beat).filter(|&at| fits(at)).map(|at| Exit { at, on_line: false, word: true }))
+        .or_else(|| last_word(a, out_dur, beat).filter(|&at| fits(at)).map(|at| Exit { at, kind: ExitKind::Word }))
 }
 
 /// Where a transition takes the incoming song from, ms: where its music is first heard, within its first third.
@@ -236,11 +258,10 @@ pub(super) fn music_start(b: Option<&TrackAnalysis>, in_dur: i64) -> i64 {
 /// the song, skipped like silence (as far as [`MAX_SKIP_MS`]): a mix over them would hand over to near silence.
 fn heard_from(b: &TrackAnalysis) -> i64 {
     let start = b.silence_start_ms;
-    let bars: Vec<&BarProfile> = b.intro_bars.iter().filter(|x| x.start_ms as f64 + bar_ms(b) > start as f64).collect();
-    let heard = match bars.iter().position(|x| x.level_db >= AUDIBLE_DB) {
-        Some(i) if i > 0 && bars[i].start_ms - start <= MAX_SKIP_MS => bars[i].start_ms,
-        _ => start,
-    };
+    let bar = bar_ms(b);
+    let bars = b.intro_bars.iter().filter(|x| x.start_ms as f64 + bar > start as f64);
+    let heard = bars.enumerate().find(|(_, x)| x.level_db >= AUDIBLE_DB)
+        .filter(|(i, x)| *i > 0 && x.start_ms - start <= MAX_SKIP_MS).map_or(start, |(_, x)| x.start_ms);
     if b.vocals.is_empty() { heard } else { heard.min(b.vocal_start_ms) }
 }
 
@@ -512,9 +533,13 @@ pub(super) fn echo_out(p: &Pair) -> Option<Move> {
     }
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
     let unheard = if answer::place(&mut m, a, b, beat, s)? == answer::Evidence::Missing { ECHO_UNHEARD_COST } else { 0.0 };
-    let line = if x.word { "off its last word" } else if x.on_line { "on the outro phrase" } else if a.vocal_end_ms > 0 { "after its last line" } else { "on its last bars" };
+    let line = match x.kind {
+        ExitKind::Beat if a.vocal_end_ms > 0 => ", after its last line",
+        ExitKind::Beat => ", on its last bars",
+        kind => kind.reason(),
+    };
     let by = if on_grid { "on its downbeat" } else { "by its tempo" };
-    m.reason = format!("echo-out {by}, {line}{}", tail(p.why_not));
+    m.reason = format!("echo-out {by}{line}{}", tail(p.why_not));
     Some(Move { plan: m, worth: ECHO_WORTH - unheard - if on_grid { 0.0 } else { OFF_GRID_COST } })
 }
 
@@ -613,9 +638,8 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
         .then(|| word.min(out_dur as f64 - beat));
     // Without a grid to trust, the bars it was measured in.
     let measured = a.outro_bars.iter().rev().map(|b| b.start_ms as f64).skip_while(|&t| t > loud + 0.5 * beat);
-    let measured: Vec<f64> = measured.collect();
     let back_from = |t: f64| -> Vec<f64> {
-        if on_grid { (0..=CUT_BARS_BACK).map(|n| bars.back(t, n)).collect() } else { measured.iter().copied().skip_while(|&x| x > t + 0.5 * beat).take(CUT_BARS_BACK as usize + 1).collect() }
+        if on_grid { (0..=CUT_BARS_BACK).map(|n| bars.back(t, n)).collect() } else { measured.clone().skip_while(|&x| x > t + 0.5 * beat).take(CUT_BARS_BACK as usize + 1).collect() }
     };
     // Where the song has come down for good, for longer than an ending takes, and nobody sings any more.
     let full = a.outro_bars.iter().rposition(|x| x.level_db >= -SINKS_DB).and_then(|i| a.outro_bars.get(i + 1)).map(|x| x.start_ms as f64)
@@ -740,7 +764,7 @@ const CUT_SUNK_COST: f64 = 0.6;
 /// land on; how far the level sinks on the way is counted by [`super::hole_cost`].
 pub(super) fn segues(p: &Pair) -> Vec<Segue> {
     let Some(b) = p.b else { return Vec::new() };
-    let Some((beat, on_grid)) = beat_of(p.a).filter(|_| p.s.filter_effects) else { return Vec::new() };
+    let Some((beat, on_grid)) = p.effect_beat() else { return Vec::new() };
     let into = landings(b, p.room.in_dur);
     // Let an exposed first word answer the actual stop. A nearby grid
     // line can cut off the last hit or leave a hole after it.
@@ -1882,10 +1906,7 @@ const ECHO_HP_TO_HZ: f32 = 1_500.0;
 /// the fall itself takes a line away ([`falls_over_line`]).
 pub(super) fn filter_out(p: &Pair) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects {
-        return None;
-    }
-    let (beat, on_grid) = beat_of(a)?;
+    let (beat, on_grid) = p.effect_beat()?;
     let bar = bar_beats(a) as f64 * beat;
     let rise = FILTER_OUT_BARS * bar;
     let x = leave(a, p.room.out_dur, beat, beat, 0.0, |x| x - rise >= a.silence_start_ms as f64 && x + beat <= p.room.out_dur as f64 && alive(a, x - rise, x))?;
@@ -1902,9 +1923,8 @@ pub(super) fn filter_out(p: &Pair) -> Option<Move> {
     if falls_over_line(&m, a) { return None; }
     m.high_pass = Some(Sweep { start_ms: 0, end_ms: rise.round() as i64, from_hz: FILTER_OUT_FROM_HZ, to_hz: FILTER_OUT_TO_HZ });
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-    let place = if x.word { ", off its last word" } else if x.on_line { ", on the outro phrase" } else { "" };
-    m.reason = format!("filter-out over {FILTER_OUT_BARS} bars{place}{}", tail(p.why_not));
-    Some(Move { plan: m, worth: FILTER_OUT_WORTH - if on_grid || x.word { 0.0 } else { OFF_GRID_COST } })
+    m.reason = format!("filter-out over {FILTER_OUT_BARS} bars{}{}", x.kind.reason(), tail(p.why_not));
+    Some(Move { plan: m, worth: FILTER_OUT_WORTH - if on_grid || x.kind == ExitKind::Word { 0.0 } else { OFF_GRID_COST } })
 }
 
 /// Whether the old song's singer is still going, by their own measured level, while its fader is under half: a second or
@@ -1982,12 +2002,9 @@ const OPEN_HP_HZ: f32 = 20.0;
 /// other, and nothing moves quickly. Not over two voices.
 pub(super) fn melt(p: &Pair) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects {
-        return None;
-    }
-    let (beat, on_grid) = beat_of(a)?;
+    let (beat, on_grid) = p.effect_beat()?;
     let len = (MELT_BEATS * beat).min(MELT_MAX_MS).min(p.room.max_len as f64);
-    let x = exits(a, p.room.out_dur, beat, 0.0, 0.0).into_iter().find(|x| alive(a, x.at - len, x.at))?;
+    let x = exits(a, p.room.out_dur, beat, 0.0, 0.0).find(|x| alive(a, x.at - len, x.at))?;
     let (music, _) = entry(Some(b), p.room.in_dur);
     if len < MELT_MIN_MS || (p.room.in_dur as f64) - music < 2.0 * len {
         return None;
@@ -2027,38 +2044,27 @@ const MELT_OUT_HZ: f32 = 800.0;
 struct Crossing {
     at: f64,
     fall: f64,
-    word: bool,
-    on_line: bool,
+    kind: ExitKind,
     /// What placing it costs: a downbeat off a trusted grid may be wrong; a last word is wherever it falls.
     cost: f64,
 }
 
 fn crossing(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Option<Crossing> {
     let x = leave(a, out_dur, beat, beat, 2.0 * beat, |_| true)?;
-    let at = if x.word { x.at } else { x.at - beat };
+    let at = if x.kind == ExitKind::Word { x.at } else { x.at - beat };
     let mut fall = 2.0 * beat;
     let line = through_line(a) as f64;
     if line > at + fall {
         // At the file's end last_word leaves three beats. Use the
         // third for the release instead of cutting the send early.
         // A timed word still gets the full hold of a plain fade.
-        if !x.word || !a.vocals.is_empty() || line > at + 3.0 * beat || line > out_dur as f64 {
+        if x.kind != ExitKind::Word || !a.vocals.is_empty() || line > at + 3.0 * beat || line > out_dur as f64 {
             return None;
         }
         fall = (3.0 * beat).min(out_dur as f64 - at);
     }
-    let cost = if x.word || on_grid { 0.0 } else { OFF_GRID_COST };
-    Some(Crossing { at, fall, word: x.word, on_line: x.on_line, cost })
-}
-
-impl Crossing {
-    fn reason(&self) -> &'static str {
-        match (self.word, self.on_line) {
-            (true, _) => ", off its last word",
-            (false, true) => ", on the outro phrase",
-            (false, false) => "",
-        }
-    }
+    let cost = if x.kind == ExitKind::Word || on_grid { 0.0 } else { OFF_GRID_COST };
+    Some(Crossing { at, fall, kind: x.kind, cost })
 }
 
 /// Where a crossing off the last word starts, where the singing runs to the song's stop or end: just after it, or,
@@ -2097,7 +2103,7 @@ fn crossing_worth(fit: bool, x: &Crossing) -> f64 {
 /// at `at`, rises over them, equal-power, with a tail after them within the outgoing song and as much before, so a
 /// loudness match glides through evenly. Also what an effect takes in: the last word, or the groove's last beat, and
 /// the fall. None where it does not fit.
-fn centred(p: &Pair, kind: TransitionKind, x: &Crossing, beat: f64, at: f64) -> Option<(TransitionPlan, Window)> {
+fn centred(p: &Pair, x: &Crossing, beat: f64, at: f64) -> Option<(TransitionPlan, Window)> {
     let a = p.a;
     let middle = x.at + beat;
     let ring = CROSSING_TAIL_MS.max(bar_beats(a) as f64 * beat).min(p.room.out_dur as f64 - middle);
@@ -2106,12 +2112,12 @@ fn centred(p: &Pair, kind: TransitionKind, x: &Crossing, beat: f64, at: f64) -> 
         return None;
     }
     let ms = |t: f64| (t - start).round() as i64;
-    let mut m = handover(kind, start, x.at - start, at, dur);
+    let mut m = handover(TransitionKind::ReverbWash, start, x.at - start, at, dur);
     let end = ms(x.at + x.fall).min(p.room.out_dur - m.out_start_ms);
     (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(x.at), end);
     (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(x.at), end);
     m.in_gain_db = loudness_trim(Some(a), p.b, p.s);
-    let sent = if x.word { 2.0 * beat } else { beat };
+    let sent = if x.kind == ExitKind::Word { 2.0 * beat } else { beat };
     Some((m, Window { start_ms: ms(x.at - sent), end_ms: end }))
 }
 
@@ -2123,16 +2129,13 @@ const CROSSING_TAIL_MS: f64 = 4_000.0;
 /// word, the word rings into the reverb.
 pub(super) fn afterglow(p: &Pair) -> Option<Move> {
     let (a, b) = (p.a, p.b?);
-    if !p.s.filter_effects {
-        return None;
-    }
-    let (beat, on_grid) = beat_of(a)?;
+    let (beat, on_grid) = p.effect_beat()?;
     let x = crossing(a, p.room.out_dur, beat, on_grid)?;
     let (_, at) = entry(Some(b), p.room.in_dur);
-    let (mut m, send) = centred(p, TransitionKind::ReverbWash, &x, beat, at)?;
+    let (mut m, send) = centred(p, &x, beat, at)?;
     // If the drums leave a reply exposed, let the reverb catch the
     // pickup beat alone and cross the two voices on the downbeat.
-    if !x.word && vocal_release(a) as f64 > x.at && sings_before(b, at + 2.0 * beat) {
+    if x.kind != ExitKind::Word && vocal_release(a) as f64 > x.at && sings_before(b, at + 2.0 * beat) {
         let downbeat = m.in_delay_ms + beat.round() as i64;
         m.out_fade_start_ms = downbeat;
         m.in_delay_ms = downbeat;
@@ -2140,7 +2143,7 @@ pub(super) fn afterglow(p: &Pair) -> Option<Move> {
     }
     m.reverb = Some(glow_room(send, Some(b), m.in_start_ms));
     ring_room(&mut m, p.room);
-    m.reason = format!("afterglow into the next song{}{}", x.reason(), tail(p.why_not));
+    m.reason = format!("afterglow into the next song{}{}", x.kind.reason(), tail(p.why_not));
     Some(Move { plan: m, worth: crossing_worth(suits(b, at) == Suits::Glow, &x) })
 }
 
@@ -2242,10 +2245,7 @@ fn glow_room(send: Window, b: Option<&TrackAnalysis>, start: i64) -> Reverb {
 /// beats as the incoming one opens out. Never into an opening that sings, nor out of a line ([`wait_for_line`]).
 pub(super) fn rise(p: &Pair) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects {
-        return None;
-    }
-    let (beat, on_grid) = beat_of(a)?;
+    let (beat, on_grid) = p.effect_beat()?;
     let bar = bar_beats(a) as f64 * beat;
     let x = crossing(a, p.room.out_dur, beat, on_grid)?;
     let (music, at) = entry(Some(b), p.room.in_dur);
@@ -2264,9 +2264,9 @@ pub(super) fn rise(p: &Pair) -> Option<Move> {
     (m.in_fade_start_ms, m.in_fade_end_ms) = (0, ms(0.75 * len));
     (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(len), ms(dur));
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-    m.reason = format!("rise over {:.0} s{}{}", dur / 1000.0, x.reason(), tail(p.why_not));
+    m.reason = format!("rise over {:.0} s{}{}", dur / 1000.0, x.kind.reason(), tail(p.why_not));
     // Off a last word there is nothing to wait for.
-    if pickup::under_note(&mut m, p, b, ms(beat)).is_none() && !x.word { wait_for_line(&mut m, p, b, bar); }
+    if pickup::under_note(&mut m, p, b, ms(beat)).is_none() && x.kind != ExitKind::Word { wait_for_line(&mut m, p, b, bar); }
     Some(Move { plan: m, worth: crossing_worth(suits(b, at) == Suits::Rise, &x) })
 }
 
@@ -2281,14 +2281,11 @@ const RISE_IN_HZ: f32 = 250.0;
 /// line, the tail ringing on while a calmer incoming song (an energy drop, or a beatless opening) swells in under it.
 pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects {
-        return None;
-    }
-    let (beat, _) = beat_of(a)?;
+    let (beat, _) = p.effect_beat()?;
     let bar = bar_beats(a) as f64 * beat;
     let land = bar + beat;
     let dur = (land + REVERB_IN_BARS * bar).max(bar + REVERB_DECAY_S as f64 * 1000.0);
-    let x = exits(a, p.room.out_dur, beat, 2.0 * beat, beat).into_iter().find(|x| x.at - bar + dur <= p.room.out_dur as f64)?;
+    let x = exits(a, p.room.out_dur, beat, 2.0 * beat, beat).find(|x| x.at - bar + dur <= p.room.out_dur as f64)?;
     let (_, at) = entry(Some(b), p.room.in_dur);
     let calmer = entry_gap(a, Some(b), x.at, beat, at).is_some_and(|g| g <= -DROP_DB) || beatless_head(b).is_some();
     if !calmer || dur > p.room.max_len as f64 || (p.room.in_dur as f64) - at < 2.0 * dur {
@@ -2696,21 +2693,17 @@ pub(super) fn seam(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> Option
         return None;
     };
     let at = |k: f64| bar_at(bars, from + (k + 0.5) * bar);
-    // A bar or two goes round where each bar is like the next, the one after the loop among them.
+    // A short loop also has to match the first bar after it. Longer ones can
+    // instead match across the seam or hold one texture through the slice.
+    let mut pairs = (0..if n < 4 { n } else { n - 1 }).map(|i| at(i as f64)?.repeat1)
+        .chain((0..if n >= 8 { 4 } else { 0 }).map(|i| at(i as f64)?.repeat4));
+    let steady = pairs.next().flatten().and_then(|first| pairs.try_fold(first, |low, next| Some(low.min(next?))));
     if n < 4 {
-        return (0..n).map(|k| at(k as f64).and_then(|x| x.repeat1)).collect::<Option<Vec<f32>>>()?.into_iter().reduce(f32::min);
+        return steady;
     }
     let repeat = |x: &BarProfile| if n >= 8 { x.repeat8 } else { x.repeat4 };
     let after = at(0.0).and_then(repeat);
     let before = at(-1.0).and_then(repeat);
-    // One texture: each bar like the next, and in eight bars the first four like the four after them, so a slow build
-    // (a riser, a filter opening) that drifts a little each bar is not taken for one.
-    let alike = |k: usize, r: &dyn Fn(&BarProfile) -> Option<f32>| at(k as f64).and_then(r);
-    let mut pairs = (0..n.saturating_sub(1)).map(|k| alike(k, &|x| x.repeat1)).collect::<Vec<_>>();
-    if n >= 8 {
-        pairs.extend((0..4).map(|k| alike(k, &|x| x.repeat4)));
-    }
-    let steady = pairs.into_iter().collect::<Option<Vec<f32>>>().and_then(|r| r.into_iter().reduce(f32::min));
     [after, before, steady].into_iter().flatten().reduce(f32::max)
 }
 

@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { unpack } from "../records";
   import { keyAt } from "../state/keys";
   // The search doubles as the name of a new playlist. Each existing playlist takes the songs it lacks.
-  import { ask } from "../rpc";
-  import { library } from "../state/library.svelte";
+  import { ask, latest } from "../rpc";
   import { sources } from "../state/sources.svelte";
   import { changePlaylist } from "../state/menus";
   import { itemKey } from "../state/route.svelte";
@@ -24,19 +24,16 @@
     const all = p.choices ?? [];
     const q = typed;
     if (!q || naming) return void (kept = undefined);
-    let gone = false;
-    void ask<string>("filter_values", all.map((c) => c.playlist.name), q).then((r) => !gone && (kept = { of: all, at: (JSON.parse(r) as { kept: number[] }).kept }));
-    return () => {
-      gone = true;
-    };
+    return latest(ask("filter_values", all.map((c) => c.playlist.name), q), (r) => (kept = { of: all, at: unpack<{ kept: number[] }>(r).kept }));
   });
   const found = $derived(typed && kept ? kept.at.map((i) => kept!.of[i]) : (p.choices ?? []));
   const close = () => (ui.picking = null);
   $effect(() => dialog?.showModal());
 
   async function add(c: PlaylistChoice) {
+    const songs = c.adds.map((i) => p.songs[i]);
     close();
-    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds })) ui.say(W.addedTo(c.playlist.name));
+    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs })) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
     if (!naming) {

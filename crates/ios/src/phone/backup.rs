@@ -45,19 +45,16 @@ pub(super) fn restore(path: &Path, password: &str) -> Answer {
         .plugins
         .iter()
         .map(|p| {
-            let back = match &p.outcome {
-                PluginReturn::AsKept => "asKept",
-                PluginReturn::FromFile => "fromFile",
-                PluginReturn::Other { .. } => "other",
-                PluginReturn::Unavailable { .. } => "unavailable",
-            };
-            let detail = match &p.outcome {
-                PluginReturn::Other { version } => version.clone(),
-                PluginReturn::Unavailable { reason } => reason.clone(),
-                _ => String::new(),
+            let (back, detail) = match &p.outcome {
+                PluginReturn::AsKept => ("asKept", ""),
+                PluginReturn::FromFile => ("fromFile", ""),
+                PluginReturn::Other { version } => ("other", version.as_str()),
+                PluginReturn::Unavailable { reason } => ("unavailable", reason.as_str()),
             };
             json!({ "id": p.id, "back": back, "detail": detail })
         })
         .collect();
-    Ok(json!({ "plugins": plugins, "pairing": restored.pairing_not_restored, "warning": restored.warning.is_some(), "reopen": restored.settings.server }))
+    let mut result = json!({ "pairing": restored.pairing_not_restored, "warning": restored.warning.is_some(), "reopen": restored.settings.server });
+    result["plugins"] = Value::Array(plugins);
+    Ok(result)
 }

@@ -22,8 +22,17 @@
   import Reads from "./Reads.svelte";
   import { come, still } from "./motion";
 
-  /** A line, of what it is a place in; `cap`, a plugin's title over its own. */
-  type Shown = Line & { of: Found; cap?: never } | { line: "cap"; cap: string; of: Found };
+  /** Resolve each place against the group it belongs to once, for the line, its menu and the keys. */
+  function preview(l: Line, of: Found) {
+    switch (l.line) {
+      case "artist": return { line: l.line, item: of.artists[l.at] } as const;
+      case "album": return { line: l.line, item: of.albums[l.at] } as const;
+      case "playlist": return { line: l.line, item: of.playlists[l.at] } as const;
+      case "song": return { line: l.line, item: of.songs[l.at] } as const;
+      default: return l;
+    }
+  }
+  type Shown = ReturnType<typeof preview> | { line: "cap"; cap: string };
 
   let query = $state("");
   // The search page's query, however it was reached (typed, a link, Back).
@@ -50,75 +59,59 @@
   const shown = $derived(open && canPreview);
   const lines = $derived.by<Shown[]>(() => {
     if (!found) return [];
-    const own = found.preview.map((l) => ({ ...l, of: found }));
-    if (!found.groups.length) return own;
-    const plugins = found.groups.flatMap((g): Shown[] => [{ line: "cap", cap: g.title, of: g }, ...g.preview.map((l) => ({ ...l, of: g }))]);
-    return [...own.filter((l) => l.line !== "all"), ...plugins, { line: "all", of: found }];
+    const out: Shown[] = [];
+    for (const l of found.preview) if (!found.groups.length || l.line !== "all") out.push(preview(l, found));
+    for (const g of found.groups) {
+      out.push({ line: "cap", cap: g.title });
+      for (const l of g.preview) out.push(preview(l, g));
+    }
+    if (found.groups.length) out.push({ line: "all" });
+    return out;
   });
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
   const walk = (i: number) => (walked = { of: lines, at: i });
   function disabled(l: Shown) {
-    if (!found?.libraryOnly) return false;
-    switch (l.line) {
-      case "artist": return !!l.of.artists[l.at].isExternal;
-      case "album": return !!l.of.albums[l.at].isExternal;
-      case "playlist": return !!l.of.playlists[l.at].remote;
-      case "song": return !!l.of.songs[l.at].isExternal;
-      default: return false;
-    }
+    return !!found?.libraryOnly && "item" in l && !!(l.line === "playlist" ? l.item.remote : l.item.isExternal);
   }
-  const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" || l.line === "cap" || disabled(l) ? [] : [i])));
+  const stops = $derived.by(() => {
+    const out: number[] = [];
+    lines.forEach((l, i) => { if (l.line === "all" || ("item" in l && !disabled(l))) out.push(i); });
+    return out;
+  });
 
   const close = () => {
     open = false;
     walk(-1);
   };
-  /** Line `l` as the item it is, for its menu on a right click: an artist's, album's or playlist's. */
+  const fallback = { artist: "user", album: "compact-disc", playlist: "playlist", song: "music-note" };
+
+  function subtitle(l: Extract<Shown, { item: unknown }>) {
+    if (l.line === "artist") return;
+    if (l.line === "playlist") return l.item.songCount ? W.songCount(l.item.songCount) : (l.item.comment ?? "");
+    return l.item.artist;
+  }
+
   function lineItem(l: Shown) {
-    const f = l.of;
-    switch (l.line) {
-      case "artist": {
-        const a = f.artists[l.at];
-        return itemMark("artist", a.id, { title: a.name, cover: a.cover }, a);
-      }
-      case "album": {
-        const a = f.albums[l.at];
-        return itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a);
-      }
-      case "playlist": {
-        const p = f.playlists[l.at];
-        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable);
-      }
-      default:
-        return {};
-    }
+    if (!("item" in l) || l.line === "song") return {};
+    const head = { title: l.item.name, line: subtitle(l), cover: l.item.cover };
+    return itemMark(l.line, l.item.id, head, l.item, l.line === "playlist" && !!l.item.editable);
   }
 
   /** A song line's right click: the song's menu, its Play as choosing the line. */
   function lineMenu(e: MouseEvent, l: Shown) {
     if (l.line !== "song") return;
     e.preventDefault();
-    void songMenu(l.of.songs[l.at], pointer(e), { play: () => choose(l) });
+    void songMenu(l.item, pointer(e), { play: () => choose(l) });
   }
 
   function choose(l: Shown) {
-    const f = l.of;
     close();
     remember();
-    switch (l.line) {
-      case "artist":
-        return goItem("artist", f.artists[l.at].id, f.artists[l.at]);
-      case "album":
-        return goItem("album", f.albums[l.at].id, f.albums[l.at]);
-      case "playlist":
-        know("playlist", f.playlists[l.at]);
-        return goItem("playlist", f.playlists[l.at].id, f.playlists[l.at]);
-      case "song":
-        return void player.play(f.songs.slice(l.at, l.at + 1), 0);
-      case "all":
-        return searchFor(query);
-    }
+    if (l.line === "all") return searchFor(query);
+    if (l.line === "song") return void player.play([l.item], 0);
+    if (l.line === "playlist") know("playlist", l.item);
+    if ("item" in l) goItem(l.line, l.item.id, l.item);
   }
 
   function keys(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
@@ -206,19 +199,13 @@
           {:else}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div class="res" in:come inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
-              {#if l.line === "artist"}
-                {@const a = l.of.artists[l.at]}
-                <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
-              {:else if l.line === "album"}
-                {@const a = l.of.albums[l.at]}
-                <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
-              {:else if l.line === "playlist"}
-                {@const p = l.of.playlists[l.at]}
-                <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" mark={sources.mark(p)} /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
-              {:else if l.line === "song"}
-                {@const s = l.of.songs[l.at]}
-                <span class="art"><Cover src={s.cover} radius="var(--inner-art)" mark={sources.mark(s)} /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
-                <Icon name="play-solid" />
+              {#if "item" in l}
+                <span class="art"><Cover src={l.item.cover} round={l.line === "artist"} radius="var(--inner-art)" fallback={fallback[l.line]} mark={sources.mark(l.item)} /></span>
+                <span class="words">
+                  <span class="clip">{l.line === "song" ? l.item.title : l.item.name}</span>
+                  {#if l.line !== "artist"}<span class="sub clip">{subtitle(l)}</span>{/if}
+                </span>
+                {#if l.line === "song"}<Icon name="play-solid" />{/if}
               {:else}
                 <span class="words"><span class="clip">{W.moreResults}</span></span><Icon name="nav-arrow-right" />
               {/if}

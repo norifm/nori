@@ -50,9 +50,13 @@ enum WidgetCommand {
         return false
     }
 
+    private static func encoded(_ payload: [String: Any]) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
+    }
+
     // Other apps can open the same scheme. Only accept commands sealed locally for this session.
     static func link(_ payload: [String: Any], key: SymmetricKey) throws -> URL {
-        let data = try JSONSerialization.data(withJSONObject: payload)
+        let data = try encoded(payload)
         let box = try AES.GCM.seal(data, using: key)
         var url = URLComponents()
         url.scheme = "nori-widget"
@@ -70,7 +74,7 @@ enum WidgetCommand {
               let box = try? AES.GCM.SealedBox(combined: data),
               let clear = try? AES.GCM.open(box, using: key)
         else { return nil }
-        return try? JSONSerialization.jsonObject(with: clear) as? [String: Any]
+        return try? PropertyListSerialization.propertyList(from: clear, options: [], format: nil) as? [String: Any]
     }
 
     static func classify(_ url: String, key: SymmetricKey?) -> (Delivery, [String: Any]?)? {
@@ -96,14 +100,10 @@ enum WidgetCommand {
     }
 
 #if canImport(Darwin)  // The links' test also runs on Linux, which has other socket types.
-    /// Sends a single JSON line command to the running nori desktop app over the container socket.
+    /// One binary property list per connection. Shut down the write side to mark the end.
     @discardableResult
     static func sendCommand(_ payload: [String: Any]) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              var line = String(data: data, encoding: .utf8)
-        else { return false }
-        line.append("\n")
-
+        guard let data = try? encoded(payload), data.count <= 16_384 else { return false }
         let path = directory.appendingPathComponent("w.sock").path
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
@@ -132,15 +132,10 @@ enum WidgetCommand {
         }
         guard connected == 0 else { return false }
 
-        let sendBytes = Array(line.utf8)
-        let written = sendBytes.withUnsafeBytes { buf in
-            Darwin.send(fd, buf.baseAddress, buf.count, 0)
-        }
-        guard written == sendBytes.count else { return false }
-
-        var reply = [UInt8](repeating: 0, count: 512)
-        let readCount = Darwin.recv(fd, &reply, reply.count, 0)
-        return readCount > 0
+        let written = data.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
+        guard written == data.count, shutdown(fd, SHUT_WR) == 0 else { return false }
+        var received: UInt8 = 0
+        return Darwin.recv(fd, &received, 1, 0) == 1
     }
 #endif
 }

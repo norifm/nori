@@ -3,10 +3,10 @@
 
 use nori_player::device::{self, BYPASS, FLAT};
 use nori_player::outputs::SPEAKER;
-use rusqlite::OptionalExtension;
+use rusqlite::{params, OptionalExtension};
 
-use crate::settings::{self, sound_from, sound_json, SoundError, SoundSettings};
-use crate::{alog, autoeq, Arrival, AutoEqEntry, Core, CoreError, CurveStep, SoundProfile};
+use crate::settings::{self, SoundError, SoundProfile, SoundSettings};
+use crate::{alog, autoeq, db, settings_store, Arrival, AutoEqEntry, Core, CoreError, CurveStep};
 
 pub use nori_devices::profiles::*;
 
@@ -291,12 +291,18 @@ impl Core {
         self.quiet_list()
     }
 
+    pub fn profiles(&self) -> Result<Vec<SoundProfile>, CoreError> {
+        Ok(settings_store::read_sound_profiles(&self.db.lock())?)
+    }
+
+    pub fn profile_delete(&self, name: String) -> Result<(), CoreError> {
+        self.db.lock().execute("DELETE FROM profiles WHERE name=?1", [name])?;
+        Ok(())
+    }
+
     /// Saves `sound` as profile `name` (trimmed), keeping an existing profile's devices.
     pub fn profile_save_sound(&self, name: String, sound: SoundSettings) -> Result<(), SoundError> {
-        let name = name.trim().to_string();
-        let kept = self.profiles()?.into_iter().find(|p| p.name == name).map(|p| p.outputs).unwrap_or_default();
-        self.profile_save(SoundProfile { name, json: sound_json(&sound), outputs: kept })?;
-        Ok(())
+        Ok(self.put_sound(name.trim(), &sound)?)
     }
 
     /// AutoEQ curves matching the output's device name, best first; empty for speaker or placeholder names.
@@ -313,6 +319,51 @@ impl Core {
 }
 
 impl Core {
+    pub fn profile_save(&self, profile: SoundProfile) -> Result<(), CoreError> {
+        Ok(settings_store::write_sound_profile(&self.db.lock(), &profile)?)
+    }
+
+    /// Read just the selected sound, without loading every other profile's filters.
+    pub fn profile_sound(&self, name: &str) -> Result<Option<SoundSettings>, CoreError> {
+        Ok(self.db.lock().query_row("SELECT sound FROM profiles WHERE name=?1", [name], |r| db::unpack(r, 0)).optional()?)
+    }
+
+    fn put_sound(&self, name: &str, sound: &SoundSettings) -> rusqlite::Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO profiles(name, sound) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET sound=excluded.sound",
+            params![name, db::pack(sound)?],
+        )?;
+        Ok(())
+    }
+
+    /// Binds `output` to profile `name` only (None: unbinds it).
+    pub(crate) fn profile_bind(&self, output: String, name: Option<String>) -> Result<(), CoreError> {
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        let rows: Vec<(String, String)> = {
+            let mut st = tx.prepare("SELECT name, outputs FROM profiles")?;
+            let r = db::decoded(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?, "sound profiles")?;
+            r
+        };
+        for (profile, outputs) in rows {
+            let mut list: Vec<&str> = outputs.lines().filter(|l| !l.is_empty() && *l != output).collect();
+            if name.as_deref() == Some(profile.as_str()) {
+                list.push(&output);
+            }
+            let joined = list.join("\n");
+            if joined != outputs {
+                tx.execute("UPDATE profiles SET outputs=?1 WHERE name=?2", params![joined, profile])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The profile bound to `output`, if any.
+    pub(crate) fn profile_for_output(&self, output: String) -> Result<Option<SoundProfile>, CoreError> {
+        Ok(self.profiles()?.into_iter().find(|p| p.outputs.contains(&output)))
+    }
+
     /// Up to 40 AutoEQ hits; none for queries under two characters.
     pub(crate) fn autoeq_find(&self, query: String) -> Vec<AutoEqEntry> {
         if autoeq_too_short(&query) {
@@ -336,14 +387,15 @@ impl Core {
     /// The profile for `output`: the one bound to it, or one a plugin picks instead (or none).
     fn profile_decided(&self, output: &str) -> Option<SoundProfile> {
         let profiles = self.profiles().ok()?;
-        let bound = profiles.iter().find(|p| p.outputs.iter().any(|o| o == output)).cloned();
-        let Some(d) = self.session.deciders() else { return bound };
-        let nori = bound.as_ref().map_or("", |p| p.name.as_str());
-        let fits = |name: &str| name.is_empty() || profiles.iter().any(|p| p.name == name);
-        match d.sound_profile(nori_player::outputs::parts(output).0, output, nori, &fits) {
-            Some(name) => profiles.into_iter().find(|p| p.name == name),
-            None => bound,
+        let bound = profiles.iter().position(|p| p.outputs.iter().any(|o| o == output));
+        if let Some(d) = self.session.deciders() {
+            let nori = bound.map_or("", |i| profiles[i].name.as_str());
+            let fits = |name: &str| name.is_empty() || profiles.iter().any(|p| p.name == name);
+            if let Some(name) = d.sound_profile(nori_player::outputs::parts(output).0, output, nori, &fits) {
+                return profiles.into_iter().find(|p| p.name == name);
+            }
         }
+        profiles.into_iter().nth(bound?)
     }
 
     fn arrive_as(&self, output: String, now: &Now) -> DeviceEffect {
@@ -356,15 +408,15 @@ impl Core {
         let mut step = Step::none();
         let mut playing = None;
         if plan.load_bound {
-            if let Some((name, sound)) = bound.and_then(|b| Some((b.name, sound_from(&b.json)?))) {
+            if let Some(SoundProfile { name, sound, .. }) = bound {
                 (step.effect.apply, step.loose) = loaded(sound, &now.sound, now.per_output, loose.is_some());
                 playing = Some(name);
             }
         }
         if plan.restore {
-            if let Some(json) = loose {
+            if let Some(sound) = loose {
                 step.loose = LooseChange::Clear;
-                step.effect.apply = sound_from(&json);
+                step.effect.apply = Some(sound);
             }
         }
         self.set_playing(playing.as_deref(), step.effect.apply.as_ref());
@@ -407,8 +459,8 @@ impl Core {
             ChoiceKind::Flat | ChoiceKind::Bypass => {
                 let flat = choice == ChoiceKind::Flat;
                 let (name, sound) = if flat { (FLAT, SoundSettings { eq_enabled: false, ..now.sound.clone() }) } else { (BYPASS, SoundSettings { bypass: true, ..now.sound.clone() }) };
-                if !self.profiles()?.iter().any(|p| p.name == name) {
-                    self.profile_save(SoundProfile { name: name.to_string(), json: sound_json(&sound), outputs: Vec::new() })?;
+                if self.profile_sound(name)?.is_none() {
+                    self.profile_save(SoundProfile { name: name.to_string(), sound, outputs: Vec::new() })?;
                 }
                 name.to_string()
             }
@@ -417,7 +469,7 @@ impl Core {
         self.profile_bind(output.to_string(), Some(name.clone()))?;
         let mut step = Step { quiet: Some(false), loose: LooseChange::Keep, effect: DeviceEffect { refresh: true, ..DeviceEffect::none() } };
         if live {
-            if let Some(sound) = self.profiles()?.into_iter().find(|p| p.name == name).and_then(|p| sound_from(&p.json)) {
+            if let Some(sound) = self.profile_sound(&name)? {
                 self.keep_edits(now);
                 (step.effect.apply, step.loose) = loaded(sound, &now.sound, now.per_output, self.loose().is_some());
                 self.set_playing(Some(&name), step.effect.apply.as_ref());
@@ -435,15 +487,15 @@ impl Core {
         step.effect
     }
 
-    fn kv(&self, key: &str) -> Option<String> {
+    fn playing(&self) -> Option<String> {
         let c = self.db.lock();
-        c.query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
+        c.query_row("SELECT value FROM app_kv WHERE key=?1", [PLAYING], |r| r.get(0)).optional().ok().flatten()
     }
 
-    fn set_kv(&self, key: &str, value: Option<&str>) {
+    fn set_kv<T: rusqlite::ToSql + ?Sized>(&self, key: &str, value: Option<&T>) {
         let c = self.db.lock();
         let done = match value {
-            Some(v) => c.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [key, v]),
+            Some(v) => c.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", params![key, v]),
             None => c.execute("DELETE FROM app_kv WHERE key=?1", [key]),
         };
         if let Err(e) = done {
@@ -451,26 +503,37 @@ impl Core {
         }
     }
 
-    fn loose(&self) -> Option<String> {
-        self.kv(LOOSE)
+    fn record<T: serde::de::DeserializeOwned>(&self, key: &str) -> rusqlite::Result<Option<T>> {
+        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| db::unpack(r, 0)).optional()
+    }
+
+    fn loose(&self) -> Option<SoundSettings> {
+        self.record(LOOSE).ok().flatten()
     }
 
     fn set_loose(&self, change: LooseChange) {
         match change {
             LooseChange::Keep => {}
-            LooseChange::Store { json } => self.set_kv(LOOSE, Some(&json)),
-            LooseChange::Clear => self.set_kv(LOOSE, None),
+            LooseChange::Store(sound) => {
+                // A saved sound, even one this version cannot read, must survive another device.
+                let saved = db::pack(&sound).and_then(|bytes| self.db.lock().execute("INSERT OR IGNORE INTO app_kv(key, value) VALUES(?1, ?2)", params![LOOSE, bytes]));
+                if let Err(e) = saved {
+                    alog::info(&format!("device sound: could not keep {LOOSE}: {e}"));
+                }
+            }
+            LooseChange::Clear => self.set_kv(LOOSE, None::<&str>),
         }
     }
 
     /// Saves the sound playing into the profile it was loaded from, so edits made on a device stay its
     /// own; called before another sound replaces it, and on the first arrival after the app starts.
     fn keep_edits(&self, now: &Now) {
-        let Some(name) = self.kv(PLAYING).filter(|_| now.per_output) else { return };
-        let json = sound_json(&now.sound);
-        let Some(p) = self.profiles().ok().and_then(|ps| ps.into_iter().find(|p| p.name == name)).filter(|p| p.json != json) else { return };
-        if let Err(e) = self.profile_save(SoundProfile { json, ..p }) {
-            alog::info(&format!("device sound: could not keep the edits to {name}: {e}"));
+        let Some(name) = self.playing().filter(|_| now.per_output) else { return };
+        let Ok(Some(saved)) = self.profile_sound(&name) else { return };
+        if saved != now.sound {
+            if let Err(e) = self.put_sound(&name, &now.sound) {
+                alog::info(&format!("device sound: could not keep the edits to {name}: {e}"));
+            }
         }
     }
 
@@ -480,11 +543,12 @@ impl Core {
     }
 
     fn quiet_list(&self) -> Vec<String> {
-        self.kv(QUIET).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+        self.record(QUIET).ok().flatten().unwrap_or_default()
     }
 
     fn set_quiet(&self, output: &str, on: bool) {
-        let mut list = self.quiet_list();
+        let Ok(current) = self.record::<Vec<String>>(QUIET) else { return };
+        let mut list = current.unwrap_or_default();
         let had = list.iter().any(|o| o == output);
         if had == on {
             return;
@@ -494,26 +558,29 @@ impl Core {
         } else {
             list.retain(|o| o != output);
         }
-        self.set_kv(QUIET, Some(&serde_json::to_string(&list).unwrap_or_default()));
+        match db::pack(&list) {
+            Ok(bytes) => self.set_kv(QUIET, Some(&bytes)),
+            Err(e) => alog::info(&format!("device sound: could not keep {QUIET}: {e}")),
+        }
     }
 
     /// Returns the saved name and whether Undo may remove it. Only an explicit choice
     /// can replace a different sound. An automatic match can reuse an identical one.
     fn save_curve(&self, model: &str, sound: &SoundSettings, how: Adoption) -> Result<(String, bool), CoreError> {
-        let json = sound_json(sound);
+        let packed = db::pack(sound)?;
         let c = self.db.lock();
         let mut name = model.to_string();
         let mut suffix = 2;
         loop {
-            let created = c.execute("INSERT INTO profiles(name, json) VALUES(?1, ?2) ON CONFLICT(name) DO NOTHING", [&name, &json])?;
+            let created = c.execute("INSERT INTO profiles(name, sound) VALUES(?1, ?2) ON CONFLICT(name) DO NOTHING", params![name, packed])?;
             if created == 1 {
                 return Ok((name, true));
             }
             if let Adoption::Explicit { .. } = how {
-                c.execute("UPDATE profiles SET json=?2 WHERE name=?1", [&name, &json])?;
+                c.execute("UPDATE profiles SET sound=?2 WHERE name=?1", params![name, packed])?;
                 return Ok((name, false));
             }
-            if c.query_row("SELECT json=?2 FROM profiles WHERE name=?1", [&name, &json], |r| r.get(0))? {
+            if c.query_row("SELECT sound=?2 FROM profiles WHERE name=?1", params![name, packed], |r| r.get(0))? {
                 return Ok((name, false));
             }
             name = format!("{model} ({suffix})");
@@ -528,7 +595,7 @@ pub(crate) mod tests {
     use crate::settings::StoredPrefs;
 
     fn sound() -> SoundSettings {
-        sound_from("{}").unwrap()
+        SoundSettings { eq_mode: settings::EqMode::Parametric, ..StoredPrefs::default().sound() }
     }
 
     fn now(sound: SoundSettings) -> Now {
@@ -545,29 +612,31 @@ pub(crate) mod tests {
     fn device_arrival() {
         let c = core();
         let warm = SoundSettings { mono: true, ..sound() };
-        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec!["USB: K3".into()] }).unwrap();
+        c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: vec!["USB: K3".into()] }).unwrap();
         let playing = SoundSettings { balance: 0.5, ..sound() };
         let a = c.arrive_as("USB: K3".into(), &now(playing.clone()));
         assert_eq!(a.apply, Some(warm.clone()));
-        assert_eq!(c.loose(), Some(sound_json(&playing)));
+        assert_eq!(c.loose(), Some(playing.clone()));
         assert_eq!(c.curve_step("USB: K3", &now(sound())), CurveStep::None);
         // An already saved sound is not overwritten.
         c.arrive_as("USB: K3".into(), &now(sound()));
-        assert_eq!(c.loose(), Some(sound_json(&playing)));
+        assert_eq!(c.loose(), Some(playing.clone()));
         let off = Now { per_output: false, ..now(playing) };
         assert_eq!(c.arrive_as("USB: K3".into(), &off).apply, None);
 
         // Unbound device restores saved sound.
         let c = core();
         let kept = SoundSettings { mono: true, ..sound() };
-        c.set_loose(LooseChange::Store { json: sound_json(&kept) });
+        c.set_loose(LooseChange::Store(kept.clone()));
         let a = c.arrive_as(SPEAKER.into(), &now(sound()));
         assert_eq!(a.apply, Some(kept));
         assert_eq!(c.loose(), None);
         assert_eq!(c.curve_step(SPEAKER, &now(sound())), CurveStep::None);
-        c.set_loose(LooseChange::Store { json: "garbage".into() });
+        c.set_kv(LOOSE, Some("garbage"));
         let a = c.arrive_as(SPEAKER.into(), &now(sound()));
-        assert_eq!((a.apply, c.loose()), (None, None), "unreadable saved sound is dropped");
+        assert_eq!((a.apply, c.loose()), (None, None));
+        c.set_loose(LooseChange::Store(sound()));
+        assert_eq!(c.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [LOOSE], |r| r.get::<_, String>(0)).unwrap(), "garbage");
         assert_eq!(c.arrive_as("Bluetooth: Buds".into(), &now(sound())), DeviceEffect::none());
         assert_eq!(c.curve_step("Bluetooth: Buds", &now(sound())), CurveStep::Offer);
 
@@ -587,11 +656,21 @@ pub(crate) mod tests {
         use crate::settings::{GainMode, StoredPrefs};
         // Profiles and the kept sound saved while leveling was on and crossfade at 6 s.
         let old = r#"{"mono":true,"replayGain":3,"crossfadeSec":6}"#;
-        let c = core();
-        c.profile_save(SoundProfile { name: "Warm".into(), json: old.into(), outputs: vec!["USB: K3".into()] }).unwrap();
-        c.set_loose(LooseChange::Store { json: old.into() });
+        let dir = nori_testdir::TempDir::new("device-profiles");
+        let path = dir.join("nori.db").display().to_string();
+        {
+            let db = db::open_app(&path).unwrap();
+            db.execute_batch("DROP TABLE profiles; CREATE TABLE profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, outputs TEXT NOT NULL DEFAULT '') WITHOUT ROWID").unwrap();
+            db.execute("INSERT INTO profiles VALUES('Warm', ?1, 'USB: K3')", [old]).unwrap();
+            db.execute("INSERT INTO app_kv VALUES(?1, ?2), (?3, ?4)", [LOOSE, old, QUIET, r#"["Bluetooth: Buds"]"#]).unwrap();
+        }
+        // Opening the core first must also convert the sound kept for an unbound device.
+        let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        assert_eq!(c.device_quiet(), ["Bluetooth: Buds"]);
+        assert!(c.loose().unwrap().mono);
+        assert!(c.profiles().unwrap()[0].sound.mono);
         let settings = &c.session.settings;
-        settings.open("").unwrap();
+        settings.open(&path).unwrap();
         settings.put(StoredPrefs { replay_gain: GainMode::Off, crossfade_sec: 0, ..settings.current().unwrap() });
         for output in ["USB: K3", SPEAKER] {
             let sound = c.device_arrive(output.into()).apply.unwrap();
@@ -622,7 +701,7 @@ pub(crate) mod tests {
             settings.put(StoredPrefs { profile_per_output: true, auto_eq_enabled: true, auto_eq_auto: automatic, ..prefs });
             autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
             let speakers = SoundSettings { mono: true, ..sound() };
-            c.profile_save(SoundProfile { name: "Room".into(), json: sound_json(&speakers), outputs: vec![SPEAKER.into()] }).unwrap();
+            c.profile_save(SoundProfile { name: "Room".into(), sound: speakers.clone(), outputs: vec![SPEAKER.into()] }).unwrap();
             let original = arrive(c, BUDS);
             *fake.held.lock() = true;
             let mut request = std::pin::pin!(async {
@@ -639,7 +718,7 @@ pub(crate) mod tests {
             if reconnect {
                 assert_eq!(arrive(c, BUDS), original);
             }
-            let kept = || (c.profiles().unwrap(), c.kv(PLAYING), c.loose(), c.device_quiet());
+            let kept = || (c.profiles().unwrap(), c.playing(), c.loose(), c.device_quiet());
             let before = kept();
             fake.answer(PRESET);
             fake.release();
@@ -663,7 +742,7 @@ pub(crate) mod tests {
             settings.open("").unwrap();
             settings.put(StoredPrefs { profile_per_output: per_output, ..settings.current().unwrap() });
             let warm = SoundSettings { mono: true, ..sound() };
-            c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec!["USB: K3".into()] }).unwrap();
+            c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: vec!["USB: K3".into()] }).unwrap();
             arrive(&c, "USB: K3");
             settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
             let edited = settings.current().unwrap().sound();
@@ -671,7 +750,7 @@ pub(crate) mod tests {
             for output in ["USB: K3", SPEAKER] {
                 arrive(&c, output);
             }
-            let kept = sound_from(&c.profile_for_output("USB: K3".into()).unwrap().unwrap().json).unwrap();
+            let kept = c.profile_for_output("USB: K3".into()).unwrap().unwrap().sound;
             assert_eq!(kept == edited, per_output, "per output {per_output}");
             if per_output {
                 assert_eq!(arrive(&c, "USB: K3"), edited);
@@ -692,15 +771,15 @@ pub(crate) mod tests {
         settings.put(StoredPrefs { profile_per_output: true, eq_enabled: true, eq_preamp_db: Some(-1.0), ..initial });
         let speaker = arrive(&c, SPEAKER);
         let warm = SoundSettings { eq_preamp_db: Some(-4.0), ..speaker.clone() };
-        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: vec![HEADPHONES.into()] }).unwrap();
 
         // Android can start a backup after deviceArrive returns and before DeviceSound.perform.
         let switch = |output: &str, before: &SoundSettings, headphones: &SoundSettings| {
             let incoming = c.device_arrive(output.into()).apply.unwrap();
             assert_eq!(&settings.prefs(StoredPrefs::sound), before);
             let during = settings.backed_up_profiles().unwrap();
-            assert_eq!(crate::settings_store::backed_prefs(&during.values).sound(), speaker);
-            assert_eq!(&sound_from(&during.sound_profiles[0].json).unwrap(), headphones);
+            assert_eq!(crate::settings::load(&during.values).sound(), speaker);
+            assert_eq!(&during.sound_profiles[0].sound, headphones);
             settings.put(settings.current().unwrap().with_sound(incoming));
         };
         switch(HEADPHONES, &speaker, &warm);
@@ -743,7 +822,7 @@ pub(crate) mod tests {
         // Android can cancel the refresh before it applies Undo's sound.
         c.device_undo(output, curve, created, before);
         assert_eq!(settings.prefs(|p| p.eq_preamp_db), Some(-6.2));
-        let backed = || crate::settings_store::backed_prefs(&settings.backed_up_profiles().unwrap().values);
+        let backed = || crate::settings::load(&settings.backed_up_profiles().unwrap().values);
         settings.update(|p| p.crossfade_sec = 4).unwrap();
         let during = backed();
         assert_eq!((during.crossfade_sec, during.eq_preamp_db), (4, Some(-1.0)), "crossfade leaves Undo pending");
@@ -768,7 +847,7 @@ pub(crate) mod tests {
         settings.put(StoredPrefs { profile_per_output: true, ..settings.current().unwrap() });
         let neutral = arrive(&c, SPEAKER);
         let warm = SoundSettings { eq_enabled: true, eq_preamp_db: Some(-4.0), ..neutral.clone() };
-        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: vec![HEADPHONES.into()] }).unwrap();
         let file = crate::backup::make(settings, &plugins, "pw").unwrap();
 
         // The speaker sound saved when the headphones take over differs from the backup's.
@@ -791,12 +870,12 @@ pub(crate) mod tests {
         use crate::autofill::tests::Naming;
         let c = core();
         let warm = SoundSettings { mono: true, ..sound() };
-        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: Vec::new() }).unwrap();
+        c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: Vec::new() }).unwrap();
         c.session.use_deciders(Some(std::sync::Arc::new(Naming(vec!["Warm".into()]))));
         assert_eq!(c.arrive_as("USB: K3".into(), &now(sound())).apply, Some(warm.clone()), "bound to nothing, the plugin's");
         let (gone, alone) = (core(), core());
         for c in [&gone, &alone] {
-            c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: Vec::new() }).unwrap();
+            c.profile_save(SoundProfile { name: "Warm".into(), sound: warm.clone(), outputs: Vec::new() }).unwrap();
         }
         gone.session.use_deciders(Some(std::sync::Arc::new(Naming(vec!["Gone".into()]))));
         assert_eq!(gone.arrive_as("USB: K4".into(), &now(sound())), alone.arrive_as("USB: K4".into(), &now(sound())), "no such profile: nori's");
@@ -815,7 +894,7 @@ pub(crate) mod tests {
         assert!(applied.eq_enabled);
         assert_eq!(applied.eq_preamp_db, Some(-6.2));
         assert_eq!(applied.balance, 0.5, "over the current sound");
-        assert_eq!(c.loose(), Some(sound_json(&playing)));
+        assert_eq!(c.loose(), Some(playing.clone()));
         assert_eq!(c.profile_for_output("Bluetooth: X".into()).unwrap().unwrap().name, "Sony");
         // The same curve for another device reuses the profile.
         let again = c.device_adopt("USB: Y".into(), "Sony".into(), PRESET.into(), false).unwrap();
@@ -856,7 +935,7 @@ pub(crate) mod tests {
         let index = "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n";
         autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
         let custom = SoundSettings { mono: true, ..sound() };
-        c.profile_save(SoundProfile { name: MODEL.into(), json: sound_json(&custom), outputs: vec![BUDS.into(), "USB: Y".into()] }).unwrap();
+        c.profile_save(SoundProfile { name: MODEL.into(), sound: custom.clone(), outputs: vec![BUDS.into(), "USB: Y".into()] }).unwrap();
         c.profile_save_sound(format!("{MODEL} (2)"), sound()).unwrap();
         c.device_forget(BUDS.into());
         let kept = c.profiles().unwrap();
@@ -870,9 +949,9 @@ pub(crate) mod tests {
         assert!(created && d.effect.created);
         assert_eq!(curve, format!("{MODEL} (3)"));
         assert_eq!(bound.name, curve);
-        assert_eq!(c.kv(PLAYING).as_ref(), Some(&curve));
+        assert_eq!(c.playing().as_ref(), Some(&curve));
         assert_eq!(bound.outputs, [BUDS]);
-        assert_eq!(sound_from(&bound.json), d.effect.apply);
+        assert_eq!(Some(bound.sound), d.effect.apply);
         let undo = c.device_undo(output, curve, created, before);
         assert_eq!(c.profiles().unwrap(), kept);
         assert_eq!(undo.apply, Some(playing));
@@ -885,14 +964,14 @@ pub(crate) mod tests {
         let replaced = c.profile_for_output(BUDS.into()).unwrap().unwrap();
         assert_eq!(replaced.name, MODEL);
         assert_eq!(replaced.outputs, ["USB: Y", BUDS]);
-        assert_eq!(sound_from(&replaced.json), d.effect.apply);
-        assert_ne!(replaced.json, kept[0].json);
+        assert_eq!(Some(&replaced.sound), d.effect.apply.as_ref());
+        assert_ne!(replaced.sound, kept[0].sound);
     }
 
     #[test]
     fn device_lists() {
         let c = core();
-        c.set_loose(LooseChange::Store { json: "{}".into() });
+        c.set_loose(LooseChange::Store(sound()));
         let playing = SoundSettings { eq_enabled: true, balance: 0.5, ..sound() };
         let s = c.assign_as("USB: K3", ChoiceKind::Flat, String::new(), true, &now(playing.clone())).unwrap();
         let flat = s.effect.apply.clone().unwrap();
@@ -903,7 +982,7 @@ pub(crate) mod tests {
         assert_eq!(c.profile_for_output("USB: K3".into()).unwrap().unwrap().name, FLAT);
         // "Flat" is created once.
         c.assign_as("Wired headphones", ChoiceKind::Flat, String::new(), false, &now(sound())).unwrap();
-        assert_eq!(sound_from(&c.profiles().unwrap()[0].json).unwrap().balance, 0.5);
+        assert_eq!(c.profiles().unwrap()[0].sound.balance, 0.5);
 
         let q = c.assign_as("USB: K3", ChoiceKind::Quiet, String::new(), true, &now(sound())).unwrap();
         assert_eq!((q.quiet, q.effect.refresh, q.effect.arrive, q.effect.apply), (Some(true), true, true, None));
@@ -916,7 +995,7 @@ pub(crate) mod tests {
         assert_eq!(p.effect.apply, None, "not live");
         assert_eq!(c.profile_for_output("USB: K3".into()).unwrap().unwrap().name, "Warm");
         c.profile_save_sound("Warm".into(), sound()).unwrap();
-        assert_eq!(c.profile_for_output("USB: K3".into()).unwrap().unwrap().json, sound_json(&sound()));
+        assert_eq!(c.profile_for_output("USB: K3".into()).unwrap().unwrap().sound, sound());
         c.device_forget("USB: K3".into());
         assert!(c.profile_for_output("USB: K3".into()).unwrap().is_none());
 

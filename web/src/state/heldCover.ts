@@ -28,7 +28,7 @@ async function picture(address: string) {
     // Only make object URLs on this origin for raster pictures.
     return /^image\/(jpeg|png|webp|gif|avif)$/i.test(blob.type) && blob.size ? blob : null;
   }
-  const bytes = await ask<Uint8Array | undefined>("held_cover", address);
+  const bytes = await ask("held_cover", address);
   return bytes?.length ? new Blob([new Uint8Array(bytes)]) : null;
 }
 

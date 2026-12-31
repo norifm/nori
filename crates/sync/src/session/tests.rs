@@ -17,11 +17,15 @@ fn two(hub: &Hub) -> (Device, Device) {
     (pixel, mac)
 }
 
+fn saved_copy(hub: &Hub, key: &GroupKey) -> Copy {
+    let plain = key.open(Sealed::Copy, &hub.copy(&key.room()).unwrap()).unwrap();
+    crate::packed::decode(&plain).expect("a named MessagePack copy")
+}
+
 /// Only live profiles count. Old names can also occur in the copy's other fields.
 fn assert_copy(hub: &Hub, device: &Device, expected: &[(&str, &str)]) {
-    let session = device.session();
-    let copy = read_copy(session.key(), &hub.copy(&session.room()).expect("kept copy"), NOW).unwrap();
-    let mut profiles: Vec<_> = copy.profiles.profiles.iter().map(|p| {
+    let copy = saved_copy(hub, device.session().key());
+    let mut profiles: Vec<_> = copy.changes.profiles.iter().map(|p| {
         (p.profile["name"].as_str().unwrap(), p.profile["url"].as_str().unwrap())
     }).collect();
     profiles.sort_unstable();
@@ -356,9 +360,9 @@ fn a_departure_in_the_copy_ends_a_connection_not_yet_noticed_as_lost() {
     let hub = Hub::new(NOW);
     let (pixel, mut mac) = two(&hub);
     let gone = pixel.session().group().device.clone();
-    let mut copy: Value = serde_json::from_slice(&mac.session().key().open(Sealed::Copy, &hub.copy(&mac.session().room()).unwrap()).unwrap()).unwrap();
-    copy["contacts"][&gone] = Value::Null;
-    let blob = mac.session().key().seal(Sealed::Copy, &serde_json::to_vec(&copy).unwrap());
+    let mut copy = saved_copy(&hub, mac.session().key());
+    copy.contacts.insert(gone.clone(), None);
+    let blob = mac.session().key().seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).unwrap());
     let room = mac.session().room();
     assert!(mac.session().devices()[0].online);
     let out = mac.act(|s, l| s.heard(l, Heard::Copy { room, blob: Some(blob) }, &[], &phone(), NOW));
@@ -389,11 +393,11 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
     let key = mac.session().key().clone();
     let newer = |said: serde_json::Value| {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
-        key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
+        key.seal(Sealed::Message, &rmp_serde::to_vec_named(&env).unwrap())
     };
     let older = Card { own: None, names: Default::default(), plays_on_broadcast: false, contacts: Default::default(), public: None, jam: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
-    let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
+    let hello = key.seal(Sealed::Message, &rmp_serde::to_vec_named(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
     mac.link.send(&room, To::Everyone, hello);
     settle(&mut [&mut pixel, &mut mac], NOW);
@@ -406,7 +410,7 @@ fn a_message_a_newer_nori_added_is_passed_over() {
     let (mut pixel, mut mac) = two(&hub);
     let room = mac.session().room();
     let env = serde_json::json!({ "v": 2, "readBy": 1, "said": { "t": "lyricsShared" } });
-    let sealed = mac.session().key().seal(Sealed::Message, &serde_json::to_vec(&env).unwrap());
+    let sealed = mac.session().key().seal(Sealed::Message, &rmp_serde::to_vec_named(&env).unwrap());
     mac.link.send(&room, To::Everyone, sealed);
     settle(&mut [&mut pixel, &mut mac], NOW);
     assert!(pixel.take_events().is_empty());
@@ -732,22 +736,29 @@ fn an_unreadable_copy_survives_local_edits() {
     let (mut pixel, _mac) = two(&hub);
     let room = pixel.session().room();
     let before = hub.copy(&room).unwrap();
+    let key = pixel.session().key().clone();
     let mut damaged = before.clone();
     damaged[0] ^= 1;
+    let mut trailing = key.open(Sealed::Copy, &before).unwrap();
+    trailing.push(0);
     let other = hub.link();
     other.join(&room, RoomKind::Group);
-    other.swap_copy(&room, pixel.session().key().copy_secret(), Replaces::Copy(sha256(&before)), damaged.clone());
-    pixel.act(|_, l| l.get_copy(&room));
-    settle(&mut [&mut pixel], NOW);
-    assert!(pixel.take_events().contains(&SyncEvent::Refused { reason: Refusal::Invalid }));
-    pixel.edit(NOW + 1, |s| s[0].name = "Edited".into());
-    settle(&mut [&mut pixel], NOW + 1);
-    assert!(hub.copy(&room).as_ref() == Some(&damaged), "preserve an unreadable copy");
-    other.swap_copy(&room, pixel.session().key().copy_secret(), Replaces::Copy(sha256(&damaged)), before.clone());
+    let mut replaces = Replaces::Copy(sha256(&before));
+    for (i, bad) in [damaged, key.seal(Sealed::Copy, b"{"), key.seal(Sealed::Copy, &trailing)].into_iter().enumerate() {
+        other.swap_copy(&room, key.copy_secret(), replaces, bad.clone());
+        pixel.link.get_copy(&room);
+        settle(&mut [&mut pixel], NOW);
+        assert!(pixel.take_events().contains(&SyncEvent::Refused { reason: Refusal::Invalid }));
+        pixel.edit(NOW + 1, |s| s[0].name = format!("Edited {i}"));
+        settle(&mut [&mut pixel], NOW + 1);
+        assert!(hub.copy(&room).as_ref() == Some(&bad), "preserve an unreadable copy");
+        replaces = Replaces::Copy(sha256(&bad));
+    }
+    other.swap_copy(&room, key.copy_secret(), replaces, before.clone());
     pixel.act(|_, l| l.get_copy(&room));
     settle(&mut [&mut pixel], NOW + 2);
     assert_ne!(hub.copy(&room), Some(before), "a readable copy can be brought up to date again");
-    assert_eq!(pixel.names(), ["Edited"]);
+    assert_eq!(pixel.names(), ["Edited 2"]);
 }
 
 #[test]
@@ -886,6 +897,106 @@ fn removal_honors_an_opt_out_that_reached_the_relay_first() {
 }
 
 #[test]
+fn legacy_copy_import_preserves_unknown_profile_data_on_the_next_save() {
+    let hub = Hub::new(NOW);
+    let (mut phone, desk) = two(&hub);
+    desk.link.drop_connection();
+    let (key, room) = (phone.session().key().clone(), phone.session().room());
+    let mut copy = saved_copy(&hub, &key);
+    copy.v = 3;
+    copy.read_by = 1;
+    let profile = &mut copy.changes.profiles[0];
+    profile.base.push(profile.stamp.clone());
+    profile.stamp.n += 1;
+    profile.profile.insert("name".into(), "Imported".into());
+    let extra = serde_json::json!({"values": [null, true, u64::MAX, "音楽"]});
+    profile.newer.insert("future".into(), extra.clone());
+    profile.profile.insert("futureSetting".into(), extra.clone());
+    let mut original = serde_json::to_value(&copy).unwrap();
+    original["future"] = extra.clone();
+    original["changes"]["future"] = extra.clone();
+    let old = key.seal(Sealed::Copy, &serde_json::to_vec(&original).unwrap());
+    assert_eq!(read_copy(&key, &old, NOW).unwrap().profiles, copy.changes, "joining by key alone");
+    let other = hub.link();
+    other.join(&room, RoomKind::Group);
+    other.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&hub.copy(&room).unwrap())), old);
+    phone.link.get_copy(&room);
+    settle(&mut [&mut phone], NOW + 1);
+    assert_eq!(phone.names(), ["Imported"]);
+    let migrated = hub.copy(&room).unwrap();
+    let plain = key.open(Sealed::Copy, &migrated).unwrap();
+    assert_eq!(crate::packed::decode::<Value>(&plain).unwrap(), original);
+    phone.link.get_copy(&room);
+    settle(&mut [&mut phone], NOW + 1);
+    assert_eq!(hub.copy(&room), Some(migrated), "only rewritten once");
+    phone.edit(NOW + 2, |servers| servers[0].name = "Edited".into());
+    settle(&mut [&mut phone], NOW + 2);
+    let saved = saved_copy(&hub, &key);
+    let profile = &saved.changes.profiles[0];
+    assert_eq!(profile.name(), "Edited");
+    assert_eq!(profile.newer["future"], extra);
+    assert_eq!(profile.profile["futureSetting"], extra);
+}
+
+#[test]
+fn introductions_are_binary_and_only_stored_records_import_json() {
+    let (phone, mut desk) = two(&Hub::new(NOW));
+    let s = phone.session();
+    let card = s.card(&phone.here);
+    let hello = Said::Hello { card: card.clone(), answer: false, new: false };
+    let old = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: &hello }).unwrap();
+    let store = desk.store.clone();
+    let mut exchange = |payload| desk.act(|d, link| d.direct(link, vec![payload], &store, &phone.here, NOW)).1;
+    assert!(exchange(s.key().seal(Sealed::Message, &old)).is_empty());
+    assert_eq!(exchange(s.direct_hello(&phone.here)).len(), 1);
+    let challenge = Said::Challenge { nonce: [157; 16] };
+    let proof = Said::Proof { echo: [173; 16], card, new: false };
+    for (name, said) in [("challenge", challenge), ("proof", proof), ("LAN hello", hello)] {
+        let live = || match said {
+            Said::Hello { .. } => None,
+            _ => Some(Live { sender: [157; 16], target: matches!(said, Said::Proof { .. }).then_some([173; 16]), sequence: 42 }),
+        };
+        let json = serde_json::to_vec(&Envelope { v: 3, read_by: 3, live: live(), said: &said }).unwrap();
+        let packed = s.plain(&said, live());
+        let sealed = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
+        println!("{name} sealed bytes, JSON {} binary {}", sealed(&json), sealed(&packed));
+        assert!(packed.len() < json.len());
+        let read: Envelope<Said> = crate::packed::decode(&packed).unwrap();
+        assert_eq!(read.said, said);
+    }
+}
+
+#[test]
+fn lan_and_server_copies_hold_the_same_named_profiles_and_markers() {
+    let hub = Hub::new(NOW);
+    let (mut phone, _desk) = two(&hub);
+    phone.edit(NOW + 1, |list| list.push(youtube("y")));
+    phone.edit(NOW + 2, |list| { list.remove(0); });
+    let s = phone.session();
+    let mut changes = s.kept.book.state();
+    assert!(!changes.profiles.is_empty() && !changes.removed.is_empty());
+    let copy = saved_copy(&hub, s.key());
+    let old = serde_json::to_vec(&copy).unwrap();
+    let packed = rmp_serde::to_vec_named(&copy).unwrap();
+    let sealed = |bytes: &[u8]| s.key().seal(Sealed::Copy, bytes).len();
+    println!("copy sealed bytes, JSON {} binary {}", sealed(&old), sealed(&packed));
+    assert!(packed.len() < old.len());
+    assert_eq!(copy.changes, changes);
+    let keep = s.group().keep.clone();
+    changes.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    changes.removed.sort_by(|a, b| a.id.cmp(&b.id));
+    let held = rmp_serde::to_vec_named(&(&changes, &keep)).unwrap();
+    println!("digest input bytes, JSON {} binary {}", serde_json::to_vec(&(&changes, &keep)).unwrap().len(), held.len());
+    assert_eq!(s.held(), b64(&sha256(&held)[..12]));
+
+    changes.profiles[0].newer.insert("future".into(), serde_json::json!([u64::MAX, "音楽"]));
+    let said = Said::Profiles { changes, keep, whole: true, saving: false };
+    let read: Envelope<Said> = crate::packed::decode(&s.plain(&said, None)).unwrap();
+    assert_eq!((read.v, read.read_by), (VERSION, READ_BY));
+    assert_eq!(read.said, said);
+}
+
+#[test]
 fn live_messages_are_binary_and_preserve_future_profile_fields() {
     let (mut phone, mut desk) = two(&Hub::new(NOW));
     let s = phone.session();
@@ -897,8 +1008,9 @@ fn live_messages_are_binary_and_preserve_future_profile_fields() {
     }) };
     for (name, said) in [("profile", profile), ("pause", command)] {
         let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
-        let plain = s.plain(&said, Some(live()));
+        let plain = serde_json::to_vec(&Envelope { v: 3, read_by: 3, live: Some(live()), said: &said }).unwrap();
         let packed = compact::encode(&said, &live()).unwrap();
+        assert_eq!(&packed[42..], rmp_serde::to_vec_named(&said).unwrap());
         let size = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
         println!("{name} sealed bytes, JSON {} binary {}", size(&plain), size(&packed));
         assert!(size(&packed) < size(&plain));
@@ -912,7 +1024,7 @@ fn live_messages_are_binary_and_preserve_future_profile_fields() {
     let [Heard::Message { from, payload, .. }]: [Heard; 1] = desk.link.heard().try_into().expect("one edit") else { panic!("no edit") };
     let key = phone.session().key().clone();
     let (live, said) = desk.session().unpack(from, &key.open(Sealed::Message, &payload).unwrap()).unwrap();
-    let json = key.seal(Sealed::Message, &phone.session().plain(&said, Some(live)));
+    let json = key.seal(Sealed::Message, &serde_json::to_vec(&Envelope { v: 3, read_by: 3, live: Some(live), said }).unwrap());
     let names = |desk: &mut Device, payload| {
         let out = desk.session.as_mut().unwrap().heard(&desk.link, Heard::Message { room: phone.session().room(), from, alone: true, payload }, &desk.servers, &desk.here, NOW + 1);
         out.servers.map(|s| s[0].name.clone())
@@ -966,8 +1078,10 @@ fn a_note_not_answered_before_a_phone_rested_is_read_when_it_is_back() {
     let note = serde_json::to_vec(&serde_json::json!({ "left": [gone] })).unwrap();
     other.swap_copy(&key.departures_room(), key.departures_secret(), Replaces::Nothing, key.seal(Sealed::Departures, &note));
     // The copy was saved by a device that had not read it.
-    let mut copy: Value = serde_json::from_slice(&key.open(Sealed::Copy, &hub.copy(&key.room()).unwrap()).unwrap()).unwrap();
-    copy["noted"] = false.into();
+    let mut copy = saved_copy(&hub, &key);
+    copy.noted = false;
+    copy.v = 3;
+    copy.read_by = 1;
     let blob = key.seal(Sealed::Copy, &serde_json::to_vec(&copy).unwrap());
     hub.forget_copy(&key.room());
     other.join(&key.room(), RoomKind::Group);

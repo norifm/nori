@@ -81,8 +81,8 @@ fn fractional_at(spectrum: &[Complex32], index: f32) -> Complex32 {
     lo + (hi - lo) * frac
 }
 
-/// `to[b]` = `mul_conj(prediction[b], fractional_at(from, b - shift))`, fused into one pass.
-fn shifted_mul_conj(to: &mut [Complex32], from: &[Complex32], prediction: &[Complex32], shift: f32) {
+/// `to[b]` = `mul_conj(from[b], fractional_at(from, b - shift))`, fused into one pass.
+fn shifted_mul_conj(to: &mut [Complex32], from: &[Complex32], shift: f32) {
     let k = (-shift).floor() as isize;
     let n = from.len() as isize;
     // The bins whose two neighbors, `b + k` and the one after, are both inside `from`.
@@ -93,7 +93,7 @@ fn shifted_mul_conj(to: &mut [Complex32], from: &[Complex32], prediction: &[Comp
         let first = (start as isize + k) as usize;
         let (lo, hi) = (&from[first..first + end - start], &from[first + 1..first + 1 + end - start]);
         let (start32, k32) = (start as i32, k as i32);
-        for (b, (((t, p), lo), hi)) in (start32..).zip(to[start..end].iter_mut().zip(&prediction[start..end]).zip(lo).zip(hi)) {
+        for (b, (((t, p), lo), hi)) in (start32..).zip(to[start..end].iter_mut().zip(&from[start..end]).zip(lo).zip(hi)) {
             let frac = (b as f32 - shift) - (b + k32) as f32;
             floors_hold &= (0.0..1.0).contains(&frac);
             *t = mul_conj(*p, *lo + (*hi - *lo) * frac);
@@ -104,7 +104,7 @@ fn shifted_mul_conj(to: &mut [Complex32], from: &[Complex32], prediction: &[Comp
         (start, end) = (0, 0);
     }
     for b in (0..start).chain(end..to.len()) {
-        to[b] = mul_conj(prediction[b], fractional_at(from, b as f32 - shift));
+        to[b] = mul_conj(from[b], fractional_at(from, b as f32 - shift));
     }
 }
 
@@ -118,7 +118,7 @@ pub struct Stretch {
     output: Vec<Complex32>,
     input_energy: Vec<f32>,
     prediction_energy: Vec<f32>,
-    prediction_input: Vec<Complex32>,
+    mapped_input: Vec<Complex32>,
     /// Each bin's phase turn over one interval, as the original's running product makes it.
     rotation: Vec<Complex32>,
     /// Each bin's input read `time_factor` and `long_step * time_factor` bins down, times the conjugate of its
@@ -182,7 +182,7 @@ impl Stretch {
             output: zeros.clone(),
             input_energy: vec![0.0; bands * channels],
             prediction_energy: vec![0.0; bands * channels],
-            prediction_input: zeros.clone(),
+            mapped_input: zeros.clone(),
             rotation,
             up_step: zeros.clone(),
             up_long_step: zeros.clone(),
@@ -265,9 +265,8 @@ impl Stretch {
                 }
                 if in_frames > 0 {
                     // Silence in, silence out: the input, repeated to fill the output.
-                    for o in 0..out_frames {
-                        let i = o % in_frames;
-                        output[o * ch..(o + 1) * ch].copy_from_slice(&input[i * ch..(i + 1) * ch]);
+                    for chunk in output[..out_frames * ch].chunks_mut(in_frames * ch) {
+                        chunk.copy_from_slice(&input[..chunk.len()]);
                     }
                 } else {
                     output[..out_frames * ch].fill(0.0);
@@ -442,12 +441,10 @@ impl Stretch {
     /// previous block. Output bin `b` reads input bin `b` (no transposition or formants).
     fn predict_from_previous(&mut self) {
         let bins = self.output.iter_mut().zip(&self.input).zip(&self.prev_input);
-        let predictions = self.prediction_energy.iter_mut().zip(&mut self.prediction_input);
-        for (((output, input), prev_input), (prediction_energy, prediction_input)) in bins.zip(predictions) {
+        for (((output, input), prev_input), prediction_energy) in bins.zip(&mut self.prediction_energy) {
             let energy = input.norm_sqr();
             let prev_energy = *prediction_energy;
             *prediction_energy = energy;
-            *prediction_input = *input;
             let phase = *output * mul_conj(*input, *prev_input);
             *output = phase / (prev_energy.max(energy) + NOISE_FLOOR);
         }
@@ -570,8 +567,8 @@ impl Stretch {
                 let i = c * bands + b;
                 let prev_energy = self.prediction_energy[i];
                 self.prediction_energy[i] = energy_at(from) * grad.max(0.0);
-                self.prediction_input[i] = fractional_at(input, from);
-                let phase = self.output[i] * mul_conj(self.prediction_input[i], fractional_at(prev_input, from));
+                self.mapped_input[i] = fractional_at(input, from);
+                let phase = self.output[i] * mul_conj(self.mapped_input[i], fractional_at(prev_input, from));
                 self.output[i] = phase / (prev_energy.max(self.prediction_energy[i]) + NOISE_FLOOR);
             }
         }
@@ -586,8 +583,9 @@ impl Stretch {
         let long_factor = long_step as f32 * time_factor;
         for c in 0..ch {
             let run = c * bands..(c + 1) * bands;
-            shifted_mul_conj(&mut self.up_step[run.clone()], &self.input[run.clone()], &self.prediction_input[run.clone()], time_factor);
-            shifted_mul_conj(&mut self.up_long_step[run.clone()], &self.input[run.clone()], &self.prediction_input[run], long_factor);
+            let input = &self.input[run.clone()];
+            shifted_mul_conj(&mut self.up_step[run.clone()], input, time_factor);
+            shifted_mul_conj(&mut self.up_long_step[run], input, long_factor);
         }
         for b in 0..bands {
             let mut loudest = 0;
@@ -616,11 +614,11 @@ impl Stretch {
             self.down[b] = down;
             // The loudest output turned and scaled by this channel's input against the loudest one's (`input /
             // prediction`), so its energy is this channel's; this channel's own input where that is too weak to follow.
-            let prediction = self.prediction_input[at];
+            let prediction = self.input[at];
             let inverse = 1.0 / max_energy;
             if ch == 2 {
                 let oi = (1 - loudest) * bands + b;
-                let input = self.prediction_input[oi];
+                let input = self.input[oi];
                 let lock = mul_conj(input, prediction);
                 if max_energy * lock.norm_sqr() > NOISE_FLOOR {
                     (self.lock[oi], self.lock_weak[oi]) = (lock * inverse, Complex32::default());
@@ -631,7 +629,7 @@ impl Stretch {
             } else {
                 for c in 0..ch {
                     let i = c * bands + b;
-                    let input = self.prediction_input[i];
+                    let input = self.input[i];
                     let lock = mul_conj(input, prediction);
                     if max_energy * lock.norm_sqr() > NOISE_FLOOR {
                         (self.lock[i], self.lock_weak[i]) = (lock * inverse, Complex32::default());
@@ -664,7 +662,7 @@ impl Stretch {
                 let norm = phase.norm_sqr();
                 let weak = norm <= NOISE_FLOOR;
                 (direction, scale) = if weak {
-                    (self.prediction_input[at], (energy / (energy + NOISE_FLOOR)).sqrt())
+                    (self.input[at], (energy / (energy + NOISE_FLOOR)).sqrt())
                 } else {
                     (phase, (energy / norm).sqrt())
                 };
@@ -686,7 +684,7 @@ impl Stretch {
                 let norm = phase.norm_sqr();
                 let weak = norm <= NOISE_FLOOR;
                 (direction, scale) = if weak {
-                    (self.prediction_input[at], (energy / (energy + NOISE_FLOOR)).sqrt())
+                    (self.input[at], (energy / (energy + NOISE_FLOOR)).sqrt())
                 } else {
                     (phase, (energy / norm).sqrt())
                 };
@@ -715,7 +713,9 @@ impl Stretch {
         }
         let offset = loudest * bands;
         let input = &self.input[offset..offset + bands];
-        let predictions = &self.prediction_input[offset..offset + bands];
+        // Without transposition the prediction reads the original spectrum directly.
+        let source = if self.freq_multiplier == 1.0 { &self.input } else { &self.mapped_input };
+        let predictions = &source[offset..offset + bands];
         let output = &self.output[offset..offset + bands];
         let prediction = predictions[b];
         let mut phase = Complex32::default();
@@ -741,7 +741,7 @@ impl Stretch {
         self.output[offset + b] = out;
         for c in (0..ch).filter(|&c| c != loudest) {
             let i = c * bands + b;
-            let channel_prediction = self.prediction_input[i];
+            let channel_prediction = source[i];
             self.output[i] = make_output(self.prediction_energy[i], channel_prediction, out * mul_conj(channel_prediction, prediction));
         }
     }

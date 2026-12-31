@@ -52,7 +52,7 @@ async function read(name: string): Promise<string | null> {
     const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("pictures");
     return URL.createObjectURL(await (await folder.getFileHandle(name)).getFile());
   } catch {
-    const png = await ask<Uint8Array<ArrayBuffer> | undefined>("synced_picture", name).catch(() => undefined);
+    const png = await ask("synced_picture", name).catch(() => undefined);
     return png ? URL.createObjectURL(new Blob([png], { type: "image/png" })) : null;
   }
 }

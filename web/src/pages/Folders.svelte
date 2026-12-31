@@ -3,9 +3,9 @@
   // breadcrumbs, subfolders and songs on the right), and a drill-down list on phones. Folder-level
   // playback and queue actions live in the right-click / long-press context menu.
   import { tick, untrack } from "svelte";
-  import { read, readShowing } from "../rpc";
+  import { read } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { reading } from "../state/library.svelte";
+  import { libraryPage } from "../state/library.svelte";
   import { folderMark } from "../state/menus";
   import { itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
@@ -21,9 +21,9 @@
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  const page = reading("folders", () => ({ kind: "folders" }), (asked, shown: (part: Folder[]) => void) => readShowing<{ folders: Folder[] }>(asked, (p) => shown(p.folders ?? [])).then((p) => p.folders ?? []));
+  const page = libraryPage("folders", () => ({ kind: "folders" }));
   const ordered = (items: Folder[]) => reversed ? [...items].reverse() : items;
-  const roots = $derived(ordered(page.data ?? []));
+  const roots = $derived(ordered(page.data?.folders ?? []));
   let find = $state("");
   let reversed = $state(keptPart<{ reversed: boolean }>("folders")?.reversed ?? false);
   /** The tree's list, for the arrows to step through its folders. */
@@ -63,7 +63,7 @@
     loading = { ...loading, [k]: true };
     if (readingAhead) ahead = k;
     // A folder read ahead is taken as kept for a day (`Client::folder_ahead`).
-    void read<Directory>({ kind: readingAhead ? "folderAhead" : "folder", id: f.id, source: f.source })
+    void read({ kind: readingAhead ? "folderAhead" : "folder", id: f.id, source: f.source })
       .then((d) => {
         // Nothing for a folder read ahead: it keeps its arrow, and is not read ahead again.
         if (!d && readingAhead) {

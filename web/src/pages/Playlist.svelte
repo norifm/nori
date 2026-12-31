@@ -4,15 +4,15 @@
   // the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
+  import { pack, unpack } from "../records";
   import { onDestroy, untrack } from "svelte";
-  import { filterIndex } from "../state/find.svelte";
-  import { ask, readShowing } from "../rpc";
+  import { ask, latest } from "../rpc";
+  import { found } from "../state/find.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { worn } from "../state/theme.svelte";
   import { known } from "../state/known";
-  import { reading, sealed } from "../state/library.svelte";
+  import { detailPage, library, sealed } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
-  import { library } from "../state/library.svelte";
   import { changePlaylist, playlistActions, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { playlistRows, type Ordered, type SongOrder } from "../state/playlistRows";
@@ -32,33 +32,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; note?: string | null; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
-  /** `marks`: the favorites (`library.marks`) it was read after. */
-  type Shown = PlaylistRead & { tools: string[]; marks: number };
-  const page = reading(
-    "playlist",
-    () => ({ kind: "playlist", id, source, mixed }),
-    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
-      const marks = untrack(() => library.marks);
-      const withTools = async (d: PlaylistRead): Promise<Shown> => {
-        const tools = await ask<string>("page_actions", "Playlist", d.songs.length, asked.id, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote);
-        return { ...d, tools: JSON.parse(tools), marks };
-      };
-      // readShowing can return the very page it just showed (including a freshly resolved share).
-      // Reuse it so we ask for its actions and sort its songs only once.
-      let last: { page: PlaylistRead; ready: Promise<Shown> } | undefined;
-      const d = await readShowing<PlaylistRead>(asked, (part) => {
-        const ready = withTools(part);
-        last = { page: part, ready };
-        void ready.then((page) => {
-          if (last?.page === part) shown(page);
-        }, () => {}); // The final answer reports a failure.
-      });
-      if (last?.page === d) return last.ready;
-      last = undefined;
-      return withTools(d);
-    },
-  );
+  const page = detailPage(() => ({ kind: "playlist", id, source, mixed }));
   const data = $derived(page.data);
   /** What a public link plays (the core's `is_shared`): it waits for no library. */
   const shared = $derived(id.startsWith("share:"));
@@ -85,7 +59,7 @@
   const orderOf = async (playlist: Playlist, of: Song[], pick?: string) => {
     const fields = of.map((s) => ({ title: s.title, artist: s.artist, album: s.album, albumId: s.albumId, discNumber: s.discNumber, track: s.track, duration: s.duration, created: s.created, starredAt: s.starredAt }));
     try {
-      const order = JSON.parse(await ask<string>("playlist_song_order", JSON.stringify(playlist), JSON.stringify(fields), pick)) as SongOrder;
+      const order = unpack(await ask("playlist_song_order", pack(playlist), pack(fields), pick)) as SongOrder;
       return { of, order, rows: order.places.map((i) => of[i]) };
     } catch {
       return { of, rows: of };
@@ -118,24 +92,9 @@
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
-  /** The rows the filter keeps, as places in `of` (the songs as shown). */
-  let kept = $state.raw<{ of: Song[]; rows: number[] } | undefined>(undefined);
-  // Places in the songs they were found in only: a newer list (a song removed, another order) waits for its own.
-  const rows = $derived(kept?.of === shownSongs ? kept.rows : undefined);
-  $effect(() => {
-    void ask<boolean>("filter_offered", songs.length, filter.trim() !== "").then((o) => (offered = o));
-  });
-  const filtering = $derived(!!filter.trim());
-  $effect(() => {
-    const all = shownSongs;
-    if (!filtering) return void (kept = undefined);
-    const search = filterIndex(all.map((s) => [s.title, s.artist]));
-    $effect(() => {
-      let gone = false;
-      void search(filter).then((rows) => !gone && (kept = { of: all, rows }));
-      return () => { gone = true; };
-    });
-  });
+  const kept = found(() => shownSongs, (s) => [s.title, s.artist], () => filter);
+  const rows = $derived(kept.indices);
+  $effect(() => latest(ask("filter_offered", songs.length, !!filter.trim()), (value) => (offered = value)));
 
   /** Where the playlist shown is kept, which its changes go to. */
   const at = $derived<PlaylistAt>(pl ? { id: pl.id, source: pl.source, mixed: !!pl.mixed } : { id, source, mixed });
@@ -156,7 +115,7 @@
   const edits = async (_: Song, i: number): Promise<Item[]> => {
     const b = shown();
     const index = b.places?.[i] ?? i;
-    const offered = JSON.parse(await ask<string>("playlist_edits", index, b.ids.length, !!pl?.editable, false)) as string[];
+    const offered = unpack(await ask("playlist_edits", index, b.ids.length, !!pl?.editable, false)) as string[];
     return offered.includes("Remove") ? [{
       label: W.removeFromPlaylist, icon: "xmark",
       run: () => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index, edit: "Remove" }),
@@ -168,7 +127,7 @@
     if (!playlist) return;
     ui.say(W.syncing);
     try {
-      const done = JSON.parse(await ask<string>("playlist_import_update", JSON.stringify(playlist))) as { kind: "done"; added: number; removed: number; ask: ImportAsk[] } | { kind: "unreadable" } | { kind: "busy" };
+      const done = unpack(await ask("playlist_import_update", pack(playlist))) as { kind: "done"; added: number; removed: number; ask: ImportAsk[] } | { kind: "unreadable" } | { kind: "busy" };
       if (done.kind === "unreadable") return ui.say(W.syncUnreadable);
       if (done.kind === "busy") return;
       ui.say(W.synced(done.added, done.removed));
@@ -188,7 +147,7 @@
     if (data?.m3u && playlist) items.unshift({ label: W.saveM3u, icon: "download", run: async () => {
       let text: string;
       try {
-        text = await ask<string>("playlist_m3u", JSON.stringify(playlist));
+        text = await ask("playlist_m3u", pack(playlist));
       } catch (e) {
         return ui.say(W.playlistLoadFailed(e));
       }

@@ -234,9 +234,9 @@ impl Later {
 }
 
 /// How a stream is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Play,
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Mode {
+    Play { encoding: Encoding, platform: Platform },
     /// Decoded for measuring: HE-AAC by its core, where symphonia takes its setup. One announcing SBR first is
     /// refused: only a platform's decoder plays it, whose delay against the core is not known here.
     Measure,
@@ -246,14 +246,13 @@ enum Mode {
 
 /// How to open a stream.
 #[derive(Clone, Copy)]
-struct Spec<'a> {
+pub(crate) struct Spec<'a> {
     hint: Option<&'a str>,
     from_ms: i64,
     /// A passage may skip to here only if the samples match decoding from the start.
     passage_ms: i64,
     /// The tagged length, for a container that does not say.
     duration_ms: Option<i64>,
-    encoding: Encoding,
     mode: Mode,
     /// Every byte is here: MP4 gapless boxes and WebM's padding are read wherever they are.
     whole: bool,
@@ -261,8 +260,6 @@ struct Spec<'a> {
     sized: bool,
     /// The loader can leave a gap in its copy and request a range beyond an embedded cover.
     skip_tag: bool,
-    /// Decodes HE-AAC when playing.
-    platform: Platform,
     /// The song time the source starts at (a transcode the server began there); `from_ms` and
     /// `duration_ms` are the source's own.
     offset_ms: i64,
@@ -273,8 +270,8 @@ struct Spec<'a> {
 }
 
 impl<'a> Spec<'a> {
-    fn new(hint: Option<&'a str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode) -> Self {
-        Spec { hint, from_ms, passage_ms: 0, duration_ms, encoding, mode, whole: true, sized: true, skip_tag: false, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
+    pub(crate) fn new(hint: Option<&'a str>, from_ms: i64, duration_ms: Option<i64>, mode: Mode) -> Self {
+        Spec { hint, from_ms, passage_ms: 0, duration_ms, mode, whole: true, sized: true, skip_tag: false, offset_ms: 0, target_kbps: None, enter: None }
     }
 
     /// Song `from_ms` (of `duration_ms`) in a source that starts at song time `offset_ms` when `started`
@@ -587,13 +584,18 @@ impl Stream {
     }
 
     fn open_unguarded(source: Box<dyn MediaSource>, spec: Spec) -> Result<Stream, String> {
-        let Spec { hint, from_ms, passage_ms, duration_ms, encoding, mode, whole, sized, skip_tag, platform, offset_ms, target_kbps, enter } = spec;
+        let Spec { hint, from_ms, passage_ms, duration_ms, mode, whole, sized, skip_tag, offset_ms, target_kbps, enter } = spec;
         // Entered at the fragment of its time, and the ticks its stamps are then short by.
         let (mut source, behind) = match enter.filter(|_| sized && from_ms > 0) {
             Some(enter) => crate::fragment::entered(source, &|| enter(from_ms), from_ms).map_err(|e| e.to_string())?,
             None => (source, 0),
         };
-        let packets = mode == Mode::Packets;
+        let packets = matches!(mode, Mode::Packets);
+        let encoding = match mode {
+            Mode::Play { encoding, .. } => encoding,
+            Mode::Measure => Encoding::Float,
+            Mode::Packets => Encoding::Pcm16,
+        };
         // An MP4's gapless boxes are read wherever they are: a song still arriving asks for them there.
         let gapless = if sized { crate::mp4::gapless(&mut source).ok().flatten() } else { None };
         let padded = if whole && gapless.is_none() { crate::webm::discards(&mut source).ok().flatten() } else { None };
@@ -604,7 +606,6 @@ impl Stream {
         // Asked once the first bytes are read: a song still arriving learns its length with them.
         // Entered further in, what is left says nothing of the whole song's bitrate.
         let byte_len = source.byte_len().filter(|_| behind == 0);
-        let file_len = byte_len.map(|n| n + id3_bytes);
         let mut source: Box<dyn MediaSource> = if sized { source } else { Box::new(Unsized(source)) };
         // A FLAC song's stream info, which an output decoding its packets reads first.
         let flac_info = if packets { crate::flac::head(&mut *source).ok().flatten().map(|h| h.info) } else { None };
@@ -621,16 +622,7 @@ impl Stream {
             Some(_) => crate::fragment::indexed(source, from_ms).map_err(|e| e.to_string())?,
             None => (source, behind),
         };
-        let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
-        let mut h = Hint::new();
-        if let Some(x) = hint {
-            if x.contains('/') {
-                h.mime_type(x);
-            } else {
-                h.with_extension(x);
-            }
-        }
-        let reader = symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
+        let reader = probe(source, hint).map_err(|e| e.to_string())?;
         let reader = if behind > 0 { Box::new(Shifted { inner: reader, by: behind as i64 }) } else { reader };
         let track = reader.default_track(TrackType::Audio).ok_or("The container has no audio track")?;
         let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The container has no audio track")?;
@@ -641,18 +633,18 @@ impl Stream {
         };
         let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
         let delay_known = track.delay.is_some();
+        let config = params.extra_data.as_deref();
         // The platform decodes what it can when playing.
-        let later = match codec {
-            Some(c) if mode == Mode::Play && !packets => platform.later.and_then(|make| make(&Setup { codec: c, rate, channels, config: params.extra_data.as_deref() })),
+        let later = match (mode, codec) {
+            (Mode::Play { platform, .. }, Some(codec)) => platform.later.and_then(|make| make(&Setup { codec, rate, channels, config })),
             _ => None,
         };
-        let inner = match (codec, Pcm::of(params.codec)) {
-            _ if packets => Inner::Raw,
-            (Some(c), _) if later.is_some() => Inner::Later(Box::new(Later::new(later.expect("checked"), c, delay_known, params.extra_data.as_deref()))),
-            (Some(Codec::Aac), _) if mode == Mode::Play => Inner::Coded(Box::new(Decoder::whole_aac(platform.aac, rate, channels, params.extra_data.as_deref())?)),
-            (Some(c), _) => Inner::Coded(Box::new(Decoder::new(c, rate, channels, params.extra_data.as_deref(), c == Codec::Mp3 && delay_known)?)),
-            (None, Some(p)) => Inner::Pcm(p),
-            _ => return Err(format!("Unsupported audio codec ({:?})", params.codec)),
+        let inner = match (mode, codec, later) {
+            (Mode::Packets, ..) => Inner::Raw,
+            (_, Some(c), Some(decoder)) => Inner::Later(Box::new(Later::new(decoder, c, delay_known, config))),
+            (Mode::Play { platform, .. }, Some(Codec::Aac), _) => Inner::Coded(Box::new(Decoder::whole_aac(platform.aac, rate, channels, config)?)),
+            (_, Some(c), _) => Inner::Coded(Box::new(Decoder::new(c, rate, channels, config, c == Codec::Mp3 && delay_known)?)),
+            (_, None, _) => Inner::Pcm(Pcm::of(params.codec).ok_or_else(|| format!("Unsupported audio codec ({:?})", params.codec))?),
         };
         let (track_delay, track_padding) = (track.delay, track.padding);
         let discards = match (padded, track.time_base) {
@@ -708,28 +700,15 @@ impl Stream {
             };
             CodedSong { coded: Coded { coding, rate, channels }, bitrate, delay, padding, setup: setup.clone(), from_frame: 0 }
         });
-        let pcm = Pcm::of(params.codec);
-        let file_quality = file_quality_of(
+        let (file_quality, compression) = file_quality_of(
             reader.format_info().format,
             codec,
-            pcm,
             params,
-            if sized { file_len } else { None },
-            if sized { byte_len } else { None },
+            byte_len.filter(|_| sized),
+            id3_bytes,
             (duration_us > 0).then_some(duration_us / 1000),
             target_kbps,
         );
-        let compression = match (codec, pcm) {
-            (Some(Codec::Aac), _) if he_aac(setup.as_deref(), rate) => "HE-AAC",
-            (Some(Codec::Aac), _) => "AAC-LC",
-            (Some(Codec::Mp3), _) => "MP3",
-            (Some(Codec::Flac), _) => "FLAC",
-            (Some(Codec::Vorbis), _) => "Vorbis",
-            (Some(Codec::Alac), _) => "ALAC",
-            (Some(Codec::Opus), _) => "Opus",
-            (None, Some(_)) => "PCM",
-            (None, None) => "an unknown compression",
-        };
         let max_frames = codec.map_or(8192, Codec::max_frames);
         let (id, stated_frames) = (track.id, track.num_frames);
         // An MPEG stream still arriving is entered where its bitrate puts the place (exact at a constant
@@ -1281,7 +1260,7 @@ pub(crate) struct Decoding {
 impl Decoding {
     /// `whole`: every byte is there (as for [`decode_whole`]); otherwise they arrive in order.
     pub(crate) fn open(source: Box<dyn MediaSource>, hint: Option<&str>, whole: bool) -> Result<Decoding, String> {
-        let s = Stream::open(source, Spec { whole, ..Spec::new(hint, 0, None, Encoding::Float, Mode::Measure) })?;
+        let s = Stream::open(source, Spec { whole, ..Spec::new(hint, 0, None, Mode::Measure) })?;
         Ok(Decoding { s, floats: Vec::new() })
     }
 
@@ -1309,7 +1288,7 @@ fn past_id3(mut source: Box<dyn MediaSource>, seek_over: bool) -> io::Result<(Bo
     let mut start = 0u64;
     loop {
         let mut header = [0u8; 10];
-        let whole = read_up_to(&mut source, &mut header)? == header.len();
+        let whole = crate::source::read_header(&mut source, &mut header)?;
         let size = header[6..].iter().try_fold(0u64, |n, &b| (b < 0x80).then_some(n << 7 | b as u64));
         match size {
             Some(size) if whole && header.starts_with(b"ID3") && header[3] < 0xff && header[4] < 0xff => {
@@ -1330,60 +1309,59 @@ fn past_id3(mut source: Box<dyn MediaSource>, seek_over: bool) -> io::Result<(Bo
     Ok((wrapped, start))
 }
 
-/// Builds [`FileQuality`] from a probed audio track's container, codec and sizes.
-#[allow(clippy::too_many_arguments)]
+fn probe(source: Box<dyn MediaSource>, hint: Option<&str>) -> Result<Box<dyn FormatReader>, SymphoniaError> {
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+    let mut h = Hint::new();
+    if let Some(x) = hint {
+        if x.contains('/') {
+            h.mime_type(x);
+        } else {
+            h.with_extension(x);
+        }
+    }
+    symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default())
+}
+
+/// The file facts and the compression name for playback reports, from the same track headers.
 fn file_quality_of(
     format: FormatId,
     codec: Option<Codec>,
-    pcm: Option<Pcm>,
     params: &AudioCodecParameters,
-    file_len: Option<u64>,
     audio_len: Option<u64>,
+    id3_bytes: u64,
     duration_ms: Option<i64>,
     target_kbps: Option<u32>,
-) -> FileQuality {
-    let (suffix, content_type, lossless) = match (codec, pcm) {
-        (Some(Codec::Flac), _) => ("flac", "audio/flac", true),
-        (Some(Codec::Mp3), _) => ("mp3", "audio/mpeg", false),
-        (Some(Codec::Opus), _) => ("opus", if format == FORMAT_ID_MKV { "audio/webm" } else { "audio/opus" }, false),
-        (Some(Codec::Vorbis), _) => {
-            if format == FORMAT_ID_MKV {
-                ("webm", "audio/webm", false)
-            } else {
-                ("ogg", "audio/ogg", false)
-            }
-        }
-        (Some(Codec::Aac), _) => {
-            if format == FORMAT_ID_ADTS {
-                ("aac", "audio/aac", false)
-            } else {
-                ("m4a", "audio/mp4", false)
-            }
-        }
-        (Some(Codec::Alac), _) => ("alac", "audio/mp4", true),
-        (None, Some(_)) => {
-            if format == FORMAT_ID_AIFF {
-                ("aiff", "audio/aiff", true)
-            } else {
-                ("wav", "audio/wav", true)
-            }
-        }
-        (None, None) => ("", "", false),
-    };
+) -> (FileQuality, &'static str) {
+    let pcm = Pcm::of(params.codec);
     let raw_rate = params.sample_rate.unwrap_or(0);
-    let sampling_rate = if codec == Some(Codec::Aac) && he_aac(params.extra_data.as_deref(), raw_rate) { raw_rate * 2 } else { raw_rate };
+    let he = codec == Some(Codec::Aac) && he_aac(params.extra_data.as_deref(), raw_rate);
+    let sampling_rate = if he { raw_rate * 2 } else { raw_rate };
+    let aac = if he { "HE-AAC" } else { "AAC-LC" };
+    let (suffix, content_type, compression, lossless) = match codec {
+        Some(Codec::Flac) => ("flac", "audio/flac", "FLAC", true),
+        Some(Codec::Mp3) => ("mp3", "audio/mpeg", "MP3", false),
+        Some(Codec::Opus) => ("opus", if format == FORMAT_ID_MKV { "audio/webm" } else { "audio/opus" }, "Opus", false),
+        Some(Codec::Vorbis) if format == FORMAT_ID_MKV => ("webm", "audio/webm", "Vorbis", false),
+        Some(Codec::Vorbis) => ("ogg", "audio/ogg", "Vorbis", false),
+        Some(Codec::Aac) if format == FORMAT_ID_ADTS => ("aac", "audio/aac", aac, false),
+        Some(Codec::Aac) => ("m4a", "audio/mp4", aac, false),
+        Some(Codec::Alac) => ("alac", "audio/mp4", "ALAC", true),
+        None if pcm.is_none() => ("", "", "an unknown compression", false),
+        None if format == FORMAT_ID_AIFF => ("aiff", "audio/aiff", "PCM", true),
+        None => ("wav", "audio/wav", "PCM", true),
+    };
     let bit_depth = if lossless {
         params.bits_per_sample.or(params.bits_per_coded_sample).or_else(|| pcm.map(|p| p.width() as u32 * 8)).unwrap_or(0)
     } else {
         0
     };
     let channel_count = params.channels.as_ref().map_or(0, |c| c.count() as u32);
-    let size = file_len.unwrap_or(0);
+    let size = audio_len.map_or(0, |n| n + id3_bytes);
     let bit_rate = match (audio_len, duration_ms) {
         (Some(bytes), Some(ms)) if bytes > 0 && ms > 0 => ((bytes as u128 * 8 + (ms as u128) / 2) / ms as u128).min(u32::MAX as u128) as u32,
         _ => target_kbps.unwrap_or(0),
     };
-    FileQuality { suffix: suffix.into(), content_type: content_type.into(), bit_rate, size, sampling_rate, bit_depth, channel_count }
+    (FileQuality { suffix: suffix.into(), content_type: content_type.into(), bit_rate, size, sampling_rate, bit_depth, channel_count }, compression)
 }
 
 /// Probes `source`'s container and audio track headers for its actual [`FileQuality`], without
@@ -1396,23 +1374,12 @@ fn probe_file_unguarded(mut source: Box<dyn MediaSource>, hint: Option<&str>, du
     source.seek(SeekFrom::Start(0)).ok()?;
     let (source, id3_bytes) = past_id3(source, true).ok()?;
     let audio_len = source.byte_len();
-    let file_len = audio_len.map(|n| n + id3_bytes);
-    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
-    let mut h = Hint::new();
-    if let Some(x) = hint {
-        if x.contains('/') {
-            h.mime_type(x);
-        } else {
-            h.with_extension(x);
-        }
-    }
-    let reader = symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
+    let reader = probe(source, hint).ok()?;
     let track = reader.default_track(TrackType::Audio)?;
     let params = track.codec_params.as_ref()?.audio()?;
     let rate = params.sample_rate?;
     let codec = Codec::of(params.codec);
-    let pcm = Pcm::of(params.codec);
-    if codec.is_none() && pcm.is_none() {
+    if codec.is_none() && Pcm::of(params.codec).is_none() {
         return None;
     }
     let stated_ms = match (track.num_frames, track.time_base, track.duration) {
@@ -1421,21 +1388,7 @@ fn probe_file_unguarded(mut source: Box<dyn MediaSource>, hint: Option<&str>, du
         _ => None,
     };
     let duration_ms = stated_ms.filter(|&ms| ms > 0).or_else(|| (duration_s > 0).then_some(duration_s as i64 * 1000));
-    Some(file_quality_of(reader.format_info().format, codec, pcm, params, file_len, audio_len, duration_ms, None))
-}
-
-/// Reads until `buf` is full or the source ends; returns the bytes read.
-fn read_up_to(source: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match source.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
+    Some(file_quality_of(reader.format_info().format, codec, params, audio_len, id3_bytes, duration_ms, None).0)
 }
 
 /// A source offset to start at byte `start`.
@@ -1559,9 +1512,9 @@ fn unplayable(opened: &Result<Stream, String>, from_ms: i64) -> bool {
 
 /// Opens a local download fallback at `from_ms` when streaming the higher-quality server copy
 /// failed to open.
-fn open_fallback(paths: Vec<std::path::PathBuf>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode, platform: Platform) -> Option<Stream> {
+fn open_fallback(paths: Vec<std::path::PathBuf>, from_ms: i64, duration_ms: Option<i64>, mode: Mode) -> Option<Stream> {
     let file = crate::pieces::Pieces::open(&paths).ok()?;
-    let mut stream = Stream::open(Box::new(file), Spec { platform, ..Spec::new(None, from_ms, duration_ms, encoding, mode) }).ok()?;
+    let mut stream = Stream::open(Box::new(file), Spec::new(None, from_ms, duration_ms, mode)).ok()?;
     stream.download = Some(paths);
     Some(stream)
 }
@@ -1575,9 +1528,7 @@ struct Pushed {
     offset_ms: i64,
     duration_ms: Option<i64>,
     estimated: bool,
-    encoding: Encoding,
     mode: Mode,
-    platform: Platform,
     target_kbps: Option<u32>,
     fallback: Option<Vec<std::path::PathBuf>>,
     /// Tried once a read from here would find its bytes: where the last try ran out.
@@ -1599,7 +1550,7 @@ impl Pushed {
             return None;
         }
         let started = self.offset_ms > 0 && !l.sized_or_wake(engine)?;
-        let spec = Spec { whole, sized: !self.estimated || whole, skip_tag: l.can_skip_tag(), platform: self.platform, target_kbps: self.target_kbps, ..Spec::new(self.hint.as_deref(), self.from_ms, self.duration_ms, self.encoding, self.mode) }.at(self.offset_ms, started);
+        let spec = Spec { whole, sized: !self.estimated || whole, skip_tag: l.can_skip_tag(), target_kbps: self.target_kbps, ..Spec::new(self.hint.as_deref(), self.from_ms, self.duration_ms, self.mode) }.at(self.offset_ms, started);
         let tried = Arc::new(Mutex::new(Tried::Reading));
         let opened = Stream::open(Box::new(l.trying_reader(tried.clone())), spec);
         // Short of bytes: again once they are here.
@@ -1640,14 +1591,12 @@ impl Demuxed {
     /// Opens bytes that are all here (a file) at `from_ms`, decoding to `encoding`. `hint` is an extension
     /// or MIME type; `duration_ms` the tagged length; `aac` the platform's HE-AAC decoder.
     pub fn open(source: Box<dyn MediaSource>, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, platform: Platform) -> Result<Demuxed, String> {
-        let s = Stream::open(source, Spec { platform, ..Spec::new(hint, from_ms, duration_ms, encoding, Mode::Play) })?;
-        Ok(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
+        Self::open_as(source, Spec::new(hint, from_ms, duration_ms, Mode::Play { encoding, platform }))
     }
 
     /// The file's samples starting no later than the passage's warm-up.
     pub(crate) fn for_passage(source: Box<dyn MediaSource>, hint: Option<&str>, passage_ms: i64, duration_ms: Option<i64>, encoding: Encoding, platform: Platform) -> Option<Demuxed> {
-        let s = Stream::open(source, Spec { passage_ms, platform, ..Spec::new(hint, 0, duration_ms, encoding, Mode::Play) }).ok()?;
-        Some(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
+        Self::open_as(source, Spec { passage_ms, ..Spec::new(hint, 0, duration_ms, Mode::Play { encoding, platform }) }).ok()
     }
 
     /// Reads the same samples as [`Demuxed::load`] without moving what the loader fetches.
@@ -1655,27 +1604,29 @@ impl Demuxed {
     pub(crate) fn again(loader: &Arc<Loader>, hint: Option<&str>, passage_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Option<Demuxed> {
         let whole = loader.complete();
         let (held, missed) = loader.held_reader();
-        let mut s = Stream::open(Box::new(held), Spec { passage_ms, whole, sized: !estimated || whole, platform, ..Spec::new(hint, 0, duration_ms, encoding, Mode::Play) }).ok()?;
+        let mut s = Stream::open(Box::new(held), Spec { passage_ms, whole, sized: !estimated || whole, ..Spec::new(hint, 0, duration_ms, Mode::Play { encoding, platform }) }).ok()?;
         // A reader that got by without them may have missed what is cut from the song's start.
         let there = !missed.load(Ordering::Acquire) && !s.cut_short;
         s.missed = missed;
-        there.then(|| Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
+        there.then(|| Demuxed::new(State::Open(Box::new(s)), None))
     }
 
     /// [`Demuxed::open`] as undecoded packets ([`Demuxed::packet`]).
     pub fn open_packets(source: Box<dyn MediaSource>, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>) -> Result<Demuxed, String> {
-        let s = Stream::open(source, Spec::new(hint, from_ms, duration_ms, Encoding::Pcm16, Mode::Packets))?;
-        Ok(Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None })
+        Self::open_as(source, Spec::new(hint, from_ms, duration_ms, Mode::Packets))
+    }
+
+    pub(crate) fn open_as(source: Box<dyn MediaSource>, spec: Spec) -> Result<Demuxed, String> {
+        Ok(Self::new(State::Open(Box::new(Stream::open(source, spec)?)), None))
+    }
+
+    fn new(state: State, loader: Option<(Arc<Loader>, Thread)>) -> Demuxed {
+        Demuxed { state, alternate: None, loader }
     }
 
     /// [`Demuxed::load`] as undecoded packets ([`Demuxed::packet`]).
     pub fn load_packets(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), None, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_packets_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), target_kbps, fallback)
+        Self::start(loader, engine, Spec::new(hint, from_ms, duration_ms, Mode::Packets), 0, estimated, None, None)
     }
 
     pub(crate) fn take_download(&mut self) -> Option<Vec<std::path::PathBuf>> {
@@ -1723,44 +1674,32 @@ impl Demuxed {
     /// length is a transcode's estimate, hidden from the reader while the song arrives ([`Unsized`]).
     #[allow(clippy::too_many_arguments)]
     pub fn load(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, None, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps, fallback)
+        Self::load_from(loader, engine, hint, from_ms, 0, duration_ms, estimated, encoding, platform)
     }
 
     /// [`Demuxed::load`] of a stream asked to start at song time `offset_ms` (`Located::from_second`).
     /// One that came with a length is the whole file, which a server sends from its start.
     #[allow(clippy::too_many_arguments)]
     pub fn load_from(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, offset_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, None, None)
+        Self::start(loader, engine, Spec::new(hint, from_ms, duration_ms, Mode::Play { encoding, platform }), offset_ms, estimated, None, None)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_from_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, offset_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps, fallback)
-    }
-
-    /// `at`: the song time to open at, and the song time the loader's stream may start at.
-    #[allow(clippy::too_many_arguments)]
-    fn start(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, at: (i64, i64), duration_ms: Option<i64>, estimated: bool, encoding: Encoding, mode: Mode, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
-        let (from_ms, offset_ms) = at;
+    pub(crate) fn start(loader: Arc<Loader>, engine: Thread, spec: Spec, offset_ms: i64, estimated: bool, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
+        let Spec { hint, from_ms, duration_ms, mode, .. } = spec;
         if loader.pushed() {
             loader.opening(true);
             let seen = loader.shortened();
-            let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, encoding, mode, platform, target_kbps, fallback, need: None, seen, reopens: 0, refetched: false };
-            return Demuxed { alternate: None, state: State::Pushed(Box::new(p)), loader: Some((loader, engine)) };
+            let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, mode, target_kbps, fallback, need: None, seen, reopens: 0, refetched: false };
+            return Self::new(State::Pushed(Box::new(p)), Some((loader, engine)));
         }
         // Read back from its file by the loader's thread, it is opened on another than the engine's, which would wait for it.
         if loader.complete() && !loader.reads_back() {
             let started = loader.sized_or_wake(&engine) == Some(false);
-            let opened = Stream::open(Box::new(loader.reader()), Spec { platform, target_kbps, ..Spec::new(hint, from_ms, duration_ms, encoding, mode) }.at(offset_ms, started));
+            let opened = Stream::open(Box::new(loader.reader()), Spec { target_kbps, ..spec }.at(offset_ms, started));
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
                 if unplayable(&opened, from_ms) {
-                    if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
-                        return Demuxed { alternate: None, state: State::Open(Box::new(s)), loader: None };
+                    if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, mode)) {
+                        return Self::new(State::Open(Box::new(s)), None);
                     }
                 }
                 let state = match opened {
@@ -1770,7 +1709,7 @@ impl Demuxed {
                         State::Failed(kind, why)
                     }
                 };
-                return Demuxed { alternate: None, state, loader: Some((loader, engine)) };
+                return Self::new(state, Some((loader, engine)));
             }
         }
         let opening = Arc::new(Opening::default());
@@ -1784,7 +1723,7 @@ impl Demuxed {
             let whole = estimated && hint.as_deref().is_some_and(mp4_like) && l.wait_whole();
             let started = offset_ms > 0 && !l.wait_sized();
             let enter = |ms| l.enter(ms);
-            let spec = Spec { whole, sized: !estimated || whole, skip_tag: l.can_skip_tag(), platform, target_kbps, enter: Some(&enter), ..Spec::new(hint.as_deref(), from_ms, duration_ms, encoding, mode) }.at(offset_ms, started);
+            let spec = Spec { whole, sized: !estimated || whole, skip_tag: l.can_skip_tag(), target_kbps, enter: Some(&enter), ..Spec::new(hint.as_deref(), from_ms, duration_ms, mode) }.at(offset_ms, started);
             let mut seen = l.shortened();
             let reader = || Box::new(l.reader_until(o.abandoned.clone()));
             let mut opened = Stream::open(reader(), spec);
@@ -1802,7 +1741,7 @@ impl Demuxed {
                 opened = Stream::open(reader(), spec);
             }
             if unplayable(&opened, from_ms) && !o.abandoned.load(Ordering::Acquire) {
-                if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
+                if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, mode)) {
                     opened = Ok(s);
                 }
             }
@@ -1824,7 +1763,7 @@ impl Demuxed {
                 State::Failed(PlaybackError::Other, e.to_string())
             }
         };
-        Demuxed { alternate: None, state, loader: Some((loader, engine)) }
+        Self::new(state, Some((loader, engine)))
     }
 
     /// Open, and a copy cut short ([`Stream::cut_short`]).
@@ -1875,7 +1814,7 @@ impl Reading for Demuxed {
             let Some(opened) = p.attempt(l, engine) else { return false };
             l.opening(false);
             let fell_back = if unplayable(&opened, p.from_ms) {
-                p.fallback.take().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.encoding, p.mode, p.platform))
+                p.fallback.take().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.mode))
             } else {
                 None
             };

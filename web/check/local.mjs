@@ -8,6 +8,7 @@
 //   npm --prefix web/check install && node web/check/local.mjs [http://localhost:8080/] [screenshots dir]
 //
 // CHROME names the browser (chrome.mjs); ffmpeg makes the music.
+import { callWorker } from "./fixtures.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -71,14 +72,16 @@ await page.evaluateOnNewDocument(() => {
   };
   window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Music");
 });
-const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-const read = async (q) => JSON.parse(await ask("read", JSON.stringify(q)));
+const ask = callWorker.bind(null, page);
+const read = (q) => page.evaluate((query) => window.read(query), q);
 const shot = async (name) => shots && (await page.screenshot({ path: path.join(shots, `${name}.png`) }));
+/** Plays `songs` from `index`, as a page hands them over. */
+const play = (songs, index = 0) => page.evaluate((songs, index) => window.ask("play", window.pack(songs), index, false, "", ""), songs, index);
 const settle = () => new Promise((r) => setTimeout(r, 800));
 /** Until `f` (run in the page) is true, `ms` at most. */
 const until = (f, ms = 30000, ...a) => page.waitForFunction(f, { timeout: ms, polling: 250 }, ...a);
 const playForMetadata = async (song) => {
-  await ask("play", JSON.stringify([song]), 0, false, "", "");
+  await play([song]);
   await until((title) => navigator.mediaSession.metadata?.title === title, 10000, song.title);
   await ask("pause");
 };
@@ -133,24 +136,24 @@ if (await page.$("#setup-preview")) {
   const options = await page.$$eval("#setup [data-answer]", (rows) => rows.map((r) => r.dataset.answer));
   expect(options.join() === "NoMixing,AutoMix", "one AutoMix choice at first run");
   await page.click('[data-answer="AutoMix"]');
-  await until(async () => document.querySelector("#setup-preview .beat") && JSON.parse(await window.ask("settings", "autoMix")).autoMix === "DJ");
+  await until(async () => document.querySelector("#setup-preview .beat") && window.unpack(await window.ask("settings", "autoMix")).autoMix === "DJ");
   await shot("web-setup-automix");
   await page.click("#setup-continue");
   await until(() => document.querySelector("#setup-back"));
   await page.click("#setup-back");
   await until(() => document.querySelector('[data-answer="AutoMix"][aria-pressed="true"]'));
   await page.click('[data-answer="NoMixing"]');
-  await until(async () => !document.querySelector("#setup-preview .beat") && JSON.parse(await window.ask("settings", "autoMix")).autoMix === "OFF");
+  await until(async () => !document.querySelector("#setup-preview .beat") && window.unpack(await window.ask("settings", "autoMix")).autoMix === "OFF");
 }
 while (await page.$("#setup-skip")) await page.click("#setup-skip");
 if (await page.$("#setup-start")) await page.click("#setup-start");
-const profiles = JSON.parse(await ask("profiles"));
+const profiles = await ask("profiles");
 const open = profiles.list.find((p) => p.on);
 report.profile = open && { kind: open.kind, label: open.label };
 expect(open?.kind === "local" && open.label === "Music", "the folder's profile is open, called after it");
 
 // Its library, once read.
-await until(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums?.length === 3, 60000).catch(() => {});
+await until(async () => (await window.read({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 })).albums?.length === 3, 60000).catch(() => {});
 const albums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 })).albums ?? [];
 report.albums = albums.map((a) => `${a.name} by ${a.artist}`);
 expect(albums.map((a) => a.name).join() === "Far Side,First,Hits", "the albums are read");
@@ -164,7 +167,7 @@ expect(covers[1] > 100 && covers[2] > 100, "each album's cover shows: the folder
 const first = await read({ kind: "album", id: albums[1]?.id });
 report.first = first.songs?.map((s) => s.title);
 expect(first.songs?.map((s) => s.title).join() === "Opening,Closing", "an album's songs in their order");
-const found = JSON.parse(await ask("search_typed", "closing"));
+const found = await page.evaluate(async () => window.unpack(await window.ask("search_typed", "closing")));
 expect(JSON.stringify(found).includes("Closing"), "search finds a song by its title");
 
 await page.evaluate(() => (location.hash = "#/albums/alphabeticalByName"));
@@ -178,7 +181,7 @@ await settle();
 await shot("web-album");
 
 // A song played from its file.
-await ask("play", JSON.stringify(first.songs ?? []), 0, false, "", "");
+await play(first.songs ?? []);
 await until(async () => ((await window.nori.heard?.())?.seconds ?? 0) >= 2, 30000).catch(() => {});
 const heard = await page.evaluate(async () => (await window.nori.heard?.()) ?? null);
 report.heardS = heard?.seconds;
@@ -243,7 +246,7 @@ await until(() => window.nori?.page === "home", 60000);
 await until(async () => (await window.ask("local_waits")) == null, 15000).catch(() => {});
 expect((await ask("local_waits")) == null && !(await page.$("#folder-again")), "the folder is read again without asking");
 const before = (await page.evaluate(async () => (await window.nori.heard?.()) ?? null))?.seconds ?? 0;
-await ask("play", JSON.stringify(first.songs ?? []), 1, false, "", "");
+await play(first.songs ?? [], 1);
 await until(async (b) => ((await window.nori.heard?.())?.seconds ?? 0) >= b + 2, 30000, before).catch(() => {});
 const again = (await page.evaluate(async () => (await window.nori.heard?.()) ?? null))?.seconds ?? 0;
 report.heardAgainS = again - before;
@@ -256,13 +259,13 @@ expect(report.standaloneArt, "Media Session shows the file's picture in a standa
 // A group of the folder and the local server (web/serve.py passes /rest/ on to it): the two recordings of
 // "Far Song One" look alike, so each names its member on its cover, in the worker's answer and drawn.
 await ask("login", `${new URL(url).origin}/.`, "admin", "admin");
-const server = JSON.parse(await ask("profiles")).list.find((p) => p.on);
+const server = (await ask("profiles")).list.find((p) => p.on);
 // Back to the folder's profile from the server's: its folder is still handed, not asked for or walked again.
 await ask("profile_open", open.id);
 expect((await ask("local_waits")) == null, "switching back to the folder's profile keeps its folder");
 await ask("group_new", "Both");
-const group = JSON.parse(await ask("profiles")).list.find((p) => p.kind === "group" && p.label === "Both").id;
-const into = JSON.stringify({ group, before: null });
+const group = (await ask("profiles")).list.find((p) => p.kind === "group" && p.label === "Both").id;
+const into = { group, before: null };
 await ask("profile_place", open.id, into, []);
 await ask("profile_place", server.id, into, []);
 await ask("profile_open", group);
@@ -271,7 +274,7 @@ await page.goto(url, { waitUntil: "load" });
 await until(() => window.nori.page === "home", 60000);
 const alike = await until(async () => {
   await window.ask("search_typed", "far song one");
-  const v = JSON.parse(await window.ask("search_ask", "far song one"));
+  const v = window.unpack(await window.ask("search_ask", "far song one"));
   const far = v?.songs?.filter((s) => s.title === "Far Song One") ?? [];
   return far.length === 2 && far.map((s) => ({ source: s.source }));
 }, 60000).then((h) => h.jsonValue()).catch(() => []);
@@ -400,7 +403,7 @@ page.on("request", (r) => {
 });
 const playCopy = async () => {
   const start = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
-  await ask("play", JSON.stringify(matches), 0, false, "", "");
+  await play(matches);
   await until(async (b) => ((await window.nori.heard())?.seconds ?? 0) >= b + 2, 30000, start).catch(() => {});
   const played = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
   await ask("pause");

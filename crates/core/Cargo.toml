@@ -31,16 +31,17 @@ ffi = ["dep:uniffi", "nori-plugins?/ffi", "nori-backup?/ffi", "nori-cert?/ffi", 
 # Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
+rmp-serde.workspace = true
 # The song a Navidrome share's address names, in its token's claims (jam_share.rs).
 base64 = "0.23"
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
-parking_lot = "0.13"
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
+parking_lot.workspace = true
 # A refill's album reads side by side rather than one after another; the YouTube session's one-at-a-time rotation.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util.workspace = true
 # What a source shows of a page before the whole comes, from the thread answering it.
-futures-channel = "0.3"
+futures-channel.workspace = true
 # How music is played - the sound chain and AutoMix - lives in the shared player crate.
 nori-player = { path = "../player", features = ["serde"] }
 nori-look = { path = "../look" }
@@ -71,7 +72,7 @@ nori-cert = { path = "../cert", optional = true }
 # Only delete the exact pre-bundle weights on upgrade.
 sha2 = { version = "0.11", optional = true }
 # The cover loader's net forwards the async Transport trait.
-async-trait = "0.1"
+async-trait.workspace = true
 # Validate the server addresses shared with jam guests.
 url = "2"
 # The tiles of radio stations without a logo, as PNG.
@@ -105,5 +106,5 @@ nori-plugins = { path = "../plugins", features = ["testing"] }
 # A test's own directory, for a settings database.
 nori-testdir = { path = "../testdir" }
 # Counting a query's SQLite steps (a progress handler).
-rusqlite = { version = "0.40", features = ["hooks"] }
+rusqlite = { workspace = true, features = ["hooks"] }
 # The YouTube Music provider's tests answer with the crate's own trimmed real answers.

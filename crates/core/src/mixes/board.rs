@@ -191,9 +191,9 @@ impl Core {
     fn store_draw(&self, id: &'static str, drawn: Drawn) -> MixDraw {
         let stored = self.board(|b| {
             b.drawn.insert(id, drawn);
-            b.stored()
+            db::pack(&b.drawn)
         });
-        if let Err(e) = db::kv_put(&self.db.lock(), STORED, &stored) {
+        if let Err(e) = stored.and_then(|bytes| db::kv_put(&self.db.lock(), STORED, &bytes)) {
             crate::alog::info(&format!("mixes: the draw is not stored: {e}"));
         }
         MixDraw::Drawn

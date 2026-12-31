@@ -4,7 +4,6 @@ use super::{JamEpoch, JamRoom, JamSaid, Remote, RoomJam};
 use crate::transport::Exchange;
 use futures_channel::oneshot;
 use futures_util::{future::{select, Either}, lock::Mutex};
-use nori_remote::jam::By;
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Weak}};
 
 const MAX_RECENT: usize = 32;
@@ -122,7 +121,7 @@ impl Remote {
         let (reply, answered) = oneshot::channel();
         let url = {
             let mut i = self.inner.lock();
-            if i.listening() != crate::remote::Listening::Playing || !i.joined_jam()?.music.as_ref()?.relay { return None }
+            if i.listening() != crate::remote::Listening::Playing || !i.joined()?.jam.music.as_ref()?.relay { return None }
             let r = i.room_jam.as_mut().filter(|r| r.inside && Weak::ptr_eq(room, &Arc::downgrade(&r.room)))?;
             let host = r.host?;
             let Audio::Guest { url, pending } = &mut r.audio else { return None };
@@ -134,7 +133,7 @@ impl Remote {
             url
         };
         let Either::Left((Ok(bytes), _)) = select(answered, self.tasks.sleep(super::READ_WAIT)).await else { return None };
-        let grant: Grant = serde_json::from_slice(&bytes).ok()?;
+        let grant: Grant = rmp_serde::from_slice(&bytes).ok()?;
         valid(&grant.ticket).then_some((url, grant))
     }
 
@@ -147,7 +146,7 @@ impl Remote {
     pub(super) fn relay_request(self: &Arc<Self>, from: u32, member: String, id: u64, read: Read) {
         let uploads = {
             let mut i = self.inner.lock();
-            if !i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some()) { return }
+            if !i.host.as_deref().is_some_and(|h| h.listener(&member)) { return }
             let Some(r) = i.room_jam.as_mut().filter(|r| r.inside) else { return };
             let Audio::Host(uploads) = &r.audio else { return };
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
@@ -159,12 +158,12 @@ impl Remote {
         self.spawn(async move {
             let grant = uploads.range(&me, from, &member, read).await;
             let mut i = me.inner.lock();
-            let allowed = i.hosted().is_some_and(|h| h.along && h.jam.role(By::Member(&member)).is_some());
+            let allowed = i.host.as_deref().is_some_and(|h| h.listener(&member));
             let Some(r) = i.room_jam.as_mut().filter(|r| matches!(&r.audio, Audio::Host(current) if Arc::ptr_eq(current, &uploads))) else { return };
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
             g.uploads = g.uploads.saturating_sub(1);
             if !allowed || !r.inside { return }
-            let tail = grant.and_then(|g| serde_json::to_vec(&g).ok()).unwrap_or_default();
+            let tail = grant.and_then(|g| rmp_serde::to_vec_named(&g).ok()).unwrap_or_default();
             me.say_in(r, Some(from), &JamSaid::Audio { to: member, id }, &tail);
         });
     }
@@ -210,8 +209,7 @@ impl Uploads {
             let i = remote.inner.lock();
             let r = i.room_jam.as_ref().filter(|r| r.inside && matches!(&r.audio, Audio::Host(current) if std::ptr::eq(&**current, self)))?;
             if r.guests.get(&from)?.member.id != member { return None }
-            let h = i.hosted()?;
-            if !h.along || h.jam.role(By::Member(member)).is_none() { return None }
+            if !i.host.as_deref()?.listener(member) { return None }
             remote.audio_key(&i, seq)
         };
         let key = allowed()?;

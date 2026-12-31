@@ -287,7 +287,7 @@ fn downloads_and_measuring_over_core() {
     measurer.arrived();
     settle(&measurer);
     assert_eq!(measurer.decoded(), 2, "m-5 is not tried again with the same bytes, m-4 is not whole");
-    assert!(!disk.asked.lock()[looked..].iter().any(|id| id == "m-3"), "a measured song is not even looked for");
+    assert!(disk.asked.lock()[looked..].iter().all(|id| id != "m-3"), "a measured song is not even looked for");
     disk.whole.lock().insert("m-4".into(), vec![put("m-4.0", &beat)]);
     measurer.arrived();
     settle(&measurer);
@@ -660,7 +660,7 @@ fn a_song_is_heard_for_its_lyrics_while_they_are_shown() {
 
     let (open, waits) = view("w-1");
     assert!(waits);
-    until("looked for", &|| disk.asked.lock().iter().any(|id| id == "w-1") && !measurer.hearing());
+    until("looked for", &|| disk.asked.lock().iter().any(|s| s == "w-1") && !measurer.hearing());
     assert_eq!(core.words_wanted().len(), 1, "not here yet: still wanted");
     let song = dir.join("song.wav");
     std::fs::write(&song, five_seconds()).unwrap();
@@ -695,7 +695,7 @@ fn a_worker_is_handed_the_song_for_its_words() {
         song: u32,
         parts: u32,
         samples: usize,
-        asked: Vec<String>,
+        asked: Vec<Vec<u8>>,
         dropped: usize,
     }
     let dir = nori_testdir::TempDir::new("words-elsewhere");
@@ -740,14 +740,16 @@ fn a_worker_is_handed_the_song_for_its_words() {
     {
         let h = handed.lock();
         assert_eq!((h.samples, h.dropped), (5 * 44_100, 0), "all of the one that is, of one channel");
-        assert!(h.asked.len() == 1 && h.asked[0].contains("river"), "then its lyrics: {:?}", h.asked);
+        assert_eq!(h.asked.len(), 1);
+        let lyrics = nori_core::formats::from_cache(&h.asked[0]).unwrap();
+        assert_eq!(lyrics.lines[0].text, "I walked along the river bend");
     }
     decoded();
     assert_eq!(handed.lock().samples, 5 * 44_100, "nothing more until it answered");
     let song = handed.lock().song;
-    words.answered(song.wrapping_sub(1), Some(""));
+    words.answered(song.wrapping_sub(1), Some(Vec::new()));
     assert_eq!(core.words_wanted().len(), 2, "an answer for the profile before is nobody's here");
-    words.answered(song, Some(""));
+    words.answered(song, Some(Vec::new()));
     assert_eq!(core.words_wanted().len(), 1, "the other song still waits");
     drop((open, elsewhere));
     assert!(!viewed(&client, "w-1").1, "what came of it is kept");

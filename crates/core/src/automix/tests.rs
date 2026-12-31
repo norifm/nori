@@ -616,9 +616,9 @@ mod order {
                 let there = match how {
                     Restarted => {
                         core.playlist_save(0).unwrap();
-                        let mut saved = serde_json::from_str(&crate::db::kv_get(&core.db.lock(), "queue").unwrap().unwrap()).unwrap();
+                        let mut saved = crate::db::kv_read(&core.db.lock(), "queue").unwrap().unwrap();
                         change(&mut saved);
-                        crate::db::kv_put(&core.db.lock(), "queue", &saved.to_string()).unwrap();
+                        crate::db::kv_store(&core.db.lock(), "queue", &saved).unwrap();
                         drop(core);
                         let there = app(&devices.dir, devices.path(), AutoMixMode::Dj);
                         restore(&there);
@@ -676,7 +676,8 @@ mod order {
         assert_eq!(s.marks().arranged, None);
         assert_eq!(serde_json::to_string(&s.marks()).unwrap(), "{}");
         core.playlist_save(0).unwrap();
-        assert!(!crate::db::kv_get(&core.db.lock(), "queue").unwrap().unwrap().contains("arranged"));
+        let saved: serde_json::Value = crate::db::kv_read(&core.db.lock(), "queue").unwrap().unwrap();
+        assert!(saved.get("arranged").is_none());
 
         // Shuffled again.
         drag(s, 2, 25);

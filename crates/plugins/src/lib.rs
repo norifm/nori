@@ -124,6 +124,10 @@ impl Installed {
     fn hears_songs(&self) -> bool {
         self.manifest.extends("preparation") || self.manifest.extends("automix")
     }
+
+    fn active(&self, paused: &[String]) -> bool {
+        self.enabled && self.runs_here() && !paused.contains(&self.manifest.id)
+    }
 }
 
 /// The open profile's transport, which plugins' HTTP goes through; None before one is open.
@@ -132,7 +136,7 @@ pub(crate) type Transported = Arc<Mutex<Option<Arc<dyn nori_net::transport::Tran
 /// A plugin's sound stage maker, by its id.
 type Made = (String, Arc<stage::Maker>);
 
-/// `index.json`: the plugins in the user's order, and which are on.
+/// The plugins in the user's order and which are on.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
     #[serde(default)]
@@ -146,9 +150,33 @@ struct Index {
 }
 
 /// The list of plugins installed, in the plugins' folder.
-const INDEX: &str = "index.json";
+const INDEX: &str = "index.msgpack";
 /// What the index is renamed to once it can't be read.
-const DAMAGED: &str = "index.json.damaged";
+const DAMAGED: &str = "index.msgpack.damaged";
+
+fn metadata<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::read(path) {
+        Ok(bytes) => rmp_serde::from_slice(&bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
+        // A previous install may still be read-only or have run out of space during conversion.
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let bytes = std::fs::read(path.with_extension("json"))?;
+            serde_json::from_slice(&bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn save_metadata(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = rmp_serde::to_vec_named(value).map_err(std::io::Error::other)?;
+    let part = path.with_extension("msgpack.part");
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(part, path)
+}
 
 impl Index {
     /// The plugins whose folders stand in `dir`, off, each with the repo its record names.
@@ -276,18 +304,20 @@ impl Plugins {
     /// of is turned off; a last start that never finished with none marked starts this one with every
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
-        package::recover(&dir);
+        let recovered = package::recover(&dir);
         nori_net::whole::sweep(&dir);
         let mut found = false;
-        let index = match std::fs::read(dir.join(INDEX)) {
-            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
+        let index = match recovered {
+            Ok(index) => index,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 nori_model::alog::info(&format!("the list of plugins can't be read ({e}): it is made again from their folders, each off"));
-                let _ = std::fs::rename(dir.join(INDEX), dir.join(DAMAGED));
+                let bad = if dir.join(INDEX).exists() { INDEX } else { "index.json" };
+                let _ = std::fs::rename(dir.join(bad), dir.join(DAMAGED));
                 found = true;
                 Index::found(&dir)
-            }),
+            }
             // Found damaged by a start that could not write it anew.
-            Err(_) if dir.join(DAMAGED).exists() => {
+            Err(_) if dir.join(DAMAGED).exists() || dir.join("index.json.damaged").exists() => {
                 found = true;
                 Index::found(&dir)
             }
@@ -398,7 +428,7 @@ impl Plugins {
     /// turns every plugin off, so it is whole again when the switch goes back.
     fn laying(&self) -> Vec<Installed> {
         let paused = self.paused();
-        self.installed().into_iter().filter(|i| i.enabled && i.runs_here() && !paused.contains(&i.manifest.id)).collect()
+        self.installed().into_iter().filter(|i| i.active(&paused)).collect()
     }
 
     /// The plugins on that don't run at this start (safe mode).
@@ -406,10 +436,17 @@ impl Plugins {
         self.paused.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Whether plugin `id` runs now: it is on, built for this API, not paused, and the switch over every
-    /// plugin is on.
-    pub(crate) fn runs(&self, id: &str) -> bool {
-        self.running().iter().any(|i| i.manifest.id == id)
+    /// The same selection as `running`, without copying the entire install list for one call.
+    fn running_manifest(&self, id: &str) -> Option<Arc<Manifest>> {
+        if self.side.all_off() {
+            return None;
+        }
+        held(&self.installed).iter().find(|i| i.manifest.id == id && i.active(&held(&self.paused))).map(|i| i.manifest.clone())
+    }
+
+    /// Whether `id` is running, without copying the list of installed plugins.
+    pub fn runs(&self, id: &str) -> bool {
+        self.running_manifest(id).is_some()
     }
 
     /// What the imports of plugin `id`'s instances reach beyond its folder, for a worker made from what was
@@ -543,8 +580,8 @@ impl Plugins {
         if !folder.join(package::MANIFEST).exists() {
             return Ok(None);
         }
-        let index: Index = match std::fs::read(self.dir.join("index.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(std::io::Error::other(e)))?,
+        let index: Index = match metadata(&self.dir.join(INDEX)) {
+            Ok(index) => index,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index::default(),
             Err(e) => return Err(unreadable(e)),
         };
@@ -662,15 +699,8 @@ impl Plugins {
         let plugin = list.iter().map(|i| IndexEntry { id: i.manifest.id.clone(), enabled: i.enabled, repo: i.repo.clone(), held: i.held, key: i.key.clone(), crashed: i.crashed }).collect();
         let index = Index { plugin, repos: self.added_repos(), checked_ms: self.checked_ms() };
         let _ = std::fs::create_dir_all(&self.dir);
-        // Whole, at once: nori stopping mid-write leaves the one before, and so does the power going, once
-        // what is renamed is on the disk.
-        let part = self.dir.join("index.json.part");
-        let written = std::fs::File::create(&part).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, &serde_json::to_vec(&index).unwrap_or_default())?;
-            f.sync_all()
-        });
-        if written.is_ok() {
-            let _ = std::fs::rename(part, self.dir.join(INDEX));
+        if let Err(e) = save_metadata(&self.dir.join(INDEX), &index) {
+            nori_model::alog::info(&format!("could not save the plugin list: {e}"));
         }
     }
 
@@ -714,15 +744,15 @@ impl Plugins {
 
     /// The running plugins that put shelves on Home, in their order.
     fn shelving(&self) -> Vec<String> {
-        self.running().into_iter().filter(|i| i.manifest.puts_shelves()).map(|i| i.manifest.id.clone()).collect()
+        self.running_ids(Manifest::puts_shelves)
     }
 
     /// Whether setting plugin `id`'s row `row` to `value`, not stored yet, may change its shelves: any row of a
     /// running plugin that has some.
     fn shelves_changed(&self, id: &str, row: &str, value: &Value) -> bool {
-        let Some(i) = self.running().into_iter().find(|i| i.manifest.id == id && i.manifest.puts_shelves()) else { return false };
+        let Some(m) = self.running_manifest(id).filter(|m| m.puts_shelves()) else { return false };
         let stored = store::Store::new(&self.folder(id)).get(&format!("{ROWS}{row}")).and_then(|b| Value::decode(&b));
-        stored.or_else(|| i.manifest.rows.iter().find(|r| r.id == row)?.initial()).as_ref() != Some(value)
+        stored.or_else(|| m.rows.iter().find(|r| r.id == row)?.initial()).as_ref() != Some(value)
     }
 
     /// What plugins put on Home changed, all of the change already in place.
@@ -738,24 +768,22 @@ impl Plugins {
 
     /// The running plugins exporting `point`, in their order; no instance is made for it.
     pub fn extending(&self, point: &str) -> Vec<String> {
-        self.running().into_iter().filter(|i| i.manifest.extends(point)).map(|i| i.manifest.id.clone()).collect()
+        self.running_ids(|m| m.extends(point))
+    }
+
+    fn running_ids(&self, matches: impl Fn(&Manifest) -> bool) -> Vec<String> {
+        self.running().into_iter().filter(|i| matches(&i.manifest)).map(|i| i.manifest.id.clone()).collect()
+    }
+
+    /// Start each worker only when reached. An earlier plugin may already have answered.
+    fn workers_for(&self, ids: Vec<String>) -> impl Iterator<Item = (String, Worker)> + '_ {
+        ids.into_iter().filter_map(|id| self.worker(&id).map(|w| (id, w)))
     }
 
     /// Whether running plugin `id` exports `provider-progress`, checked from its manifest without
     /// allocating or starting a worker.
     pub fn supports_progress(&self, id: &str) -> bool {
-        if self.side.all_off() {
-            return false;
-        }
-        let paused = self.paused.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|p| p == id);
-        if paused {
-            return false;
-        }
-        self.installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|i| i.manifest.id == id && i.enabled && i.runs_here() && i.manifest.extends("provider-progress"))
+        self.running_manifest(id).is_some_and(|m| m.extends("provider-progress"))
     }
 
     /// Running plugin `id`'s own instance.
@@ -764,13 +792,13 @@ impl Plugins {
         // is in place, which it then removes.
         let mut workers = held(&self.workers);
         let made = self.pipes.now();
-        let i = self.running().into_iter().find(|i| i.manifest.id == id)?;
+        let manifest = self.running_manifest(id)?;
         if let Some(w) = workers.get(id) {
             return Some(w.clone());
         }
         let folder = self.folder(id);
         let mark = self.marks.mark(id, safe::Caller::Worker);
-        let w = Worker::start(i.manifest.clone(), folder, self.shared(id, made), mark).ok()?;
+        let w = Worker::start(manifest, folder, self.shared(id, made), mark).ok()?;
         // Started at once, so its overrides are in effect without waiting for a first call.
         w.post(|_, _| Ok(()));
         workers.insert(id.to_string(), w.clone());
@@ -1103,7 +1131,7 @@ mod tests {
         store::Store::new(&folder).set("kept", b"yes");
         let entry = IndexEntry { id: id.into(), enabled: true, repo: None, held: false, key: None, crashed: false };
         let index = Index { plugin: vec![entry], ..Default::default() };
-        std::fs::write(root.path().join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+        std::fs::write(root.path().join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
 
         let plugins = open(root.path());
         assert_eq!(plugins.cards("en".into())[0].stopped, Some(Stopped::Incompatible));

@@ -134,6 +134,20 @@ index with delete support. Read the original text from `items` because `fts.text
 NULL for those indexes. Existing databases keep their stored search text. Both layouts
 support prefix search and update the index in the same transaction as the item.
 
+#### Storing records
+
+Use SQLite columns for data that nori searches or updates in place. Queue songs and mixed
+playlists share the library's song columns. For records read as a whole, use the named
+MessagePack fields in [`nori-db`](../../crates/db/src/lib.rs). Positional records such as timed
+lyrics must keep their field order. Keep the original bytes of external API responses when
+they serve as a response cache.
+
+Back up the database before upgrading if you might return to an earlier build. The
+[database upgrade](../../crates/db/src/upgrade.rs) converts existing rows in a transaction.
+It can retry after an interruption. Caches and device settings that migrate on first read
+replace the old record only after decoding succeeds. A cached page keeps its original age.
+Older builds cannot read the new records or encrypted backups.
+
 #### Startup checks and checkpoints
 
 `Settings::open` calls `nori_db::repair::first` before a profile opens, often on the main thread. The fast check reads
@@ -422,8 +436,9 @@ a short gap.
 
 - **Share decisions in Rust.** Clients render data and translate enums. Keep display strings in
   client resources and [translation catalogs](translations.md). Android uses `ui/Say.kt`,
-  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPhone
-  `iphone/App/Core/Say.swift` and `Words.swift`, and web `web/src/words.ts`.
+  iPhone `iphone/App/Core/Say.swift` and `Words.swift`, and web `web/src/words.ts`.
+  Desktop and terminal share `crates/words`. Each keeps its own controls and shortcuts
+  in `crates/desktop/src/words.rs` and `crates/cli/src/text.rs`.
 - **Keep the UI responsive.** Fetch a page at a time across bindings. Run network and blocking
   FFI calls off the UI thread. Pass direct audio buffers through JNI.
 - **Keep playback allocation-free.** The output callback must never allocate. Steady playback
@@ -455,8 +470,9 @@ a short gap.
 | A new crate | Its row in the [crate map](../../crates/README.md), checked by `crates/testdir/tests/agents_map.rs` |
 
 A new setting is one `StoredPrefs` field with its `#[setting(...)]` line. `settings_pages`
-(`crates/settings/src/settings_pages.rs`) places it on a page for every client. Add the localized label to each client, including Android in `vm/SettingsPages.kt` and `strings.xml`, terminal in
-`crates/cli/src/settings_view.rs` and desktop in `crates/desktop/src/settings.rs`.
+(`crates/settings/src/settings_pages.rs`) places it on a page for every client. Add the localized
+label to each client, including Android in `vm/SettingsPages.kt` and `strings.xml`. Desktop and
+terminal share the labels in `crates/words/src/settings.rs`.
 `crates/settings/tests/stored_format.rs` guards the stored format.
 
 A new core crate also goes into the list in `crates/android/build.rs`, the dependencies of

@@ -125,7 +125,8 @@ fn a_new_install_turns_on_and_an_update_keeps_its_switch() {
     assert_eq!(enabled(), vec![(ID.to_string(), true)]);
     assert_eq!(plugins.stages().len(), 1, "its stage is in at once");
     assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
-    assert!(session.web.asked.lock().unwrap().iter().any(|url| url == "https://allowed.example/a"), "its lifecycle started");
+    assert!(session.web.asked.lock().unwrap().iter().any(|u| u == "https://allowed.example/a"), "its lifecycle started");
+    assert_eq!(allocations(|| assert!(plugins.worker(ID).is_some())), 0, "looking up a running worker copied the install list");
 
     plugins.install(&package).unwrap();
     assert_eq!(enabled(), vec![(ID.to_string(), true)], "an update of one on");
@@ -650,8 +651,8 @@ fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
     session.web.asked.lock().unwrap().clear();
     let done = nori_tasks::block_on(plugins.update(3 * day)).updated;
     assert_eq!(done.iter().map(|u| (u.from.as_str(), u.to.as_str())).collect::<Vec<_>>(), vec![("0.1.0", "0.3.0")]);
-    let asked = session.web.asked.lock().unwrap().clone();
-    assert!(asked.iter().any(|url| url == "https://own.example/t-0.3.0.noriplugin") && !asked.iter().any(|u| u.contains("other.example/t-")), "{asked:?}");
+    let asked = session.web.asked.lock().unwrap();
+    assert!(asked.iter().any(|u| u == "https://own.example/t-0.3.0.noriplugin") && !asked.iter().any(|u| u.contains("other.example/t-")), "{asked:?}");
 }
 
 /// A build a store installed downloads no plugin code the user didn't choose: an update, even one a
@@ -864,7 +865,7 @@ fn an_uninstall_that_leaves_files_behind_forgets_the_allowed_pipes() {
 
     plugins.uninstall(ID.into());
     assert!(held.join("plugin.wasm").is_file());
-    assert!(!held.join("package.json").exists(), "uninstall left the grants behind");
+    assert!(!held.join("package.msgpack").exists(), "uninstall left the grants behind");
     std::fs::rename(held, folder).unwrap();
     nori_tasks::block_on(plugins.install_version(offered())).unwrap();
     assert_eq!(plugins.cards("en".into())[0].pipes, vec![], "installed again without its sheet, it opens none");
@@ -1256,10 +1257,10 @@ fn a_restore_gives_an_unrelated_unsigned_plugin_nothing() {
 
 /// Turns plugin `id` on in `dir`'s index without starting it, as a run before left it.
 fn left_on(dir: &std::path::Path, id: &str) {
-    let path = dir.join("index.json");
-    let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let path = dir.join("index.msgpack");
+    let mut index: serde_json::Value = rmp_serde::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     index["plugin"].as_array_mut().unwrap().iter_mut().filter(|p| p["id"] == id).for_each(|p| p["enabled"] = true.into());
-    std::fs::write(path, index.to_string()).unwrap();
+    std::fs::write(path, rmp_serde::to_vec_named(&index).unwrap()).unwrap();
 }
 
 #[test]

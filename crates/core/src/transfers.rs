@@ -9,10 +9,56 @@ use crate::automix::Lacking;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings_pages::LibraryDownload;
-use crate::{Core, ItemKey, Keyed};
+use crate::{db, Core, ItemKey, Keyed, Song};
 
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
+
+/// The finished downloads, or the others, of the profile. `done` is written out since the index of the
+/// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
+/// download of the profile otherwise.
+pub(crate) fn downloads_where(done: bool) -> &'static str {
+    if done {
+        concat!("server ", db::in_profile!(), " AND done=1")
+    } else {
+        concat!("+server ", db::in_profile!(), " AND done=0")
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Core {
+    /// The ids of [`Self::downloads`], same order.
+    pub fn download_ids(&self, done: bool) -> crate::Result<Vec<ItemKey>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id FROM downloads WHERE {} ORDER BY ts DESC", downloads_where(done)))?;
+        let rows = st.query_map([], |r| db::key_of(r, 0))?;
+        Ok(rows.filter_map(|id| id.ok()).collect())
+    }
+
+    /// The finished downloads, or the others, newest first.
+    pub fn downloads(&self, done: bool) -> crate::Result<Vec<Song>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&format!("SELECT {} FROM downloads i WHERE {} ORDER BY ts DESC", db::items::SONG, downloads_where(done)))?;
+        // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
+        let songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "downloads")?;
+        Ok(songs)
+    }
+}
+
+impl Core {
+    /// The covers the downloads name, finished ones first, the latest first, each once: without reading
+    /// the songs. A cover of another source's names that source, as its song's does ([`Keyed::of_source`]).
+    pub(crate) fn downloads_covers(&self) -> crate::Result<Vec<String>> {
+        let c = self.db.lock();
+        let mut covers = Vec::new();
+        for done in [true, false] {
+            let mut st = c.prepare_cached(&format!("SELECT cover_art, nullif(server, sid()) FROM downloads WHERE {} AND cover_art IS NOT NULL GROUP BY server, cover_art ORDER BY max(ts) DESC", downloads_where(done)))?;
+            let rows = st.query_map([], |r| Ok(ItemKey { id: r.get(0)?, source: r.get(1)? }))?;
+            covers.extend(db::decoded(rows, "downloads' covers")?.into_iter().map(|key| key.text().into_owned()));
+        }
+        Ok(covers)
+    }
+}
 
 /// A single portable path component, also safe on Windows and removable drives.
 fn component(value: &str, fallback: &str) -> String {
@@ -70,11 +116,8 @@ pub fn download_layout(song: &crate::Song, prefix: &[u8]) -> Option<Vec<String>>
     Some(vec![artist, album, format!("{number}{title}.{extension}")])
 }
 
+/// The library's song keys as last gone through, a list.
 const LIBRARY_SNAPSHOT: &str = "downloads.library";
-
-fn library_snapshot(keys: &[String]) -> String {
-    serde_json::to_string(keys).unwrap()
-}
 
 /// One read, kept while the client confirms space and mobile data.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
@@ -88,7 +131,7 @@ pub struct AccountDownloads {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl AccountDownloads {
     pub fn ask(&self, free_bytes: Option<u64>) -> Option<DownloadAsk> {
-        self.client.core.ask_for_songs(&self.songs, free_bytes)
+        self.client.core.download_ask_for(&self.songs, free_bytes)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -137,6 +180,18 @@ impl Core {
             }
         }
         Ok(songs)
+    }
+}
+
+impl Core {
+    pub fn download_remove(&self, id: ItemKey) -> crate::Result<()> {
+        self.download_settle(vec![id], vec![false])
+    }
+
+    #[cfg(test)]
+    /// Marks one queued download finished.
+    pub(crate) fn download_done(&self, id: ItemKey) -> crate::Result<()> {
+        self.download_settle(vec![id], vec![true])
     }
 }
 
@@ -269,8 +324,7 @@ impl Client {
         if !core.auto_download_library() || self.transport.network() != crate::transport::Network::Unmetered {
             return Ok(DownloadQueued::default());
         }
-        let previous = crate::db::kv_get(&core.db.lock(), LIBRARY_SNAPSHOT)?
-            .and_then(|v| serde_json::from_str::<HashSet<String>>(&v).ok());
+        let previous = db::kv_cached::<HashSet<String>>(&core.db.lock(), LIBRARY_SNAPSHOT)?;
         if let Some(previous) = previous {
             songs.retain(|s| !previous.contains(s.key().text().as_ref()));
             if !songs.is_empty() {
@@ -280,8 +334,7 @@ impl Client {
                 return Ok(DownloadQueued::default());
             }
         }
-        let snapshot = library_snapshot(&keys);
-        crate::db::kv_put(&core.db.lock(), LIBRARY_SNAPSHOT, &snapshot)?;
+        db::kv_store(&core.db.lock(), LIBRARY_SNAPSHOT, &keys)?;
         Ok(DownloadQueued::default())
     }
 }
@@ -391,13 +444,19 @@ pub fn finish_download_moves(c: &mut rusqlite::Connection, path: &str, names: &[
 }
 
 impl Core {
-    fn ask_for_songs(&self, songs: &[crate::Song], free_bytes: Option<u64>) -> Option<DownloadAsk> {
+    /// [`Core::download_ask`] for a host that keeps the songs until the user answers.
+    pub fn download_ask_for(&self, songs: &[crate::Song], free_bytes: Option<u64>) -> Option<DownloadAsk> {
         let kbps = self.download_kbps();
         let held = self.downloads.held();
         let mut seen = HashSet::new();
-        let new: Vec<&crate::Song> = songs.iter().filter(|s| held.state(&s.key()) == HeldState::Absent && seen.insert(s.key())).collect();
-        let bytes = new.iter().map(|s| nori_transfers::transfers::expected_bytes(s.size as i64, s.duration as i64, kbps).max(0) as u64).sum();
-        nori_transfers::transfers::download_ask(new.len() as u32, bytes, free_bytes)
+        let mut bytes = 0;
+        for song in songs {
+            let key = song.key();
+            if held.state(&key) == HeldState::Absent && seen.insert(key) {
+                bytes += expected_bytes(song.size as i64, song.duration as i64, kbps).max(0) as u64;
+            }
+        }
+        download_ask(seen.len() as u32, bytes, free_bytes)
     }
 
     /// The name song `id`'s download is saved under in the platform's store (`Held::name`).
@@ -997,14 +1056,14 @@ impl Core {
         let (kbps, fmt) = self.session.settings.in_effect(|p| (p.download.bit_rate.max(0) as u32, p.download.format.clone()));
         let stored = DownloadQuality::format_stored(kbps, &fmt);
         let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
-        let snapshot = library.map(library_snapshot);
+        let snapshot = library.map(db::pack).transpose()?;
         // A failed snapshot returns no work to the downloader. Pending rows would hide those songs on retry.
         let q = {
             let mut db = self.db.lock();
             let tx = db.transaction()?;
             let queued = queue_rows_in(&tx, songs, Some(&stored))?;
             if let Some(snapshot) = snapshot {
-                crate::db::kv_put(&tx, LIBRARY_SNAPSHOT, &snapshot)?;
+                db::kv_put(&tx, LIBRARY_SNAPSHOT, &snapshot)?;
             }
             tx.commit()?;
             queued
@@ -1124,7 +1183,7 @@ impl Core {
     /// Whether downloading `songs` asks first ([`nori_transfers::transfers::download_ask`]): those not downloaded or on
     /// their way yet, sized at the download quality, with `free_bytes` left where they go (None: unknown).
     pub fn download_ask(&self, songs: Vec<crate::Song>, free_bytes: Option<u64>) -> Option<DownloadAsk> {
-        self.ask_for_songs(&songs, free_bytes)
+        self.download_ask_for(&songs, free_bytes)
     }
 
     /// [`Core::download_sections`]' counts, without reading the songs.
@@ -1762,7 +1821,9 @@ mod tests {
         assert_eq!((ask.songs, ask.bytes, ask.fits), (201, 201 << 20, true));
         assert_eq!(core.download_ask(many[..200].to_vec(), None), None, "an album or a playlist of 200 starts");
         assert!(core.download_ask(vec![sized("big", 6_000)], None).is_some(), "over 5 GB");
-        let tight = core.download_ask(vec![sized("a", 50), sized("b", 50)], Some(60 << 20)).expect("no room");
+        let other = Song { source: Some("other".into()), ..sized("a", 50) };
+        let tight = core.download_ask_for(&[sized("a", 50), sized("a", 50), other], Some(60 << 20)).expect("no room");
+        assert_eq!((tight.songs, tight.bytes), (2, 100 << 20), "each source's copy counts once");
         assert!(!tight.fits);
         core.download_queue(many[..150].to_vec()).unwrap();
         assert_eq!(core.download_ask(many, None), None, "150 of them already on their way");

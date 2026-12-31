@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use nori_core::transport::{block_on};
+use nori_core::transport::block_on;
 use nori_core::{Album, Artist, ItemKey, Playlist, Song};
 use nori_plugins::{menu_entry_shown, Artwork, ItemKind, Items, MenuEntry};
 use serde::Deserialize;
@@ -90,14 +90,17 @@ fn gone() -> Failed {
     Failed::Refused("gone".into(), None)
 }
 
-/// The first item's rating as shown, 0 where it can have none.
-fn rating(items: &Items) -> u8 {
-    let (id, listed) = match items {
-        Items::Songs(v) if !v.is_empty() => (&v[0].id, v[0].user_rating),
-        Items::Albums(v) if !v.is_empty() => (&v[0].id, v[0].user_rating),
-        _ => return 0,
-    };
-    open(|s| s.core.item_rating(id.clone(), listed)).unwrap_or(listed)
+/// Keep only the key and listed rating when handing the item to a plugin.
+fn rated(items: &Items) -> Option<(String, u8)> {
+    match items {
+        Items::Songs(v) => v.first().map(|s| (s.id.clone(), s.user_rating)),
+        Items::Albums(v) => v.first().map(|a| (a.id.clone(), a.user_rating)),
+        _ => None,
+    }
+}
+
+fn rating((id, listed): (String, u8)) -> u8 {
+    open(|s| s.core.item_rating(id, listed)).unwrap_or(listed)
 }
 
 fn entries(p: &Plugged, thing: &Thing, lang: String) -> Vec<MenuEntry> {
@@ -111,7 +114,7 @@ fn entries(p: &Plugged, thing: &Thing, lang: String) -> Vec<MenuEntry> {
 pub(super) fn menu(p: &Plugged, thing: &Thing, lang: String) -> Answer {
     let all = entries(p, thing, lang);
     // A scale stands where the item's record says: read only for one.
-    let now = if all.iter().any(|e| e.scale > 0) { rating(&thing.whole()?) } else { 0 };
+    let now = if all.iter().any(|e| e.scale > 0) { rated(&thing.whole()?).map_or(0, rating) } else { 0 };
     Ok(all.iter().map(|e| json!({ "plugin": e.plugin, "action": e.action, "label": e.label, "glyph": format!("{:?}", e.glyph), "steps": e.scale, "now": now })).collect::<Vec<_>>().into())
 }
 
@@ -122,14 +125,15 @@ pub(super) fn run(p: &Plugged, thing: &Thing, plugin: &str, action: &str, to: Op
         entry.action = format!("{action}:{step}");
     }
     let items = thing.whole()?;
-    block_on(p.host.run_menu(entry, items.clone())).map_err(|e| Failed::Refused(format!("{e:?}"), None))?;
-    Ok(rating(&items).into())
+    let item = rated(&items);
+    block_on(p.host.run_menu(entry, items)).map_err(|e| Failed::Refused(format!("{e:?}"), None))?;
+    Ok(item.map_or(0, rating).into())
 }
 
 /// The lines plugins add to the info of song `index` of list `list`: `[{name, lines: [{words, link}]}]`.
 pub(super) fn info(p: &Plugged, list: u64, index: usize, lang: String) -> Answer {
     let mut song = list_song(list, index).ok_or_else(gone)?;
-    song.user_rating = rating(&Items::Songs(vec![song.clone()]));
+    song.user_rating = rating((song.id.clone(), song.user_rating));
     let line = |l: &nori_plugins::InfoLine| json!({ "words": l.words, "link": l.link });
     Ok(block_on(p.host.song_info(song, lang)).iter().map(|g| json!({ "name": g.name, "lines": g.lines.iter().map(line).collect::<Vec<_>>() })).collect::<Vec<_>>().into())
 }
@@ -169,5 +173,5 @@ pub(super) fn looping(p: &Plugged, dir: &Path, key: &str, url: &str) -> Answer {
 }
 
 pub(super) fn devices(p: &Plugged, lang: String) -> Value {
-    p.host.device_cards(lang).iter().map(|c| card_json(c, Some(p.told()))).collect::<Vec<_>>().into()
+    p.host.device_cards(lang).iter().map(|c| card_json(c, Some(&p.told))).collect::<Vec<_>>().into()
 }

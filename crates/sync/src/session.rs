@@ -22,13 +22,13 @@ use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKi
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 /// The oldest version that reads what this one says.
-const READ_BY: u32 = 3;
+const READ_BY: u32 = 4;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
-/// The most bytes of pictures in one direct exchange: a door reads requests of up to 1 MiB, in which a byte
-/// takes up to four. The other device asks for the rest.
+/// The most bytes of pictures in one direct exchange: a door reads requests of up to 1 MiB, in which their
+/// base64 leaves room for the profiles. The other device asks for the rest.
 const DIRECT_PICTURES: usize = 200 << 10;
 /// The wait before a kept copy the server refused is tried again, which doubles up to the longest: the
 /// server's limits count by the minute.
@@ -142,7 +142,7 @@ enum Said {
 }
 
 impl Said {
-    /// It introduces a device: said in the JSON envelope, whose versions any nori can compare.
+    /// An introduction carries the versions a peer can compare before accepting the message.
     fn introduces(&self) -> bool {
         matches!(self, Said::Challenge { .. } | Said::Proof { .. } | Said::Hello { .. })
     }
@@ -151,12 +151,12 @@ impl Said {
 /// What a device says, with the versions that can read it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Envelope {
+struct Envelope<T> {
     v: u32,
     read_by: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     live: Option<Live>,
-    said: Value,
+    said: T,
 }
 
 type Token = [u8; 16];
@@ -186,7 +186,7 @@ impl Peer {
 /// The group's kept copy.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Copy {
+pub(crate) struct Copy<State = Changes> {
     #[serde(default)]
     contacts: Contacts,
     /// What the contacts are, for a device that has not met them yet.
@@ -197,7 +197,7 @@ pub(crate) struct Copy {
     names: Names,
     v: u32,
     pub(crate) read_by: u32,
-    changes: Changes,
+    changes: State,
     keep: KeepCopy,
     /// Its writer had read the note of the devices that left (parting.rs). An older nori leaves this out.
     #[serde(default)]
@@ -223,9 +223,24 @@ impl Default for Copied {
     }
 }
 
+/// A record written as JSON, before MessagePack.
+pub(crate) fn legacy(plain: &[u8]) -> bool {
+    plain.trim_ascii_start().starts_with(b"{")
+}
+
+/// Only the relay's durable records can predate MessagePack. The next save replaces the old object
+/// using the same compare-and-swap as any other update.
+pub(crate) fn stored<T: serde::de::DeserializeOwned>(plain: &[u8]) -> Option<T> {
+    if legacy(plain) {
+        serde_json::from_slice(plain).ok()
+    } else {
+        crate::packed::decode(plain)
+    }
+}
+
 /// Reads `blob`, the kept copy of the group with `key`; an error when only a newer nori reads it.
 pub(crate) fn read_copy(key: &GroupKey, blob: &[u8], now_ms: i64) -> Result<Copied, ()> {
-    let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| serde_json::from_slice(&p).ok()).filter(|c: &Copy| c.read_by <= VERSION).ok_or(())?;
+    let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| stored(&p)).filter(|c: &Copy| c.read_by <= VERSION).ok_or(())?;
     let mut copied = Copied { profiles: copy.changes, keep: copy.keep, names: copy.names, ..Copied::default() };
     for (device, contact) in copy.contacts {
         let Some((name, public)) = contact else {
@@ -856,10 +871,10 @@ impl Session {
     /// Hash the shared order along with the profiles, removal markers and copy choice. The
     /// order in which the records arrived on each device is immaterial.
     fn held(&self) -> String {
-        let mut state = self.kept.book.state();
+        let mut state = self.kept.book.snapshot();
         state.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         state.removed.sort_by(|a, b| a.id.cmp(&b.id));
-        let held = serde_json::to_vec(&(state, &self.group().keep)).expect("what is held serializes");
+        let held = rmp_serde::to_vec_named(&(state, &self.group().keep)).expect("what is held serializes");
         b64(&sha256(&held)[..12])
     }
 
@@ -1006,9 +1021,7 @@ impl Session {
     }
 
     fn plain(&self, said: &Said, live: Option<Live>) -> Vec<u8> {
-        let read_by = if matches!(said, Said::Hello { .. }) { 1 } else { READ_BY };
-        let envelope = Envelope { v: VERSION, read_by, live, said: serde_json::to_value(said).expect("what is said serializes") };
-        serde_json::to_vec(&envelope).expect("an envelope serializes")
+        rmp_serde::to_vec_named(&Envelope { v: VERSION, read_by: READ_BY, live, said }).expect("an envelope serializes")
     }
 
     /// What this device says first to a device of the group it reaches directly, on one network: who
@@ -1079,27 +1092,34 @@ impl Session {
             }
             OnServer::Known(replaces) => replaces,
         };
-        let kinds = self.group().seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
-        let mut copy = Copy { contacts: self.contacts(), kinds, names: self.group().names.clone(), v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone(), noted: !self.kept.note_due };
-        let (key, room) = (&self.group().key, self.room());
-        let sealed = |copy: &Copy| key.seal(Sealed::Copy, &serde_json::to_vec(copy).expect("a copy serializes"));
-        let (secret, mut blob) = (key.copy_secret(), sealed(&copy));
+        let mut blob = self.sealed_copy(self.kept.book.snapshot());
         // The profiles matter more than their pictures, which the devices still give each other.
         if blob.len() > COPY_BYTES {
-            copy.changes = copy.changes.with_pictures(0);
-            blob = sealed(&copy);
+            blob = self.sealed_copy(self.kept.book.state().with_pictures(0));
         }
+        self.save_copy(relay, replaces, blob)
+    }
+
+    /// The group's kept copy with `changes`, borrowed or not, as its profiles.
+    fn sealed_copy(&self, changes: impl Serialize) -> Vec<u8> {
+        let group = self.group();
+        let kinds = group.seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
+        let copy = Copy { contacts: self.contacts(), kinds, names: group.names.clone(), v: VERSION, read_by: READ_BY, changes, keep: group.keep.clone(), noted: !self.kept.note_due };
+        group.key.seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).expect("a copy serializes"))
+    }
+
+    fn save_copy(&mut self, relay: &dyn Relay, replaces: Replaces, blob: Vec<u8>) -> Option<SyncEvent> {
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
         if self.too_large {
             return (!was).then_some(SyncEvent::CopyTooLarge);
         }
         self.on_server = OnServer::Known(Replaces::Copy(sha256(&blob)));
-        relay.swap_copy(&room, secret, replaces, blob);
+        relay.swap_copy(&self.room(), self.key().copy_secret(), replaces, blob);
         None
     }
 
     /// After this device's own changes: tells the others and the kept copy.
-    fn spread(&mut self, relay: &dyn Relay, changes: &Changes) -> Vec<SyncEvent> {
+    fn spread(&mut self, relay: &dyn Relay, changes: Changes) -> Vec<SyncEvent> {
         if changes.is_empty() {
             return Vec::new();
         }
@@ -1111,7 +1131,7 @@ impl Session {
         }
         if !self.peers.is_empty() {
             let saving = self.keeps_copy() && self.on_server != OnServer::Unreadable;
-            self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false, saving });
+            self.say(relay, To::Everyone, &Said::Profiles { changes, keep: self.group().keep.clone(), whole: false, saving });
         }
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
@@ -1126,7 +1146,7 @@ impl Session {
     pub fn changed(&mut self, relay: &dyn Relay, servers: &[SavedServer], here: &Here, now_ms: i64) -> Vec<SyncEvent> {
         let by = self.group().device.clone();
         let changes = self.kept.book.notice(servers, here, &by, now_ms);
-        self.spread(relay, &changes)
+        self.spread(relay, changes)
     }
 
     /// The name of device `device` of the group: this one's own, or as it last said.
@@ -1172,7 +1192,7 @@ impl Session {
         if local.is_empty() {
             self.save();
         } else {
-            out.events = self.spread(relay, &local);
+            out.events = self.spread(relay, local);
         }
         out.events.extend(notices.into_iter().map(|c| self.notice_event(c)));
         out
@@ -1354,15 +1374,16 @@ impl Session {
             let Some((live, said)) = self.unpack(from, &plain) else { return Outcome::default() };
             (Some(live), said)
         } else {
-            let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else { return Outcome::default() };
-            if envelope.read_by > VERSION {
-                return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
-            }
-            let Ok(said) = serde_json::from_value::<Said>(envelope.said) else { return Outcome::default() };
+            let Envelope { live, said, .. } = match crate::packed::decode::<Envelope<Said>>(&plain) {
+                Some(envelope) if envelope.read_by <= VERSION => envelope,
+                // A newer device may speak a message type we cannot decode yet.
+                None if !crate::packed::decode::<Envelope<serde::de::IgnoredAny>>(&plain).is_some_and(|e| e.read_by > VERSION) => return Outcome::default(),
+                _ => return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() },
+            };
             if from != DIRECT && !said.introduces() {
                 return Outcome::default();
             }
-            (envelope.live, said)
+            (live, said)
         };
         let mut out = Outcome::default();
         if from == DIRECT {
@@ -1516,7 +1537,7 @@ impl Session {
             return Outcome { events, ..Outcome::default() };
         };
         self.on_server = OnServer::Unreadable;
-        let Some(copy) = self.group().key.open(Sealed::Copy, &blob).and_then(|p| serde_json::from_slice::<Copy>(&p).ok()) else {
+        let Some((copy, plain)) = self.key().open(Sealed::Copy, &blob).and_then(|plain| Some((stored::<Copy>(&plain)?, plain))) else {
             return Outcome { events: vec![SyncEvent::Refused { reason: Refusal::Invalid }], ..Outcome::default() };
         };
         if copy.read_by > VERSION {
@@ -1558,6 +1579,13 @@ impl Session {
             relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), Some(hash));
         } else if behind {
             out.events.extend(self.put_copy(relay));
+        } else if legacy(&plain) && self.on_server == OnServer::Known(Replaces::Copy(hash)) {
+            // Nothing changed in the merge. Transcode the original once so even fields this version
+            // doesn't understand survive. A concurrent save still wins.
+            if let Some(plain) = stored::<Value>(&plain).and_then(|v| rmp_serde::to_vec_named(&v).ok()) {
+                let blob = self.key().seal(Sealed::Copy, &plain);
+                out.events.extend(self.save_copy(relay, Replaces::Copy(hash), blob));
+            }
         }
         out
     }
@@ -1604,7 +1632,7 @@ impl Session {
     pub fn sync_off(&mut self, relay: &dyn Relay, local: &str, elsewhere: bool, now_ms: i64) -> Vec<SyncEvent> {
         let by = self.group().device.clone();
         let changes = self.kept.book.sync_off(local, elsewhere, &by, now_ms);
-        let events = self.spread(relay, &changes);
+        let events = self.spread(relay, changes);
         self.save();
         events
     }
@@ -1621,7 +1649,7 @@ impl Session {
             let changes = self.kept.book.merge(keep, drop, &mut list, &self.kept.group.device, now_ms);
             (changes, Some(Edited { servers: list, replaced: self.kept.book.took_place() }))
         }) else { return out };
-        out.events = self.spread(relay, &changes);
+        out.events = self.spread(relay, changes);
         out
     }
 
@@ -1640,7 +1668,7 @@ impl Session {
             (result, changed.then(|| list.into()))
         }) else { return out };
         out.events.extend(notices.into_iter().map(|n| self.notice_event(n)));
-        out.events.extend(self.spread(relay, &changes));
+        out.events.extend(self.spread(relay, changes));
         out
     }
 
@@ -1658,7 +1686,7 @@ impl Session {
         if !matches!(check, SignInCheck::OtherAccount { .. }) && changes.is_empty() {
             self.save();
         }
-        (check, self.spread(relay, &changes))
+        (check, self.spread(relay, changes))
     }
 
     /// The profiles whose sign-in here is still to be named ([`Session::identify_account`]), by this device's ids.
@@ -1706,7 +1734,7 @@ impl Session {
         if changes.is_empty() {
             self.save();
         } else {
-            out.events = self.spread(relay, &changes);
+            out.events = self.spread(relay, changes);
         }
         (check, out)
     }
@@ -1761,9 +1789,9 @@ impl Session {
             Heard::Copy { room, blob } => {
                 relay.leave(&room);
                 self.notes = None;
-                let left = blob.map(|blob| crate::parting::left(self.key(), &blob)).unwrap_or_default();
+                let Some(note) = crate::parting::Note::open(self.key(), blob.as_deref()) else { return out };
                 let known = self.group().departed.len();
-                self.learn(left.into_iter().map(|id| (id, None)).collect(), now_ms, &mut out);
+                self.learn(note.left.into_iter().map(|id| (id, None)).collect(), now_ms, &mut out);
                 self.note_seen = true;
                 let due = std::mem::take(&mut self.kept.note_due);
                 if due || self.group().departed.len() != known {

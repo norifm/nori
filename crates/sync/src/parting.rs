@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::group::{key_text, Group, Kept};
 use crate::keys::{sha256, GroupKey, Sealed};
 use crate::room::{Asked, Heard, Refusal, Relay, Replaces, RoomKind};
-use crate::session::{Copy, COPY_BYTES, VERSION};
+use crate::session::{stored, Copy, COPY_BYTES, VERSION};
 
 /// Where they are kept: beside the group, and like it in no backup.
 const KEPT: &str = "syncPartings";
@@ -48,6 +48,8 @@ pub(crate) struct Parting {
     /// The devices that left before this one: the group may have nobody else who can note them.
     #[serde(default)]
     departed: BTreeSet<String>,
+    #[serde(flatten)]
+    newer: BTreeMap<String, Value>,
     #[serde(skip)]
     tries: u32,
     /// The group's note says so.
@@ -68,19 +70,24 @@ pub(crate) enum Then {
 
 /// The devices that left a group, in its note.
 #[derive(Default, Serialize, Deserialize)]
-struct Note {
-    left: BTreeSet<String>,
+pub(crate) struct Note {
+    pub left: BTreeSet<String>,
+    #[serde(flatten)]
+    newer: BTreeMap<String, Value>,
 }
 
-/// The devices the note `blob` of the group with `key` says left.
-pub(crate) fn left(key: &GroupKey, blob: &[u8]) -> BTreeSet<String> {
-    key.open(Sealed::Departures, blob).and_then(|p| serde_json::from_slice::<Note>(&p).ok()).unwrap_or_default().left
+impl Note {
+    /// An absent note starts empty. A damaged one must never be replaced or marked as read.
+    pub(crate) fn open(key: &GroupKey, blob: Option<&[u8]>) -> Option<Self> {
+        let Some(blob) = blob else { return Some(Self::default()) };
+        stored(&key.open(Sealed::Departures, blob)?)
+    }
 }
 
 impl Parting {
     pub(crate) fn new(group: &Group, access: Option<String>, left_ms: i64) -> Parting {
         let Group { key, device, seed, server, departed, .. } = group.clone();
-        Parting { key, device, seed, server, access, remove_copy: None, left_ms, departed, tries: 0, noted: false }
+        Parting { key, device, seed, server, access, remove_copy: None, left_ms, departed, newer: BTreeMap::new(), tries: 0, noted: false }
     }
 
     /// This device can leave a group twice, as another member each time.
@@ -101,9 +108,9 @@ impl Parting {
     /// The group's kept copy `blob` with this device gone from it; None when there is nothing to change
     /// or it is not this nori's to change.
     fn without_me(&self, blob: &[u8]) -> Option<Vec<u8>> {
-        // As plain JSON: what a newer nori keeps there stays.
-        let mut copy: Value = serde_json::from_slice(&self.key.open(Sealed::Copy, blob)?).ok()?;
-        if serde_json::from_value::<Copy>(copy.clone()).ok()?.read_by > VERSION {
+        // Change just the contacts, keeping unknown fields even inside the profiles and markers.
+        let mut copy: Value = stored(&self.key.open(Sealed::Copy, blob)?)?;
+        if <Copy>::deserialize(&copy).ok()?.read_by > VERSION {
             return None;
         }
         let contacts = copy.get_mut("contacts")?.as_object_mut()?;
@@ -117,16 +124,8 @@ impl Parting {
         if !changed {
             return None;
         }
-        let blob = self.key.seal(Sealed::Copy, &serde_json::to_vec(&copy).ok()?);
+        let blob = self.key.seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).ok()?);
         (blob.len() <= COPY_BYTES).then_some(blob)
-    }
-
-    /// The group's note `blob` with this device in it; None when it is already.
-    fn note(&self, blob: Option<&[u8]>) -> Option<Vec<u8>> {
-        let mut note = Note { left: blob.map(|blob| left(&self.key, blob)).unwrap_or_default() };
-        let before = note.left.len();
-        note.left.extend(self.departed.iter().chain([&self.device]).cloned());
-        (note.left.len() > before).then(|| self.key.seal(Sealed::Departures, &serde_json::to_vec(&note).expect("ids serialize")))
     }
 
     /// Takes what was heard on this parting's own connection. The group's room is left last: a device
@@ -170,23 +169,25 @@ impl Parting {
                 relay.get_copy(&room);
                 Then::Wait
             }
-            Heard::Copy { blob, .. } if at_notes => match self.note(blob.as_deref()) {
-                Some(_) if self.tries == TRIES => Then::Later,
-                Some(with_me) => {
+            Heard::Copy { blob, .. } if at_notes => {
+                let Some(mut note) = Note::open(&self.key, blob.as_deref()) else { return Then::Later };
+                let before = note.left.len();
+                note.left.extend(self.departed.iter().chain([&self.device]).cloned());
+                if note.left.len() == before {
+                    relay.leave(&notes);
+                    (self.noted, self.tries) = (true, 0);
+                    relay.get_copy(&room);
+                } else {
+                    if self.tries == TRIES { return Then::Later }
+                    let with_me = self.key.seal(Sealed::Departures, &rmp_serde::to_vec_named(&note).expect("a note serializes"));
                     self.tries += 1;
                     let replaces = blob.map_or(Replaces::Nothing, |blob| Replaces::Copy(sha256(&blob)));
                     relay.swap_copy(&notes, self.key.departures_secret(), replaces, with_me);
                     // Read back: another device may have saved first.
                     relay.get_copy(&notes);
-                    Then::Wait
                 }
-                None => {
-                    relay.leave(&notes);
-                    (self.noted, self.tries) = (true, 0);
-                    relay.get_copy(&room);
-                    Then::Wait
-                }
-            },
+                Then::Wait
+            }
             // The note first: a copy says so only until it is turned off or runs out.
             Heard::Copy { .. } | Heard::OffMarker { .. } if !at_notes && !self.noted => {
                 relay.join(&notes, RoomKind::Group);
@@ -229,18 +230,20 @@ impl Parting {
 
 /// The groups still to be told, the oldest first.
 pub(crate) fn load(settings: &Settings) -> Vec<Parting> {
-    settings.app_value(KEPT).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    settings.app_record(KEPT).ok().flatten().unwrap_or_default()
 }
 
 fn keep(settings: &Settings, partings: &[Parting]) {
     if partings.is_empty() {
         return settings.forget_app_value(KEPT);
     }
-    settings.keep_app_value(KEPT, serde_json::to_string(partings).expect("partings serialize"));
+    settings.keep_app_record(KEPT, partings);
 }
 
 pub(crate) fn remember(settings: &Settings, parting: Parting) {
-    let mut all = load(settings);
+    // A previous departure may still be recoverable even when this version cannot read it.
+    let Ok(saved) = settings.app_record::<Vec<Parting>>(KEPT) else { return };
+    let mut all = saved.unwrap_or_default();
     if all.len() >= MOST {
         all.remove(0);
     }
@@ -287,6 +290,33 @@ mod tests {
     use crate::testing::{pair, settle, Device};
 
     #[test]
+    fn old_private_server_keys_and_partings_survive_a_restart() {
+        let hub = Hub::new(0);
+        let (mut a, mut b) = (Device::new(&hub, "A", phone(), vec![]), Device::new(&hub, "B", phone(), vec![]));
+        pair(&mut a, &mut b, 0);
+        let dir = nori_testdir::TempDir::new("old-parting");
+        let path = dir.join("app.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let mut parting = Parting::new(a.session().group(), Some("access".into()), 123);
+        parting.newer.insert("future".into(), serde_json::json!([u64::MAX, "音楽"]));
+        settings.keep_app_value(KEPT, serde_json::to_string(std::slice::from_ref(&parting)).unwrap());
+        settings.keep_app_value("syncAuth", r#"{"name":"Phone","keys":{"https://mine.example":"34567-89ABC-DEFGH-JKMNP-QRSTH"}}"#.into());
+        settings.writer.flush();
+        for _ in 0..2 {
+            settings.open(&path).unwrap();
+            assert_eq!(load(&settings), std::slice::from_ref(&parting));
+            assert_eq!(crate::auth::name(&settings), "Phone");
+            assert!(crate::auth::key(&settings, "https://mine.example").is_some());
+            assert!(settings.app_blob(KEPT).is_some() && settings.app_blob("syncAuth").is_some());
+        }
+        settings.keep_app_value(KEPT, "[{".into());
+        settings.writer.flush();
+        remember(&settings, parting);
+        assert_eq!(settings.app_value(KEPT).as_deref(), Some("[{"));
+    }
+
+    #[test]
     fn it_writes_again_over_a_newer_copy_and_ends_for_now_on_a_refusal() {
         let hub = Hub::new(0);
         let (mut pixel, mut mac) = (Device::new(&hub, "Pixel", phone(), vec![]), Device::new(&hub, "MacBook", phone(), vec![]));
@@ -306,9 +336,14 @@ mod tests {
             assert_eq!(parting.heard(&link, replies.next().unwrap()), Then::Wait);
         }
         let read = hub.copy(&room).unwrap();
-        let mut newer: Value = serde_json::from_slice(&key.open(Sealed::Copy, &read).unwrap()).unwrap();
-        newer["future"] = "another device's edit".into();
-        mac.link.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&read)), key.seal(Sealed::Copy, &serde_json::to_vec(&newer).unwrap()));
+        let mut newer: Value = crate::packed::decode(&key.open(Sealed::Copy, &read).unwrap()).unwrap();
+        newer["future"] = serde_json::json!({"values": [null, true, u64::MAX, "音楽"]});
+        newer["changes"]["future"] = serde_json::json!([42]);
+        let seal = |copy: &Value| key.seal(Sealed::Copy, &serde_json::to_vec(copy).unwrap());
+        newer["readBy"] = (VERSION + 1).into();
+        assert!(parting.without_me(&seal(&newer)).is_none());
+        newer["readBy"] = VERSION.into();
+        mac.link.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&read)), seal(&newer));
         let mut raced = false;
         let last = replies.map(|h| {
             raced |= matches!(h, Heard::CopyChanged { .. });
@@ -316,9 +351,39 @@ mod tests {
         }).last();
         assert!(raced, "the stale write was refused");
         assert_eq!(last, Some(Then::Done));
-        let copy: Value = serde_json::from_slice(&key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
+        let copy: Value = crate::packed::decode(&key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
         newer["contacts"][&parting.device] = Value::Null;
-        assert_eq!(copy, newer, "the departure preserves the rest of the newer copy");
+        assert_eq!(copy, newer, "only this contact changed, including on a retry");
+    }
+
+    #[test]
+    fn a_departure_migrates_a_legacy_note_and_leaves_damaged_notes_untouched() {
+        let hub = Hub::new(0);
+        let (mut a, mut b) = (Device::new(&hub, "A", phone(), vec![]), Device::new(&hub, "B", phone(), vec![]));
+        pair(&mut a, &mut b, 0);
+        let mut parting = Parting::new(a.session().group(), None, 0);
+        let key = parting.key.clone();
+        let room = key.departures_room();
+        let link = hub.link();
+        link.join(&room, RoomKind::Group);
+        let old = serde_json::json!({"left": ["before"], "future": [u64::MAX, "音楽"]});
+        let mut trailing = rmp_serde::to_vec_named(&old).unwrap();
+        trailing.push(0);
+        for damaged in [br#"{"left":["before"]"#.to_vec(), trailing] {
+            let blob = key.seal(Sealed::Departures, &damaged);
+            link.swap_copy(&room, key.departures_secret(), Replaces::Nothing, blob.clone());
+            assert_eq!(parting.heard(&link, Heard::Copy { room: room.clone(), blob: Some(blob.clone()) }), Then::Later);
+            assert_eq!(hub.copy(&room), Some(blob));
+            hub.forget_copy(&room);
+        }
+        let blob = key.seal(Sealed::Departures, &serde_json::to_vec(&old).unwrap());
+        link.swap_copy(&room, key.departures_secret(), Replaces::Nothing, blob.clone());
+        assert_eq!(parting.heard(&link, Heard::Copy { room: room.clone(), blob: Some(blob) }), Then::Wait);
+        let saved = hub.copy(&room).unwrap();
+        let note: Note = crate::packed::decode(&key.open(Sealed::Departures, &saved).unwrap()).unwrap();
+        assert_eq!(note.left, BTreeSet::from(["before".into(), parting.device]));
+        assert_eq!(note.newer["future"], old["future"]);
+        println!("departure note sealed bytes, JSON {} binary {}", key.seal(Sealed::Departures, &serde_json::to_vec(&note).unwrap()).len(), saved.len());
     }
 
     #[test]
@@ -339,7 +404,9 @@ mod tests {
         }
         assert!(both.iter().all(|(_, _, then)| *then == Then::Done));
         let key = &both[0].0.key;
-        let noted = left(key, &hub.copy(&key.departures_room()).unwrap());
+        let blob = hub.copy(&key.departures_room()).unwrap();
+        let note: Note = crate::packed::decode(&key.open(Sealed::Departures, &blob).unwrap()).unwrap();
+        let noted = note.left;
         assert!(noted.len() == 2 && both.iter().all(|(p, ..)| noted.contains(&p.device)));
     }
 }

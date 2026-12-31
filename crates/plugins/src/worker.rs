@@ -66,7 +66,13 @@ impl Opening {
     }
 }
 
-type ProviderAnswer = Option<Option<ProviderInfo>>;
+#[derive(Clone)]
+enum ProviderAnswer {
+    Pending,
+    /// A provider may successfully answer without a form.
+    Ready(Option<ProviderInfo>),
+    Failed,
+}
 
 /// How long after a provider's info is asked a look waits for it: the plugin compiles and starts before
 /// its first answer (seconds after an update, or a start on the network), and an ask again waits behind
@@ -76,42 +82,46 @@ const INFO_WAIT: Duration = Duration::from_millis(500);
 
 /// A provider's info asked of its instance: its answer once it comes.
 struct InfoAsked {
-    answer: Mutex<Option<ProviderAnswer>>,
+    answer: Mutex<ProviderAnswer>,
     came: Condvar,
     /// Until when a look waits for the answer ([`INFO_WAIT`]).
     waited: Instant,
 }
 
 impl InfoAsked {
-    fn new() -> InfoAsked {
-        InfoAsked { answer: Mutex::default(), came: Condvar::new(), waited: Instant::now() + INFO_WAIT }
+    fn ask(jobs: &mpsc::Sender<Queued>) -> Arc<Self> {
+        let asked = Arc::new(Self { answer: Mutex::new(ProviderAnswer::Pending), came: Condvar::new(), waited: Instant::now() + INFO_WAIT });
+        let mut reply = InfoReply(Some(asked.clone()));
+        let _ = jobs.send(Queued::Now(Job::once(move |running| {
+            if let Some(info) = attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)) {
+                reply.send(ProviderAnswer::Ready(info));
+            }
+        })));
+        asked
     }
 
-    fn set(&self, answer: ProviderAnswer) {
-        self.answer.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(answer);
-        self.came.notify_all();
-    }
-
-    /// Its answer; None while it is on its way past [`INFO_WAIT`] after the ask.
-    fn wait(&self) -> Option<ProviderAnswer> {
-        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+    fn wait(&self) -> ProviderAnswer {
+        let answer = crate::held(&self.answer);
         let left = self.waited.saturating_duration_since(Instant::now());
-        self.came.wait_timeout_while(answer, left, |a| a.is_none()).unwrap_or_else(PoisonError::into_inner).0.clone()
+        self.came.wait_timeout_while(answer, left, |a| matches!(a, ProviderAnswer::Pending)).unwrap_or_else(PoisonError::into_inner).0.clone()
     }
 }
 
 /// Completes an info request when its job runs or is dropped.
-struct InfoReply(Arc<InfoAsked>);
+struct InfoReply(Option<Arc<InfoAsked>>);
 
 impl InfoReply {
-    fn send(self, answer: ProviderAnswer) {
-        self.0.set(answer);
+    fn send(&mut self, answer: ProviderAnswer) {
+        if let Some(asked) = self.0.take() {
+            *crate::held(&asked.answer) = answer;
+            asked.came.notify_all();
+        }
     }
 }
 
 impl Drop for InfoReply {
     fn drop(&mut self) {
-        self.0.set(None);
+        self.send(ProviderAnswer::Failed);
     }
 }
 
@@ -207,7 +217,7 @@ impl Openings {
 }
 
 /// How a handle's calls run: as the profile it serves, their requests through its connections.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Served {
     serves: Option<Arc<Opening>>,
     only_current: bool,
@@ -305,18 +315,13 @@ pub struct Worker {
     home: Option<Arc<HomeChoices>>,
     /// Whether the plugin's manifest exports `provider-progress`; checked before queueing any job.
     progress: bool,
-    opening: Arc<Mutex<Openings>>,
-    /// The profile this handle's calls are made for ([`Worker::serving`]).
-    serves: Option<Arc<Opening>>,
-    only_current: bool,
-    /// The connections this handle's calls' requests go through ([`Worker::through`]).
-    through: Option<Arc<dyn nori_net::transport::Transport>>,
+    served: Served,
     /// How many calls wait to go before the others, and whether this handle's do ([`Worker::ahead`]).
     waiting: Arc<AtomicUsize>,
     ahead: bool,
     /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
     /// that is no provider.
-    info: Arc<Mutex<Option<Arc<InfoAsked>>>>,
+    info: Option<Arc<Mutex<Arc<InfoAsked>>>>,
 }
 
 impl Worker {
@@ -365,8 +370,8 @@ impl Worker {
         let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
         let (jobs, came) = mpsc::channel::<Queued>();
         let name = format!("plugin {}", manifest.id);
-        let opening: Arc<Mutex<Openings>> = Arc::default();
-        let told = opening.clone();
+        let served = Served::default();
+        let told = served.opening.clone();
         let waiting = Arc::new(AtomicUsize::new(0));
         let mut turns = Turns::new(came, waiting.clone());
         std::thread::Builder::new()
@@ -410,20 +415,8 @@ impl Worker {
                 }) {}
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, home, progress, opening, serves: None, only_current: false, through: None, waiting, ahead: false, info: Arc::default() };
-        if provider {
-            *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
-        }
-        Ok(worker)
-    }
-
-    fn ask_info(&self) -> Arc<InfoAsked> {
-        let asked = Arc::new(InfoAsked::new());
-        let reply = InfoReply(asked.clone());
-        let _ = self.jobs.send(Queued::Now(Job::once(move |running| {
-            reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
-        })));
-        asked
+        let info = provider.then(|| Arc::new(Mutex::new(InfoAsked::ask(&jobs))));
+        Ok(Worker { jobs, home, progress, served, waiting, ahead: false, info })
     }
 
     /// The provider's info as it said it (what its add form asks, how its account signs in); None
@@ -433,20 +426,23 @@ impl Worker {
     /// network). A look waits for an answer at most [`INFO_WAIT`] after its ask, then answers None until
     /// it comes.
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
-        let asked = self.info.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-        match asked.wait() {
-            Some(Some(said)) => return Some(said),
-            None => return None,
-            Some(None) => {}
+        let info = self.info.as_ref()?;
+        let asked = crate::held(info).clone();
+        let mut answer = asked.wait();
+        if matches!(answer, ProviderAnswer::Failed) {
+            let again = {
+                let mut current = crate::held(info);
+                if Arc::ptr_eq(&current, &asked) {
+                    *current = InfoAsked::ask(&self.jobs);
+                }
+                current.clone()
+            };
+            answer = again.wait();
         }
-        let again = {
-            let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
-            if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
-                *info = Some(self.ask_info());
-            }
-            info.clone()?
-        };
-        again.wait().flatten()
+        match answer {
+            ProviderAnswer::Ready(said) => Some(said),
+            ProviderAnswer::Pending | ProviderAnswer::Failed => None,
+        }
     }
 
     /// This handle with its calls made for profile `profile`: one plugin serves every profile of its
@@ -454,13 +450,15 @@ impl Worker {
     /// open, which a plugin keeps in memory) when it last served another. A fresh instance (started
     /// after a failed call) opens the profile it served last before its calls.
     pub fn serving(&self, profile: String, open: impl Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
-        Worker { serves: Some(Arc::new(Opening { profile, open: Box::new(open) })), ..self.clone() }
+        let mut worker = self.clone();
+        worker.served.serves = Some(Arc::new(Opening { profile, open: Box::new(open) }));
+        worker
     }
 
     /// An explicit profile opening can carry new credentials under the same id.
     /// Reload the plugin's session once here, before calls start sharing it again.
     pub fn reopen(&self) {
-        let served = self.served();
+        let served = self.served.clone();
         let job = Job::once(move |running| {
             if let Some(open) = &served.serves {
                 let mut openings = crate::held(&served.opening);
@@ -477,20 +475,22 @@ impl Worker {
 
     /// Limit every call, including resumed reads, to this explicit opening.
     pub fn while_current(mut self) -> Self {
-        self.only_current = true;
+        self.served.only_current = true;
         self
     }
 
     /// Whether this handle still owns its profile's last explicit opening.
     /// Check again when applying a delayed reply outside the worker.
     pub fn is_current(&self) -> bool {
-        self.served().current()
+        self.served.current()
     }
 
     /// This handle with its calls' requests sent through `transport` (a profile's own connections), not
     /// the open profile's.
     pub fn through(&self, transport: Arc<dyn nori_net::transport::Transport>) -> Worker {
-        Worker { through: Some(transport), ..self.clone() }
+        let mut worker = self.clone();
+        worker.served.through = Some(transport);
+        worker
     }
 
     /// This handle with its calls made before all others, a read under way stopped for them: what a song
@@ -505,13 +505,9 @@ impl Worker {
         self.waiting.load(Ordering::Acquire) > 0
     }
 
-    fn served(&self) -> Served {
-        Served { serves: self.serves.clone(), only_current: self.only_current, through: self.through.clone(), opening: self.opening.clone() }
-    }
-
     /// `job` as this handle runs it: as the profile it serves, its requests through its connections.
     fn job(&self, job: impl FnOnce(&mut Option<Running>) + Send + 'static) -> Job {
-        let served = self.served();
+        let served = self.served.clone();
         Job::once(move |running| served.run(running, job))
     }
 
@@ -550,7 +546,7 @@ impl Worker {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
-        let served = self.served();
+        let served = self.served.clone();
         self.queue(Job::once(move |running| {
             if require_current && !served.current() {
                 let _ = tx.send(None);
@@ -588,7 +584,7 @@ impl Worker {
         let (answer, answered) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let reading = long.then(|| Reading::new(self.waiting.clone()));
-        self.queue(ReadTurn { served: self.served(), caller: caller.clone(), answer, parts, reading, f }.job())?;
+        self.queue(ReadTurn { served: self.served.clone(), caller: caller.clone(), answer, parts, reading, f }.job())?;
         let _leaves = Leaves(caller);
         answered.await.ok()
     }
@@ -749,13 +745,10 @@ mod tests {
             jobs,
             home: None,
             progress: false,
-            opening: Arc::default(),
-            serves: None,
-            only_current: false,
-            through: None,
+            served: Served::default(),
             waiting: Arc::new(AtomicUsize::new(0)),
             ahead: false,
-            info: Arc::default(),
+            info: None,
         };
         assert!(!worker.supports_progress());
         let mut cx = Context::from_waker(Waker::noop());

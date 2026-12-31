@@ -5,20 +5,21 @@ use nori_automix::planner::TransitionNote;
 use std::sync::Arc;
 
 use nori_model::{ItemKey, PageOrigin, Song};
-use nori_player::playlist::{Playlist, Splice};
+use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
 
 // Public so the uniffi scaffolding can name them.
 pub use nori_player::playlist::Hand;
 pub use nori_player::queue::Onto;
 
-use crate::Session;
+use crate::{queue, Session};
 
 /// The queue plus the state that follows it.
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(crate) list: Playlist,
-    /// Requeueing a replacement file can keep both its song id and its entry sequence.
-    window: (Vec<(ItemKey, i64)>, Vec<u64>, bool),
+    /// The planner's window last handed over: each entry and its song's length. Requeueing a replacement
+    /// file can keep both its song id and its entry sequence.
+    window: ([Option<(u64, i64)>; WINDOW_LEN + 1], bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
     pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
@@ -88,6 +89,9 @@ impl Sent {
     fn shared_with(&self, p: &Playlist) -> (usize, usize) {
         if self.records != p.records() {
             return (0, 0);
+        }
+        if Arc::ptr_eq(&self.seqs, p.seqs()) {
+            return (p.len(), 0);
         }
         let (old, new) = (&self.seqs[..], &p.seqs()[..]);
         let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
@@ -276,20 +280,13 @@ impl PlaylistView {
     }
 }
 
-/// A song of a list and its neighbours in play order, as ReplayGain reads them.
-struct Around {
-    before: Option<ItemKey>,
-    song: ItemKey,
-    after: Option<ItemKey>,
-    shuffling: bool,
-}
-
-impl Around {
-    fn of(p: &Playlist, i: usize) -> Around {
-        let id = |i: usize| p.ids()[i].clone();
-        let repeat = p.walk_repeat();
-        Around { before: p.previous_of(i, repeat).map(id), song: id(i), after: p.next_of(i, repeat).map(id), shuffling: p.shuffling() }
+/// A complete play order from a platform player or a plugin.
+pub(crate) fn permutation(order: &[u32], len: usize) -> bool {
+    if order.len() != len {
+        return false;
     }
+    let mut seen = vec![false; len];
+    order.iter().all(|&i| seen.get_mut(i as usize).is_some_and(|s| !std::mem::replace(s, true)))
 }
 
 /// Songs in the planner window from the current one on.
@@ -309,9 +306,7 @@ impl Session {
                 return None;
             }
             // Seek past the end is a manual skip, including when one song repeats.
-            use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
-            let repeat = if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() };
-            p.next_of(index?, repeat)
+            p.next_of(index?, p.walk_repeat())
         })
     }
 
@@ -447,13 +442,9 @@ impl Session {
     /// Whether arriving on `index` of `list`, the queue as the player knows it, would skip it ("skip
     /// explicit songs"); asked before the song is read.
     pub fn skips(&self, list: &Playlist, index: usize) -> bool {
-        let skip_explicit = self.settings.in_effect(|p| p.skip_explicit);
-        if !skip_explicit {
-            return false;
-        }
-        let has_next = list.next_of(index, list.walk_repeat()).is_some();
-        let explicit = list.ids().get(index).is_some_and(|id| self.explicit(id));
-        nori_player::queue::arrival(true, skip_explicit, explicit, has_next, false) == Onto::Skip
+        self.settings.in_effect(|p| p.skip_explicit)
+            && list.ids().get(index).is_some_and(|id| self.explicit(id))
+            && list.next_of(index, list.walk_repeat()).is_some()
     }
 
     /// Up to `n` upcoming ids in play order, the current one first.
@@ -464,36 +455,50 @@ impl Session {
     /// Hands the planner its window (previous song, current, then the next ones as walked, repeat
     /// included) if it changed. True when it did, so the platform asks for a new plan.
     pub fn window(&self) -> bool {
-        let window = {
-            let mut q = self.queue.lock();
-            let p = &q.list;
-            let mut at = Vec::with_capacity(WINDOW_LEN + 1);
-            if let Some(c) = p.current() {
-                at.extend(p.previous_of(c, p.repeat()));
-                at.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN));
+        let mut q = self.queue.lock();
+        let p = &q.list;
+        let mut at = [None; WINDOW_LEN + 1];
+        if let Some(c) = p.current() {
+            if p.repeat() == REPEAT_ONE {
+                at.fill(Some(c));
+            } else {
+                let previous = p.previous_of(c, p.repeat());
+                // Walk the order once instead of searching it for every next song.
+                let wraps = (0..WINDOW_LEN).take_while(|_| p.repeat() == REPEAT_ALL).flat_map(|_| p.play_order());
+                let mut entries = previous.into_iter().chain(p.upcoming().chain(wraps).take(WINDOW_LEN));
+                at.fill_with(|| entries.next());
             }
-            let songs = self.durations(at.iter().map(|&i| p.ids()[i].clone()));
-            let window = (songs, at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
-            if q.window == window {
-                return false;
-            }
-            q.window = window.clone();
-            window
-        };
+        }
+        let (window, songs) = self.store(|s| {
+            let ms = |i: usize| s.song(&p.ids()[i]).map_or(0, |song| song.duration as i64 * 1000);
+            let window = (at.map(|i| i.map(|i| (p.seqs()[i], ms(i)))), p.shuffling());
+            let songs = (window != q.window).then(|| at.into_iter().flatten().map(|i| queue::window_song(s, &p.ids()[i])).collect());
+            (window, songs)
+        });
+        let Some(songs) = songs else { return false };
+        q.window = window;
+        drop(q);
         // Outside the queue's lock: the planner may take the database's.
-        self.hand_window(&window.0, window.1, window.2);
+        self.planner.transition_window(songs, window.0.into_iter().flatten().map(|(seq, _)| seq).collect(), window.1);
         true
     }
 
     /// [`Session::gain`] for index `index` of `list`, the queue as a player last took it (its indexes name
     /// that list's songs while the live one is edited), so it can set the next song's volume ahead of time.
     pub fn gain_of(&self, list: &Playlist, index: usize, bit_perfect: bool) -> f32 {
-        self.gain_around((index < list.len()).then(|| Around::of(list, index)), bit_perfect)
-    }
-
-    fn gain_around(&self, around: Option<Around>, bit_perfect: bool) -> f32 {
-        let (Some(prefs), Some(a)) = (self.settings.with_effective(|p| p.gain_prefs()), around) else { return 1.0 };
-        self.queue_gain(a.before, Some(a.song), a.after, &prefs, bit_perfect, a.shuffling)
+        use nori_player::gain::GainMode;
+        if bit_perfect || index >= list.len() {
+            return 1.0;
+        }
+        let Some(prefs) = self.settings.with_effective(|p| p.gain_prefs()).filter(|p| p.mode != GainMode::Off) else { return 1.0 };
+        let (before, after) = if prefs.mode == GainMode::Auto && !list.shuffling() {
+            let repeat = list.walk_repeat();
+            (list.previous_of(index, repeat), list.next_of(index, repeat))
+        } else {
+            (None, None)
+        };
+        let id = |i: usize| list.ids()[i].clone();
+        self.queue_gain(before.map(id), Some(id(index)), after.map(id), &prefs, bit_perfect, list.shuffling())
     }
 
     /// The queue view; songs are omitted when `held` equals the current `list_rev`.
@@ -567,8 +572,8 @@ impl Session {
     /// The queue as it is now, for a player to take as its own: a jam guest's, the host's songs its
     /// follower queued.
     pub fn playlist_now(&self) -> QueueNow {
-        let (ids, index) = self.playlist(|p| (p.ids().to_vec(), p.current().unwrap_or(0) as u32));
-        QueueNow { songs: self.songs(ids), index }
+        let (ids, index) = self.playlist(|p| (p.shared_ids().clone(), p.current().unwrap_or(0) as u32));
+        QueueNow { songs: self.copied_songs(&ids), index }
     }
 
     /// [`Session::from_page`].
@@ -763,8 +768,8 @@ impl Session {
     /// The current song's ReplayGain volume (`Session::queue_gain`); `bit_perfect`: the output is untouched.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_gain"))]
     pub fn gain(&self, bit_perfect: bool) -> f32 {
-        let around = self.playlist(|p| p.current().map(|c| Around::of(p, c)));
-        self.gain_around(around, bit_perfect)
+        let list = self.playlist(Playlist::to_play);
+        list.current().map_or(1.0, |i| self.gain_of(&list, i, bit_perfect))
     }
 
     /// The queue view with the songs a page lacks that holds the list this gave it at `held`, or None unless
@@ -780,11 +785,11 @@ impl Session {
             }
             let (start, end) = q.sent.as_ref().filter(|s| s.list_rev == held).map_or((0, 0), |s| s.shared_with(p));
             let view = PlaylistView { held_start: start as u32, held_end: end as u32, ..PlaylistView::without_songs(p) };
-            let ids = p.ids()[start..p.len() - end].to_vec();
+            let ids = p.shared_ids().clone();
             q.sent = Some(Sent::of(p));
             (view, ids)
         };
-        view.songs = self.songs(ids);
+        view.songs = self.copied_songs(&ids[view.held_start as usize..ids.len() - view.held_end as usize]);
         Some(view)
     }
 
@@ -794,9 +799,7 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_view_of"))]
     pub fn view_of(&self, ids: Vec<ItemKey>, hands: Vec<Hand>, order: Vec<u32>) -> PlaylistView {
         let len = ids.len();
-        let mut seen = vec![false; len];
-        let permutation = order.len() == len && order.iter().all(|&i| seen.get_mut(i as usize).is_some_and(|s| !std::mem::replace(s, true)));
-        let order = if permutation { order } else { (0..len as u32).collect() };
+        let order = if permutation(&order, len) { order } else { (0..len as u32).collect() };
         let queued = (0..len as u32).filter(|&i| hands.get(i as usize).is_some_and(|h| !matches!(h, Hand::No | Hand::Auto))).collect();
         let (shuffle, repeat, bridging) = self.playlist(|p| (p.lit(), p.repeat(), p.bridging()));
         let songs = if ids.is_empty() { Vec::new() } else { self.songs(ids) };
@@ -829,7 +832,8 @@ pub(crate) mod tests {
     }
 
     fn window_ids(s: &Session) -> Vec<ItemKey> {
-        s.queue.lock().window.0.iter().map(|(id, _)| id.clone()).collect()
+        let q = s.queue.lock();
+        q.window.0.into_iter().flatten().map(|(seq, _)| q.list.ids()[q.list.index_of(seq).unwrap()].clone()).collect()
     }
 
     fn page(kind: OriginKind, id: &str) -> std::sync::Arc<nori_library::pages::PageQueue> {
@@ -882,6 +886,20 @@ pub(crate) mod tests {
         s.repeat(2);
         assert!(s.window());
         assert_eq!(window_ids(&s), ids(&["w2", "w3", "w1", "w2", "w3", "w1", "w2", "w3", "w1"]));
+
+        s.repeat(REPEAT_ONE);
+        assert!(s.window());
+        assert_eq!(window_ids(&s), ids(&["w3"; WINDOW_LEN + 1]));
+        let same = session(&["a", "a"], 0);
+        assert!(same.window());
+        same.moved_to(1);
+        assert!(!same.window(), "the planner still has both entries");
+        same.moved_to(0);
+        same.repeat(REPEAT_ONE);
+        assert!(same.window());
+        same.moved_to(1);
+        assert!(same.window(), "another entry of the same song");
+        assert!(!same.window());
 
         // View resends songs only when list changed.
         let s = session(&["v1", "v2", "v3"], 0);

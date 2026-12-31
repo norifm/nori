@@ -100,6 +100,11 @@ class Ui {
   /** The menu open: on a wide window a popover beside what opened it; on a phone a menu with a head is a
    * sheet from the bottom. */
   open = $state.raw<Menu | null>(null);
+  /** The sheet or dialog taking the keys, even before its element opens. */
+  get modal() {
+    return !!(this.prompt || this.confirming || this.joining || this.picking || this.editingPlaylist || this.lyricsInfo || this.sharing || this.jam);
+  }
+
   /** Asks for a line of text. One renaming a device (`naming`) may be left blank for its `own` name, and may offer to `unpair` it. */
   prompt = $state.raw<{ title: string; value: string; naming?: { own: string; unpair?: () => void }; done: (v: string | null) => void } | null>(null);
   /** A question before something that cannot be undone (deleting a playlist). */

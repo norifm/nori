@@ -2,29 +2,40 @@
 // `{ id, error }`), hands on the session's reports (`{ said }`), and feeds the AudioWorklet over its own
 // port. Which module it runs (core or player) is the page's choice, in the worker's URL.
 
+import { unpack } from "./records";
 import { failure } from "./errors";
-import type { ForWords } from "./letters";
-import type { End } from "./rhythm";
+import type { ForWords, Words } from "./letters";
+import type { Nori as Core } from "./pkg/core";
+import type { Nori as Player } from "./pkg/player";
+import type { Beats, End } from "./rhythm";
+import type { FromPage, FromWorker, Handed } from "./rpc";
+import type { Heard, Message, Order, Report } from "./worklet";
 
-type Module = {
-  default: (init: { module_or_path: WebAssembly.Module | Response }) => Promise<unknown>;
-  Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void, spell: (given: ForWords) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
-};
-
-const scope = self as unknown as Worker;
+function reply(message: FromWorker) {
+  const bytes = "part" in message ? message.part : "said" in message ? message.said : "value" in message ? message.value : undefined;
+  if (bytes instanceof Uint8Array && bytes.buffer instanceof ArrayBuffer) self.postMessage(message, { transfer: [bytes.buffer] });
+  else self.postMessage(message);
+}
 /** The Web Lock a worker holds over the databases' files for its life. */
 const FILES = "nori-files";
 /** Interleaved frames pulled per message to the worklet. */
 const CHUNK = 8192;
 
-let nori: Record<string, (...a: unknown[]) => unknown> | undefined;
+// Extend the generated API once, keeping the same receiver for wasm-bindgen's methods.
+// `card_clock` is told apart from the module's own `card_heard`, which it calls.
+const local = { audio, card_clock: hears, heard: diagnose, picture_kept: pictureKept };
+export type WorkerCalls = typeof local;
+let nori: Core & Partial<Player> & WorkerCalls;
+// Only the player build installs playback callbacks.
+let player: Player;
+const isPlayer = (core: Core): core is Player => "turn" in core;
 let worklet: MessagePort | undefined;
-let timer: number | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
 let woken = false;
 /** What the worklet was last told: the player holds (paused or stopped). */
 let held = true;
 // The worker's name says which module it runs (its address is the same for both, so it can be kept).
-const player = self.name === "player";
+const plays = self.name === "player";
 
 /** The engine asked for a turn (a command, or a song's bytes arrived): one turn soon, however many asks. */
 function wake() {
@@ -39,7 +50,7 @@ function wake() {
 /** The rhythm model's worker, started with the first song AutoMix wants read and let go when it has been idle. */
 let listener: Worker | undefined;
 let reading = 0;
-let resting: number | undefined;
+let resting: ReturnType<typeof setTimeout> | undefined;
 /** It cannot run in this browser: not asked again. */
 let deaf = false;
 /** How long it is kept with nothing to read, ms: the next song's ends come minutes later. */
@@ -51,7 +62,7 @@ async function tellSingers() {
   singers = true;
   try {
     const got = await fetch(new URL("../pkg/solo.weights", self.location.href));
-    if (!got.ok || !nori!.singers_network(new Uint8Array(await got.arrayBuffer()))) throw new Error(`${got.status}`);
+    if (!got.ok || !player.singers_network(new Uint8Array(await got.arrayBuffer()))) throw new Error(`${got.status}`);
   } catch (err) {
     // Mixes do without it for now.
     console.warn(`the singers' network did not come: ${err}`);
@@ -66,12 +77,12 @@ function hear(end: End) {
   if (!listener) {
     if (typeof Worker === "undefined") return unheard("no workers in a worker", true);
     listener = new Worker(new URL("./rhythm.ts", import.meta.url), { type: "module" });
-    listener.onmessage = (e: MessageEvent) => {
-      if (e.data.failed) return unheard(e.data.failed, e.data.never);
+    listener.onmessage = (e: MessageEvent<Beats>) => {
+      if ("failed" in e.data) return unheard(e.data.failed, e.data.never);
       reading--;
-      nori!.end_read(e.data.key, e.data.intro, e.data.read);
+      player.end_read(e.data.key, e.data.intro, e.data.read);
       if (e.data.broke) return unheard(e.data.broke, false);
-      if (reading === 0) resting = setTimeout(rest, REST) as unknown as number;
+      if (reading === 0) resting = setTimeout(rest, REST);
       wake();
     };
     listener.onerror = (e) => unheard(e.message, false);
@@ -99,13 +110,13 @@ function unheard(why: string, never: boolean) {
 
 /** Tells the player, once it is out of the turn that asked: each profile has one of its own to tell. */
 function noReader() {
-  queueMicrotask(() => nori!.no_reader());
+  queueMicrotask(() => player.no_reader());
 }
 
 /** The worker that places the words of lyrics nobody timed, started with the first such song and let go when it has been
  * idle. */
 let speller: Worker | undefined;
-let spelled: number | undefined;
+let spelled: ReturnType<typeof setTimeout> | undefined;
 /** The song it was given last. */
 let spelling = 0;
 
@@ -116,17 +127,16 @@ function spell(given: ForWords) {
     if ("dropped" in given) return;
     if (typeof Worker === "undefined") return unspelled("no workers in a worker", true);
     speller = new Worker(new URL("./letters.ts", import.meta.url), { type: "module" });
-    speller.onmessage = (e: MessageEvent) => {
-      const { song, taken, placed, failed, never } = e.data;
-      if (failed) return unspelled(failed, never);
-      if (taken) return void nori!.words_taken(song);
-      if (song === spelling) spelled = setTimeout(spellerRests, REST) as unknown as number;
-      nori!.words_placed(song, placed);
+    speller.onmessage = ({ data }: MessageEvent<Words>) => {
+      if ("failed" in data) return unspelled(data.failed, data.never);
+      if ("taken" in data) return player.words_taken(data.song);
+      if (data.song === spelling) spelled = setTimeout(spellerRests, REST);
+      player.words_placed(data.song, data.placed);
     };
     speller.onerror = (e) => unspelled(e.message, false);
   }
   speller.postMessage(given, "x" in given ? [given.x.buffer] : []);
-  if ("dropped" in given) spelled = setTimeout(spellerRests, REST) as unknown as number;
+  if ("dropped" in given) spelled = setTimeout(spellerRests, REST);
 }
 
 function spellerRests() {
@@ -141,11 +151,7 @@ function unspelled(why: string, never: boolean) {
   console.warn(`the words of a song were not placed: ${why}`);
   spellerRests();
   const song = spelling;
-  queueMicrotask(() => (never ? nori!.no_words() : nori!.words_placed(song, undefined)));
-}
-
-function tell(said: string) {
-  scope.postMessage({ said: JSON.parse(said) });
+  queueMicrotask(() => (never ? player.no_words() : player.words_placed(song, undefined)));
 }
 
 /** A module's glue in dist/pkg, from this worker's place in dist/assets. */
@@ -155,7 +161,6 @@ function pkg(name: string): string {
 
 /** The player module, and the decoders' beside it if they came in time, as the page compiled them while they
  * downloaded. */
-type Handed = { module: WebAssembly.Module; codecs?: WebAssembly.Module };
 let hand: (h: Handed) => void = () => {};
 const handed = new Promise<Handed>((r) => (hand = r));
 
@@ -163,14 +168,14 @@ const ready = (async () => {
   const t0 = performance.now();
   // The browser's own decoders, asked before the player starts: it decodes with them what they can.
   // dist/decoder.js, the very module the player's glue imports (so the codecs probed are its).
-  const decoder = player ? ((await import(/* @vite-ignore */ new URL("../decoder.js", self.location.href).href)) as typeof import("./decoder")) : undefined;
+  const decoder = plays ? ((await import(/* @vite-ignore */ new URL("../decoder.js", self.location.href).href)) as typeof import("./decoder")) : undefined;
   const codecs = (await decoder?.probe(wake)) ?? [];
-  const given = player ? await handed : undefined;
+  const given = plays ? await handed : undefined;
   // The decoders no browser or not this one has. Without them (the network went away) the rest still plays.
   const beside = decoder?.codecsModule(given?.codecs).catch(() => {});
   // Start the core download alongside its glue. The page already compiled the player.
-  const [m, module] = await Promise.all([
-    import(/* @vite-ignore */ pkg(given ? "player" : "core")) as Promise<Module>,
+  const [m, module]: [typeof import("./pkg/player") | typeof import("./pkg/core"), WebAssembly.Module | Response] = await Promise.all([
+    import(/* @vite-ignore */ pkg(given ? "player" : "core")),
     given?.module ?? fetch(new URL("../pkg/core.wasm", self.location.href)),
   ]);
   await m.default({ module_or_path: module });
@@ -183,9 +188,10 @@ const ready = (async () => {
   }));
   // Not waited for while they still download: every call would wait with them.
   if (given?.codecs) await beside;
-  nori = await m.Nori.open(tell, wake, hear, spell);
-  scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
-  void forgetPictures();
+  nori = Object.assign(await m.Nori.open((said: Uint8Array) => reply({ said }), wake, hear, spell), local);
+  if (isPlayer(nori)) player = nori;
+  reply({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player: plays, codecs } });
+  void inPictures(picturesSwept);
   void inPictures(picturesHanded);
 })();
 
@@ -217,8 +223,8 @@ function pictureKept(id: string, picked: Blob) {
 }
 
 async function pictureWritten(id: string, picked: Blob) {
-  const bytes = new Uint8Array(await picked.slice(0, nori!.picture_read_most() as number).arrayBuffer());
-  const [name, png] = nori!.picture_made(id, bytes) as [string, Uint8Array];
+  const bytes = new Uint8Array(await picked.slice(0, nori.picture_read_most()).arrayBuffer());
+  const [name, png] = nori.picture_made(id, bytes);
   const handle = await (await pictures()).getFileHandle(name, { create: true });
   const file = await (handle as unknown as WorkerFile).createSyncAccessHandle();
   try {
@@ -229,97 +235,92 @@ async function pictureWritten(id: string, picked: Blob) {
   } finally {
     file.close();
   }
-  nori!.profile_picture(id, name);
+  nori.profile_picture(id, name);
 }
 
 /** The calls after which a picture may be one no saved profile shows: one replaced (or not kept whole),
  * an icon changed, a profile removed. */
-const DROPS_PICTURES = new Set(["picture_kept", "profile_icon", "profile_remove", "profile_place"]);
+const DROPS_PICTURES = new Set<keyof typeof nori>(["picture_kept", "profile_icon", "profile_remove", "profile_place"]);
 
 /** Removes the pictures no saved profile shows (the core's `pictures_unused`, which reads the profiles
  * written). */
-function forgetPictures() {
-  return inPictures(picturesSwept);
-}
-
 async function picturesSwept() {
   const folder = await pictures();
   const names: string[] = [];
   for await (const name of (folder as unknown as Names).keys()) names.push(name);
-  for (const name of nori!.pictures_unused(names) as string[]) await folder.removeEntry(name).catch(() => {});
+  for (const name of nori.pictures_unused(names)) await folder.removeEntry(name).catch(() => {});
 }
 
 /** Hands sync the pictures picked here that the other devices have yet to get. */
 async function picturesHanded() {
-  for (const name of nori!.pictures_unsent() as string[]) {
+  for (const name of nori.pictures_unsent()) {
     const file = await (await pictures()).getFileHandle(name).then((f) => f.getFile(), () => undefined);
-    if (file) nori!.hand_picture(name, new Uint8Array(await file.arrayBuffer()));
+    if (file) nori.hand_picture(name, new Uint8Array(await file.arrayBuffer()));
   }
 }
-void ready.catch((err) => scope.postMessage({ startupError: failure(err) }));
+void ready.catch((err) => reply({ startupError: failure(err) }));
 
 /** The pull buffer, kept between passes; a transferred one is detached (length 0) and so replaced. */
 let out = new Float32Array(0);
 
 /** Runs the engine, tops the worklet up, and comes back when the engine asks to. */
 function pump() {
-  if (!nori || !player) return;
+  if (!player) return;
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
-  let next = nori.turn() as number;
+  let next = player.turn();
   order();
-  if (!singers && nori.wants_singers()) void tellSingers();
+  if (!singers && player.wants_singers()) void tellSingers();
   while (worklet) {
-    // wasm-bindgen copies the whole buffer both ways even when pull returns zero.
-    const channels = nori.channels() as number;
+    const channels = player.channels();
     if (channels === 0) break;
     if (out.length !== CHUNK * channels) out = new Float32Array(CHUNK * channels);
-    const frames = nori.pull(out) as number;
+    const frames = player.pull(out);
     if (frames === 0) break;
     const pcm = frames === CHUNK ? out : out.slice(0, frames * channels);
-    worklet.postMessage({ pcm, channels }, [pcm.buffer]);
-    next = nori.turn() as number;
+    worklet.postMessage({ pcm, channels } satisfies Message, [pcm.buffer]);
+    next = player.turn();
     order();
   }
-  const nowHeld = !(nori.playing() as boolean);
+  const nowHeld = !player.playing();
   if (worklet && nowHeld !== held) {
     held = nowHeld;
-    worklet.postMessage({ held });
+    worklet.postMessage({ held } satisfies Message);
   }
   stepping();
   // Fed and idle: the worklet's next report brings the next turn.
-  if (next >= 0) timer = setTimeout(pump, Math.max(next, 1)) as unknown as number;
+  if (next >= 0) timer = setTimeout(pump, Math.max(next, 1));
 }
 
 /** Hands the worklet what the engine's output told it. */
 function order() {
   if (!worklet) return;
-  const orders = nori!.orders() as string;
-  if (orders) for (const o of JSON.parse(orders)) worklet.postMessage(o);
+  const orders = player.orders();
+  if (orders) for (const o of unpack<Order[]>(orders)) worklet.postMessage(o);
 }
 
 /** Who waits for the worklet's diagnostics. */
-const diagnosing: ((h: unknown) => void)[] = [];
+const diagnosing: ((h: Heard) => void)[] = [];
 
 /** What the worklet heard, asked for once (null before there is a sound card). */
-function diagnose(): Promise<unknown> {
+function diagnose(): Promise<Heard | null> {
   if (!worklet) return Promise.resolve(null);
   return new Promise((r) => {
     diagnosing.push(r);
-    worklet!.postMessage({ diagnose: true });
+    worklet!.postMessage({ diagnose: true } satisfies Message);
   });
 }
 
 /** The sound card's port and rate, from the page on the first Play, and its clock. */
 function audio(port: MessagePort, rate: number, clock: CardClock) {
-  nori!.set_card(rate);
+  player.set_card(rate);
   hears(clock);
   worklet = port;
-  worklet.onmessage = (w: MessageEvent) => {
-    if (w.data.heard) return diagnosing.splice(0).forEach((r) => r(w.data.heard));
-    const { played, frame, starts, runs, flushed } = w.data;
-    if (flushed) nori!.flushed(played, frame, runs, flushed.dropped, flushed.flushes);
-    else nori!.played(played, frame, runs);
+  worklet.onmessage = ({ data }: MessageEvent<Report>) => {
+    if ("heard" in data) return diagnosing.splice(0).forEach((r) => r(data.heard));
+    const { played, frame, starts, runs, flushed } = data;
+    if (flushed) player.flushed(played, frame, runs, flushed.dropped, flushed.flushes);
+    else player.played(played, frame, runs);
     // A sound card tells its latency only once it plays.
     if (starts) askHeard();
     pump();
@@ -340,44 +341,35 @@ let inStep = false;
 /** Asks the page what is heard now: only it can read the sound card's clock. */
 function askHeard() {
   heardAt = performance.now();
-  scope.postMessage({ hears: true });
+  reply({ hears: true });
 }
 
 function hears({ context, at, ear, steady }: CardClock) {
   heardAt = performance.now();
-  nori!.card_heard(context, at, ear, steady);
+  player.card_heard(context, at, ear, steady);
 }
 
 /** Keeps the sound card's clock known while devices play in step. */
 function stepping() {
   const was = inStep;
-  inStep = !!worklet && (nori!.in_step() as boolean);
+  inStep = !!worklet && player.in_step();
   if (inStep && (!was || performance.now() - heardAt > HEARD_FOR)) askHeard();
 }
 
-scope.onmessage = async (e: MessageEvent) => {
-  if (e.data.handed) return hand(e.data.handed);
-  const { id, call, args } = e.data as { id: number; call: string; args: unknown[] };
+self.onmessage = async ({ data }: MessageEvent<FromPage>) => {
+  if ("handed" in data) return hand(data.handed);
+  const { id, call, args } = data;
   try {
     await ready;
-    let value: unknown;
-    if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as CardClock);
-    else if (call === "card_heard") hears(args[0] as CardClock);
-    else if (call === "heard") value = await diagnose();
-    else if (call === "picture_kept") value = await pictureKept(args[0] as string, args[1] as Blob);
-    // What the page shows before the answer goes to it as it comes, a part of this call.
-    else {
-      const f = nori![call];
-      if (typeof f !== "function") throw new Error(`no call ${call}`);
-      const given = call.endsWith("_showing") ? [...args, (part: string) => scope.postMessage({ id, part })] : args;
-      value = await f.apply(nori, given);
-    }
-    scope.postMessage({ id, value });
+    const method = nori[call];
+    if (typeof method !== "function") throw new Error(`no call ${call}`);
+    const given = call.endsWith("_showing") ? [...args, (part: Uint8Array) => reply({ id, part })] : args;
+    reply({ id, value: await Reflect.apply(method, nori, given) });
   } catch (err) {
-    scope.postMessage({ id, error: failure(err) });
+    reply({ id, error: failure(err) });
     // A panic in Rust aborts the module: nothing it holds can be used any more.
-    if (err instanceof WebAssembly.RuntimeError) scope.postMessage({ crashed: String(err) });
+    if (err instanceof WebAssembly.RuntimeError) reply({ crashed: String(err) });
   }
-  if (DROPS_PICTURES.has(call)) void forgetPictures().catch(() => {});
+  if (DROPS_PICTURES.has(call)) void inPictures(picturesSwept).catch(() => {});
   pump();
 };

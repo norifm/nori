@@ -8,15 +8,14 @@
 // Not yet done: WCAG 2.1.4 (Character Key Shortcuts, level A) asks that single-key shortcuts can be turned
 // off or remapped; a setting for that is still to come.
 
-import { ask } from "../rpc";
-import { library } from "./library.svelte";
+import { unpack } from "../records";
 import { player } from "./player.svelte";
 import { go, route } from "./route.svelte";
 import { remote } from "./remote.svelte";
 import { ui } from "./ui.svelte";
 import * as rpc from "../rpc";
 
-import { ITEM } from "./items";
+import { ITEM, itemOf } from "./items";
 
 /** What `x`, `X`, `a`, `A` and `f` do to an item a page knows more of than its mark (a song's row). */
 export type ItemKeys = { play?: () => unknown; shuffle?: () => unknown; queue?: (next: boolean) => unknown; star?: () => unknown };
@@ -138,7 +137,7 @@ function chipRow(): { chips: HTMLElement[]; at: number } | null {
 async function goSection(n: number) {
   const [top, section] = GO[n];
   if (section) {
-    const has = JSON.parse(await ask<string>("library_sections")) as string[];
+    const has = unpack(await rpc.ask("library_sections")) as string[];
     if (!has.includes(section)) return;
   }
   go(top);
@@ -157,20 +156,11 @@ async function step(on: boolean) {
   }
   const at = GO.findIndex(([top]) => top === route.top);
   if (at < 0) return;
-  const has = JSON.parse(await ask<string>("library_sections")) as string[];
+  const has = unpack(await rpc.ask("library_sections")) as string[];
   const offered = (i: number) => GO[i][1] === null || has.includes(GO[i][1]!);
   for (let i = at + (on ? 1 : -1); i >= 0 && i < GO.length; i += on ? 1 : -1) {
     if (offered(i)) return go(GO[i][0]);
   }
-}
-
-/** The element's item, as the right click's menu reads it (menus.ts's `itemMenu`). */
-function wholeOf(el: Element): { kind: string; id: string; kept: { source: string | null; mixed?: boolean } } | null {
-  const t = el.closest<HTMLElement>("[data-item], a[href^='#/']");
-  if (!t) return null;
-  const [kind = "", id = "", at = ""] = (t.dataset.item ?? t.getAttribute("href")!.replace(/^#\//, "")).split("/");
-  if (!id) return null;
-  return { kind, id: decodeURIComponent(id), kept: at === "~" ? { source: null, mixed: true } : { source: at ? decodeURIComponent(at) : null } };
 }
 
 /** `x`, `X`, `a`, `A` or `f` on item `el`: what its menu's lines do. Whether it had any. */
@@ -183,11 +173,10 @@ function act(el: HTMLElement, key: string): boolean {
     return true;
   }
   if (key === "f") return false;
-  const w = wholeOf(el);
-  if (!w || !["album", "artist", "playlist", "mix"].includes(w.kind)) return false;
-  const kind = w.kind as "album" | "artist" | "playlist" | "mix";
-  if (key === "x" || key === "X") void player.playWhole(kind, w.id, key === "X", w.kept);
-  else void player.queueWhole(kind, w.id, key === "A", w.kept);
+  const w = itemOf(el);
+  if (!w || w.kind === "folder") return false;
+  if (key === "x" || key === "X") void player.playWhole(w.kind, w.id, key === "X", w.kept);
+  else void player.queueWhole(w.kind, w.id, key === "A", w.kept);
   return true;
 }
 
@@ -225,8 +214,22 @@ function search() {
   else go("search");
 }
 
-/** A dialog over the page has the keys: only Escape and its own. */
-const blocked = () => !!(ui.prompt || ui.confirming || ui.joining || ui.picking || ui.editingPlaylist || ui.lyricsInfo || ui.sharing || document.querySelector("dialog:modal"));
+const louder = () => player.control("wheel_volume", 1);
+const queue = () => ui.show("queue");
+const lyrics = () => ui.show("lyrics");
+const actions = new Map<string, () => unknown>([
+  ["n", () => player.control("next")],
+  ["p", () => player.control("previous")],
+  ["s", () => player.control("shuffle", !player.now?.shuffle)],
+  ["r", () => player.control("cycle_repeat")],
+  ["+", louder], ["=", louder],
+  ["-", () => player.control("wheel_volume", -1)],
+  ["/", search],
+  ["?", () => (shortcuts.open = true)],
+  ["[", () => step(false)], ["]", () => step(true)],
+  ["q", queue], ["Q", queue],
+  ["l", lyrics], ["L", lyrics],
+]);
 
 function pressed(e: KeyboardEvent) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
@@ -241,7 +244,13 @@ function pressed(e: KeyboardEvent) {
     if (e.key === "?") (e.preventDefault(), (shortcuts.open = false));
     return;
   }
-  if (blocked()) return;
+  if (ui.modal || document.querySelector("dialog:modal")) return;
+  const action = actions.get(e.key);
+  if (action) {
+    void action();
+    e.preventDefault();
+    return;
+  }
   const item = focused();
   const pane = item && paneOf(item);
   const among = () => items(pane);
@@ -250,32 +259,12 @@ function pressed(e: KeyboardEvent) {
     if (to) focusOn(to);
     return !!to;
   };
-  const seek = (by: number) => player.song && void player.seek(Math.max(0, player.position() + by));
   let done = true;
   switch (e.key) {
     case " ":
       if (remote.guestAudio) void remote.toggleGuestAudio();
       else if (rpc.player) void player.control("toggle");
       else done = false;
-      break;
-    case "n":
-      void player.control("next");
-      break;
-    case "p":
-      void player.control("previous");
-      break;
-    case "s":
-      void player.control("shuffle", !player.now?.shuffle);
-      break;
-    case "r":
-      void player.control("cycle_repeat");
-      break;
-    case "+":
-    case "=":
-      void player.control("wheel_volume", 1);
-      break;
-    case "-":
-      void player.control("wheel_volume", -1);
       break;
     case "ArrowLeft":
     case "ArrowRight": {
@@ -290,14 +279,15 @@ function pressed(e: KeyboardEvent) {
           break;
         }
       }
-      if (player.song) seek((way === "left" ? -1 : 1) * (e.shiftKey ? 30000 : 5000));
+      if (player.song) void player.seek(Math.max(0, player.position() + (way === "left" ? -1 : 1) * (e.shiftKey ? 30000 : 5000)));
       else done = false;
       break;
     }
     case "ArrowDown":
     case "ArrowUp":
       // Until an item has the focus, the page scrolls as it does.
-      done = !!item && (move(e.key === "ArrowDown" ? "down" : "up") || true);
+      if (item) move(e.key === "ArrowDown" ? "down" : "up");
+      else done = false;
       break;
     case "j":
     case "k": {
@@ -327,7 +317,7 @@ function pressed(e: KeyboardEvent) {
       if (item) done = act(item, e.key);
       else if (e.key === "f" && player.song && !player.song.unsealed) {
         const s = player.song;
-        void library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !s.starred }).then(() => player.refresh());
+        void player.star("song", s.id, s.source, !s.starred);
       } else if (e.key === "x" || e.key === "X") {
         // The page's own Play or Shuffle.
         const button = document.querySelector<HTMLButtonElement>(`main [data-key-${e.key === "x" ? "play" : "shuffle"}]:not(:disabled)`);
@@ -343,24 +333,6 @@ function pressed(e: KeyboardEvent) {
         if (playing && player.song && shown(playing)) menuOf(playing);
         else done = false;
       }
-      break;
-    case "/":
-      search();
-      break;
-    case "?":
-      shortcuts.open = true;
-      break;
-    case "[":
-    case "]":
-      void step(e.key === "]");
-      break;
-    case "q":
-    case "Q":
-      ui.show("queue");
-      break;
-    case "l":
-    case "L":
-      ui.show("lyrics");
       break;
     case "c":
     case "C":

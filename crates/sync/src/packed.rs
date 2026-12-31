@@ -18,7 +18,7 @@ pub fn unpack_state<T: DeserializeOwned>(packed: &[u8]) -> Option<T> {
     decode(&plain)
 }
 
-fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
+pub(crate) fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
     let mut reader = rmp_serde::Deserializer::new(std::io::Cursor::new(plain));
     reader.set_max_depth(64);
     let state = T::deserialize(&mut reader).ok()?;
@@ -30,7 +30,7 @@ fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
 pub fn pack_message(value: &impl Serialize, limit: usize) -> Option<Vec<u8>> {
     // Zero marks a plain payload. A compressed one starts with its zlib header.
     let mut bytes = vec![0];
-    value.serialize(&mut rmp_serde::Serializer::new(&mut bytes).with_struct_map()).ok()?;
+    rmp_serde::encode::write_named(&mut bytes, value).ok()?;
     let plain = &bytes[1..];
     if plain.len() > limit { return None }
     if plain.len() >= 512 {

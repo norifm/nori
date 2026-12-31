@@ -67,11 +67,13 @@ import dev.nori.music.app.vm.LibraryAllViewModel
 import dev.nori.music.app.vm.emptyLibraryFilter
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.settings.LibrarySection
-import dev.nori.music.ffi.library.LibraryFacets
+import dev.nori.music.app.vm.matches
+import dev.nori.music.ffi.library.FilterFacet
+import dev.nori.music.ffi.library.FilterField
+import dev.nori.music.ffi.library.filterPicked
 import dev.nori.music.ffi.library.LibraryShelfItems
 import dev.nori.music.ffi.library.LibraryFilter
 import dev.nori.music.ffi.library.SortDirection
-import dev.nori.music.ffi.library.libraryFacetsEmpty
 import dev.nori.music.ffi.library.libraryFilterEmpty
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.LocalContentColor
@@ -80,7 +82,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
-import dev.nori.music.app.vm.SongSort
+import dev.nori.music.app.vm.ListOrder
+import dev.nori.music.app.vm.PagedLibraryViewModel
 import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
@@ -96,17 +99,33 @@ import dev.nori.music.data.key
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
 
-private enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
+private fun Say.title(field: FilterField) = when (field) {
+    FilterField.GENRE -> filterGenre
+    FilterField.YEAR -> filterYear
+    FilterField.GROUPING -> filterGrouping
+    FilterField.MOOD -> filterMood
+    FilterField.RELEASE_TYPE -> filterReleaseType
+    FilterField.COMPILATION -> filterCompilation
+}
 
-/** The filters on, a removable chip each: the favorites alone where [favorites], then [f]'s. */
-private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
-    if (favorites) add(FilterField.FAVORITES to say.starredFavourites)
-    f.genre?.let { add(FilterField.GENRE to it) }
-    if (f.yearFrom > 0u) add(FilterField.YEAR to if (f.yearTo > f.yearFrom) "${f.yearFrom}–${f.yearTo}" else "${f.yearFrom}")
-    f.grouping?.let { add(FilterField.GROUPING to it) }
-    f.mood?.let { add(FilterField.MOOD to it) }
-    f.releaseType?.let { add(FilterField.RELEASE_TYPE to it) }
-    f.compilation?.let { add(FilterField.COMPILATION to if (it) say.filterCompilations else say.filterNotCompilations) }
+private fun Say.value(field: FilterField, value: String): String =
+    if (field != FilterField.COMPILATION) value else if (value == "1") filterCompilations else filterNotCompilations
+
+private fun LibraryFilter.picked(field: FilterField): String? = when (field) {
+    FilterField.GENRE -> genre
+    FilterField.YEAR -> yearFrom.takeIf { it > 0u }?.toString()
+    FilterField.GROUPING -> grouping
+    FilterField.MOOD -> mood
+    FilterField.RELEASE_TYPE -> releaseType
+    FilterField.COMPILATION -> compilation?.let { if (it) "1" else "0" }
+}
+
+/** Favorites has its own switch, outside the metadata fields. */
+private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField?, String>> = buildList {
+    if (favorites) add(null to say.starredFavourites)
+    for (field in FilterField.entries) f.picked(field)?.let {
+        add(field to if (field == FilterField.YEAR && f.yearTo > f.yearFrom) "$it–${f.yearTo}" else say.value(field, it))
+    }
 }
 
 /** The places in [all] of the rows whose [words] [find] keeps (the core's `TextIndex`), all of them while it is empty. */
@@ -160,18 +179,6 @@ private fun FindBar(find: String, onFind: (String) -> Unit) {
     Spacer(Modifier.height(LIST_GAP))
 }
 
-private fun emptyLibraryFacets() = LibraryFacets(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), false)
-
-private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
-    FilterField.FAVORITES -> f
-    FilterField.GENRE -> f.copy(genre = null)
-    FilterField.YEAR -> f.copy(yearFrom = 0u, yearTo = 0u)
-    FilterField.GROUPING -> f.copy(grouping = null)
-    FilterField.MOOD -> f.copy(mood = null)
-    FilterField.RELEASE_TYPE -> f.copy(releaseType = null)
-    FilterField.COMPILATION -> f.copy(compilation = null)
-}
-
 /**
  * A long list's bar, pinned over it: its [OrderPill]; the Filter (Favorites and the metadata, [metaOffered]) with
  * a removable chip for each filter on ([metaChips]); Shuffle ([shuffle], the account's own library only); and Find
@@ -183,9 +190,9 @@ private fun ListBar(
     shuffle: (() -> Unit)?,
     bottomGap: Dp = LIST_GAP,
     metaOffered: Boolean = false,
-    metaChips: List<Pair<FilterField, String>> = emptyList(),
+    metaChips: List<Pair<FilterField?, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
-    onMetaRemove: (FilterField) -> Unit = {},
+    onMetaRemove: (FilterField?) -> Unit = {},
     find: String? = null,
     onFind: (String) -> Unit = {},
 ) {
@@ -209,9 +216,9 @@ private fun ListBar(
                 contentPadding = PaddingValues(horizontal = Space.gutter - BarInset),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(metaChips, key = { it.first }) { (field, label) ->
+                items(metaChips, key = { it.first ?: "favorites" }) { (field, label) ->
                     BarPill(true, { onMetaRemove(field) }) {
-                        if (field == FilterField.FAVORITES) Icon(Kanji.Sealed, null, Modifier.padding(end = 6.dp).size(16.dp), tint = scheme.primary)
+                        if (field == null) Icon(Kanji.Sealed, null, Modifier.padding(end = 6.dp).size(16.dp), tint = scheme.primary)
                         Text(label, style = BAR_TEXT)
                         Icon(Iconoir.Xmark, say.remove, Modifier.padding(start = 6.dp).size(14.dp), tint = scheme.onSurfaceVariant)
                     }
@@ -254,7 +261,7 @@ private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirectio
 private fun FilterSheet(
     open: Boolean,
     albums: Boolean,
-    facets: LibraryFacets?,
+    facets: List<FilterFacet>?,
     filter: LibraryFilter,
     onChange: (LibraryFilter) -> Unit,
     onClear: () -> Unit,
@@ -265,18 +272,8 @@ private fun FilterSheet(
     var picking by rememberKept<FilterField?>(open) { null }
     val scheme = MaterialTheme.colorScheme
     NoriSheet(open && (facets != null || favorites != null), onDismiss) {
-        val f = facets ?: emptyLibraryFacets()
         val field = picking
-        val title = when (field) {
-            FilterField.FAVORITES -> say.starredFavourites
-            FilterField.GENRE -> say.filterGenre
-            FilterField.YEAR -> say.filterYear
-            FilterField.GROUPING -> say.filterGrouping
-            FilterField.MOOD -> say.filterMood
-            FilterField.RELEASE_TYPE -> say.filterReleaseType
-            FilterField.COMPILATION -> say.filterCompilation
-            null -> if (albums) say.filterAlbums else say.filterSongs
-        }
+        val title = field?.let { say.title(it) } ?: if (albums) say.filterAlbums else say.filterSongs
         Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (field != null) {
                 GlyphButton(Iconoir.NavArrowLeft, say.setupBack, onClick = { picking = null })
@@ -287,16 +284,7 @@ private fun FilterSheet(
             if (field == null) TextAction(say.done, onDismiss)
         }
         if (field == null) {
-            val rows = buildList {
-                if (f.genres.isNotEmpty() || filter.genre != null) add(Triple(FilterField.GENRE, say.filterGenre, filter.genre))
-                if (f.years.isNotEmpty() || filter.yearFrom > 0u) add(Triple(FilterField.YEAR, say.filterYear, filter.yearFrom.takeIf { it > 0u }?.toString()))
-                if (f.groupings.isNotEmpty() || filter.grouping != null) add(Triple(FilterField.GROUPING, say.filterGrouping, filter.grouping))
-                if (f.moods.isNotEmpty() || filter.mood != null) add(Triple(FilterField.MOOD, say.filterMood, filter.mood))
-                if (albums && (f.releaseTypes.isNotEmpty() || filter.releaseType != null)) add(Triple(FilterField.RELEASE_TYPE, say.filterReleaseType, filter.releaseType))
-                if (albums && (f.hasCompilations || filter.compilation != null)) {
-                    add(Triple(FilterField.COMPILATION, say.filterCompilation, filter.compilation?.let { if (it) say.filterCompilations else say.filterNotCompilations }))
-                }
-            }
+            val rows = facets.orEmpty().filter { it.values.isNotEmpty() || filter.picked(it.field) != null }
             // Favorites alone is a switch over whatever else is picked, where the profile keeps them.
             if (favorites != null) GroupCard(Modifier.padding(horizontal = Space.gutter).padding(bottom = if (rows.isEmpty()) 0.dp else 12.dp)) {
                 GroupRow(
@@ -305,10 +293,11 @@ private fun FilterSheet(
                 )
             }
             if (rows.isNotEmpty()) GroupCard(Modifier.padding(horizontal = Space.gutter)) {
-                rows.forEachIndexed { i, (fld, label, current) ->
+                rows.forEachIndexed { i, row ->
+                    val current = filter.picked(row.field)?.let { say.value(row.field, it) }
                     GroupRow(
-                        title = label,
-                        onClick = { picking = fld },
+                        title = say.title(row.field),
+                        onClick = { picking = row.field },
                         chevron = true,
                         divider = i < rows.lastIndex,
                         trailing = {
@@ -324,30 +313,20 @@ private fun FilterSheet(
                 }
             }
         } else {
-            val choices: List<Triple<String, String, Boolean>> = when (field) {
-                FilterField.GENRE -> listOf(Triple("", say.filterAny, filter.genre == null)) + f.genres.map { Triple(it, it, filter.genre == it) }
-                FilterField.YEAR -> listOf(Triple("", say.filterAny, filter.yearFrom == 0u)) + f.years.map { Triple("$it", "$it", filter.yearFrom == it && filter.yearTo == it) }
-                FilterField.GROUPING -> listOf(Triple("", say.filterAny, filter.grouping == null)) + f.groupings.map { Triple(it, it, filter.grouping == it) }
-                FilterField.MOOD -> listOf(Triple("", say.filterAny, filter.mood == null)) + f.moods.map { Triple(it, it, filter.mood == it) }
-                FilterField.RELEASE_TYPE -> listOf(Triple("", say.filterAny, filter.releaseType == null)) + f.releaseTypes.map { Triple(it, it, filter.releaseType == it) }
-                FilterField.COMPILATION -> listOf(
-                    Triple("", say.filterAny, filter.compilation == null),
-                    Triple("1", say.filterCompilations, filter.compilation == true),
-                    Triple("0", say.filterNotCompilations, filter.compilation == false),
-                )
-                FilterField.FAVORITES -> emptyList()
-            }
+            val facet = facets?.firstOrNull { it.field == field }
+            val values = if (field == FilterField.COMPILATION) listOf("1", "0") else facet?.values.orEmpty()
+            val current = filter.picked(field)
+            val exact = field != FilterField.YEAR || filter.yearFrom == filter.yearTo
             var query by rememberKept(open, field) { "" }
-            val searchable = dev.nori.music.ffi.library.filterSearchOffered(choices.size.toUInt())
-            val shown = remember(choices, query, searchable) {
-                if (!searchable || query.isBlank()) choices
-                else choices.filter { it.first.isNotEmpty() && dev.nori.music.ffi.library.filterValueMatches(it.second, query) }
-            }
-            if (searchable) {
+            val shown = if (facet?.searchable == true && query.isNotBlank()) {
+                remember(facet) { facet.matches(snapshotFlow { query }) }.collectAsStateWithLifecycle(null).value
+            } else null
+            val count = shown?.size ?: (values.size + 1)
+            if (facet?.searchable == true) {
                 SearchField(query, { query = it }, say.filterValues, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = 8.dp))
             }
             GroupCard(Modifier.padding(horizontal = Space.gutter)) {
-                if (shown.isEmpty()) {
+                if (count == 0) {
                     Text(
                         say.nothingMatches,
                         Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -356,24 +335,13 @@ private fun FilterSheet(
                     )
                 } else {
                     LazyColumn(Modifier.remoteRestores().heightIn(max = 420.dp)) {
-                        items(shown.size) { i ->
-                            val (value, label, chosen) = shown[i]
+                        items(count) { i ->
+                            val value = if (shown != null) shown[i] else values.getOrNull(i - 1)
+                            val chosen = value == current && (value == null || exact)
                             GroupRow(
-                                title = label,
-                                onClick = {
-                                    val next = if (value.isEmpty()) removeFilterField(filter, field) else when (field) {
-                                        FilterField.GENRE -> filter.copy(genre = value)
-                                        FilterField.YEAR -> value.toUInt().let { y -> filter.copy(yearFrom = y, yearTo = y) }
-                                        FilterField.GROUPING -> filter.copy(grouping = value)
-                                        FilterField.MOOD -> filter.copy(mood = value)
-                                        FilterField.RELEASE_TYPE -> filter.copy(releaseType = value)
-                                        FilterField.COMPILATION -> filter.copy(compilation = value == "1")
-                                        FilterField.FAVORITES -> filter
-                                    }
-                                    onChange(next)
-                                    picking = null
-                                },
-                                divider = i < shown.lastIndex,
+                                title = value?.let { say.value(field, it) } ?: say.filterAny,
+                                onClick = { onChange(filterPicked(filter, field, value)); picking = null },
+                                divider = i < count - 1,
                                 trailing = if (chosen) ({ Icon(Iconoir.Check, null, Modifier.size(18.dp), tint = scheme.primary) }) else null,
                             )
                         }
@@ -410,31 +378,36 @@ private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = M
     }
 }
 
-/** The album orders in a [ListBar], with Favorites and metadata filters over any of them. */
+/** Orders with Find, shared by the artist, playlist and genre lists. */
 @Composable
-private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, onFind: (String) -> Unit) {
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
-    val favorites by vm.favorites.collectAsStateWithLifecycle()
-    val filter by vm.filter.collectAsStateWithLifecycle()
-    val facets by vm.facets.collectAsStateWithLifecycle()
+private fun <S : Enum<S>> ListBar(order: ListOrder<S>, name: (S) -> String, find: String, onFind: (String) -> Unit) {
+    val pick by order.picked.collectAsStateWithLifecycle()
+    val names = remember(order, say) { order.sorts.map(name) }
+    OrderBar(names, pick.order.toInt(), remember(order, pick) { order.way(pick) }, order::pick, find, onFind)
+}
+
+@Composable
+private fun FilterBar(
+    vm: PagedLibraryViewModel<*>, names: List<String>, find: String,
+    filter: LibraryFilter, favorites: Boolean, shuffle: (() -> Unit)?,
+) {
+    val order = vm.order
+    val pick by order.picked.collectAsStateWithLifecycle()
     var filterOpen by rememberKept { false }
-    val sorts = remember { dev.nori.music.ffi.library.albumSorts() }
-    val names = remember(say) { sorts.map(say::albumSort) }
     val rules = LocalRules.current
-    val chips = filterChips(filter, favorites, say)
-    val described = rules.indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
+    val chips = remember(filter, favorites, say) { filterChips(filter, favorites, say) }
+    val facets = if (filterOpen || !rules.stars) vm.facets.collectAsStateWithLifecycle().value else null
+    val described = rules.indexed && (facets?.any { it.values.isNotEmpty() } == true || !libraryFilterEmpty(filter))
     ListBar(
-        names, sorts.indexOf(sort).coerceAtLeast(0), dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.albumSortDirection(sort), reversed), { vm.pick(sorts[it]) },
-        shuffle.takeIf { rules.account },
+        names, pick.order.toInt(), remember(order, pick) { order.way(pick) }, order::pick, shuffle.takeIf { rules.account },
         metaOffered = rules.stars || described,
         metaChips = chips,
         onMetaOpen = { filterOpen = true },
-        onMetaRemove = { if (it == FilterField.FAVORITES) vm.setFavorites(false) else vm.setFilter(removeFilterField(filter, it)) },
-        find = find, onFind = onFind,
+        onMetaRemove = { if (it == null) vm.setFavorites(false) else vm.setFilter(filterPicked(filter, it, null)) },
+        find = find, onFind = vm::setFind,
     )
     FilterSheet(
-        filterOpen, albums = true, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
+        filterOpen, albums = vm.albums, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
         favorites = favorites.takeIf { rules.stars }, onFavorites = vm::setFavorites,
     )
 }
@@ -524,13 +497,13 @@ internal fun LibrarySection.onLibraryPage(): Boolean = when (this) {
 @Composable
 private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm: LibraryAllViewModel = viewModel()) {
     val load by vm.shelves.collectAsStateWithLifecycle()
-    val order by vm.order.collectAsStateWithLifecycle()
+    val order by vm.order.picked.collectAsStateWithLifecycle()
     val chosen = order.order.toInt()
-    val names = remember(vm, say) { vm.sorts.map(say::librarySort) }
+    val names = remember(vm, say) { vm.order.sorts.map(say::librarySort) }
     ListBar(
-        names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(vm.sorts[chosen]), order.reversed),
+        names, chosen, remember(vm, order) { vm.order.way(order) },
         // The first shelf heading already supplies its own top gap.
-        vm::pick, shuffle = null, bottomGap = 0.dp,
+        vm.order::pick, shuffle = null, bottomGap = 0.dp,
     )
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.HOME) }) { (shownOrder, shelves) ->
         // Back at the top when the reordered shelves arrive, keeping the place across refreshes and stars.
@@ -690,25 +663,28 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
     }
 }
 
-/** The albums, as a grid of prints or, sorted by Artist, a shelf per artist, under their [AlbumBar]. */
+/** The albums, as a grid of prints or, sorted by Artist, a shelf per artist, under their [FilterBar]. */
 @Composable
 internal fun Albums(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
-    val albums by vm.albums.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val none by vm.none.collectAsStateWithLifecycle()
+    val albums by vm.items.collectAsStateWithLifecycle()
+    val pick by vm.order.picked.collectAsStateWithLifecycle()
+    val status by vm.status.collectAsStateWithLifecycle()
+    val none = status is Load.Ready && albums.isEmpty()
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val filtered = !libraryFilterEmpty(filter)
     val find by vm.find.collectAsStateWithLifecycle()
     val foundFor by vm.foundFor.collectAsStateWithLifecycle()
     val shown = found(albums, find) { listOf(it.name, it.artist) }
-    val failed by vm.failed.collectAsStateWithLifecycle()
     Column {
         // With no albums the bar stays only for the filter that emptied the grid, so it can be turned off.
-        if (!none || favorites || filtered || find.isNotBlank() || foundFor.isNotBlank()) AlbumBar(vm, shuffle, find, vm::setFind)
+        if (!none || favorites || filtered || find.isNotBlank() || foundFor.isNotBlank()) {
+            val names = remember(vm, say) { vm.order.sorts.map(say::albumSort) }
+            FilterBar(vm, names, find, filter, favorites, shuffle)
+        }
         if (none) return@Column if (filtered || foundFor.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(if (favorites) Note.NO_FAVOURITE_ALBUMS else Note.NO_ALBUMS)
         // Until the first page is read, the grid's places.
-        LoadBox(if (albums.isEmpty()) failed ?: Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, albums.size, sort, find) }
+        LoadBox(status, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, albums.size, vm.order[pick], find) }
     }
 }
 
@@ -809,20 +785,10 @@ private fun ArtistRows(vm: AlbumsViewModel, read: Int, find: String) {
 @Composable
 internal fun Artists(vm: ArtistsViewModel = viewModel()) {
     val load by vm.artists.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     var filter by rememberSaveable { mutableStateOf("") }
-    val sorts = remember { dev.nori.music.ffi.library.artistSorts() }
-    val names = remember(say) { sorts.map(say::artistSort) }
     val header: @Composable () -> Unit = {
-        ListBar(
-            names, sorts.indexOf(sort).coerceAtLeast(0),
-            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.artistSortDirection(sort), reversed),
-            { vm.pick(sorts[it]) },
-            shuffle = null,
-            find = filter, onFind = { filter = it },
-        )
+        ListBar(vm.order, say::artistSort, filter) { filter = it }
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { header() } }) { all ->
         val artists = found(all, filter) { listOf(it.name) }
@@ -856,47 +822,30 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
  */
 @Composable
 fun SongsScreen(actions: ActionsViewModel, shuffles: Boolean = false, vm: SongsViewModel = viewModel()) {
-    val songs by vm.songs.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
-    val starred by vm.starredOnly.collectAsStateWithLifecycle()
+    val songs by vm.items.collectAsStateWithLifecycle()
+    val starred by vm.favorites.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
-    val facets by vm.facets.collectAsStateWithLifecycle()
-    var filterOpen by rememberKept { false }
     val rows = rememberSongListState(actions)
     val list = rememberLazyListState()
     // Ask for the next page a screenful before the end, from a snapshot observer rather than from inside item composition.
     LaunchedEffect(list, songs.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= songs.size - 40 }.collect { if (it) vm.loadMore() } }
-    val rules = LocalRules.current
-    val indexed = rules.indexed
-    val read by vm.read.collectAsStateWithLifecycle()
-    val described = indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
-    val chips = filterChips(filter, starred, say)
+    val indexed = LocalRules.current.indexed
+    val status by vm.status.collectAsStateWithLifecycle()
     val find by vm.find.collectAsStateWithLifecycle()
     val foundFor by vm.foundFor.collectAsStateWithLifecycle()
     // What is found starts at its top, wherever the list was.
     LaunchedEffect(list) { snapshotFlow { foundFor }.drop(1).collect { list.scrollToItem(0) } }
     Column {
-        if (indexed) ListBar(
-            remember(say) { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
-            { actions.shuffleListed(starred, vm.narrowed()) }.takeIf { shuffles && rules.account },
-            metaOffered = rules.stars || described,
-            metaChips = chips,
-            onMetaOpen = { filterOpen = true },
-            onMetaRemove = { if (it == FilterField.FAVORITES) vm.setStarredOnly(false) else vm.setFilter(removeFilterField(filter, it)) },
-            find = find, onFind = vm::setFind,
-        )
-        FilterSheet(
-            filterOpen, albums = false, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
-            favorites = starred.takeIf { rules.stars }, onFavorites = vm::setStarredOnly,
-        )
+        if (indexed) {
+            val names = remember(vm, say) { vm.order.sorts.map { say.songSort(it.name) } }
+            FilterBar(vm, names, find, filter, starred, { actions.shuffleListed(starred, vm.narrowed()) }.takeIf { shuffles })
+        }
         val sealed = rememberSealed(found(songs, find) { listOf(it.title, it.artist, it.album) }, actions)
-        val failed by vm.failed.collectAsStateWithLifecycle()
-        LoadBox(if (read) Load.Ready(Unit) else failed ?: Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
+        LoadBox(status, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 // Said once the answer to what Find holds is in, not of the songs read before it.
                 if (sealed.isEmpty() && indexed && foundFor.isBlank() == find.isBlank() && (find.isBlank() || foundFor == find)) item(key = "none") {
-                    if (chips.isNotEmpty() || find.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
+                    if (starred || !libraryFilterEmpty(filter) || find.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
                 songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
             }
@@ -1006,7 +955,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
                 val sort = FolderSort.entries[order.order.toInt()]
                 ListBar(
                     remember(say) { FolderSort.entries.map { if (it == FolderSort.ORIGINAL) say.folderOrder else say.songSort(it.name) } },
-                    sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), order.reversed),
+                    sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.folderSortDirection(sort), order.reversed),
                     vm::pick, shuffle = null, find = find, onFind = { vm.find.value = it },
                 )
             } else if (d.folders.size > 1) {
@@ -1029,15 +978,11 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
 @Composable
 private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewModel()) {
     val load by vm.playlists.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     var creating by rememberKept { false }
     var importing by rememberKept { false }
     var linking by rememberKept { false }
     var link by rememberKept { "" }
-    val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
-    val sortNames = remember(say) { sorts.map(say::playlistSort) }
     var find by rememberSaveable { mutableStateOf("") }
     // A file holding several playlists (a Spotify data export) asks which one first.
     var fileLists by rememberKept<List<dev.nori.music.ffi.library.ImportList>?> { null }
@@ -1081,13 +1026,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         }
     }
     val sortBar: @Composable () -> Unit = {
-        ListBar(
-            sortNames, sorts.indexOf(sort).coerceAtLeast(0),
-            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(sort), reversed),
-            { vm.pick(sorts[it]) },
-            shuffle = null,
-            find = find, onFind = { find = it },
-        )
+        ListBar(vm.order, say::playlistSort, find) { find = it }
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { sortBar(); tools() } }) { all ->
         val split = all.copy(mine = found(all.mine, find) { listOf(it.name) }, shared = found(all.shared, find) { listOf(it.name, it.owner.orEmpty()) })
@@ -1176,23 +1115,13 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
 @Composable
 private fun Genres(vm: GenresViewModel = viewModel()) {
     val load by vm.genres.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val sorts = remember { dev.nori.music.ffi.library.genreSorts() }
-    val sortNames = remember(say) { sorts.map(say::genreSort) }
     var find by rememberSaveable { mutableStateOf("") }
     BarOverList(load, {
-        ListBar(
-            sortNames, sorts.indexOf(sort).coerceAtLeast(0),
-            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
-            { vm.pick(sorts[it]) },
-            shuffle = null,
-            find = find, onFind = { find = it },
-        )
+        ListBar(vm.order, say::genreSort, find) { find = it }
     }) { all ->
         val genres = found(all, find) { listOf(it.name) }
-        val scroll = key(sort, reversed) { rememberLazyListState() }
+        val scroll = key(vm.order.picked.collectAsStateWithLifecycle().value) { rememberLazyListState() }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
             else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }

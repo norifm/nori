@@ -405,8 +405,10 @@ If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or
 
 Use `--check` when editing the Rust modules. It skips release link-time optimization, runs
 `wasm-opt` at `-O0` and leaves the files uncompressed. For a Svelte edit, `--shell` reuses
-the modules already in `web/dist/pkg`. All builds regenerate the Svelte components for type
-checking, keep TypeScript's cache in `web/.svelte-check` and reuse matching font subsets.
+the modules in `web/dist/pkg` and the TypeScript declarations in `web/src/pkg` that check
+worker calls. Run `web/build.sh --check` first if either is missing. All builds regenerate
+the Svelte components for type checking, keep TypeScript's cache in `web/.svelte-check` and
+reuse matching font subsets.
 
 Run `web/build.sh` without flags to measure download sizes. It starts with the largest module
 so the optimizer and compressors can run while Cargo builds the others. A local rebuild
@@ -625,7 +627,7 @@ Use this table to check which APIs firmware can depend on.
 | Crate | What builds without `std` |
 | --- | --- |
 | nori-player | The sound chain's DSP and the records that set it, with float math from libm |
-| nori-model | The library records and their JSON |
+| nori-model | The library records and their serialization |
 | nori-remote | Wire frames, device authorization and LAN authentication |
 | nori-sink-protocol | All of it |
 

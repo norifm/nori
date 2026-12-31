@@ -46,25 +46,7 @@ fn analysis_out(a: &TrackAnalysis) -> w::Analysis {
     }
 }
 
-fn kind_out(k: Proposed) -> w::TransitionKind {
-    match k {
-        Proposed::Gapless => w::TransitionKind::Gapless,
-        Proposed::Crossfade => w::TransitionKind::Crossfade,
-        Proposed::BeatMatched => w::TransitionKind::BeatMatched,
-        Proposed::EchoOut => w::TransitionKind::EchoOut,
-        Proposed::Cut => w::TransitionKind::Cut,
-    }
-}
-
-fn kind_in(k: w::TransitionKind) -> Proposed {
-    match k {
-        w::TransitionKind::Gapless => Proposed::Gapless,
-        w::TransitionKind::Crossfade => Proposed::Crossfade,
-        w::TransitionKind::BeatMatched => Proposed::BeatMatched,
-        w::TransitionKind::EchoOut => Proposed::EchoOut,
-        w::TransitionKind::Cut => Proposed::Cut,
-    }
-}
+crate::convert::map_enum!(kind_out, kind_in: Proposed => w::TransitionKind, [Gapless, Crossfade, BeatMatched, EchoOut, Cut]);
 
 fn plan_out(t: &TransitionPlan) -> w::Transition {
     let ms = |v: i64| v.clamp(0, u32::MAX as i64) as u32;
@@ -96,8 +78,7 @@ impl Mixing for PluginMixing {
         }
         let (o, i) = (song_out(&plugins.song(outgoing)), song_out(&plugins.song(incoming)));
         let mut answer = nori;
-        for id in deciding {
-            let Some(worker) = plugins.worker(&id) else { continue };
+        for (_, worker) in plugins.workers_for(deciding) {
             let (o, i) = (o.clone(), i.clone());
             if let Some(a) = plugins.within(BUDGET, worker.decide(move |s, p| p.nori_plugin_deciders().call_mixes(s, &o, &i, answer))).flatten() {
                 answer = a;
@@ -115,8 +96,8 @@ impl Mixing for PluginMixing {
         let (o, i) = (song_out(&plugins.song(outgoing)), song_out(&plugins.song(incoming)));
         let (a, b, t) = (out.map(analysis_out), inc.map(analysis_out), plan_out(nori));
         // The first plugin with a plan of its own gives it.
-        planning.into_iter().find_map(|id| {
-            let worker = plugins.worker(&id)?;
+        let mut workers = plugins.workers_for(planning);
+        workers.find_map(|(_, worker)| {
             let (o, i, a, b, t) = (o.clone(), i.clone(), a.clone(), b.clone(), t);
             let p = plugins.within(BUDGET, worker.decide(move |s, p| p.nori_plugin_automix().call_plan(s, &o, &i, a.as_ref(), b.as_ref(), t))).flatten()?;
             Some(Proposal {

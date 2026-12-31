@@ -237,16 +237,23 @@ private fun IdentityLine(vm: SettingsViewModel, name: String, detail: String?, p
 
 private val IDENTITY_PICTURE = 40.dp
 
+// Compose can hand a new build the string an older screen saved.
+private fun restoredProfile(kept: Any): SavedServer? = when (kept) {
+    is ByteArray -> dev.nori.music.ffi.settings.serverFormRestored(kept)
+    is String -> dev.nori.music.ffi.settings.serverFormRestored(kept.toByteArray())
+    else -> null
+}
+
 /** The form's profile in saved state, as the core keeps it. */
-private val ProfileForm = androidx.compose.runtime.saveable.Saver<SavedServer, String>(
+private val ProfileForm = androidx.compose.runtime.saveable.Saver<SavedServer, Any>(
     save = { dev.nori.music.ffi.settings.serverFormKept(it) },
-    restore = { dev.nori.music.ffi.settings.serverFormRestored(it) },
+    restore = ::restoredProfile,
 )
 
 /** The profile a form is open on, or none, in saved state. */
-internal val ProfileOpen = androidx.compose.runtime.saveable.Saver<SavedServer?, String>(
+internal val ProfileOpen = androidx.compose.runtime.saveable.Saver<SavedServer?, Any>(
     save = { it?.let { p -> dev.nori.music.ffi.settings.serverFormKept(p) } },
-    restore = { dev.nori.music.ffi.settings.serverFormRestored(it) },
+    restore = ::restoredProfile,
 )
 
 /** The kind a form is open on, or none, in saved state. */

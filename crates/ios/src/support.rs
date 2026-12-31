@@ -8,7 +8,7 @@ use nori_core::support::{support_choice, support_currencies, support_first_choic
 use nori_host::support::{currency_name, money, number};
 use serde_json::{json, Value};
 
-use crate::pages::owned;
+use crate::value::owned;
 use crate::session::{c_text, report, server, REPORT_SUPPORT};
 
 /// `REPORT_SUPPORT`'s flags: what answered.
@@ -52,7 +52,7 @@ pub extern "C" fn nori_ios_support_offered() -> i32 {
     })
 }
 
-/// The Support page as JSON to free, `null` for a build without a support service: the seals (each its
+/// The Support page as an owned result, `null` for a build without a support service: the seals (each its
 /// season, tilt and its season's accent, dark or light as `dark`), the season a payment made now is stamped
 /// in (the local date as for `nori_ios_look`), whether a monthly payment runs and when one set to stop ends
 /// (Unix seconds), the rose stopping is drawn in, the currencies (code and name) and what is first chosen in
@@ -61,10 +61,10 @@ pub extern "C" fn nori_ios_support_offered() -> i32 {
 /// # Safety
 /// `zone` and `region` are NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *const c_char, dark: i32, region: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *const c_char, dark: i32, region: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         if !support_offered() {
-            return owned(&Value::Null);
+            return owned(Value::Null);
         }
         let (month, day, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
         let paid = crate::session::with_session(|s| s.core.session.settings.current().unwrap_or_default().support).unwrap_or_default();
@@ -72,7 +72,7 @@ pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *c
             .iter()
             .map(|s| json!({ "season": s.season as u8, "tilt": s.tilt, "accent": s.season.palette(dark != 0).accent }))
             .collect();
-        owned(&json!({
+        owned(json!({
             "seals": seals,
             "next": nori_look::theme::season_now(month, day, southern).season as u8,
             "running": paid.monthly,
@@ -85,14 +85,14 @@ pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *c
     })
 }
 
-/// `pick` (-1: Other) among `currency`'s amounts, `monthly` or once, `other` typed for Other: JSON to free.
+/// `pick` (-1: Other) among `currency`'s amounts, `monthly` or once, `other` typed for Other: owned result.
 ///
 /// # Safety
 /// `currency` and `other` are NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_support_choice(currency: *const c_char, monthly: i32, pick: i32, other: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_support_choice(currency: *const c_char, monthly: i32, pick: i32, other: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
-        owned(&chosen(&choice_of(currency, monthly, pick, other)))
+        owned(chosen(&choice_of(currency, monthly, pick, other)))
     })
 }
 
@@ -168,14 +168,14 @@ fn failed(e: nori_core::transport::NetError) {
     report(REPORT_SUPPORT, SUPPORT_FAILED, other_currency as i32, &e.to_string());
 }
 
-/// `text` as a QR code, JSON to free: `{ size, dark }`, `dark` a `0`/`1` per module, row by row; `null` when
+/// `text` as a QR code, owned result: `{ size, dark }`, `dark` a `0`/`1` per module, row by row; `null` when
 /// it does not fit one.
 ///
 /// # Safety
 /// `text` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_qr(text: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_qr(text: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
-        owned(&nori_core::remote::qr_code(c_text(text)).map_or(Value::Null, |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() })))
+        owned(nori_core::remote::qr_code(c_text(text)).map_or(Value::Null, |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() })))
     })
 }

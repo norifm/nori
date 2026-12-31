@@ -183,7 +183,7 @@ impl Casters {
     /// The casters that hear `hook` now: the picker, those that may look; the player, the one casting.
     pub(crate) fn hearing(&self, plugins: &Plugins, hook: Hook) -> Vec<&'static str> {
         match hook {
-            Hook::OutputPicker if self.on(plugins) => ALL.into_iter().filter(|id| *id != DLNA || !plugins.running().iter().any(|i| i.manifest.id == DLNA_PLUGIN)).collect(),
+            Hook::OutputPicker if self.on(plugins) => ALL.into_iter().filter(|id| *id != DLNA || !plugins.runs(DLNA_PLUGIN)).collect(),
             Hook::OutputPicker => Vec::new(),
             _ => plugins.lan.cast().map(|c| c.plugin).and_then(|p| ALL.into_iter().find(|id| *id == p)).filter(|_| self.casting()).into_iter().collect(),
         }

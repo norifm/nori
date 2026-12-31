@@ -7,7 +7,7 @@ import dev.nori.music.ffi.Core
 import dev.nori.music.ffi.devices.CurveNotice
 import dev.nori.music.ffi.devices.DeviceCurve
 import dev.nori.music.ffi.devices.DeviceEffect
-import dev.nori.music.ffi.model.SoundProfile
+import dev.nori.music.ffi.settings.SoundProfile
 import dev.nori.music.settings.Settings
 import dev.nori.music.settings.withSound
 import kotlinx.coroutines.Dispatchers

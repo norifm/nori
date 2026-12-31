@@ -2,7 +2,7 @@
 
 use nori_model::{ItemKey, Song};
 
-use crate::playlist::QueueChange;
+use crate::playlist::{Queue, QueueChange};
 use crate::Session;
 
 /// How long songs taken out of the queue can be put back.
@@ -23,6 +23,29 @@ pub struct PutBack {
     pub song: Song,
 }
 
+impl Queue {
+    pub(crate) fn undo_left_ms(&self, now: i64) -> Option<u32> {
+        let left = UNDO_MS - (now - self.taken_at?);
+        (left > 0).then_some(left as u32)
+    }
+
+    /// Puts back `id`, or everything the last removal took, while its undo is offered: the list indexes
+    /// in the order they went back.
+    fn put_back(&mut self, id: Option<&ItemKey>, now: i64) -> Vec<usize> {
+        if self.undo_left_ms(now).is_none() {
+            return Vec::new();
+        }
+        let back = match id {
+            Some(id) => self.list.restore_taken(id).into_iter().collect(),
+            None => self.list.restore_all_taken(),
+        };
+        if !back.is_empty() {
+            self.flow.restored(&self.list);
+        }
+        back
+    }
+}
+
 impl Session {
     /// The undo on offer: the last song taken out on its own, or what the last clear took, less than
     /// [`UNDO_MS`] ago.
@@ -30,11 +53,11 @@ impl Session {
         self.undoable_at((self.clock)())
     }
 
-    pub(crate) fn undoable_at(&self, now: i64) -> Option<QueueUndo> {
+    fn undoable_at(&self, now: i64) -> Option<QueueUndo> {
         let q = self.queue.lock();
-        let left = UNDO_MS - (now - q.taken_at?);
+        let left_ms = q.undo_left_ms(now)?;
         let ids: Vec<ItemKey> = q.list.undoable().cloned().collect();
-        (left > 0 && !ids.is_empty()).then_some(QueueUndo { ids, left_ms: left as u32 })
+        (!ids.is_empty()).then_some(QueueUndo { ids, left_ms })
     }
 
     pub(crate) fn remove_at(&self, from: u32, to: u32, now: i64) -> QueueChange {
@@ -63,29 +86,28 @@ impl Session {
         gone.into_iter().map(|i| i as u32).collect()
     }
 
+    /// Undo one removal or the entire clear, returning the previous length for an engine that
+    /// reads the queue directly. An empty queue needs its first song loaded.
+    pub fn restore_in_place(&self, id: Option<&ItemKey>) -> Option<usize> {
+        let mut q = self.queue.lock();
+        let before = q.list.len();
+        (!q.put_back(id, (self.clock)()).is_empty()).then_some(before)
+    }
+
     pub(crate) fn restore_all_at(&self, now: i64) -> Vec<PutBack> {
-        let back: Vec<(usize, ItemKey)> = {
-            let mut q = self.queue.lock();
-            if !q.taken_at.is_some_and(|t| now - t < UNDO_MS) {
-                return Vec::new();
-            }
-            let ids: Vec<ItemKey> = q.list.undoable().rev().cloned().collect();
-            let back = q.list.restore_all_taken().into_iter().zip(ids).collect();
-            let q = &mut *q;
-            q.flow.restored(&q.list);
-            back
-        };
-        back.into_iter().map(|(at, id)| PutBack { at: at as u32, song: self.song(&id).unwrap_or_else(|| Song::only_key(id)) }).collect()
+        let mut q = self.queue.lock();
+        let back = q.put_back(None, now);
+        let ids = q.list.shared_ids().clone();
+        drop(q);
+        back.into_iter().map(|at| {
+            let id = &ids[at];
+            PutBack { at: at as u32, song: self.song(id).unwrap_or_else(|| Song::only_key(id.clone())) }
+        }).collect()
     }
 
     pub(crate) fn restore_at(&self, id: &ItemKey, now: i64) -> QueueChange {
         let mut q = self.queue.lock();
-        let q = &mut *q;
-        let offered = q.taken_at.is_some_and(|t| now - t < UNDO_MS);
-        let at = if offered { q.list.restore_taken(id) } else { None };
-        if at.is_some() {
-            q.flow.restored(&q.list);
-        }
+        let at = q.put_back(Some(id), now).first().copied();
         q.change(at)
     }
 }

@@ -53,7 +53,7 @@
     const at = library.opened;
     browse = undefined;
     if (remote.libraryWaits) return;
-    void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
+    void read({ kind: "browse" }).then(
       (b) => at === library.opened && (browse = b),
       () => at === library.opened && (browse = null),
     );

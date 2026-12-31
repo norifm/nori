@@ -265,10 +265,13 @@ mod tests {
         assert!(std::panic::catch_unwind(|| b.calling(|| panic!("in host code"))).is_err());
         b.calling(|| ());
         // Read through the mapping: Windows lets no other handle read the file this run has locked.
-        let stopped_in = || last(&(0..SLOT * SLOTS).map(|at| marks.byte(at).unwrap().load(Ordering::Relaxed)).collect::<Vec<u8>>()).calling;
+        let c_marked = || {
+            let bytes = (0..SLOT * SLOTS).map(|at| marks.byte(at).unwrap().load(Ordering::Relaxed)).collect::<Vec<_>>();
+            last(&bytes).calling.iter().any(|id| id == "c.waits")
+        };
         c.calling(|| {
-            assert!(stopped_in().iter().any(|call| call == "c.waits"));
-            c.waiting(|| assert!(!stopped_in().iter().any(|call| call == "c.waits"), "a wait for an answer is no call"));
+            assert!(c_marked());
+            c.waiting(|| assert!(!c_marked(), "a wait for an answer is no call"));
         });
         marks.starting(true);
         let (_, held) = Marks::open(path.clone(), true);

@@ -1,5 +1,4 @@
-//! The open server profile (nori-host's session), its reports worded as [`Msg`]s for the UI thread, and
-//! the pages' reads.
+//! The open server profile (nori-host's session), its reports to the UI thread and the pages' reads.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -8,21 +7,18 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use nori_core::cache_policy::{Page, Read};
-use nori_core::lyrics_follow::LyricsNow;
 use nori_core::remote::wire::DeviceKind;
-use nori_core::search::SearchView;
 use nori_core::settings::{HomeRow, SavedServer};
 use nori_covers::loader::{Shown, Ticket};
 use nori_covers::memory::Image;
-use nori_engine::Event;
 use nori_host::pages::{HomePart, PageAsk, PageFailed, PageGot};
-use nori_host::session::{Chore, Note, Said, UpdateFound};
+use nori_host::session::Said;
 pub use nori_host::Fetch;
 use nori_look::cover::CoverColours;
 use nori_output_cpal::CpalOutput;
 
-use crate::i18n_gen::tr;
-use crate::words::{net_error, songs};
+use nori_words::tr;
+use crate::words::net_error;
 use crate::AppWindow;
 
 pub use nori_core::transport::block_on;
@@ -62,8 +58,7 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
-    /// The network is back: the page that failed is read again.
-    NetworkBack,
+    Session(Said),
     #[cfg(unix)]
     PickOutput(String),
     #[cfg(unix)]
@@ -71,7 +66,6 @@ pub enum Msg {
     AudioOutputs(Vec<String>),
     #[cfg(target_os = "macos")]
     WidgetOpen(crate::macos_widgets::WidgetRoute),
-    Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
     Opened(u64),
@@ -88,8 +82,6 @@ pub enum Msg {
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
     /// The cover could not be had.
     NoCover(CoverKey),
-    Search(SearchView),
-    Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
     Note { text: String, error: bool },
     /// What a link named, read for import `serial` (`Handle::playlist_link_read`).
@@ -100,14 +92,10 @@ pub enum Msg {
     ImportMade(u32, Result<Option<(String, PlaylistChange)>, nori_core::transport::NetError>),
     /// What syncing the imported playlist did (`Handle::playlist_import_update`).
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
-    /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.
-    Imported,
     /// The lists of a picked file (`m3u::playlist_file_read`).
     ImportFile(Vec<nori_core::m3u::ImportList>),
     /// What may stand in for row `.1` of import `serial`.
     StandIns(u32, usize, Result<Vec<nori_core::Song>, nori_core::transport::NetError>),
-    /// The offline index was filled (said in these words): the page on screen read from it is read again.
-    Indexed(String),
     /// A playlist write the server took, and what to say: the playlists are read again.
     Playlist { text: String, change: PlaylistChange },
     /// A radio station was added or deleted: the stations are read again.
@@ -116,17 +104,7 @@ pub enum Msg {
     PlaylistRefused(nori_core::menus::PlaylistRefusal),
     /// A playlist write that failed or was refused: the page shown may already show it, so it is read again.
     PlaylistUnchanged(PlaylistChange),
-    /// A note with a button, answered with [`nori_host::session::Handle::curve_answer`].
-    Ask { text: String, action: String, arrival: u64 },
-    /// A newer nori is out: a note whose button opens its release `page`.
-    Update { version: String, page: String },
-    Installer(nori_core::update::AppUpdate),
     UpdateProgress(Arc<nori_engine::Cancel>, crate::update::Progress),
-    /// Downloaded songs to offer an analysis: asked in a dialog, answered with
-    /// [`nori_host::session::Handle::analyse_downloads`].
-    AnalysisOffer(nori_core::automix::AnalysisOffer),
-    /// Downloading some songs asks first ([`nori_host::session::Said::DownloadAsk`]).
-    DownloadAsk(u64, nori_core::transfers::DownloadAsk),
     /// The profile the sign-in form made, and what follows its opening when it was added.
     LoggedIn(Result<SavedServer, String>),
     /// A payment started on Stripe's checkout page, its address opened in the browser (None: nothing
@@ -156,9 +134,6 @@ pub enum Msg {
     AutoEqCurve(nori_core::profiles::OutputArrival, String, Result<Option<String>, String>),
     /// The AutoEQ list was fetched again, or could not be.
     AutoEqList(Result<(), String>),
-    Reachable(Result<(), String>),
-    /// The other devices or the jam changed (remote control, jams).
-    Remote,
     /// A plugin's cast started, changed or ended.
     Cast,
     /// The jam asked for opened, or why not.
@@ -171,22 +146,6 @@ pub enum Msg {
     WelcomeInstalled { plugin: String, on: bool },
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
-    /// The jam this guest is in ended (its host's name, if seen).
-    JamEnded(Option<String>),
-    /// Another device set the volume (0 to 1).
-    Volume(f32),
-    /// A heart changed, here or on another device.
-    Starred,
-    /// Downloads or the work on saved songs started: the progress card follows them.
-    Working,
-    /// The profile in use keeps another picture of its account.
-    Pictured,
-    /// What plugins override of the settings changed.
-    Overridden,
-    /// The profile's rules came after it opened.
-    Rules,
-    /// A sync of the library started or ended.
-    Syncing,
     /// Those the signed-in account may act as, its own first; empty when it is only itself or they could
     /// not be read.
     Identities(Vec<nori_core::providers::Identity>),
@@ -385,7 +344,7 @@ impl Session {
     /// window's thread: a damaged database is repaired as it opens.
     pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64, sync: Arc<nori_core::sync::Syncing>) -> Result<Session, String> {
         let to = tx.clone();
-        let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(worded(s)))));
+        let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(Msg::Session(s)))));
         let settings = &root.app.settings;
         let o = nori_host::desktop::DesktopOpen {
             root,
@@ -567,7 +526,7 @@ impl Session {
                     PlaylistInput::Album(id, source) => client.clone().album_songs_in(source, id).await?,
                     PlaylistInput::Folder(id, source) => Fetch::Folder(id, source).songs(&client).await?,
                 };
-                let choices = if songs.is_empty() { Vec::new() } else { client.playlist_choices(songs.clone()).await? };
+                let choices = if songs.is_empty() { Vec::new() } else { client.playlist_choices_for(&songs).await? };
                 Ok(Picker { songs, choices })
             });
             send(Msg::Choices(serial, result));
@@ -576,7 +535,7 @@ impl Session {
 
     /// Searches the server (after a typing pause).
     pub fn search_server(&self, query: String) {
-        self.host.search_server(query, net_error);
+        self.host.search_server(query);
     }
 
     /// The server's next page of the search's `kind`, shown as it comes.
@@ -636,66 +595,5 @@ fn page_failed(e: &PageFailed) -> String {
         PageFailed::NotDownloaded => tr("Album is no longer downloaded").into(),
         PageFailed::Stored(e) => e.to_string(),
         PageFailed::EmptyMix => tr("This mix has nothing in it yet").into(),
-    }
-}
-
-/// A session's report as the UI thread takes it.
-fn worded(s: Said) -> Msg {
-    let note = |text: String, error: bool| Msg::Note { text, error };
-    match s {
-        Said::Engine(e) => Msg::Engine(e),
-        Said::Lyrics(now) => Msg::Lyrics(now),
-        Said::Search(v) => Msg::Search(v),
-        Said::Reachable(r) => Msg::Reachable(r.map_err(|e| net_error(&e))),
-        // Who waits in the jam is read with it.
-        Said::Remote | Said::JamCalled(_) => Msg::Remote,
-        Said::JamEnded { host } => Msg::JamEnded(host),
-        Said::Volume(v) => Msg::Volume(v),
-        Said::Starred => Msg::Starred,
-        Said::Working => Msg::Working,
-        Said::Pictured => Msg::Pictured,
-        Said::NetworkBack => Msg::NetworkBack,
-        Said::Overridden => Msg::Overridden,
-        Said::Imported => Msg::Imported,
-        Said::Rules => Msg::Rules,
-        Said::Syncing => Msg::Syncing,
-        Said::Update(found) => match found {
-            UpdateFound::Installer(update) => Msg::Installer(update),
-            UpdateFound::Newer { version, page } => Msg::Update { version, page },
-            UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),
-            UpdateFound::Failed(e) => note(crate::words::update_failed(&e), true),
-        },
-        Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
-        Said::DownloadAsk(id, a) => Msg::DownloadAsk(id, a),
-        // No computer says its network is metered: what comes instead only draws the downloads again.
-        Said::DownloadMobile(..) => Msg::Working,
-        Said::Curve { arrival, notice } => {
-            let (text, action) = crate::words::curve_notice(&notice);
-            Msg::Ask { text, action: action.into(), arrival }
-        }
-        Said::Note(n) => match n {
-            Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),
-            Note::Asked(song) => note(tr("Asked the host for “{song}”").replace("{song}", &song), false),
-            Note::NothingToPlay => note(tr("Nothing to play").into(), false),
-            Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
-            Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),
-            Note::Downloading(n) => note(crate::words::downloading(n as u64), false),
-            Note::DownloadFailed(e) => note(tr("Could not download the library: {why}").replace("{why}", &e.to_string()), true),
-            Note::StarFailed(e) => note(tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
-            Note::Indexing => note(tr("Filling the offline index…").into(), false),
-            Note::Indexed(t) => Msg::Indexed(tr("Offline index: {songs}").replace("{songs}", &songs(t.songs as usize))),
-            Note::IndexStopped(e) => note(tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
-            Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
-            Note::Done(chore) => note(
-                match chore {
-                    Chore::ClearDownloads => tr("Cleared the downloads"),
-                    Chore::ClearStream => tr("Cleared the streamed music"),
-                    Chore::ClearLyrics => tr("Cleared the lyrics found online"),
-                    _ => tr("Cleared the covers"),
-                }
-                .into(),
-                false,
-            ),
-        },
     }
 }

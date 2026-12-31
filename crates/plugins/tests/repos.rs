@@ -133,7 +133,7 @@ fn a_repos_name_is_kept_and_an_empty_one_gives_back_its_own() {
     plugins.rename_repo(OFFICIAL.into(), "Mine".into());
     assert_eq!(named(&open(&dir, &web)), [(OFFICIAL.to_string(), None), (friend.to_string(), Some("Friend".to_string()))], "kept, and nori's own keeps its name");
 
-    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("index.json")).unwrap()).unwrap();
+    let stored: serde_json::Value = rmp_serde::from_slice(&std::fs::read(dir.path().join("index.msgpack")).unwrap()).unwrap();
     assert_eq!((&stored["repos"], &stored["repo_names"]), (&serde_json::json!([friend]), &serde_json::json!({ friend: "Friend" })), "the addresses as an older nori reads them, the names beside");
 
     plugins.rename_repo(friend.into(), " ".into());
@@ -156,6 +156,9 @@ fn repos_an_older_nori_kept_read_with_their_short_names() {
     let dir = nori_testdir::TempDir::new("repos-older");
     std::fs::write(dir.path().join("index.json"), r#"{"plugin": [], "repos": ["https://raw.githubusercontent.com/a/b/main/index.json"], "checked_ms": 0}"#).unwrap();
     let plugins = open(&dir, &Arc::new(Web::default()));
+    assert!(!dir.path().join("index.json").exists());
+    assert!(dir.path().join("index.msgpack").is_file());
+    assert_eq!(named(&plugins), named(&open(&dir, &Arc::new(Web::default()))));
     assert_eq!(named(&plugins)[1].1.as_deref(), Some("b"));
     assert_eq!(nori_plugins::repo_called("https://raw.githubusercontent.com/a/b/main/index.json".into(), plugins.repos()).as_deref(), Some("b"));
     assert_eq!(nori_plugins::repo_called("https://gone.example/index.json".into(), plugins.repos()).as_deref(), Some("gone.example"), "a repo no longer listed, by its address");

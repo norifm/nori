@@ -37,10 +37,10 @@ type Chunk = { pcm: Float32Array; channels: number };
  * held (answered with the frames dropped), fade to `to` over `ms` (from `from`, or where it is), or the
  * listener's volume. A resume told `at` plays the next frame of the music at that frame of the sound card's
  * clock and every one after it in turn: what comes too late is passed over, not played late. */
-type Order = { do: "pause" } | { do: "resume"; at?: number | null } | { do: "flush" } | { do: "ramp"; from: number | null; to: number; ms: number } | { do: "volume"; level: number };
+export type Order = { do: "pause" } | { do: "resume"; at?: number | null } | { do: "flush" } | { do: "ramp"; from: number | null; to: number; ms: number } | { do: "volume"; level: number };
 /** From the worker: music, an order, whether the player is holding (paused or stopped: running out is
  * no fault), or a request for the diagnostics. */
-type Message = Chunk | Order | { held: boolean } | { diagnose: true };
+export type Message = Chunk | Order | { held: boolean } | { diagnose: true };
 
 /** What the page's check reads: the dry spells, the peak, the silences and the sound card's clock at
  * the moments that matter. */
@@ -65,6 +65,9 @@ type Diagnostics = {
   moved: number;
   stagedPeak: [number, number];
 };
+
+export type Heard = Diagnostics & { played: number };
+export type Report = { heard: Heard } | { played: number; frame: number; runs: boolean; starts: boolean; flushed?: { dropped: number; flushes: number } };
 
 const noDiagnostics = (): Diagnostics => ({ dry: 0, dryAt: [], peak: 0, quiet: 0, silences: [], lastLoud: 0, soundAt: 0, freshAt: 0, fresh: false, staged: 0, moved: 0, stagedPeak: [0, 0] });
 
@@ -107,15 +110,14 @@ class Out extends AudioWorkletProcessor {
     super();
     this.measureSamples = options?.processorOptions?.diagnostics === true;
     // The page hands over the port the worker writes to, and plugins' sound stages.
-    this.port.onmessage = (e: MessageEvent) => {
-      const page = e.data as PageMessage;
+    this.port.onmessage = ({ data: page }: MessageEvent<PageMessage>) => {
       if ("stages" in page) return void this.setStages(page.stages);
       if ("numbers" in page) {
         const { id, numbers } = page.numbers;
         return this.stages.find((s) => s.id === id)?.calls.configure({ rate: sampleRate, channels: 2 }, inputs(numbers));
       }
       // A new worker (the first, or one started again after a crash) counts from nothing.
-      this.worker = e.data as MessagePort;
+      this.worker = page;
       this.chunks = [];
       this.queued = 0;
       this.at = 0;
@@ -131,7 +133,7 @@ class Out extends AudioWorkletProcessor {
       this.level = this.levelTo = 1;
       this.levelStep = 0;
       this.rampAfterFlush = false;
-      this.worker.onmessage = (m: MessageEvent) => this.take(m.data as Message);
+      this.worker.onmessage = (m: MessageEvent<Message>) => this.take(m.data);
     };
   }
 
@@ -192,7 +194,7 @@ class Out extends AudioWorkletProcessor {
 
   private take(m: Message) {
     if ("held" in m) this.held = m.held;
-    else if ("diagnose" in m) this.worker?.postMessage({ heard: { played: this.played, ...this.diag } });
+    else if ("diagnose" in m) this.worker?.postMessage({ heard: { played: this.played, ...this.diag } } satisfies Report);
     else if ("pcm" in m) {
       this.chunks.push(m);
       this.queued += m.pcm.length / m.channels;
@@ -346,7 +348,7 @@ class Out extends AudioWorkletProcessor {
   private report(frame: number, flushed?: { dropped: number; flushes: number }) {
     if (!this.worker) return;
     this.reported = this.played;
-    this.worker.postMessage({ played: this.played, frame: this.origin === undefined ? frame : this.origin + this.played, runs: this.running || this.origin !== undefined, starts: this.silent, flushed });
+    this.worker.postMessage({ played: this.played, frame: this.origin === undefined ? frame : this.origin + this.played, runs: this.running || this.origin !== undefined, starts: this.silent, flushed } satisfies Report);
   }
 }
 

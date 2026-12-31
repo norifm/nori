@@ -33,24 +33,18 @@ pub struct KeptPlugin {
     /// the same repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<crate::PackageId>,
-    /// Every value in its store, by key, as base64.
-    #[serde(default, with = "base64_values")]
+    /// Every value in its store, by key. Only old JSON backups use base64.
+    #[serde(default, deserialize_with = "store_values")]
     pub store: BTreeMap<String, Vec<u8>>,
 }
 
-mod base64_values {
-    use std::collections::BTreeMap;
-
+fn store_values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<u8>>, D::Error> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S: Serializer>(m: &BTreeMap<String, Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
-        m.iter().map(|(k, v)| (k, STANDARD.encode(v))).collect::<BTreeMap<_, _>>().serialize(s)
+    if !d.is_human_readable() {
+        return BTreeMap::deserialize(d);
     }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<u8>>, D::Error> {
-        BTreeMap::<String, String>::deserialize(d)?.into_iter().map(|(k, v)| STANDARD.decode(v).map(|b| (k, b)).map_err(serde::de::Error::custom)).collect()
-    }
+    BTreeMap::<String, String>::deserialize(d)?.into_iter().map(|(k, v)| STANDARD.decode(v).map(|b| (k, b)).map_err(serde::de::Error::custom)).collect()
 }
 
 /// How a backed-up plugin came back.

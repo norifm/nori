@@ -1,0 +1,12 @@
+[package]
+name = "nori-words"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Translations and formatting shared by the desktop and terminal clients"
+
+[dependencies]
+nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
+nori-covers = { path = "../covers" }
+nori-host = { path = "../host" }
+nori-plugins = { path = "../plugins" }

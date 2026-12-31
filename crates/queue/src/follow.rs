@@ -147,7 +147,7 @@ impl Session {
             return None;
         }
         self.register(rest.clone());
-        let after = q.list.play_order().next_back().map(|at| q.list.seqs()[at]);
+        let after = q.end_entry();
         let at = q.list.extend(rest.iter().map(Keyed::key).collect(), crate::playlist::seed());
         let shuffled = q.list.shuffle_order().is_some();
         Some(Followed { edit: QueueEdit { remove: Vec::new(), at: at as u32, songs: rest, seek: None, shuffled }, after })

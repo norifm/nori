@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::keys::{sha256, AuthKey, GroupKey, RoomName, Sealed};
 use crate::link::Link;
 use crate::room::{Asked, Heard, Relay, Replaces, RoomKind};
-use crate::session::{read_copy, Copied};
+use crate::session::{legacy, read_copy, stored, Copied};
 
 const VERSION: u32 = 1;
 /// The wait before looking again where the group named was just left by its devices for a new key, or the
@@ -184,11 +184,16 @@ impl Home {
     /// The home room says `blob`.
     fn pointed(&mut self, blob: Option<Vec<u8>>, now: i64) -> Option<Found> {
         let Some(blob) = blob else {
-            self.name(Replaces::Nothing, now);
+            self.name(self.own.text(), Replaces::Nothing, now);
             return None;
         };
-        let pointer = self.look.key.home_seal().open(Sealed::Home, &blob).and_then(|p| serde_json::from_slice::<Pointer>(&p).ok());
-        let Some(key) = pointer.filter(|p| p.v <= VERSION).and_then(|p| GroupKey::from_text(&p.key)) else { return self.newer(now) };
+        let Some(plain) = self.look.key.home_seal().open(Sealed::Home, &blob) else { return self.newer(now) };
+        let Some(key) = stored::<Pointer>(&plain).filter(|p| p.v <= VERSION).and_then(|p| GroupKey::from_text(&p.key)) else { return self.newer(now) };
+        // A home pointer can live unchanged for years. Upgrade it once, without undoing a concurrent move.
+        if !self.named && legacy(&plain) && (key == self.own || self.look.stays.is_none()) {
+            self.name(key.text(), Replaces::Copy(sha256(&blob)), now);
+            return None;
+        }
         if key == self.own {
             return Some(Found::Own(key));
         }
@@ -196,7 +201,7 @@ impl Home {
             if at.names != key.room().as_str() {
                 return Some(Found::Elsewhere);
             }
-            self.name(Replaces::Copy(sha256(&blob)), now);
+            self.name(self.own.text(), Replaces::Copy(sha256(&blob)), now);
             return None;
         }
         self.link.leave(&self.room);
@@ -205,13 +210,13 @@ impl Home {
         None
     }
 
-    /// Names this device's group, in place of what `replaces` says, and reads back what the room then says:
+    /// Names the group in place of what `replaces` says, and reads back what the room then says:
     /// its own word, or that of a device that was first.
-    fn name(&mut self, replaces: Replaces, now: i64) {
+    fn name(&mut self, key: String, replaces: Replaces, now: i64) {
         if std::mem::replace(&mut self.named, true) && replaces == Replaces::Nothing {
             return self.later(now);
         }
-        let pointer = serde_json::to_vec(&Pointer { v: VERSION, key: self.own.text() }).expect("a pointer serializes");
+        let pointer = rmp_serde::to_vec(&Pointer { v: VERSION, key }).expect("a pointer serializes");
         self.link.swap_copy(&self.room, self.look.key.home_secret(), replaces, self.look.key.home_seal().seal(Sealed::Home, &pointer));
         self.link.get_copy(&self.room);
     }

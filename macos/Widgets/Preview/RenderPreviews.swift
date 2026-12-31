@@ -235,48 +235,39 @@ func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, fav
 
     if isLight {
         theme = LookSnapshot(
-            dark: false, midnight: false, coversTint: true,
-            page: 0xFFF6_F2E6, surface: 0xFFFD_FBF6, ink: 0xFF24_2119, quiet: 0xFF6B_6456,
-            accent: 0xFFBD_4A1D, onAccent: 0xFFFF_FFFF, pill: 0xFF24_2119, pillInk: 0xFFF6_F2E6,
+            page: 0xFFF6_F2E6, ink: 0xFF24_2119, quiet: 0xFF6B_6456,
+            accent: 0xFFBD_4A1D,
             hairline: 0x2424_2119, veil13: 0x2124_2119, veil6: 0x0F24_2119
         )
         coverLook = LookSnapshot(
-            dark: false, midnight: false, coversTint: true,
-            page: 0xFFF1_E7DE, surface: 0xFFFA_F4EE, ink: 0xFF28_1E1A, quiet: 0xFF6B_5850,
-            accent: 0xFFBD_4A1D, onAccent: 0xFFFF_FFFF, pill: 0xFF28_1E1A, pillInk: 0xFFF1_E7DE,
+            page: 0xFFF1_E7DE, ink: 0xFF28_1E1A, quiet: 0xFF6B_5850,
+            accent: 0xFFBD_4A1D,
             hairline: 0x2428_1E1A, veil13: 0x2128_1E1A, veil6: 0x0F28_1E1A
         )
     } else if isMidnight {
         theme = LookSnapshot(
-            dark: true, midnight: true, coversTint: false,
-            page: 0xFF00_0000, surface: 0xFF0F_0F13, ink: 0xFFEB_EBEB, quiet: 0xFF9C_9CA4,
-            accent: 0xFFD8_D0E8, onAccent: 0xFF14_1210, pill: 0xFFEB_EBEB, pillInk: 0xFF00_0000,
+            page: 0xFF00_0000, ink: 0xFFEB_EBEB, quiet: 0xFF9C_9CA4,
+            accent: 0xFFD8_D0E8,
             hairline: 0x26EB_EBEB, veil13: 0x21EB_EBEB, veil6: 0x0FEB_EBEB
         )
         coverLook = nil // Midnight disables cover colors per Nori Seasons design
     } else {
         theme = LookSnapshot(
-            dark: true, midnight: false, coversTint: true,
-            page: 0xFF0C_0C0C, surface: 0xFF17_171D, ink: 0xFFEB_EBEB, quiet: 0xFFA2_9EA8,
-            accent: 0xFFD8_D0E8, onAccent: 0xFF14_1210, pill: 0xFFEB_EBEB, pillInk: 0xFF0C_0C0C,
+            page: 0xFF0C_0C0C, ink: 0xFFEB_EBEB, quiet: 0xFFA2_9EA8,
+            accent: 0xFFD8_D0E8,
             hairline: 0x24EB_EBEB, veil13: 0x21EB_EBEB, veil6: 0x0FEB_EBEB
         )
         coverLook = LookSnapshot(
-            dark: true, midnight: false, coversTint: true,
-            page: 0xFF1B_1524, surface: 0xFF26_1E33, ink: 0xFFF3_EEF8, quiet: 0xFFB8_ADC6,
-            accent: 0xFFE8_9A6B, onAccent: 0xFF1B_120D, pill: 0xFFF3_EEF8, pillInk: 0xFF1B_1524,
+            page: 0xFF1B_1524, ink: 0xFFF3_EEF8, quiet: 0xFFB8_ADC6,
+            accent: 0xFFE8_9A6B,
             hairline: 0x26F3_EEF8, veil13: 0x22F3_EEF8, veil6: 0x10F3_EEF8
         )
     }
 
     let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
     return WidgetSnapshot(
-        schemaVersion: 1,
-        updatedAtMs: nowMs,
-        appRunning: true,
         theme: theme,
         nowPlaying: NowPlayingSnapshot(
-            songId: "s1",
             title: "Rich Flex",
             artist: "Drake & 21 Savage",
             album: "Her Loss",
@@ -284,11 +275,11 @@ func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, fav
             source: nil,
             coverFile: cover(0),
             playing: playing,
-            buffering: false,
+            clockRunning: playing,
             durationMs: 239_000,
             positionMs: 142_000,
             positionAtMs: nowMs,
-            speed: 1.0,
+            speed: 1,
             favorite: favorite,
             remoteDevice: nil,
             coverLook: coverLook
@@ -296,15 +287,14 @@ func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, fav
         queue: QueueSnapshot(
             revision: "preview-rev",
             shuffle: false,
-            repeatMode: "all",
+            repeatMode: .all,
             from: "Her Loss",
-            total: 13,
             upcoming: [
-                QueueRowSnapshot(index: 1, orderPos: 1, title: "Major Distribution", artist: "Drake & 21 Savage", durationMs: 288_000, coverFile: cover(0)),
-                QueueRowSnapshot(index: 2, orderPos: 2, title: "Still D.R.E.", artist: "Dr. Dre", durationMs: 270_000, coverFile: cover(1)),
-                QueueRowSnapshot(index: 3, orderPos: 3, title: "Midnight Pretenders", artist: "Tomoko Aran", durationMs: 344_000, coverFile: cover(2)),
-                QueueRowSnapshot(index: 4, orderPos: 4, title: "Domino Line", artist: "Casiopea", durationMs: 254_000, coverFile: cover(4)),
-                QueueRowSnapshot(index: 5, orderPos: 5, title: "Early Summer", artist: "Ryo Fukui", durationMs: 296_000, coverFile: cover(7)),
+                QueueRowSnapshot(index: 1, title: "Major Distribution", artist: "Drake & 21 Savage", durationMs: 288_000, coverFile: cover(0)),
+                QueueRowSnapshot(index: 2, title: "Still D.R.E.", artist: "Dr. Dre", durationMs: 270_000, coverFile: cover(1)),
+                QueueRowSnapshot(index: 3, title: "Midnight Pretenders", artist: "Tomoko Aran", durationMs: 344_000, coverFile: cover(2)),
+                QueueRowSnapshot(index: 4, title: "Domino Line", artist: "Casiopea", durationMs: 254_000, coverFile: cover(4)),
+                QueueRowSnapshot(index: 5, title: "Early Summer", artist: "Ryo Fukui", durationMs: 296_000, coverFile: cover(7)),
             ]
         ),
         journal: JournalSnapshot(
@@ -312,23 +302,23 @@ func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, fav
             plays: 84,
             activeDays: 7,
             days: [
-                JournalDaySnapshot(label: "T", weekday: 1, ms: 2_800_000, plays: 10, isToday: false),
-                JournalDaySnapshot(label: "W", weekday: 2, ms: 4_300_000, plays: 15, isToday: false),
-                JournalDaySnapshot(label: "T", weekday: 3, ms: 1_900_000, plays: 7, isToday: false),
-                JournalDaySnapshot(label: "F", weekday: 4, ms: 5_200_000, plays: 18, isToday: false),
-                JournalDaySnapshot(label: "S", weekday: 5, ms: 3_600_000, plays: 12, isToday: false),
-                JournalDaySnapshot(label: "S", weekday: 6, ms: 2_200_000, plays: 8, isToday: false),
-                JournalDaySnapshot(label: "M", weekday: 0, ms: 4_120_000, plays: 14, isToday: true),
+                JournalDaySnapshot(label: "T", weekday: 1, ms: 2_800_000, isToday: false),
+                JournalDaySnapshot(label: "W", weekday: 2, ms: 4_300_000, isToday: false),
+                JournalDaySnapshot(label: "T", weekday: 3, ms: 1_900_000, isToday: false),
+                JournalDaySnapshot(label: "F", weekday: 4, ms: 5_200_000, isToday: false),
+                JournalDaySnapshot(label: "S", weekday: 5, ms: 3_600_000, isToday: false),
+                JournalDaySnapshot(label: "S", weekday: 6, ms: 2_200_000, isToday: false),
+                JournalDaySnapshot(label: "M", weekday: 0, ms: 4_120_000, isToday: true),
             ],
             topAlbums: [
-                TopAlbumSnapshot(id: "a1", source: nil, title: "Her Loss", artist: "Drake & 21 Savage", plays: 24, listenedMs: 6_800_000, coverFile: cover(0)),
-                TopAlbumSnapshot(id: "a2", source: nil, title: "2001", artist: "Dr. Dre", plays: 18, listenedMs: 5_100_000, coverFile: cover(1)),
-                TopAlbumSnapshot(id: "a3", source: nil, title: "Fuyu Kukan", artist: "Tomoko Aran", plays: 12, listenedMs: 3_400_000, coverFile: cover(2)),
+                TopAlbumSnapshot(id: "a1", source: nil, title: "Her Loss", artist: "Drake & 21 Savage", plays: 24, coverFile: cover(0)),
+                TopAlbumSnapshot(id: "a2", source: nil, title: "2001", artist: "Dr. Dre", plays: 18, coverFile: cover(1)),
+                TopAlbumSnapshot(id: "a3", source: nil, title: "Fuyu Kukan", artist: "Tomoko Aran", plays: 12, coverFile: cover(2)),
             ],
             recentPlays: [
-                RecentPlaySnapshot(title: "Rich Flex", artist: "Drake & 21 Savage", albumId: "a1", source: nil, playedAtMs: nowMs - 180_000, coverFile: cover(0)),
-                RecentPlaySnapshot(title: "Still D.R.E.", artist: "Dr. Dre", albumId: "a2", source: nil, playedAtMs: nowMs - 1_200_000, coverFile: cover(1)),
-                RecentPlaySnapshot(title: "Midnight Pretenders", artist: "Tomoko Aran", albumId: "a3", source: nil, playedAtMs: nowMs - 3_600_000, coverFile: cover(2)),
+                RecentPlaySnapshot(title: "Rich Flex", artist: "Drake & 21 Savage", playedAtMs: nowMs - 180_000, coverFile: cover(0)),
+                RecentPlaySnapshot(title: "Still D.R.E.", artist: "Dr. Dre", playedAtMs: nowMs - 1_200_000, coverFile: cover(1)),
+                RecentPlaySnapshot(title: "Midnight Pretenders", artist: "Tomoko Aran", playedAtMs: nowMs - 3_600_000, coverFile: cover(2)),
             ]
         )
     )

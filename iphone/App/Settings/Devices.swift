@@ -4,7 +4,7 @@ import SwiftUI
 /// Where sync stands (`nori_ios_sync_state`).
 struct SyncState {
     let d: [String: Any]
-    static func read() -> SyncState { SyncState(d: takenJSON(nori_ios_sync_state()) as? [String: Any] ?? [:]) }
+    static func read() -> SyncState { SyncState(d: takenValue(nori_ios_sync_state()) as? [String: Any] ?? [:]) }
     /// In a group, and talking to it.
     var paired: Bool { on && d["paired"] as? Bool ?? false }
     var on: Bool { d["on"] as? Bool ?? true }
@@ -76,20 +76,20 @@ struct SyncServer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if toggle { Group { SwitchRow(title: Say.syncOn, detail: state.on ? state.words : "", on: state.on) { nori_ios_sync_on($0 ? 1 : 0); Nori.shared.settingsChanged() } } }
+            if toggle { Group { SwitchRow(title: L("Use a sync server"), detail: state.on ? state.words : "", on: state.on) { nori_ios_sync_on($0 ? 1 : 0); Nori.shared.settingsChanged() } } }
             if state.on {
                 Group {
-                    if !state.serverFixed || !draft.own { pick(Say.syncServerNori, Say.syncServerNoriDetail, !draft.own) { choose(own: false) } }
-                    if !state.serverFixed || draft.own { pick(Say.syncServerMine, state.serverFixed ? state.ownServer : nil, draft.own) { choose(own: true) } }
+                    if !state.serverFixed || !draft.own { pick(L("nori’s server"), L("End-to-end encrypted"), !draft.own) { choose(own: false) } }
+                    if !state.serverFixed || draft.own { pick(L("Your own server"), state.serverFixed ? state.ownServer : nil, draft.own) { choose(own: true) } }
                     if draft.own {
                         if !state.serverFixed {
-                            GroupField(title: Say.syncServer, text: $draft.address, hint: "sync.example.com", wrong: draft.noAddress == draft.address ? Say.syncServerBad : "", keyboard: .URL) { draft.keep() }
+                            GroupField(title: L("Sync server address"), text: $draft.address, hint: "sync.example.com", wrong: draft.noAddress == draft.address ? L("Not a server address") : "", keyboard: .URL) { draft.keep() }
                         }
-                        GroupField(title: Say.syncAuthKey, text: $draft.key, hint: Say.syncAuthKeyPlaceholder, wrong: !draft.key.isEmpty && draft.noKey == draft.key ? Say.syncAuthKeyWrong : "", keyboard: .asciiCapable, capitals: .characters) { draft.keep() }
+                        GroupField(title: L("Auth key"), text: $draft.key, hint: L("If your server has one"), wrong: !draft.key.isEmpty && draft.noKey == draft.key ? L("Not a valid auth key") : "", keyboard: .asciiCapable, capitals: .characters) { draft.keep() }
                     }
                 }
                 .padding(.top, toggle ? 8 : 0)
-                if state.serverFixed { Text(Say.syncServerFixed).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 8) }
+                if state.serverFixed { Text(L("Unpair to use another server")).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 8) }
                 Group { SwitchRow(title: Say.syncKeepCopy, detail: Say.syncKeepCopyDetail, on: state.keepsCopy) { nori_ios_sync_keep_copy($0 ? 1 : 0); Nori.shared.settingsChanged() } }.padding(.top, state.serverFixed ? 0 : 8)
             }
         }
@@ -119,11 +119,11 @@ struct SyncUpgrade: View {
 
     var body: some View {
         let _ = Nori.shared.changes
-        SheetPage(title: Say.syncMoved) {
-            Text(Say.syncMovedPair).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.bottom, 10)
+        SheetPage(title: L("Pair your devices")) {
+            Text(L("Your devices now need to be paired once")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.bottom, 10)
             SyncServer(state: SyncState.read(), draft: draft, toggle: false)
             Pill(title: Say.syncPair, glyph: Iconoir.plus, wide: true) { if draft.keep() { dismiss(); pair() } }.padding(.horizontal, 16).padding(.top, 16)
-            WordButton(title: Say.syncLater) { dismiss() }.frame(maxWidth: .infinity).padding(.vertical, 6)
+            WordButton(title: L("Later")) { dismiss() }.frame(maxWidth: .infinity).padding(.vertical, 6)
         }
         .onDisappear { nori_ios_moved_seen() }
     }
@@ -140,10 +140,10 @@ struct YourDevicesPage: View {
         SettingsScroll {
             PushedTitle(Say.yourDevices)
             if !s.paired {
-                Text(Say.syncNotPaired).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4)
+                Text(L("Share profiles and control playback")).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4)
                 Pill(title: Say.syncPair, glyph: Iconoir.plus, wide: true) { if draft.keep() { push(.pair("")) } }.disabled(!s.on).padding(.horizontal, 16).padding(.vertical, 12)
             } else {
-                Group(title: Say.syncSectionDevices) {
+                Group(title: L("Devices")) {
                     row(s.d["name"] as? String ?? "", detail: Say.thisIPhone, glyph: Iconoir.smartphoneDevice, s.me, other: false)
                     ForEach(s.devices.indices, id: \.self) { i in
                         let d = s.devices[i], name = d["name"] as? String ?? ""
@@ -153,7 +153,7 @@ struct YourDevicesPage: View {
                 }
             }
             if s.paired, !s.devices.isEmpty {
-                Group { GroupRow(Say.syncReset, glyph: Iconoir.logOut, destructive: true) { nori.question = Question(title: Say.syncResetTitle, text: Say.syncResetText, yes: Say.syncResetConfirm, no: Say.cancel, destructive: true) { nori_ios_sync_reset(); nori.settingsChanged() } } }
+                Group { GroupRow(L("Unpair this device"), glyph: Iconoir.logOut, destructive: true) { nori.question = Question(title: L("Unpair this device?"), text: L("It stops syncing. Nothing is deleted."), yes: Say.syncResetConfirm, no: Say.cancel, destructive: true) { nori_ios_sync_reset(); nori.settingsChanged() } } }
             }
             NeededPlugins(needed: s.needed)
             GroupLabel(text: Say.syncSectionServer)
@@ -175,7 +175,7 @@ struct YourDevicesPage: View {
     private func unpair(_ r: Renaming) {
         let nori = Nori.shared
         nori.question = Question(title: Say.syncRemoveTitle(r.name), text: SyncState.read().authKey.isEmpty ? Say.syncRemoveNote : Say.syncRemoveNoteAuthKey, yes: Say.syncResetConfirm, no: Say.cancel, destructive: true) {
-            if nori_ios_sync_remove_device(r.device) == 0 { nori.say(Say.syncRemoveFailed) }
+            if nori_ios_sync_remove_device(r.device) == 0 { nori.say(L("Couldn’t unpair. Check your connection and update nori.")) }
             nori.settingsChanged()
         }
     }
@@ -206,7 +206,7 @@ private struct RenameAlert: ViewModifier {
                 if r.other { Button(Say.syncResetConfirm, role: .destructive) { unpair(r) } }
                 // The default, so Return saves.
                 Button(Say.save) { _ = nori_ios_sync_rename_device(r.device, typed); Nori.shared.settingsChanged() }.keyboardShortcut(.defaultAction)
-            } message: { _ in Text(Say.syncRenameNote) }
+            } message: { _ in Text(L("Shown on all your devices. Leave empty to use the device’s own name.")) }
             .onChange(of: renaming?.device) { if let r = renaming { typed = r.now } }
             // Counted as the core does, which would cut the rest without a word.
             .onChange(of: typed) { if typed.unicodeScalars.count > 64 { typed = String(String.UnicodeScalarView(typed.unicodeScalars.prefix(64))) } }
@@ -225,12 +225,12 @@ private struct NeededPlugins: View {
             Group(title: L("Plugins your profiles need")) {
                 ForEach(needed, id: \.id) { p in GroupRow(offers.first { $0["id"] as? String == p.id }?["name"] as? String ?? Sources.words(p.id).name, detail: p.file ? L("Installed from a file on your other device") : nil, glyph: Iconoir.download) }
             }
-            .task { offers = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
+            .task { offers = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
             if needed.contains(where: { !$0.file }) {
                 Pill(title: L("Install"), glyph: Iconoir.download, wide: true) {
                     installing = true
                     Task {
-                        _ = try? await Ask(name: "neededInstall").answer()
+                        _ = try? await Ask(name: .neededInstall).answer()
                         installing = false
                         Nori.shared.settingsChanged()
                     }
@@ -268,13 +268,13 @@ struct PairPage: View {
                     let words = j["words"] as? [String] ?? []
                     let merge = j["merge"] as? Bool == true
                     question(merge ? Say.syncMergeGroupsTitle(name) : Say.syncJoinTitle(name), words)
-                    if merge { Text(Say.syncMergeGroupsDetail).type(15) }
-                    Pill(title: merge ? Say.syncMerge : Say.syncJoinAction, wide: true) {
+                    if merge { Text(L("Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.")).type(15) }
+                    Pill(title: merge ? L("Merge") : L("Join"), wide: true) {
                         if merge { nori_ios_sync_merge_groups(words.joined(separator: " ")) } else { nori_ios_sync_join() }
                     }
                     Pill(title: Say.cancel, filled: false, wide: true) { nori_ios_sync_cancel(); dismiss() }
                 } else if s.step == "Merging" {
-                    HStack(spacing: 12) { ProgressView(); Text(Say.syncMergingGroups).type(16) }
+                    HStack(spacing: 12) { ProgressView(); Text(L("Merging device groups…")).type(16) }
                 } else if let w = p["waiting"] as? String { HStack(spacing: 12) { ProgressView(); Text(Say.syncWaitingFor(w)).type(16) } } else {
                     Choices(all: [false, true], words: { $0 ? L("This device") : L("Another device") }, on: { $0 == showing }, pick: side)
                     if showing {
@@ -288,7 +288,7 @@ struct PairPage: View {
                     if showing, !s.paired {
                         SwiftUI.Group {
                             if own || s.ownServer != nil { VStack(alignment: .leading, spacing: 0) { GroupLabel(text: Say.syncSectionServer); SyncServer(state: s, draft: draft) }.padding(.horizontal, -Space.gutter) } else {
-                                Button(Say.syncServerOwnUse) { withAnimation(Theme.shared.motion) { own = true } }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).frame(minHeight: 44)
+                                Button(L("Use your own sync server")) { withAnimation(Theme.shared.motion) { own = true } }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).frame(minHeight: 44)
                             }
                         }
                     }
@@ -311,7 +311,7 @@ struct PairPage: View {
         .onChange(of: "\(p["code"] as? String ?? "") \(s.step)", initial: true) {
             if let c = p["code"] as? String { code = c; short = p["short"] as? String ?? "" }
             guard ["Paired", "Sent"].contains(s.step) else { return }
-            if s.step == "Paired" { Nori.shared.say(Say.syncPaired); Haptics.done() }
+            if s.step == "Paired" { Nori.shared.say(L("Paired")); Haptics.done() }
             nori_ios_sync_cancel()
             dismiss()
         }
@@ -334,13 +334,13 @@ struct PairPage: View {
         let why = s.pairing["refused"] as? String, waitsOn = why == "Tampered" || why == "Spent"
         if let why, !waitsOn {
             Text(Say.pairingRefused(why, showing: true, server: s.pairing["missingDevice"] as? String ?? s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16)
-            Pill(title: Say.syncNewCode, glyph: Iconoir.refresh, wide: true) { (code, short) = ("", ""); nori_ios_sync_code() }
+            Pill(title: L("New code"), glyph: Iconoir.refresh, wide: true) { (code, short) = ("", ""); nori_ios_sync_code() }
         } else if code.isEmpty { HStack(spacing: 12) { ProgressView(); Text(Say.syncStarting).type(16) } } else {
             QRCode(text: code, side: codeSide).frame(maxWidth: .infinity)
             if !short.isEmpty { Text(short).font(.system(size: 30, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).textSelection(.enabled).accessibilityLabel(short.map(String.init).joined(separator: " ")) }
             if let why { Text(Say.pairingRefused(why, showing: true, server: nil)).type(15) }
-            Text(short.isEmpty ? Say.syncCodeLasts : Say.syncCodeType).type(13).foregroundStyle(look.soft)
-            Pill(title: Say.syncCopyLink, glyph: Iconoir.copy, wide: true) { UIPasteboard.general.string = code; Nori.shared.say(Say.linkCopied) }
+            Text(short.isEmpty ? L("Works for 5 minutes") : L("Scan or type this on your other device")).type(13).foregroundStyle(look.soft)
+            Pill(title: L("Copy link"), glyph: Iconoir.copy, wide: true) { UIPasteboard.general.string = code; Nori.shared.say(L("Link copied")) }
         }
     }
 
@@ -350,7 +350,7 @@ struct PairPage: View {
             ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
                      side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
                 .padding(.horizontal, Space.gutter).padding(.bottom, 12)
-            Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
+            Group { GroupField(title: "", text: $typed, hint: L("Code or link"), keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
             Pill(title: Say.syncPairAction, wide: true) { take(typed) }
                 .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -359,7 +359,7 @@ struct PairPage: View {
                 Text(Say.pairingRefused(why, showing: false, server: s.pairing["missingDevice"] as? String ?? s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
             }
             if !starting, !s.nearby.isEmpty {
-                Group(title: Say.syncSectionNearby) { ForEach(s.nearby.indices, id: \.self) { i in GroupRow(s.nearby[i]["name"] as? String ?? "", glyph: Glyph.device(s.nearby[i]["kind"] as? Int ?? 0), arrow: true) { (showing, keep) = (false, s.keepsCopy); nori_ios_sync_take_nearby(s.nearby[i]["link"] as? String ?? "") } } }
+                Group(title: L("Waiting nearby")) { ForEach(s.nearby.indices, id: \.self) { i in GroupRow(s.nearby[i]["name"] as? String ?? "", glyph: Glyph.device(s.nearby[i]["kind"] as? Int ?? 0), arrow: true) { (showing, keep) = (false, s.keepsCopy); nori_ios_sync_take_nearby(s.nearby[i]["link"] as? String ?? "") } } }
             }
         }
         .padding(.horizontal, -Space.gutter)
@@ -369,7 +369,7 @@ struct PairPage: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).type(20, .semibold)
             Text(words.joined(separator: "   ")).type(23, .semibold).frame(maxWidth: .infinity)
-            Text(Say.syncConfirmWords).type(15).foregroundStyle(look.soft)
+            Text(L("Same words on the other screen?")).type(15).foregroundStyle(look.soft)
         }
     }
 
@@ -389,7 +389,7 @@ struct QRCode: View {
     var side: CGFloat = 232
     static let quietZone: CGFloat = 18
     var body: some View {
-        let d = takenJSON(nori_ios_qr(text)) as? [String: Any] ?? [:], n = d["size"] as? Int ?? 0
+        let d = takenValue(nori_ios_qr(text)) as? [String: Any] ?? [:], n = d["size"] as? Int ?? 0
         let dark: [Bool] = (d["dark"] as? [Bool]) ?? (d["dark"] as? [Int])?.map { $0 != 0 } ?? (d["dark"] as? String)?.map { $0 == "1" } ?? []
         Canvas { ctx, size in
             guard n > 0 else { return }

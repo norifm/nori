@@ -62,6 +62,14 @@ impl Taken {
     }
 }
 
+/// What should keep playing when the server is back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeExit {
+    ResumeParked,
+    KeepPlaying,
+    FinishDownload,
+}
+
 /// media3's repeat modes, same numbers.
 pub const REPEAT_OFF: u8 = 0;
 pub const REPEAT_ONE: u8 = 1;
@@ -77,9 +85,9 @@ pub struct Playlist {
     last_seq: u64,
     /// Entries queued into an empty list. They shuffle as list songs but can still carry Jam requests.
     first_batch: std::ops::Range<u64>,
-    hand: Vec<Hand>,
+    hand: Arc<Vec<Hand>>,
     /// The play order while shuffling (list indexes, each once); `None`: list order.
-    order: Option<Vec<usize>>,
+    order: Option<Arc<Vec<usize>>>,
     /// Shuffle shown as on: shuffling, or a list pre-shuffled before queueing (weighted shuffle).
     /// [`Self::show_shuffle`] changes it before `order` follows, so until then the two can differ.
     lit: bool,
@@ -233,7 +241,7 @@ impl Playlist {
 
     /// Whether songs added by hand to an empty queue started it, some of them still in it.
     pub fn started_by_hand(&self) -> bool {
-        self.seqs.iter().zip(&self.hand).any(|(s, h)| *h == Hand::No && self.first_batch.contains(s))
+        self.seqs.iter().zip(self.hand.iter()).any(|(s, h)| *h == Hand::No && self.first_batch.contains(s))
     }
 
     /// The list just set was started by hand before it was saved ([`Playlist::started_by_hand`]).
@@ -245,13 +253,12 @@ impl Playlist {
 
     /// The play order when shuffling.
     pub fn shuffle_order(&self) -> Option<&[usize]> {
-        self.order.as_deref()
+        self.order.as_deref().map(Vec::as_slice)
     }
 
     /// The list indexes in the order they play.
     pub fn play_order(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        let n = self.order.as_ref().map_or(self.ids.len(), Vec::len);
-        (0..n).map(move |k| self.order.as_ref().map_or(k, |o| o[k]))
+        (0..self.len()).map(move |k| self.order.as_ref().map_or(k, |o| o[k]))
     }
 
     fn position(&self, i: usize) -> Option<usize> {
@@ -334,7 +341,7 @@ impl Playlist {
     /// The current song and those after it in play order, ignoring repeat.
     pub fn upcoming(&self) -> impl Iterator<Item = usize> + '_ {
         let from = self.cur.and_then(|c| self.position(c)).unwrap_or(self.len());
-        (from..self.len()).filter_map(move |p| self.at_position(p))
+        self.play_order().skip(from)
     }
 
     /// Clears the queue by the user: the songs after the current one in play order go, remembered for
@@ -349,41 +356,42 @@ impl Playlist {
             return after;
         };
         // Each song's turn as it goes, those after it in the list gone already.
-        let turns: Option<Vec<usize>> = self.order.as_ref().map(|order| {
+        let mut turns = self.order.as_ref().map(|order| {
             let mut place = vec![0; order.len()];
             order.iter().enumerate().for_each(|(p, &i)| place[i] = p);
-            let mut gone = Tally::new(order.len());
-            after
-                .iter()
-                .map(|&i| {
-                    let turn = place[i] - gone.before(place[i]);
-                    gone.add(place[i], 1);
-                    turn
-                })
-                .collect()
+            (place, Tally::new(order.len()))
         });
-        self.taken = after.iter().enumerate().map(|(k, &at)| Taken { id: self.ids[at].clone(), at, hand: self.hand(at), turn: turns.as_ref().map(|t| t[k]) }).collect();
+        let ids = Arc::make_mut(&mut self.ids);
+        let mut stays = vec![true; ids.len()];
+        self.taken = after.iter().map(|&at| {
+            let turn = turns.as_mut().map(|(place, gone)| {
+                let p = place[at];
+                gone.add(p, 1);
+                p - gone.before(p)
+            });
+            stays[at] = false;
+            Taken { id: std::mem::take(&mut ids[at]), at, hand: self.hand[at], turn }
+        }).collect();
         // Where each song left is now.
-        let mut stays = vec![true; self.ids.len()];
-        after.iter().for_each(|&i| stays[i] = false);
         let mut left = 0;
-        let now: Vec<usize> = stays
-            .iter()
-            .map(|&s| {
-                left += s as usize;
-                left - s as usize
-            })
-            .collect();
+        let now: Vec<usize> = stays.iter().map(|&s| {
+            let at = left;
+            left += usize::from(s);
+            at
+        }).collect();
         fn only<T>(v: &mut Vec<T>, stays: &[bool]) {
             let mut stays = stays.iter();
             v.retain(|_| *stays.next().expect("one each"));
         }
-        only(Arc::make_mut(&mut self.ids), &stays);
+        only(ids, &stays);
         only(Arc::make_mut(&mut self.seqs), &stays);
-        only(&mut self.hand, &stays);
-        if let Some(order) = self.order.as_mut() {
-            order.retain(|&i| stays[i]);
-            order.iter_mut().for_each(|i| *i = now[*i]);
+        only(Arc::make_mut(&mut self.hand), &stays);
+        if let Some(order) = self.order.as_mut().map(Arc::make_mut) {
+            order.retain_mut(|i| {
+                let keep = stays[*i];
+                *i = now[*i];
+                keep
+            });
         }
         self.cur = Some(now[cur]);
         // A cleared parked song has no successor left in play order.
@@ -411,7 +419,7 @@ impl Playlist {
         self.taken_parked = None;
         // The entry that plays on is part of the new list now.
         self.first_batch = 0..0;
-        self.hand = vec![Hand::No; n];
+        self.hand = Arc::new(vec![Hand::No; n]);
         self.parked = None;
         self.lit = shuffling;
         self.cur = match (n, start) {
@@ -424,7 +432,7 @@ impl Playlist {
             }
             (_, None) => Some(0),
         };
-        self.order = self.cur.filter(|_| shuffling).map(|c| shuffle_around(n, c, 0, |_| Hand::No, seed));
+        self.order = self.cur.filter(|_| shuffling).map(|c| Arc::new(shuffle_around(n, c, 0, |_| Hand::No, seed)));
         self.rev += 1;
         self.cur
     }
@@ -432,11 +440,12 @@ impl Playlist {
     /// Replaces the queue, shuffled into `order` (list indexes, each once) and starting at `start`: the
     /// play order a queue had on another device. An order that does not fit the list is shuffled here.
     pub fn set_in_order(&mut self, ids: Vec<ItemKey>, start: usize, order: Vec<usize>, seed: u64) -> Option<usize> {
-        let n = ids.len();
-        let at = self.set(ids, Some(start), true, seed);
-        if let Some(o) = self.order.as_mut().filter(|_| is_permutation(&order, n)) {
-            *o = order;
+        if !is_permutation(&order, ids.len()) {
+            return self.set(ids, Some(start), true, seed);
         }
+        let at = self.set(ids, Some(start), false, seed);
+        self.lit = true;
+        self.order = at.map(|_| Arc::new(order));
         at
     }
 
@@ -453,10 +462,10 @@ impl Playlist {
             self.moved_to(0);
             return at;
         };
-        let p = place(self.ids.len(), cur, |i| self.hand[i].by_user(), self.order.as_deref(), hand == Hand::Last, count);
+        let p = place(self.ids.len(), cur, |i| self.hand[i].by_user(), self.shuffle_order(), hand == Hand::Last, count);
         self.splice(p.at, ids, hand);
         if let Some(o) = p.order {
-            self.order = Some(o);
+            self.order = Some(Arc::new(o));
         }
         self.rev += 1;
         p.at
@@ -493,7 +502,7 @@ impl Playlist {
     /// another length leaves the marks as they were.
     pub fn mark(&mut self, hands: Vec<Hand>) {
         if hands.len() == self.ids.len() {
-            self.hand = hands;
+            self.hand = Arc::new(hands);
             self.rev += 1;
         }
     }
@@ -509,9 +518,8 @@ impl Playlist {
     pub fn extend(&mut self, ids: Vec<ItemKey>, seed: u64) -> usize {
         let (at, count) = (self.ids.len(), ids.len());
         self.splice(at, ids, Hand::No);
-        if let Some(mut order) = self.order.take() {
-            shuffle_in(&mut order, self.cur, at, count, |i| self.hand[i], seed);
-            self.order = Some(order);
+        if let Some(order) = self.order.as_mut() {
+            shuffle_in(Arc::make_mut(order), self.cur, at, count, |i| self.hand[i], seed);
         }
         self.rev += 1;
         at
@@ -519,16 +527,21 @@ impl Playlist {
 
     /// A plain insert at `at`; under shuffle the songs play after the rest.
     pub fn insert(&mut self, at: usize, ids: Vec<ItemKey>, hand: Hand) {
-        let at = at.min(self.ids.len());
+        self.insert_at_turn(at.min(self.ids.len()), ids, hand, None);
+    }
+
+    /// Keep the list and shuffle positions independent for a restored entry or an offline bridge.
+    fn insert_at_turn(&mut self, at: usize, ids: Vec<ItemKey>, hand: Hand, turn: Option<usize>) {
         let count = ids.len();
         self.splice(at, ids, hand);
-        if let Some(order) = self.order.as_mut() {
+        if let Some(order) = self.order.as_mut().map(Arc::make_mut) {
             for o in order.iter_mut() {
                 if *o >= at {
                     *o += count;
                 }
             }
-            order.extend(at..at + count);
+            let turn = turn.unwrap_or(order.len()).min(order.len());
+            order.splice(turn..turn, at..at + count);
         }
         self.rev += 1;
     }
@@ -539,7 +552,7 @@ impl Playlist {
         let seqs = self.fresh(count);
         Arc::make_mut(&mut self.seqs).splice(at..at, seqs);
         self.list_rev += 1;
-        self.hand.splice(at..at, std::iter::repeat_n(hand, count));
+        Arc::make_mut(&mut self.hand).splice(at..at, std::iter::repeat_n(hand, count));
         for i in [self.cur.as_mut(), self.parked.as_mut()].into_iter().flatten() {
             if *i >= at {
                 *i += count;
@@ -556,16 +569,11 @@ impl Playlist {
         }
         let gone = |i: usize| (from..to).contains(&i);
         let shift = |i: usize| if i >= to { i - (to - from) } else { i };
-        if let Some(c) = self.cur {
-            if gone(c) {
-                let order: Vec<usize> = self.play_order().collect();
-                let p = order.iter().position(|&o| o == c).unwrap_or(0);
-                let after = order[p..].iter().find(|&&o| !gone(o)).or_else(|| order[..p].iter().rev().find(|&&o| !gone(o)));
-                self.cur = after.map(|&i| shift(i));
-            } else {
-                self.cur = Some(shift(c));
-            }
+        if let Some(c) = self.cur.filter(|&c| gone(c)) {
+            let p = self.position(c).unwrap_or(0);
+            self.cur = (p..self.len()).chain((0..p).rev()).filter_map(|i| self.at_position(i)).find(|&i| !gone(i));
         }
+        self.cur = self.cur.map(shift);
         // If the parked song goes, resume at the next surviving entry in play order.
         self.parked = self.parked.and_then(|h| {
             if !gone(h) {
@@ -576,12 +584,13 @@ impl Playlist {
         Arc::make_mut(&mut self.ids).drain(from..to);
         Arc::make_mut(&mut self.seqs).drain(from..to);
         self.list_rev += 1;
-        self.hand.drain(from..to);
-        if let Some(order) = self.order.as_mut() {
-            order.retain(|&o| !gone(o));
-            for o in order.iter_mut() {
+        Arc::make_mut(&mut self.hand).drain(from..to);
+        if let Some(order) = self.order.as_mut().map(Arc::make_mut) {
+            order.retain_mut(|o| {
+                let keep = !gone(*o);
                 *o = shift(*o);
-            }
+                keep
+            });
         }
         // Parked only while the bridge's songs are in.
         if (self.parked.is_some() || self.taken_parked.is_some()) && !self.bridging() {
@@ -627,18 +636,6 @@ impl Playlist {
         let (had, count) = (self.ids.len(), back.len());
         let at: Vec<usize> = back.iter().enumerate().map(|(k, t)| t.at.min(had + k)).collect();
         let parked = self.taken_parked.take().and_then(|h| back.iter().position(|t| t.at == h)).map(|k| at[k]);
-        // Their turns, each counted with those before it back and those after it not.
-        let turns: Option<Vec<usize>> = self.order.is_some().then(|| {
-            let mut free = Tally::new(had + count);
-            (0..had + count).for_each(|p| free.add(p, 1));
-            let mut turns = vec![0; count];
-            for (k, t) in back.iter().enumerate().rev() {
-                let p = free.nth(t.restore_turn(had + k));
-                free.add(p, -1);
-                turns[k] = p;
-            }
-            turns
-        });
         // Where each song that stayed goes.
         let mut now = Vec::with_capacity(had);
         let mut ahead = 0;
@@ -648,24 +645,34 @@ impl Playlist {
             }
             now.push(i + ahead);
         }
+        if let Some(order) = &mut self.order {
+            // Each turn counts the songs restored before it. Undo those placements from the last
+            // to the first, picking from the still free slots in the final play order.
+            let mut free = Tally((0..=had + count).map(|p| p.isolate_lowest_one() as i32).collect());
+            let mut whole = vec![usize::MAX; had + count];
+            for (k, t) in back.iter().enumerate().rev() {
+                let p = free.nth(t.restore_turn(had + k));
+                free.add(p, -1);
+                whole[p] = at[k];
+            }
+            let mut stayed = order.iter().map(|&i| now[i]);
+            whole.iter_mut().filter(|i| **i == usize::MAX).for_each(|i| *i = stayed.next().expect("one each"));
+            *order = Arc::new(whole);
+        }
         fn with<T>(v: &mut Vec<T>, at: &[usize], back: impl Iterator<Item = T>) {
+            if at.first().is_none_or(|&i| i == v.len()) {
+                v.extend(back);
+                return;
+            }
             let n = v.len() + at.len();
             let (mut stayed, mut back, mut next) = (std::mem::take(v).into_iter(), back, at.iter().peekable());
             v.reserve(n);
             v.extend((0..n).filter_map(|i| if next.next_if(|&&a| a == i).is_some() { back.next() } else { stayed.next() }));
         }
-        let hands: Vec<Hand> = back.iter().map(|t| t.hand).collect();
-        with(&mut self.hand, &at, hands.into_iter());
+        with(Arc::make_mut(&mut self.hand), &at, back.iter().map(|t| t.hand));
         with(Arc::make_mut(&mut self.ids), &at, back.into_iter().map(|t| t.id));
         let seqs = self.fresh(count);
         with(Arc::make_mut(&mut self.seqs), &at, seqs);
-        if let (Some(order), Some(turns)) = (self.order.as_mut(), turns) {
-            let mut whole = vec![usize::MAX; had + count];
-            turns.iter().zip(&at).for_each(|(&p, &i)| whole[p] = i);
-            let mut stayed = order.iter().map(|&i| now[i]);
-            whole.iter_mut().filter(|i| **i == usize::MAX).for_each(|i| *i = stayed.next().expect("one each"));
-            *order = whole;
-        }
         self.cur = self.cur.map(|c| now[c]);
         self.parked = parked.or_else(|| self.parked.map(|h| now[h]));
         self.list_rev += 1;
@@ -684,23 +691,14 @@ impl Playlist {
     pub fn restore(&mut self, t: &Taken) -> usize {
         let at = t.at.min(self.ids.len());
         let was_empty = self.ids.is_empty();
-        self.splice(at, vec![t.id.clone()], t.hand);
+        self.insert_at_turn(at, vec![t.id.clone()], t.hand, Some(t.restore_turn(self.len())));
         if self.taken_parked == Some(t.at) {
             self.parked = Some(at);
             self.taken_parked = None;
         }
-        if let Some(order) = self.order.as_mut() {
-            for o in order.iter_mut() {
-                if *o >= at {
-                    *o += 1;
-                }
-            }
-            order.insert(t.restore_turn(order.len()), at);
-        }
         if was_empty {
             self.cur = Some(0);
         }
-        self.rev += 1;
         at
     }
 
@@ -716,13 +714,13 @@ impl Playlist {
         if to == from + 1 {
             if let Some(order) = &mut self.order {
                 let (Some(start), Some(end)) = (order.iter().position(|&i| i == from), order.iter().position(|&i| i == new_index)) else { return };
-                move_within(order, start, start + 1, end);
+                move_within(Arc::make_mut(order).as_mut_slice(), start, start + 1, end);
                 self.rev += 1;
                 return;
             }
         }
         move_within(Arc::make_mut(&mut self.ids).as_mut_slice(), from, to, new_index);
-        move_within(&mut self.hand, from, to, new_index);
+        move_within(Arc::make_mut(&mut self.hand).as_mut_slice(), from, to, new_index);
         move_within(Arc::make_mut(&mut self.seqs).as_mut_slice(), from, to, new_index);
         // Outside the moved range, account for its removal, then its insertion.
         let count = to - from;
@@ -736,8 +734,8 @@ impl Playlist {
         self.list_rev += 1;
         self.cur = self.cur.map(remap);
         self.parked = self.parked.map(remap);
-        for o in self.order.iter_mut().flatten() {
-            *o = remap(*o);
+        if let Some(order) = self.order.as_mut() {
+            Arc::make_mut(order).iter_mut().for_each(|i| *i = remap(*i));
         }
         self.rev += 1;
     }
@@ -756,7 +754,7 @@ impl Playlist {
                 Some(all)
             }
             (false, _) => None,
-        };
+        }.map(Arc::new);
         self.rev += 1;
     }
 
@@ -767,7 +765,7 @@ impl Playlist {
         let Some(o) = self.order.as_mut().filter(|_| is_permutation(&order, n)) else {
             return false;
         };
-        *o = order;
+        *o = Arc::new(order);
         self.rev += 1;
         true
     }
@@ -788,101 +786,71 @@ impl Playlist {
         if ids.is_empty() {
             return None;
         }
-        let (before, starting) = match (self.parked, self.cur) {
-            (Some(h), _) => (h, false),
-            (None, Some(c)) => (c, true),
-            (None, None) => return None,
-        };
+        let before = self.parked.or(self.cur)?;
         let count = ids.len();
-        let pos = self.position(before);
-        self.splice(before, ids, Hand::Bridge);
-        if let Some(order) = self.order.as_mut() {
-            for o in order.iter_mut() {
-                if *o >= before {
-                    *o += count;
-                }
-            }
-            let pos = pos.unwrap_or(order.len());
-            order.splice(pos..pos, before..before + count);
-        }
-        if starting {
+        self.insert_at_turn(before, ids, Hand::Bridge, self.position(before));
+        let seek = self.parked.is_none().then_some(before);
+        if seek.is_some() {
+            self.parked = self.cur.replace(before);
             self.taken_parked = None;
-            self.parked = Some(before + count);
-            self.cur = Some(before);
         }
-        self.rev += 1;
-        Some(Splice { remove: Vec::new(), at: before, count, seek: starting.then_some(before) })
+        Some(Splice { remove: Vec::new(), at: before, count, seek })
     }
 
     /// The song playing is the user's, not one of the bridge's: they skipped out of the bridge.
     pub fn left_bridge(&self) -> bool {
-        self.bridging() && self.cur.is_some_and(|c| self.hand[c] != Hand::Bridge)
+        self.cur.is_some_and(|c| self.hand[c] != Hand::Bridge) && self.bridging()
     }
 
     /// Server back: removes the bridge's songs and plays the parked song.
     pub fn unbridge(&mut self) -> Option<Splice> {
-        // With no successor, removing the current download would select a song from history.
-        // Let it finish just as when the server answers during a bridge song.
-        if self.parked.is_none() && !self.left_bridge() {
-            return self.shorten_bridge();
-        }
-        self.end_bridge(self.parked.is_some())
+        // With no successor, resuming would select a song from history. Let the current download
+        // finish just as when the server answers during a bridge song.
+        self.end_bridge(match self.parked {
+            Some(_) => BridgeExit::ResumeParked,
+            None if self.left_bridge() => BridgeExit::KeepPlaying,
+            None => BridgeExit::FinishDownload,
+        })
     }
 
     /// Server back after the user left the bridge: removes the bridge's songs; the song playing goes on.
     pub fn leave_bridge(&mut self) -> Option<Splice> {
-        self.end_bridge(false)
+        self.end_bridge(BridgeExit::KeepPlaying)
     }
 
     /// Server back while a bridge song plays: the bridge's other songs go, so the parked song is next.
     /// That one ends the bridge as a song of the user's does ([`Playlist::left_bridge`]).
     pub fn shorten_bridge(&mut self) -> Option<Splice> {
-        let c = self.cur.filter(|&c| self.hand[c] == Hand::Bridge)?;
-        let runs = self.bridge_runs(Some(c));
-        if runs.is_empty() {
-            return None;
-        }
-        for &(from, to) in &runs {
-            self.remove(from, to);
-        }
-        self.rev += 1;
-        Some(Splice { remove: runs, at: 0, count: 0, seek: None })
+        self.end_bridge(BridgeExit::FinishDownload)
     }
 
-    /// The runs of the bridge's songs but `except`, last first, for removing in turn.
-    fn bridge_runs(&self, except: Option<usize>) -> Vec<(usize, usize)> {
+    fn end_bridge(&mut self, exit: BridgeExit) -> Option<Splice> {
+        let except = match exit {
+            BridgeExit::FinishDownload => Some(self.cur.filter(|&c| self.hand[c] == Hand::Bridge)?),
+            _ => None,
+        };
+        // Remove contiguous runs last first, so earlier indexes stay valid.
         let mut runs: Vec<(usize, usize)> = Vec::new();
-        for (i, h) in self.hand.iter().enumerate() {
+        for (i, h) in self.hand.iter().enumerate().rev() {
             if *h == Hand::Bridge && Some(i) != except {
                 match runs.last_mut() {
-                    Some((_, to)) if *to == i => *to = i + 1,
+                    Some((from, _)) if *from == i + 1 => *from = i,
                     _ => runs.push((i, i + 1)),
                 }
             }
         }
-        runs.reverse();
-        runs
-    }
-
-    fn end_bridge(&mut self, resume_parked: bool) -> Option<Splice> {
-        if !self.bridging() {
+        if runs.is_empty() {
             return None;
         }
-        let runs = self.bridge_runs(None);
-        // Make the parked song current first so removing the bridge does not move it.
-        if let Some(h) = self.parked.filter(|_| resume_parked) {
-            self.cur = Some(h);
+        // Removing the final download clears the parked index. Follow its entry as current first.
+        if exit == BridgeExit::ResumeParked {
+            self.cur = self.parked;
         }
         for &(from, to) in &runs {
             self.remove(from, to);
         }
-        let parked = self.parked.take();
-        let seek = if resume_parked { parked.or(self.cur) } else { None };
-        if seek.is_some() {
-            self.cur = seek;
-        }
         self.rev += 1;
-        Some(Splice { remove: runs, at: 0, count: 0, seek })
+        Some(Splice { remove: runs, at: 0, count: 0, seek: self.cur.filter(|_| exit == BridgeExit::ResumeParked) })
     }
 
     pub fn set_repeat(&mut self, mode: u8) {
@@ -1152,8 +1120,13 @@ mod tests {
         p.moved_to(1);
         p.set_shuffle(true, 5);
         assert!(Arc::ptr_eq(&played.ids, &p.ids) && Arc::ptr_eq(&played.seqs, &p.seqs), "until the list itself changes");
+        let shuffled = p.to_play();
+        assert!(Arc::ptr_eq(&shuffled.hand, &p.hand));
+        assert!(Arc::ptr_eq(shuffled.order.as_ref().unwrap(), p.order.as_ref().unwrap()));
         p.remove(2, 3);
         assert_eq!((played.len(), p.len()), (3, 2));
+        assert_eq!(shuffled.play_order().count(), 3);
+        assert_eq!(shuffled.hand.len(), 3);
     }
 
     #[test]

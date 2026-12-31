@@ -17,7 +17,7 @@ struct Sketch: View {
     @State private var shown = false
 
     var body: some View {
-        let d = takenJSON(nori_ios_sketch(kind)) as? [String: Any] ?? [:]
+        let d = takenValue(nori_ios_sketch(kind)) as? [String: Any] ?? [:]
         // Under a hero its own head stands already.
         let parts = (d["parts"] as? [[String: Int]] ?? []).filter { $0["p"] != 0 }
         VStack(alignment: .leading, spacing: 0) {

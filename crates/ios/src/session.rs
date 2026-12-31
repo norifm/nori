@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use nori_core::profiles::CurveNotice;
-use nori_core::remote::{Discovery, JamCall};
+use nori_core::remote::Discovery;
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::settings::StoredPrefs;
@@ -90,26 +90,28 @@ pub const REPORT_IMPORTED: i32 = 29;
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 /// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
 pub const REPORT_SYNC: i32 = 31;
-/// Someone knocks at the jam this iPhone is an admin in. [`Report::text`] is their name.
-pub const REPORT_JAM_KNOCK: i32 = 32;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
 pub const STATE_PAUSED: i32 = 2;
 pub const STATE_ENDED: i32 = 3;
 
-/// One report. `id` and `text` are valid only for the duration of the callback.
+/// Only the C callback sees pointers, valid for that call. Until then reports own or borrow their strings.
 #[repr(C)]
-pub struct Report {
+#[derive(Default)]
+pub struct Report<T = *const c_char, V = *const serde_json::Value> {
     pub kind: i32,
     pub state: i32,
     pub index: i32,
     pub ms: i64,
     pub jumps: u64,
     pub flag: i32,
-    pub id: *const c_char,
-    pub text: *const c_char,
+    pub id: T,
+    pub text: T,
+    pub fields: V,
 }
+
+type Packed = Report<String, Option<serde_json::Value>>;
 
 pub type ReportFn = unsafe extern "C" fn(*const Report);
 
@@ -162,72 +164,43 @@ fn deliver() {
             q.drain(..).collect()
         };
         for said in batch {
-            deliver_one(said);
+            if let Some(report) = pack(said) {
+                emit(report);
+            }
         }
     }
-}
-
-fn deliver_one(said: Said) {
-    match &said {
-        Said::Engine(Event::Song { index, .. }) => {
-            with_session(|s| crate::pages::warm_around(s, *index));
-        }
-        Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
-        // The index's answer to the words typed, for the search page.
-        Said::Search(v) => return crate::pages::search_indexed(v),
-        Said::JamCalled(call) => return report(crate::phone::REPORT_JAM_CALLED, 0, 0, &crate::phone::called(call).to_string()),
-        Said::Overridden => return report(crate::phone::REPORT_SETTINGS, 0, 0, ""),
-        Said::Rules => return report(crate::phone::REPORT_RULES, 0, 0, ""),
-        Said::Pictured => return report(crate::phone::REPORT_PICTURED, 0, 0, ""),
-        Said::Working => return report(crate::phone::REPORT_WORKING, 0, 0, ""),
-        Said::Syncing => return report(crate::phone::REPORT_SYNCING, 0, 0, ""),
-        // The state events say what these do to the music; the app draws nothing of them.
-        Said::Engine(Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) => return,
-        _ => {}
-    }
-    emit_packed(pack(said));
 }
 
 /// A report of the app's own (a jam joined or left), from any thread: `flag`, `index` and `text` as its
 /// kind says.
 pub(crate) fn report(kind: i32, flag: i32, index: i32, text: &str) {
-    emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(""), text: c(text) });
+    report_of(kind, flag, index, "", text);
 }
 
 /// [`report`] about `id`.
 pub(crate) fn report_of(kind: i32, flag: i32, index: i32, id: &str, text: &str) {
-    emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(id), text: c(text) });
+    emit(Report { kind, flag, index, id, text, ..Report::default() });
 }
 
-fn emit_packed(packed: Packed) {
+/// A structured report. The callback borrows the fields for this call only.
+pub(crate) fn report_fields(kind: i32, flag: i32, id: &str, fields: serde_json::Value) {
+    emit(Report { kind, flag, id, fields: Some(fields), ..Report::default() });
+}
+
+fn emit(p: Report<impl AsRef<str>, Option<serde_json::Value>>) {
     let cb = *HOOK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(cb) = cb else { return };
+    let (id, text) = (c(p.id.as_ref()), c(p.text.as_ref()));
     let report = Report {
-        kind: packed.kind,
-        state: packed.state,
-        index: packed.index,
-        ms: packed.ms,
-        jumps: packed.jumps,
-        flag: packed.flag,
-        id: packed.id.as_ptr(),
-        text: packed.text.as_ptr(),
+        kind: p.kind, state: p.state, index: p.index, ms: p.ms, jumps: p.jumps, flag: p.flag,
+        id: id.as_ptr(), text: text.as_ptr(), fields: p.fields.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
     };
+    // SAFETY: nori_ios_on_report registers a live callback. The strings and fields outlive the call.
     unsafe { cb(&report) };
 }
 
-struct Packed {
-    kind: i32,
-    state: i32,
-    index: i32,
-    ms: i64,
-    jumps: u64,
-    flag: i32,
-    id: CString,
-    text: CString,
-}
-
 pub(crate) fn c(s: &str) -> CString {
-    CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
+    CString::new(s.replace('\0', " ")).unwrap_or_default()
 }
 
 fn ix(i: usize) -> i32 {
@@ -243,119 +216,83 @@ fn state_code(s: State) -> i32 {
     }
 }
 
-fn pack(said: Said) -> Packed {
-    let mut p = Packed {
-        kind: REPORT_NOTE,
-        state: 0,
-        index: 0,
-        ms: 0,
-        jumps: 0,
-        flag: 0,
-        id: c(""),
-        text: c(""),
-    };
-    match said {
-        Said::Engine(e) => pack_event(&mut p, &e),
-        Said::Lyrics(now) => {
-            p.kind = REPORT_LYRICS;
-            p.id = c(&now.song().map(|k| k.text().into_owned()).unwrap_or_default());
-        }
-        Said::Note(n) => {
-            p.kind = REPORT_NOTE;
-            let (code, value, detail) = note(n);
-            p.flag = code;
-            p.index = value;
-            p.text = c(&detail);
-        }
-        Said::Reachable(Ok(())) => {
-            p.kind = REPORT_REACHABLE;
-            p.flag = 1;
-        }
-        Said::Reachable(Err(e)) => {
-            p.kind = REPORT_REACHABLE;
-            p.text = c(&e.to_string());
-        }
-        Said::Remote => p.kind = REPORT_REMOTE,
-        // Reported as the guest profile is dropped (jam::left).
-        Said::JamEnded { .. } => {}
-        // Reported before, with what it asks (deliver_one).
-        Said::JamCalled(JamCall::Song { .. }) => {}
-        Said::JamCalled(JamCall::Knock { name, .. }) => {
-            p.kind = REPORT_JAM_KNOCK;
-            p.text = c(&name);
-        }
-        Said::Volume(v) => {
-            p.kind = REPORT_VOLUME;
-            p.ms = (v * 1000.0).round() as i64;
-        }
-        Said::Starred => p.kind = REPORT_STARRED,
-        Said::Imported => p.kind = REPORT_IMPORTED,
-        // Dropped before (deliver_one).
-        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing => {}
-        Said::AnalysisOffer(o) => {
-            p.kind = REPORT_ANALYSIS_OFFER;
-            p.index = o.songs as i32;
-            p.ms = o.minutes.into();
-            p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed) | i32::from(o.heavy) << 1;
-        }
-        Said::DownloadAsk(id, _) | Said::DownloadMobile(id, _) => {
-            let mobile = matches!(said, Said::DownloadMobile(..));
-            p.kind = REPORT_DOWNLOAD_ASK;
-            p.id = c(&id.to_string());
-            if let Said::DownloadAsk(_, a) | Said::DownloadMobile(_, Some(a)) = said {
-                p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
-                p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
-                p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
-                p.flag = i32::from(a.fits);
-            }
-            p.flag |= i32::from(mobile) << 1;
-        }
-        Said::Curve { arrival, notice } => {
-            p.kind = REPORT_CURVE;
-            p.jumps = arrival;
-            let (output, curve, offer) = match &notice {
-                CurveNotice::Offer { output, entry } => (output, &entry.name, true),
-                CurveNotice::Applied { output, curve, .. } => (output, curve, false),
-            };
-            p.flag = i32::from(offer);
-            p.id = c(output);
-            p.text = c(curve);
-        }
-    }
-    p
+fn plain(kind: i32) -> Packed {
+    Report { kind, ..Report::default() }
 }
 
-fn pack_event(p: &mut Packed, e: &Event) {
-    match e {
-        Event::State(s) => {
-            p.kind = REPORT_STATE;
-            p.state = state_code(*s);
-            crate::sync::playing(p.state == STATE_PLAYING);
+/// Dispatch once per message. Search results and the end of a jam have their own callbacks.
+fn pack(said: Said) -> Option<Packed> {
+    Some(match said {
+        Said::Engine(e) => return pack_event(e),
+        Said::Lyrics(now) => Report { id: now.song().map(|k| k.text().into_owned()).unwrap_or_default(), ..plain(REPORT_LYRICS) },
+        Said::Note(n) => {
+            let (flag, index, text) = note(n);
+            Report { flag, index, text, ..plain(REPORT_NOTE) }
         }
-        Event::Song {
-            index, id, jumps, ..
-        } => {
-            p.kind = REPORT_SONG;
-            p.index = ix(*index);
-            p.jumps = *jumps;
-            p.id = c(&id.text());
+        Said::Reachable(Ok(())) => Report { flag: 1, ..plain(REPORT_REACHABLE) },
+        Said::Reachable(Err(e)) => Report { text: e.to_string(), ..plain(REPORT_REACHABLE) },
+        Said::Remote => plain(REPORT_REMOTE),
+        Said::JamEnded { host } => {
+            crate::jam::left(Some(host));
+            return None;
         }
-        Event::Looped {
-            index, id, jumps, ..
-        } => {
-            p.kind = REPORT_LOOPED;
-            p.index = ix(*index);
-            p.jumps = *jumps;
-            p.id = c(&id.text());
+        Said::Search(v) => {
+            crate::pages::search_indexed(&v);
+            return None;
         }
-        Event::Position { index, ms, jumps, .. } => {
-            p.kind = REPORT_POSITION;
-            p.index = ix(*index);
-            p.ms = *ms;
-            p.jumps = *jumps;
+        Said::JamCalled(call) => Report { fields: Some(crate::phone::called(&call)), ..plain(crate::phone::REPORT_JAM_CALLED) },
+        Said::Volume(v) => Report { ms: (v * 1000.0).round() as i64, ..plain(REPORT_VOLUME) },
+        Said::Starred => plain(REPORT_STARRED),
+        Said::Imported => plain(REPORT_IMPORTED),
+        Said::Overridden => plain(crate::phone::REPORT_SETTINGS),
+        Said::Rules => plain(crate::phone::REPORT_RULES),
+        Said::Pictured => plain(crate::phone::REPORT_PICTURED),
+        Said::Working => plain(crate::phone::REPORT_WORKING),
+        Said::Syncing => plain(crate::phone::REPORT_SYNCING),
+        Said::NetworkBack | Said::Update(_) => return None,
+        Said::AnalysisOffer(o) => Report {
+            index: o.songs as i32, ms: o.minutes.into(),
+            flag: i32::from(o.reason == nori_core::automix::AnalysisReason::Changed) | i32::from(o.heavy) << 1,
+            ..plain(REPORT_ANALYSIS_OFFER)
+        },
+        Said::DownloadAsk(id, a) => download_report(id, Some(a), false),
+        Said::DownloadMobile(id, a) => download_report(id, a, true),
+        Said::Curve { arrival, notice } => {
+            let (flag, id, text) = match notice {
+                CurveNotice::Offer { output, entry } => (1, output, entry.name),
+                CurveNotice::Applied { output, curve, .. } => (0, output, curve),
+            };
+            Report { jumps: arrival, flag, id, text, ..plain(REPORT_CURVE) }
         }
+    })
+}
+
+/// A download asked about only for using mobile data comes without a size.
+fn download_report(request: u64, size: Option<nori_core::transfers::DownloadAsk>, mobile: bool) -> Packed {
+    let mut report = Report { id: request.to_string(), flag: i32::from(mobile) << 1, ..plain(REPORT_DOWNLOAD_ASK) };
+    if let Some(a) = size {
+        report.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
+        report.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
+        report.text = a.free_bytes.map(|f| f.to_string()).unwrap_or_default();
+        report.flag |= i32::from(a.fits);
+    }
+    report
+}
+
+fn pack_event(e: Event) -> Option<Packed> {
+    Some(match e {
+        Event::State(state) => {
+            crate::sync::playing(state == State::Playing);
+            Report { state: state_code(state), ..plain(REPORT_STATE) }
+        }
+        Event::Song { index, id, jumps, .. } => {
+            with_session(|s| crate::pages::warm_around(s, index));
+            Report { index: ix(index), jumps, id: id.text().into_owned(), ..plain(REPORT_SONG) }
+        }
+        Event::Looped { index, id, jumps, .. } => Report { index: ix(index), jumps, id: id.text().into_owned(), ..plain(REPORT_LOOPED) },
+        Event::Position { index, ms, jumps, .. } => Report { index: ix(index), ms, jumps, ..plain(REPORT_POSITION) },
         Event::Error { id, kind, message } => {
-            p.flag = match kind {
+            let flag = match kind {
                 PlaybackError::Output => 1,
                 PlaybackError::Network => 2,
                 PlaybackError::Source => 3,
@@ -365,52 +302,23 @@ fn pack_event(p: &mut Packed, e: &Event) {
                 PlaybackError::SignIn => 7,
                 PlaybackError::Blocked => 8,
             };
-            p.kind = REPORT_ERROR;
-            p.id = c(&id.as_ref().map(|k| k.text().into_owned()).unwrap_or_default());
-            p.text = c(message);
+            Report { flag, id: id.map(|k| k.text().into_owned()).unwrap_or_default(), text: message, ..plain(REPORT_ERROR) }
         }
-        Event::Output { name } => {
-            p.kind = REPORT_OUTPUT;
-            p.text = c(name);
-        }
-        Event::Buffering(on) => {
-            p.kind = REPORT_BUFFERING;
-            p.flag = i32::from(*on);
-        }
-        Event::Stopped { plays } => {
-            p.kind = REPORT_STOPPED;
-            p.jumps = *plays;
-        }
-        Event::Title(t) => {
-            p.kind = REPORT_TITLE;
-            p.text = c(&t.title);
-        }
-        Event::Mixing(on) => {
-            p.kind = REPORT_MIXING;
-            p.flag = i32::from(*on);
-        }
-        Event::Bridge { plays } => {
-            p.kind = REPORT_BRIDGE;
-            p.jumps = *plays;
-        }
-        Event::Placed { index, ms } => {
-            p.kind = REPORT_PLACED;
-            p.index = ix(*index);
-            p.ms = *ms;
-        }
-        Event::Awake(on) => {
-            p.kind = REPORT_AWAKE;
-            p.flag = i32::from(*on);
-        }
-        Event::Waiting(on) => {
-            p.kind = REPORT_WAITING;
-            p.flag = i32::from(*on);
-        }
+        Event::Output { name } => Report { text: name, ..plain(REPORT_OUTPUT) },
+        Event::Buffering(on) => Report { flag: on.into(), ..plain(REPORT_BUFFERING) },
+        Event::Stopped { plays } => Report { jumps: plays, ..plain(REPORT_STOPPED) },
+        Event::Title(t) => Report { text: t.title, ..plain(REPORT_TITLE) },
+        Event::Mixing(on) => Report { flag: on.into(), ..plain(REPORT_MIXING) },
+        Event::Bridge { plays } => Report { jumps: plays, ..plain(REPORT_BRIDGE) },
+        Event::Placed { index, ms } => Report { index: ix(index), ms, ..plain(REPORT_PLACED) },
+        Event::Awake(on) => Report { flag: on.into(), ..plain(REPORT_AWAKE) },
+        Event::Waiting(on) => Report { flag: on.into(), ..plain(REPORT_WAITING) },
         // Listening along paused or played here, or the host did: the jam's controls are read again.
-        Event::Following(_) => p.kind = REPORT_REMOTE,
-        Event::Mixes { .. } => p.kind = REPORT_MIX_OUT,
-        Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. } => {}
-    }
+        Event::Following(_) => plain(REPORT_REMOTE),
+        Event::Mixes { .. } => plain(REPORT_MIX_OUT),
+        // The state events already say what these do to playback.
+        Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. } => return None,
+    })
 }
 
 pub const NOTE_QUEUED_NEXT: i32 = 1;
@@ -647,7 +555,7 @@ fn start_queue(
         *slot = Some(session.clone());
     }
     // A path change before installation only updated the HTTP transport. Sample it now, when
-    // subsequent changes can also reach the workers through nori_ios_network_back.
+    // subsequent changes can also reach the workers through nori_ios_network_changed.
     session.begin_downloads();
     if !offline {
         session.check();
@@ -767,10 +675,10 @@ impl Turns {
     }
 }
 
-/// A door's answer to opening a profile with `open`: NULL once open; otherwise JSON to free, `{kind,
+/// A door's answer to opening a profile with `open`: NULL once open; otherwise owned result, `{kind,
 /// said}`: why, as far as the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what
 /// went wrong in English. A panic is a failure too, never an open.
-fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut c_char {
+fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut serde_json::Value {
     let opened = nori_core::door::door_or(Err(OpenError::Other("opening stopped on a bug".into())), open);
     let Err(e) = opened else { return std::ptr::null_mut() };
     let kind = match e.unopened() {
@@ -779,7 +687,7 @@ fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut c_char {
         nori_core::Unopened::NoProvider => "noProvider",
         nori_core::Unopened::Other => "other",
     };
-    c(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string()).into_raw()
+    crate::value::owned(serde_json::json!({ "kind": kind, "said": e.to_string() }))
 }
 
 fn text(p: *const c_char) -> Option<String> {
@@ -847,7 +755,7 @@ pub unsafe extern "C" fn nori_ios_on_report(cb: Option<ReportFn>) {
 pub unsafe extern "C" fn nori_ios_open(
     data_dir: *const c_char,
     server_id: *const c_char,
-) -> *mut c_char {
+) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         open_answer(|| {
             let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
@@ -879,7 +787,7 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         open_answer(|| {
             let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
@@ -1043,13 +951,22 @@ pub extern "C" fn nori_ios_foreground() {
     })
 }
 
-/// A network came up: a connection to the sync server or a nearby device that waits out a drop is tried
-/// at once, one that looks open is checked.
+/// Update the cost first. A route back online also retries dropped connections.
 #[no_mangle]
-pub extern "C" fn nori_ios_network_back() {
+pub extern "C" fn nori_ios_network_changed(online: bool, metered: bool) {
     nori_core::door::door(|| {
-        crate::sync::network_back();
-        with_session(|s| s.network_back());
+        use nori_core::transport::Network;
+        let network = match (online, metered) {
+            (false, _) => Network::Offline,
+            (true, true) => Network::Metered,
+            (true, false) => Network::Unmetered,
+        };
+        nori_http::set_network(network);
+        with_session(|s| s.network_cost_changed());
+        if online {
+            crate::sync::network_back();
+            with_session(|s| s.network_back());
+        }
     })
 }
 
@@ -1098,7 +1015,7 @@ mod tests {
             .map(|kind| {
                 let p = super::pack(super::Said::Engine(super::Event::Error {
                     id: None, kind, message: "diagnostic".into(),
-                }));
+                })).unwrap();
                 assert_eq!(p.kind, REPORT_ERROR);
                 p.flag
             })
@@ -1107,18 +1024,38 @@ mod tests {
     }
 
     #[test]
+    fn a_mobile_download_can_ask_without_a_size_estimate() {
+        use super::{pack, Said, REPORT_DOWNLOAD_ASK};
+        let ask = nori_core::transfers::DownloadAsk { songs: 9, bytes: 42, free_bytes: Some(50), fits: true };
+        let p = pack(Said::DownloadAsk(7, ask.clone())).unwrap();
+        assert_eq!((p.kind, p.flag, p.index, p.ms, p.id.as_str(), p.text.as_str()), (REPORT_DOWNLOAD_ASK, 1, 9, 42, "7", "50"));
+        let p = pack(Said::DownloadMobile(8, Some(ask))).unwrap();
+        assert_eq!((p.flag, p.index, p.id.as_str()), (3, 9, "8"));
+        let p = pack(Said::DownloadMobile(9, None)).unwrap();
+        assert_eq!((p.kind, p.flag, p.index, p.id.as_str()), (REPORT_DOWNLOAD_ASK, 2, 0, "9"));
+    }
+
+    #[test]
+    fn a_jam_knock_names_the_member_to_admit() {
+        let knock = nori_core::remote::JamCall::Knock { member: "m".into(), name: "Sam".into() };
+        let p = super::pack(super::Said::JamCalled(knock)).unwrap();
+        assert_eq!(p.kind, crate::phone::REPORT_JAM_CALLED);
+        assert_eq!(p.fields.unwrap(), serde_json::json!({"member":"m", "name":"Sam"}));
+    }
+
+    #[test]
     fn failed_notes_report_the_cause() {
         use nori_core::{transport::{FailureKind, NetError}, CoreError};
         use super::{pack, Note, Said};
         let p = pack(Said::Note(Note::SongsFailed(NetError::Transport {
             kind: FailureKind::Timeout, detail: None,
-        })));
+        }))).unwrap();
         assert_eq!((p.flag, p.index), (super::NOTE_SONGS_FAILED, crate::account::LOGIN_TIMEOUT));
         let p = pack(Said::Note(Note::DownloadFailed(CoreError::Db {
             reason: "storage is full".into(),
-        })));
+        }))).unwrap();
         assert_eq!((p.flag, p.index), (super::NOTE_DOWNLOAD_FAILED, crate::account::LOGIN_DATABASE));
-        assert_eq!(p.text.to_str().unwrap(), "storage is full");
+        assert_eq!(p.text, "storage is full");
     }
 
     struct Sink {
@@ -1261,9 +1198,7 @@ mod tests {
 
     fn album_order() -> String {
         let raw = crate::pages::nori_ios_sorts(crate::pages::PAGE_ALBUMS);
-        let v: serde_json::Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
-        unsafe { crate::nori_ios_free(raw) };
+        let v = unsafe { crate::value::take(raw) };
         v["now"].as_str().unwrap().to_string()
     }
 
@@ -1324,7 +1259,6 @@ mod tests {
 
     #[test]
     fn a_switch_to_mobile_while_opening_holds_the_saved_queue() {
-        use serde_json::json;
         let _one = one_session();
         hear_reports();
         let dir = nori_testdir::TempDir::new("ios-opening-network");
@@ -1335,15 +1269,13 @@ mod tests {
         super::held().unwrap().core.download_queue(vec![song("saved")]).unwrap();
         super::close();
 
-        let ask = crate::phone::ask_for_test;
-        ask(json!({ "ask": "network", "kind": "unmetered" }));
+        super::nori_ios_network_changed(true, false);
         super::start_opening(dir.path(), profile(), output(), false, None, None, |o| {
             let session = super::Session::prepare(o)?;
             assert_eq!(session.core.download_counts().pending, 1);
             assert!(session.progress().is_none(), "the saved queue has not started yet");
             assert!(super::held().is_none());
-            ask(json!({ "ask": "network", "kind": "metered" }));
-            super::nori_ios_network_back();
+            super::nori_ios_network_changed(true, true);
             Ok(session)
         }).unwrap();
         let session = super::held().unwrap();
@@ -1370,7 +1302,7 @@ mod tests {
         let retry = || ask(json!({ "ask": "downloadsRetry", "list": list, "index": 0 }));
 
         let _restore = RestoreNetwork;
-        ask(json!({ "ask": "network", "kind": "metered" }));
+        super::nori_ios_network_changed(true, true);
         let from = mark();
         ask(json!({ "ask": "downloadsRetryFailed" }));
         let all = expect(from, super::REPORT_DOWNLOAD_ASK, |_| true);
@@ -1387,7 +1319,7 @@ mod tests {
         crate::pages::nori_ios_download_answer(prompt.id.parse().unwrap(), 1);
         assert_eq!(s.core.download_counts().pending, 0, "Stop wins over a late yes");
 
-        ask(json!({ "ask": "network", "kind": "unmetered" }));
+        super::nori_ios_network_changed(true, false);
         retry();
         assert_eq!(s.core.download_counts().pending, 0, "a stale Retry cannot queue a new download");
     }
@@ -1454,14 +1386,34 @@ mod tests {
     }
 
     #[test]
+    fn a_running_download_carries_its_progress_and_a_waiting_one_none() {
+        use nori_core::{transfers::{DOWNLOADING, QUEUED}, ItemKey};
+        let _one = one_session();
+        let dir = nori_testdir::TempDir::new("ios-progress");
+        let _close = Close;
+        let (_unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), profile(), Box::new(out), true, None, None, clock).unwrap();
+        super::with_session(|s| s.core.transfers().with(|t| {
+            t.followed(&ItemKey::own("a"), DOWNLOADING, 0);
+            t.followed(&ItemKey::own("b"), QUEUED, 0);
+            let slot = t.open(&ItemKey::own("a"), 0);
+            t.note(slot, 1000, 450, 1_000);
+        }));
+        let reply = crate::phone::ask_for_test(serde_json::json!({ "ask": "downloading" }));
+        let marks = &reply["value"]["marks"];
+        assert_eq!(marks["a"]["facts"][0], 45);
+        assert!(marks["b"]["facts"].is_null());
+    }
+
+    #[test]
     fn downloaded_albums_and_covers_work_offline() {
         use crate::pages::{nori_ios_on_page, nori_ios_read, nori_ios_tap_song, PAGE_DOWNLOADS, PAGE_DOWNLOADED_ALBUM, nori_ios_cover, nori_ios_on_cover, nori_ios_cover_release};
         use serde_json::Value;
         struct PageReply { token: u64, value: Value }
         struct Picture { token: u64, width: u32, height: u32, pixels: Vec<u8>, stand_in: bool }
         static PAGES: OnceLock<(Mutex<Vec<PageReply>>, Condvar)> = OnceLock::new();
-        unsafe extern "C" fn page(token: u64, text: *const std::ffi::c_char) {
-            let value = serde_json::from_str(&copy_c(text)).unwrap();
+        unsafe extern "C" fn page(token: u64, page: *const Value) {
+            let value = unsafe { crate::value::copy(page) };
             let (got, changed) = PAGES.get().unwrap();
             got.lock().unwrap().push(PageReply { token, value });
             changed.notify_all();
@@ -1505,6 +1457,20 @@ mod tests {
         unsafe { nori_ios_on_page(Some(page)); nori_ios_read(77, PAGE_DOWNLOADS, std::ptr::null()); }
         let downloads = answer(77);
         assert!(downloads.get("error").is_none(), "{downloads}");
+        unsafe { nori_ios_read(82, PAGE_DOWNLOADS, c"songs".as_ptr()); }
+        let all = answer(82);
+        assert_eq!(all["kind"], "songs");
+        let rows = all["sections"][0]["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (i, row) in rows.iter().enumerate() {
+            let song = crate::pages::list_song(all["list"].as_u64().unwrap(), i).unwrap();
+            assert_eq!(row["id"], song.id);
+        }
+        // An unavailable filter falls back to All, which only lists loose songs below the albums.
+        unsafe { nori_ios_read(83, PAGE_DOWNLOADS, c"playlists".as_ptr()); }
+        let fallback = answer(83);
+        assert!(fallback["kind"].is_null());
+        assert_eq!(fallback["sections"], downloads["sections"]);
         // The queue's page has each section and how many more it holds; nothing waits, so stopping asks nothing.
         unsafe { nori_ios_read(76, crate::pages::PAGE_DOWNLOADING, std::ptr::null()) };
         let queue = answer(76);
@@ -1579,7 +1545,7 @@ mod tests {
         let playlist = core.mixed_playlist_create("P".into(), vec![song("z"), song("a"), song("z"), song("b")]).unwrap();
         let detail = || core.mixed_playlist(playlist.id.clone()).unwrap().unwrap();
         let order = playlist_song_order_kept(playlist.clone(), PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false });
-        let page = crate::pages::playlist_page(&client, 88, &detail(), [(order.key, order.value)].into(), true, true);
+        let page = crate::pages::playlist_page(&client, 88, detail(), [(order.key, order.value)].into(), true, true);
         let list = page["list"].as_u64().unwrap();
         let rows = || detail().songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
         let edit = || nori_ios_playlist_edit(list, 3, 4); // The second z in a, b, z, z.
@@ -1624,7 +1590,7 @@ mod tests {
         // A page read may deliver its answer even after the reopen forgot the old lists.
         let mut queue = |client, filling| {
             detail.filling = filling;
-            let page = playlist_page(client, 82, &detail, Default::default(), true, true);
+            let page = playlist_page(client, 82, detail.clone(), Default::default(), true, true);
             nori_ios_enqueue_list(page["list"].as_u64().unwrap(), -1, 0);
             tasks.settle();
             current.core().session.snapshot().1
@@ -1705,19 +1671,14 @@ mod tests {
                 unit
             };
             let _first = open();
-            let play = std::thread::spawn(|| {
-                let raw = crate::pages::nori_ios_shuffle_library(0);
-                let result = copy_c(raw);
-                unsafe { crate::nori_ios_free(raw) };
-                result
-            });
+            let play = std::thread::spawn(|| answer(crate::pages::nori_ios_shuffle_library(0)));
             let reply = shuffle.recv_timeout(nori_testdir::STUCK).expect("shuffle requested");
             let _second = reopen.then(|| {
                 super::close();
                 open()
             });
             send_reply(reply, r#"{"subsonic-response":{"status":"ok","version":"1.16.1","randomSongs":{"song":[{"id":"x","title":"Late","duration":20,"suffix":"wav"}]}}}"#);
-            assert_eq!(play.join().unwrap(), r#"{"value":true}"#);
+            assert_eq!(play.join().unwrap(), serde_json::json!({ "value": true }));
             let expected = if reopen { vec![] } else { vec![nori_core::ItemKey::own("x")] };
             assert_eq!(super::held().unwrap().core.session.snapshot().1, expected);
         }
@@ -1772,9 +1733,8 @@ mod tests {
         let path = CString::new(empty.path().to_str().unwrap()).unwrap();
         let err = unsafe { super::nori_ios_open(path.as_ptr(), std::ptr::null()) };
         assert!(!err.is_null());
-        let msg = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
-        unsafe { crate::nori_ios_free(err) };
-        assert!(msg.contains("no saved server"), "{msg}");
+        let msg = unsafe { crate::value::take(err) };
+        assert_eq!(msg["said"], "no saved server");
         assert!(super::held().is_none());
 
         let dir = nori_testdir::TempDir::new("ios-play");
@@ -1868,12 +1828,11 @@ mod tests {
         assert_eq!(album_order(), "newest");
 
         let kinds = crate::pages::nori_ios_presets();
-        let bass = serde_json::from_str::<Vec<u8>>(unsafe { CStr::from_ptr(kinds) }.to_str().unwrap())
+        let bass = serde_json::from_value::<Vec<u8>>(unsafe { crate::value::take(kinds) })
             .unwrap()
             .iter()
             .position(|k| *k == nori_core::PresetKind::BassBoost as u8)
             .unwrap();
-        unsafe { crate::nori_ios_free(kinds) };
         assert_eq!(crate::pages::nori_ios_preset(bass as u32), 1);
         assert_eq!(crate::pages::nori_ios_preset(bass as u32), 0, "the same curve again changes nothing");
         assert_eq!(crate::pages::nori_ios_preset(999), 0);
@@ -1928,14 +1887,9 @@ mod tests {
         queue.settings.writer.flush();
         super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::prepare).unwrap();
 
-        let json = |p: *mut std::ffi::c_char| -> serde_json::Value {
-            let v = serde_json::from_str(unsafe { CStr::from_ptr(p) }.to_str().unwrap()).unwrap();
-            unsafe { crate::nori_ios_free(p) };
-            v
-        };
-        let rules = json(crate::jam::nori_ios_rules());
+        let rules = unsafe { crate::value::take(crate::jam::nori_ios_rules()) };
         assert_eq!((rules["asks"].as_bool(), rules["account"].as_bool()), (Some(true), Some(false)));
-        let now = json(crate::pages::nori_ios_now());
+        let now = unsafe { crate::value::take(crate::pages::nori_ios_now()) };
         assert_eq!((now["jam"].as_bool(), now["remote"].as_bool(), now.get("device")), (Some(true), Some(false), None), "{now}");
         assert_eq!(super::nori_ios_play_at(0, 0), 0, "the host's queue plays nothing here");
 
@@ -2234,7 +2188,7 @@ mod tests {
         )
         .unwrap();
         let list = crate::pages::keep_list(81, vec![song("a")], None);
-        let free = |p: *mut std::ffi::c_char| unsafe { crate::nori_ios_free(p) };
+        let free = |p| unsafe { crate::value::nori_ios_value_free(p) };
         type Door = Box<dyn FnOnce() + Send>;
         let doors: [(&str, Door); 4] = [
             ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0, 0)))),
@@ -2252,7 +2206,7 @@ mod tests {
             let (now, got_now) = channel();
             std::thread::spawn(move || {
                 let raw = crate::pages::nori_ios_now();
-                unsafe { crate::nori_ios_free(raw) };
+                unsafe { crate::value::nori_ios_value_free(raw) };
                 let _ = now.send(());
             });
             assert!(got_now.recv_timeout(nori_testdir::STUCK).is_ok(), "the main thread waited for {endpoint}");
@@ -2264,8 +2218,7 @@ mod tests {
         use nori_core::settings::AutoMixMode;
         let _one = one_session();
         let raw = crate::pages::nori_ios_setup();
-        let questions: serde_json::Value = serde_json::from_str(&copy_c(raw)).unwrap();
-        unsafe { crate::nori_ios_free(raw) };
+        let questions = unsafe { crate::value::take(raw) };
         assert_eq!(questions[0]["step"], "Listening");
         let online = 2;
         assert_eq!(questions[online]["step"], "Online", "{questions}");
@@ -2306,11 +2259,9 @@ mod tests {
         }
     }
 
-    fn answer(p: *mut std::ffi::c_char) -> serde_json::Value {
+    fn answer(p: *mut serde_json::Value) -> serde_json::Value {
         assert!(!p.is_null(), "opened");
-        let v = serde_json::from_str(&copy_c(p)).unwrap();
-        unsafe { crate::nori_ios_free(p) };
-        v
+        unsafe { crate::value::take(p) }
     }
 
     #[test]

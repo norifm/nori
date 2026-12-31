@@ -68,8 +68,8 @@ pub(crate) fn songs(c: &Connection) -> rusqlite::Result<std::borrow::Cow<'static
     use db::items::{copy_revisions, CopyView};
     let Some(view) = CopyView::saved(c)?.filter(|v| v.matched > 0) else { return Ok(SONGS.into()) };
     let mut members = view.members.clone();
-    copy_revisions(c, &mut members)?;
-    if members != view.members {
+    let read = db::Undecodable::new(db::SONG_REVISION).kept(copy_revisions(c, &mut members))?;
+    if read.is_none() || members != view.members {
         return Ok(SONGS.into());
     }
     let mut local = Vec::new();

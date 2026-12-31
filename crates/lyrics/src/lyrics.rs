@@ -67,11 +67,7 @@ pub struct Structured {
 }
 
 pub(crate) fn utf16_at(text: &str, byte: usize) -> u32 {
-    let mut b = byte.min(text.len());
-    while !text.is_char_boundary(b) {
-        b -= 1;
-    }
-    text[..b].encode_utf16().count() as u32
+    text[..text.floor_char_boundary(byte)].encode_utf16().count() as u32
 }
 
 /// Splits enhanced-LRC word tags out of a line: the clean text and each tag's (ms, byte offset).
@@ -102,39 +98,27 @@ fn singer(value: &str) -> (Option<&str>, &str) {
 
 /// Word times estimated by length over the line, the last tenth left as breath.
 fn estimate(text: &str, start: i64, end: i64) -> Vec<LyricWord> {
-    let spans: Vec<(usize, usize)> = {
-        let mut v = Vec::new();
-        let mut at = None;
-        for (i, c) in text.char_indices() {
-            match (c.is_whitespace(), at) {
-                (false, None) => at = Some(i),
-                (true, Some(s)) => {
-                    v.push((s, i));
-                    at = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(s) = at {
-            v.push((s, text.len()));
-        }
-        v
-    };
-    let weight: usize = spans.iter().map(|(s, e)| text[*s..*e].chars().count() + 1).sum();
-    if weight == 0 || end <= start {
+    if end <= start {
         return Vec::new();
     }
+    let (count, weight) = text.split_whitespace().fold((0, 0), |(n, weight), word| (n + 1, weight + word.chars().count() + 1));
+    let mut words = Vec::with_capacity(count);
     let usable = ((end - start) as f64 * 0.9).min(12_000.0);
     let mut t = start as f64;
-    spans
-        .iter()
-        .map(|(s, e)| {
-            let d = usable * (text[*s..*e].chars().count() + 1) as f64 / weight as f64;
-            let w = LyricWord { start_ms: t.round() as i64, end_ms: (t + d).round() as i64, start: utf16_at(text, *s), end: utf16_at(text, *e) };
-            t += d;
-            w
-        })
-        .collect()
+    let mut offset = 0;
+    // Split at each separator, including repeated spaces. Each is one UTF-16 unit.
+    for word in text.split(char::is_whitespace) {
+        let start = offset;
+        let end = start + word.encode_utf16().count();
+        offset = end + 1;
+        if word.is_empty() {
+            continue;
+        }
+        let d = usable * (word.chars().count() + 1) as f64 / weight as f64;
+        words.push(LyricWord { start_ms: t.round() as i64, end_ms: (t + d).round() as i64, start: start as u32, end: end as u32 });
+        t += d;
+    }
+    words
 }
 
 /// `mm:ss.xx`, `mm:ss` or `mm:ss:xx` in ms.
@@ -241,7 +225,9 @@ pub fn build(mut all: Vec<Structured>) -> Lyrics {
             }).collect();
             Some((text, words))
         };
-        let translated = translation.as_ref().and_then(|t| t.line.iter().find(|x| synced && x.start == l.start).or_else(|| (!synced).then(|| t.line.get(i)).flatten())).map(|x| x.value.clone()).filter(|v| !v.trim().is_empty());
+        let translated = translation.as_ref().and_then(|t| {
+            if synced { t.line.iter().find(|x| x.start == l.start) } else { t.line.get(i) }
+        }).filter(|x| !x.value.trim().is_empty()).map(|x| x.value.clone());
         // One for each voice in the line, the lead's first.
         let mut cues: Vec<&CueLine> = main.cue_line.iter().filter(|c| c.index == i && !c.cue.is_empty()).collect();
         cues.sort_by_key(|c| role(c.agent_id.as_deref()) == "bg");
@@ -293,8 +279,8 @@ pub fn build(mut all: Vec<Structured>) -> Lyrics {
         // A second lead in a line can start after the next one.
         lines.sort_by_key(|(l, _)| l.start_ms);
     }
-    let kinds = main.agents.iter().map(|a| (a.id.clone(), a.role.clone())).collect();
-    let sides = crate::formats::sides(&lines.iter().map(|(_, agent)| *agent).collect::<Vec<_>>(), &kinds);
+    let kinds = main.agents.iter().map(|a| (a.id.as_str(), a.role.as_str())).collect();
+    let sides = crate::formats::sides(lines.iter().map(|(_, agent)| *agent), &kinds);
     let lines = lines.into_iter().zip(sides).map(|((l, _), voice)| LyricLine { voice, ..l }).collect();
     Lyrics { synced, word_timed, lines, ..Default::default() }
 }
@@ -358,6 +344,10 @@ mod tests {
         assert_eq!((w[0].start_ms, w[0].start, w[0].end), (0, 0, 3));
         assert!(w[1].end_ms <= 3600 && w[1].end_ms > w[1].start_ms && w[0].end_ms == w[1].start_ms);
         assert!(w[1].end_ms - w[1].start_ms > w[0].end_ms - w[0].start_ms, "the longer word takes longer");
+
+        let w = estimate("  𝄞\u{3000}\tżółć ", 100, 800);
+        assert_eq!((w[0].start, w[0].end, w[1].start, w[1].end), (2, 4, 6, 10));
+        assert_eq!((w[0].end_ms, w[1].end_ms), (280, 730), "count scalar values for timing and UTF-16 units for offsets");
 
         // Lrc last word before pause.
         // The last word has no closing mark and the next line is thirty seconds away.

@@ -149,7 +149,7 @@ struct LyricWords: Equatable {
 
     /// What is shown for `song`; nil while it is looked for.
     static func shown(_ song: String) -> LyricWords? {
-        guard let d = takenJSON(nori_ios_lyrics_page(song)) as? [String: Any] else { return nil }
+        guard let d = takenValue(nori_ios_lyrics_page(song)) as? [String: Any] else { return nil }
         func words(_ v: Any?) -> [Word] {
             (v as? [[NSNumber]] ?? []).filter { $0.count == 4 }.map { Word(start: $0[0].intValue, end: $0[1].intValue, from: $0[2].doubleValue, to: $0[3].doubleValue) }
         }

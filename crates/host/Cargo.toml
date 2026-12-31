@@ -54,20 +54,20 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"], 
 url = { version = "2", optional = true }
 # Where work that waits on the network runs.
 nori-tasks = { path = "../tasks" }
-parking_lot = "0.13"
-async-trait = "0.1"
+parking_lot.workspace = true
+async-trait.workspace = true
 # A lyrics lookup let go once its song or view is.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util.workspace = true
 
 # The computer's name (device_name); an RFCOMM socket shut down (bluez.rs).
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # Plugins' Bluetooth on Linux: BlueZ over the system bus, pure Rust D-Bus as the media controls use
 # (bluez.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5.19", default-features = false, features = ["async-io"], optional = true }
-futures-lite = { version = "2.6", optional = true }
+futures-lite = { workspace = true, optional = true }
 async-io = { version = "2.6", optional = true }
 serde = { version = "1", optional = true }
 
@@ -82,7 +82,7 @@ objc2-core-bluetooth = { version = "0.3", optional = true, default-features = fa
 dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # A profile of a provider without remote control, for the session's tests.

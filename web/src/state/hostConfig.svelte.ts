@@ -1,9 +1,8 @@
 // Runtime configuration served by the container at ./nori-config.json (no-store).
 // Absent on static hosts and in dev; defaults to nothing enabled.
 
-import { ask } from "../rpc";
 import { route } from "./route.svelte";
-import type { Profiles } from "./types";
+import { sources } from "./sources.svelte";
 import { W } from "../words";
 
 // Only Nori's hosted player skips server discovery. The same files can be self-hosted.
@@ -29,8 +28,6 @@ type RawHostConfig = {
 class HostConfig {
   /** Whether Navidrome's web UI is proxied on this origin (/navi, /app/*). */
   navidromeUi = $state(false);
-  /** Whether the active profile points at this origin's Subsonic server. */
-  sameServer = $state(true);
   /** The album, artist or playlist the open page shows, and whether it is the server's own (not a
    *  provider's), set by that page once it knows. */
   shown = $state<{ id: string; own: boolean } | null>(null);
@@ -89,42 +86,19 @@ class HostConfig {
     return this.loaded;
   }
 
-  /** Tracks whether the active profile is on this origin so item IDs map safely into Navidrome. */
-  async refreshProfile(): Promise<void> {
-    if (!this.navidromeUi) return;
-    try {
-      const profiles = JSON.parse(await ask<string>("profiles")) as Profiles;
-      const on = profiles.saved.find((p) => p.on);
-      this.sameServer = !!on && on.kind === "subsonic" && (!on.host || on.host === location.host);
-    } catch {
-      this.sameServer = false;
-    }
-  }
-
   /** Navidrome URL and label matching the current page when viewing this server's library. */
   target = $derived.by((): { href: string; label: string } => {
-    const serverItem = this.sameServer && !!route.arg && !route.sub && this.shown?.id === route.arg && this.shown.own;
-    switch (route.top) {
-      case "album":
-        if (serverItem) return { href: `/app/#/album/${encodeURIComponent(route.arg)}/show`, label: W.openAlbumInNavidrome };
-        break;
-      case "artist":
-        if (serverItem) return { href: `/app/#/artist/${encodeURIComponent(route.arg)}/show`, label: W.openArtistInNavidrome };
-        break;
-      case "playlist":
-        if (serverItem) return { href: `/app/#/playlist/${encodeURIComponent(route.arg)}/show`, label: W.openPlaylistInNavidrome };
-        break;
-      case "albums":
-        return { href: "/app/#/album", label: W.openInNavidrome };
-      case "artists":
-        return { href: "/app/#/artist", label: W.openInNavidrome };
-      case "songs":
-        return { href: "/app/#/song", label: W.openInNavidrome };
-      case "playlists":
-        return { href: "/app/#/playlist", label: W.openInNavidrome };
-      case "favorites":
-        return { href: "/app/#/album?filter=%7B%22starred%22%3Atrue%7D", label: W.openInNavidrome };
+    const { top, arg, sub } = route;
+    const profile = sources.active;
+    const sameServer = !sources.stale && profile?.kind === "subsonic" && (!profile.host || profile.host === location.host);
+    if (sameServer && arg && !sub && this.shown?.id === arg && this.shown.own && (top === "album" || top === "artist" || top === "playlist")) {
+      const label = { album: W.openAlbumInNavidrome, artist: W.openArtistInNavidrome, playlist: W.openPlaylistInNavidrome };
+      return { href: `/app/#/${top}/${encodeURIComponent(arg)}/show`, label: label[top] };
     }
+    if (top === "albums" || top === "artists" || top === "songs" || top === "playlists") {
+      return { href: `/app/#/${top.slice(0, -1)}`, label: W.openInNavidrome };
+    }
+    if (top === "favorites") return { href: "/app/#/album?filter=%7B%22starred%22%3Atrue%7D", label: W.openInNavidrome };
     return { href: "/navi", label: W.openInNavidrome };
   });
 }

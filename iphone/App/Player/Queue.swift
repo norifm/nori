@@ -183,9 +183,10 @@ struct QueuePanel: View {
         return HStack(spacing: 4) {
             ForEach(settings.indices, id: \.self) { i in
                 let s = settings[i], name = s["name"] as? String ?? "", value = s["value"] as? String ?? "", on = s["on"] as? Bool ?? false
+                let options = s["options"] as? [String] ?? []
                 Menu {
-                    ForEach(s["options"] as? [String] ?? [], id: \.self) { o in
-                        Button { choose(name, o) } label: { if o == value { Label(SettingWords.option(name, o), systemImage: "checkmark") } else { Text(SettingWords.option(name, o)) } }
+                    ForEach(options, id: \.self) { o in
+                        Button { choose(name, o) } label: { if o == value { Label(SettingWords.option(name, o, in: options), systemImage: "checkmark") } else { Text(SettingWords.option(name, o, in: options)) } }
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -196,14 +197,14 @@ struct QueuePanel: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .accessibilityLabel("\(SettingWords.title(name)): \(SettingWords.option(name, value))")
+                .accessibilityLabel("\(SettingWords.title(name)): \(SettingWords.option(name, value, in: options))")
             }
             if settings.isEmpty { Spacer() }
             if !now.jam || Nori.shared.jam?.reorders == true {
                 HStack(spacing: 0) {
                     GlyphButton(glyph: Iconoir.shuffle, label: Say.shuffle, size: now.shuffle ? 22 : 19, lit: now.shuffle, quiet: true) { nori_ios_shuffle(now.shuffle ? 0 : 1); Nori.shared.refresh() }
                         .endsAtEdge(now.shuffle ? 22 : 19, beyond: 1.25, room: 34)
-                    GlyphButton(glyph: now.repeatMode == 1 ? Iconoir.repeatOnce : Iconoir.repeat, label: Say.repeatMode, size: now.repeatMode != 0 ? 22 : 19, lit: now.repeatMode != 0, quiet: true) { nori_ios_cycle_repeat(); Nori.shared.refresh() }
+                    GlyphButton(glyph: now.repeatMode == 1 ? Iconoir.repeatOnce : Iconoir.repeat, label: L("Repeat"), size: now.repeatMode != 0 ? 22 : 19, lit: now.repeatMode != 0, quiet: true) { nori_ios_cycle_repeat(); Nori.shared.refresh() }
                         .endsAtEdge(now.repeatMode != 0 ? 22 : 19, beyond: 2.25, room: queueColumn)
                 }
             }
@@ -280,7 +281,7 @@ struct QueuePanel: View {
                 HStack(spacing: 0) {
                     // Added by hand: plays before the rest of the queue carries on. A jam guest's song says who.
                     if !item.by.isEmpty { AddedBy(name: item.by).padding(.trailing, 6) } else if item.hand { Glyph(Iconoir.playlist, 14).padding(.trailing, 4).accessibilityLabel(L("Added by you")) }
-                    if Nori.shared.jam?.unplayable.contains(item.id) == true { Text(Say.jamSkippedHere + " · ").fixedSize() }
+                    if Nori.shared.jam?.unplayable.contains(item.id) == true { Text(L("Skipped here") + " · ").fixedSize() }
                     Text(item.subtitle)
                 }
                 .type(13, most: 19).foregroundStyle(look.soft).lineLimit(1)
@@ -378,7 +379,7 @@ struct QueuePanel: View {
 
     @ViewBuilder private var undoBar: some View {
         if let undo {
-            MessagePill(words: undo.words, action: Say.undo) {
+            MessagePill(words: undo.words, action: L("Undo")) {
                 switch undo.what {
                 case .song(let key): nori_ios_put_back(key)
                 case .cleared: nori_ios_put_back_cleared()

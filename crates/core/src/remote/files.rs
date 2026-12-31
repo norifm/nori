@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Weak};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::{select, Either};
 use nori_remote::wire::{CatalogSelection, GroupSaid, HostPage, HostRead, HostWrite};
 use nori_sync::{pack_message, unpack_message};
@@ -221,7 +220,7 @@ impl Remote {
                 Some(owner) => {
                     me.beside_scanned(&owner).await;
                     catalog_reply(&owner, read, select, |p| {
-                        (serde_json::to_vec(&p).ok()?.len() <= MAX_CATALOG).then(|| Box::new(p))
+                        super::Budget(MAX_CATALOG).fits(&p).then(|| Box::new(p))
                     }).await
                 }
                 None => None,
@@ -389,8 +388,7 @@ impl Remote {
         door.library(move |body| {
             let host = weak.upgrade()?;
             if !host.inner.lock().serving { return None }
-            let request = STANDARD.decode(body).ok()?;
-            let reply = host.library_keys().into_iter().find_map(|(asked, key)| key.answer(&request, |id, plain| {
+            let reply = host.library_keys().into_iter().find_map(|(asked, key)| key.answer(body, |id, plain| {
                 let request = unpack_message::<Request>(plain, MAX_PACKED)?;
                 let response = if matches!(request.ask, Ask::Write(_)) {
                     let mut writes = writes.lock();
@@ -483,7 +481,7 @@ impl Remote {
         let i = self.inner.lock();
         if i.stopped { return Vec::new() }
         let owner = i.catalogs.owner(member);
-        i.peers.iter().map(|p| &p.member).chain(&i.group)
+        i.devices.members()
             .filter(|m| {
                 let route = i.routes.get(&m.id);
                 // An unrelated door's refusal would stop a one-shot edit before it reached
@@ -523,10 +521,6 @@ impl Remote {
         routes
     }
 
-    async fn read_library(&self, member: Option<String>, ask: Ask) -> Option<Vec<u8>> {
-        self.ask_library(member, ask, None).await.ok().flatten()
-    }
-
     /// None means another route may be tried. An error stops both the LAN search and relay fallback.
     async fn ask_library(&self, member: Option<String>, ask: Ask, select: Option<CatalogSelection>) -> NetResult<Option<Vec<u8>>> {
         let Some(group) = self.group.as_ref() else { return Ok(None) };
@@ -539,12 +533,11 @@ impl Remote {
         // One sealed request for every door: a retried edit is known by it.
         let Some(plain) = pack_message(&message, MAX_PACKED) else { return Ok(None) };
         let request = key.request(&plain);
-        let body = STANDARD.encode(&request);
-        if body.len() > lan::LIBRARY_REQUEST_MAX { return Ok(None) }
+        if request.len() > lan::LIBRARY_REQUEST_MAX { return Ok(None) }
         for door in doors {
             let address = door.address;
-            let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", body.as_bytes(), self.tasks.unix_ms());
-            let exchange = Exchange { url: format!("http://{address}{target}"), json: Some(body.clone()), timeout_ms: 5000, ..Default::default() };
+            let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", &request, self.tasks.unix_ms());
+            let exchange = Exchange { url: format!("http://{address}{target}"), headers: HashMap::from([("Content-Type".into(), "application/octet-stream".into())]), body: Some(request.clone()), timeout_ms: 5000, ..Default::default() };
             let sent = self.client.transport.send(exchange).await;
             if let Ok(r) = &sent {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
@@ -650,14 +643,14 @@ impl Reading {
         let missing = || io::Error::other("paired library unavailable");
         let remote = self.song.remote.upgrade().ok_or_else(missing)?;
         let ask = Ask::Audio { id: self.song.id.clone(), from: self.at };
-        let mut bytes = block_on(remote.read_library(self.song.member.clone(), ask)).ok_or_else(missing)?;
-        let len = u64::from_le_bytes(bytes.get(..8).ok_or_else(missing)?.try_into().unwrap());
+        let bytes = block_on(remote.ask_library(self.song.member.clone(), ask, None)).ok().flatten().ok_or_else(missing)?;
+        let len = u64::from_le_bytes(*bytes.first_chunk().ok_or_else(missing)?);
         if self.len.is_some_and(|l| l != len) || self.at >= len || bytes.len() as u64 != 8 + BLOCK.min(len - self.at) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "paired file changed"));
         }
         self.len = Some(len);
         self.start = self.at;
-        bytes.drain(..8);
+        // Keep the length prefix to avoid shifting the whole audio block.
         self.block = bytes;
         Ok(())
     }
@@ -666,11 +659,11 @@ impl Reading {
 impl Read for Reading {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.len.is_some_and(|len| self.at >= len) { return Ok(0) }
-        if self.at < self.start || self.at - self.start >= self.block.len() as u64 {
+        if self.at < self.start || self.at - self.start >= self.block.len().saturating_sub(8) as u64 {
             self.fill()?;
         }
         let offset = (self.at - self.start) as usize;
-        let n = (&self.block[offset..]).read(buf)?;
+        let n = (&self.block[8 + offset..]).read(buf)?;
         self.at += n as u64;
         Ok(n)
     }
@@ -709,8 +702,8 @@ mod tests {
         };
         {
             let mut i = remote.inner.lock();
-            i.group.push(door("unconfirmed"));
-            i.group.push(door("desk"));
+            i.devices.group.push(door("unconfirmed"));
+            i.devices.group.push(door("desk"));
             i.routes.insert("desk".into(), "holder".into());
             i.catalogs.announce("holder", vec![source.clone()]);
         }
@@ -721,11 +714,11 @@ mod tests {
             let mut i = remote.inner.lock();
             i.catalogs.disconnected();
             i.routes.clear();
-            for mut member in std::mem::take(&mut i.group) {
+            for mut member in std::mem::take(&mut i.devices.group) {
                 let served = if member.id == "desk" { source.clone() } else { Some("other".into()) };
                 let catalogs = super::Catalogs { offered: vec![served], ..Default::default() };
                 member.state = Some(catalogs.at_door(member.state.unwrap()));
-                i.peers.push(super::super::Peer {
+                i.devices.peers.push(super::super::Peer {
                     tag: String::new(), service: member.id.clone(), member, bases: Vec::new(), failed: 0, since: Some(1),
                     received: 0, lost: false, poller: None, library_marks: true, clock: Default::default(),
                 });

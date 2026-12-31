@@ -2,11 +2,11 @@
 // or a jam's), where it is, the lyrics, and the sound card. What plays and how is the session's (in the
 // worker); this reads it and asks.
 
+import { pack, unpack } from "../records";
 import * as rpc from "../rpc";
 import { ask, facts, unlessElsewhere } from "../rpc";
-import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
-import { bound, library } from "./library.svelte";
+import { bound, library, type Starrable } from "./library.svelte";
 import { held, heldPicture, sharePicture } from "./heldCover";
 import { oneAtATime, PlaybackReads } from "./playback";
 import { href } from "./route.svelte";
@@ -38,6 +38,8 @@ export type Anchor = { ms: number; at: number; pace: number; until: number; leng
 const REST_AFTER_MS = 20_000;
 /** A card that has not woken this long after it was asked to is the browser's to hold. */
 const WAKE_MS = 1500;
+
+type Control = "toggle" | "play_on" | "play_original" | "pause" | "jump" | "next" | "previous" | "seek" | "volume" | "wheel_seek" | "wheel_volume" | "shuffle" | "cycle_repeat" | "move_song";
 
 class Player {
   now = $state.raw<Now | null>(null);
@@ -93,7 +95,7 @@ class Player {
   onCard: () => void = () => {};
   private reads = new PlaybackReads();
   /** `now` as last drawn, without its position: drawn again only when the rest changes. */
-  private key = "";
+  private key = -1;
 
   /** Where the song is at `t` on the page's clock. */
   position(t = performance.now()): number {
@@ -274,7 +276,7 @@ class Player {
     }
   }
 
-  private async command(call: string, args: unknown[], audio: boolean, empty?: string, opening?: number): Promise<boolean> {
+  private async command<C extends rpc.Method>(call: C, args: rpc.Args<C>, audio: boolean, empty?: string, opening?: number): Promise<boolean> {
     if (audio && !(await this.soundCard())) return false;
     if (opening !== undefined && opening !== library.opened) return false;
     try {
@@ -294,15 +296,20 @@ class Player {
 
   /** Plays `songs` from `start`; `kind`, `id` and `source` name the page they are the list of. Call from a click. */
   play(songs: Song[], start: number, shuffle = false, kind = "", id = "", source?: string | null) {
-    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id, source ?? undefined], true);
+    return this.command("play", [pack(songs), start, shuffle, kind, id, source ?? undefined], true);
   }
 
   enqueue(songs: Song[], next: boolean, profile?: string) {
-    return this.command("enqueue", [JSON.stringify(songs), next, profile], true, undefined, profile === undefined ? undefined : library.opened);
+    return this.command("enqueue", [pack(songs), next, profile], true, undefined, profile === undefined ? undefined : library.opened);
   }
 
   queuePlaylist(playlist: Playlist, profile: string, order?: { name: string; reversed: boolean }) {
-    return this.command("queue_playlist", [JSON.stringify(playlist), order?.name ?? "custom", !!order?.reversed, profile], true, W.nothingToPlay, library.opened);
+    return this.command("queue_playlist", [pack(playlist), order?.name ?? "custom", !!order?.reversed, profile], true, W.nothingToPlay, library.opened);
+  }
+
+  async star(what: Starrable, id: string, source: Kept["source"], on: boolean) {
+    await library.change({ kind: "star", what, id, source: source ?? undefined, on });
+    await this.refresh();
   }
 
   /** A radio from `song`, in its source. */
@@ -327,11 +334,11 @@ class Player {
 
   /** The Library's Shuffle: random albums, each whole, or random songs of those the songs list keeps (`listed`). */
   shuffleLibrary(listed?: { favorites: boolean; filter: LibraryFilter }) {
-    return this.command("shuffle_library", [listed ? JSON.stringify(listed) : null], true, W.nothingToPlay);
+    return this.command("shuffle_library", [listed ? pack(listed) : null], true, W.nothingToPlay);
   }
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
-  async control(call: string, ...args: unknown[]) {
+  async control<C extends Control>(call: C, ...args: rpc.Args<C>) {
     const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "play_original" || call === "jump" || call === "next" || call === "previous";
     // Gone after a crash, the player comes back with the press that starts music.
     if (!rpc.player && !(starts && this.sound)) return;
@@ -341,7 +348,7 @@ class Player {
   /** Takes song `q` out of the queue and offers its undo for as long as the core keeps it. */
   async remove(q: { index: number; id?: string; key?: string; title?: string }) {
     if (!rpc.player) return;
-    const ms = await ask<number>("remove", q.index);
+    const ms = await ask("remove", q.index);
     await this.refresh();
     if (q.key) ui.offerUndo(W.removed(q.title ?? q.id ?? ""), q.key, ms);
   }
@@ -349,7 +356,7 @@ class Player {
   /** Takes the `count` songs after the one heard out of the queue and offers their undo. */
   async clear(count: number) {
     if (!rpc.player) return;
-    const ms = await ask<number>("clear_upcoming");
+    const ms = await ask("clear_upcoming");
     await this.refresh();
     ui.offerUndo(W.cleared(count), null, ms);
   }
@@ -374,7 +381,7 @@ class Player {
   /** Lets go of queue `id`, played before the one shown, with its undo. */
   async dismissQueue(id: number) {
     if (!rpc.player) return;
-    const ms = await ask<number>("dismiss_queue", id, false);
+    const ms = await ask("dismiss_queue", id, false);
     await this.refresh();
     ui.offerUndo(W.removed(W.previousQueue), { previous: id }, ms);
   }
@@ -391,7 +398,7 @@ class Player {
 
   private async read() {
     if (!rpc.player) return;
-    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held, true)));
+    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask("now", request, held, true)));
     if (!got) return;
     const { now: n, key } = got;
     const t = performance.now();
@@ -471,7 +478,7 @@ class Player {
 
   /** The lyrics' state now, lit; ms until it changes (0: not until the position jumps). */
   async lyricsStep(frameMs: number): Promise<number> {
-    const s = JSON.parse(await ask<string>("lyrics_now", frameMs)) as { song: string; active: number; swept: boolean; sung: number; backing: number; held: [number, number, number][]; wait: number } | null;
+    const s = unpack(await ask("lyrics_now", frameMs)) as { song: string; active: number; swept: boolean; sung: number; backing: number; held: [number, number, number][]; wait: number } | null;
     if (!s || s.song !== this.shown?.song) return 0;
     this.line = s.active;
     this.sung = s.swept ? s.sung : -1;
@@ -483,7 +490,7 @@ class Player {
 
   /** Plays from lyric line `line`, lit at once (nothing for a jam guest who asks the host). */
   async tapLine(line: number) {
-    const tap = JSON.parse(await ask<string>("lyrics_tap", line)) as { active: number; swept: boolean; ms: number } | null;
+    const tap = unpack(await ask("lyrics_tap", line)) as { active: number; swept: boolean; ms: number } | null;
     if (!tap) return;
     facts.tapped = tap;
     this.line = tap.active;
@@ -500,7 +507,7 @@ class Player {
   /** No worker plays: nothing does until the next press brings one back. */
   private gone() {
     this.up = false;
-    this.key = "";
+    this.key = -1;
     const ms = this.position();
     if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
     this.anchor = { ...this.anchor, ms, at: performance.now(), pace: 0 };
@@ -533,21 +540,13 @@ class Player {
       })();
     });
     rpc.onSaid((s) => {
-      if (s.kind === "playbackError") {
-        ui.say(W.playbackFailed(s.error));
-        void this.refresh().catch(unlessElsewhere);
-      } else if (s.kind === "waiting") {
-        ui.say(W.waitingForServer);
-        void this.refresh().catch(unlessElsewhere);
-      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred" || s.kind === "profile") void this.refresh().catch(unlessElsewhere);
-      else if (s.kind === "lyrics") {
-        const now = s as unknown as LyricsNow;
-        if (now.song !== this.shown?.song) this.line = -1;
-        this.lyrics = now.state === "shown" ? { state: "shown", song: now.song, lyrics: now.lyrics, readingMs: now.readingMs, origin: now.origin, timing: now.timing } : { state: now.state, song: now.song };
-        if (now.state === "shown") facts.lyrics = { song: now.song, lines: now.lyrics.lines?.length ?? 0, synced: now.lyrics.synced, timing: now.timing };
+      if (s.kind === "lyrics") {
+        if (s.song !== this.shown?.song) this.line = -1;
+        this.lyrics = s;
+        if (s.state === "shown") facts.lyrics = { song: s.song, lines: s.lyrics.lines.length, synced: s.lyrics.synced, timing: s.timing };
       } else if (s.kind === "note") {
-        const n = s.note as { what: string; songs?: number; next?: boolean; error?: Failure };
-        if (n.what === "queued") ui.say(W.queued(n.songs ?? 0, !!n.next));
+        const n = s.note;
+        if (n.what === "queued") ui.say(W.queued(n.songs, n.next));
         else if (n.what === "songsFailed") ui.say(W.songsFailed);
         else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
         else if (n.what === "indexStopped") ui.say(W.indexStopped(n.error));
@@ -555,15 +554,20 @@ class Player {
       else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
       else if (s.kind === "signedOut") {
         const named = async (id: string) => {
-          const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
+          const profile = unpack<Profile>(await ask("profile", id));
           return profile.server || W.provider(profile.kind);
         };
-        void ui.loginsRefused(s.profiles as string[], named, s.needsAccount as string[]).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
+        void ui.loginsRefused(s.profiles, named, s.needsAccount).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
+      } else {
+        if (s.kind === "playbackError") ui.say(W.playbackFailed(s.error));
+        else if (s.kind === "waiting") ui.say(W.waitingForServer);
+        else if (s.kind !== "engine" && s.kind !== "remote" && s.kind !== "starred" && s.kind !== "profile") return;
+        void this.refresh().catch(unlessElsewhere);
       }
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.
     facts.heard = async () => {
-      const heard = rpc.player ? await ask<rpc.Heard | null>("heard") : null;
+      const heard = rpc.player ? await ask("heard") : null;
       return heard && { seconds: heard.played / (this.sound?.ctx.sampleRate ?? 48000), dry: heard.dry, dryAt: heard.dryAt, peak: heard.peak, silences: heard.silences, lastLoud: heard.lastLoud, soundAt: heard.soundAt, freshAt: heard.freshAt };
     };
     if ("mediaSession" in navigator) {

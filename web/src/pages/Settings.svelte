@@ -4,18 +4,19 @@
   // Android's: the root lists them and a page opens on its own. Profiles shows one row per group.
   // Drag onto a group to join it, onto another profile to make a group, or between rows to reorder.
   // The group sheet keeps members in their own lists while the page uses the folded placement rules.
+  import { pack, unpack } from "../records";
   import { Tween } from "svelte/motion";
   import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
   import { reading, syncIndex } from "../state/library.svelte";
-  import { folder } from "../state/folder.svelte";
+  import { profileName, savedProfiles } from "../state/sources.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
-  import { route, href, startOver } from "../state/route.svelte";
+  import { route, href } from "../state/route.svelte";
   import { sync } from "../state/sync.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { MusicFolderSwitch, Place, Profile, ProfileIcon, ProfilePlace, ProfileRow, Profiles, SettingRow, SettingsSection } from "../state/types";
+  import type { MusicFolderSwitch, Place, Profile, ProfileIcon, ProfilePlace, ProfileRow, SettingRow, SettingsSection } from "../state/types";
   import { W } from "../words";
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
@@ -56,20 +57,20 @@
     void ui.profilesRev;
     void sync.profiles;
     const index = searching;
-    const names = JSON.parse(await ask<string>("settings_pages")) as string[];
+    const names = unpack(await ask("settings_pages")) as string[];
     const name = route.arg;
-    const sections = names.includes(name) ? (JSON.parse(await ask<string>("settings_page", name)) as SettingsSection[]) : [];
-    const profiles = JSON.parse(await ask<string>("profiles")) as Profiles;
-    const folders = name === "Servers" || (!name && ui.wide) ? (JSON.parse(await ask<string>("music_folders").catch(() => "[]")) as MusicFolderSwitch[]) : [];
+    const sections = names.includes(name) ? (unpack(await ask("settings_page", name)) as SettingsSection[]) : [];
+    const profiles = await savedProfiles();
+    const folders = name === "Servers" || (!name && ui.wide) ? await ask("music_folders").then(unpack<MusicFolderSwitch[]>).catch(() => []) : [];
     // A build with a support service offers its page last.
-    const supported = await ask<boolean>("support_offered");
-    const version = name === "About" ? (JSON.parse(await ask<string>("about")) as { version: string }).version : "";
+    const supported = await ask("support_offered");
+    const version = name === "About" ? (unpack(await ask("about")) as { version: string }).version : "";
     // Only read other pages while finding a setting. Further keystrokes filter locally.
     const options = new Map<string, string[]>();
     let advancedWords: string[] = [];
     if (index) {
       for (const n of names) {
-        const groups = n === name ? sections : JSON.parse(await ask<string>("settings_page", n)) as SettingsSection[];
+        const groups = n === name ? sections : unpack(await ask("settings_page", n)) as SettingsSection[];
         const titles = groups.flatMap((s) => {
           const rows = shownRows(s);
           if (!rows.length) return [];
@@ -101,7 +102,7 @@
   const drawn = $derived((page.data?.sections ?? []).filter((s) => name !== "Look" || s.id === "Home"));
 
   async function set(setting: string, value: string, drag?: typeof preview) {
-    if (!(await ask<boolean>("setting", setting, value).catch(() => false))) {
+    if (!(await ask("setting", setting, value).catch(() => false))) {
       // An earlier change can finish while the next drag is in progress.
       if (drag && preview === drag) preview = undefined;
       ui.say(W.tryAgain);
@@ -115,7 +116,6 @@
   }
 
   const profiles = $derived(page.data?.profiles);
-  const named = (p: Profile) => p.label || W.provider(p.kind);
   /** Under its name: who signs in; a group's, its members. */
   const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.guest ? W.roles.Guest : p.user);
   // A group's member in use is listed in its group: the page names it all the same.
@@ -124,7 +124,7 @@
   let picking = $state.raw<Profile | null>(null);
   async function pickIcon(p: Profile, icon: ProfileIcon) {
     await ask("profile_icon", p.id, icon);
-    looksChanged();
+    ui.profilesRev++;
   }
   /** Profile `p`'s circle shows the picture in `file`, made square and kept by the core. */
   async function pickPicture(p: Profile, file: File) {
@@ -133,10 +133,6 @@
     } catch (e) {
       return ui.say(W.pictureError(e));
     }
-    looksChanged();
-  }
-  /** A profile's circle changed: the list shows it. */
-  function looksChanged() {
     ui.profilesRev++;
   }
   /** A profile being added. */
@@ -150,9 +146,9 @@
   const group = $derived(rows.find((r) => r.id === managing?.id));
   const edit = (id: string) => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`);
 
+  const placesOf = async (p: Profile) => unpack<ProfilePlace[]>(await ask("profile_places", p.id));
   async function moveOut(p: Profile) {
-    const places = JSON.parse(await ask<string>("profile_places", p.id)) as ProfilePlace[];
-    const out = places.find((to) => !to.group);
+    const out = (await placesOf(p)).find((to) => !to.group);
     if (out) await place(p, out);
   }
 
@@ -167,22 +163,20 @@
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);
   async function openPlaces(p: Profile) {
-    placing = { profile: p, places: JSON.parse(await ask<string>("profile_places", p.id)) as ProfilePlace[] };
+    placing = { profile: p, places: await placesOf(p) };
   }
   /** Profile `p` put at `to`. A move that leaves groups with no member asks first to remove them, as their
-   * Remove does. */
-  /** Whether it was put there. */
+   * Remove does. Whether it was put there. */
   async function place(p: Profile, to: Place): Promise<boolean> {
-    const at = JSON.stringify({ group: to.group, before: to.before });
-    const emptied = JSON.parse(await ask<string>("profile_place_empties", p.id, at)) as Profile[];
-    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeGroupLine, W.remove))) return false;
+    const at = pack({ group: to.group, before: to.before });
+    const emptied = unpack<Profile[]>(await ask("profile_place_empties", p.id, at));
+    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(profileName).join(", ")), W.removeGroupLine, W.remove))) return false;
     let left = "";
-    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, at, emptied.map((g) => g.id))))))) return false;
+    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask("profile_place", p.id, at, emptied.map((g) => g.id))))))) return false;
     if (left === "Unmoved") return false;
     if (emptied.some((group) => group.id === route.sub) && left === "Same") history.back();
     if (left === "None") signedOut();
-    else if (left === "Opened") opened();
-    else reopened();
+    else remote.opened(left === "Opened" ? "home" : "settings");
     return true;
   }
   /** `change` to the saved profiles, which `ui.opening` runs; one that couldn't be written changed nothing,
@@ -242,7 +236,7 @@
       if (!started) {
         started = true;
         held = { id, dy: 0, drops: {}, over: null, above: 0, under: false };
-        void ask<string>("profile_drops", id).then((d) => held?.id === id && (held.drops = JSON.parse(d)));
+        void ask("profile_drops", id).then((d) => held?.id === id && (held.drops = unpack(d)));
       }
       aim(m);
     };
@@ -289,7 +283,7 @@
       h.landing = listed;
       const p = profiles?.saved.find((s) => s.id === id);
       const went = async () => {
-        const to = JSON.parse(await ask<string>("profile_slot", id, $state.snapshot(folded), above, under)) as Place | null;
+        const to = unpack<Place | null>(await ask("profile_slot", id, $state.snapshot(folded), above, under));
         return !!p && !!to && place(p, to);
       };
       void land(id, went());
@@ -299,28 +293,17 @@
     addEventListener("pointercancel", up);
   }
 
-  /** The profile in use as the settings keep it now (a group's members changed): the page stays. */
-  function reopened() {
-    remote.switched();
-    ui.profilesRev++;
-    void folder.opened();
-  }
-  /** The library and the player are another profile's now. */
-  function opened() {
-    reopened();
-    startOver();
-  }
   async function remove(p: Profile) {
     // A profile that syncs goes from every paired device.
     const everywhere = !!sync.view?.paired && sync.view.synced.includes(p.id);
     const line = p.kind === "group" ? W.removeGroupLine : W.removeProfileLine;
-    if (!(await ui.confirm(W.removeProfileTitle(named(p)), everywhere ? [line, W.removeProfileEverywhere].join(" ") : line, W.remove))) return;
+    if (!(await ui.confirm(W.removeProfileTitle(profileName(p)), everywhere ? [line, W.removeProfileEverywhere].join(" ") : line, W.remove))) return;
     // None left: the next start signs in. A profile opened by the removal (the next one, or the group
     // open without the member removed) is another library.
     let left = "";
-    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_remove", p.id)))))) return;
+    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask("profile_remove", p.id)))))) return;
     if (left === "None") return signedOut();
-    if (left === "Opened") opened();
+    if (left === "Opened") remote.opened();
     else ui.profilesRev++;
   }
   async function signOut() {
@@ -407,7 +390,7 @@
   <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error} again={page.again}>
     {#if searching}{@render matches()}{:else}
     <div class="group root">
-      <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.profiles}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
+      <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.profiles}</span>{#if inUse}<span class="sub">{profileName(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
       {#each pages as n (n)}{@render rootRow(n)}{/each}
       <a class="group-row" href={href("settings", "Plugins")}><Icon name="view-grid" /><span class="words">{W.plugins}</span><Icon name="nav-arrow-right" /></a>
       {#if about}{@render rootRow("About")}{/if}
@@ -453,7 +436,7 @@
         {/if}
         <button class="opens" disabled={!profiles?.picks && p.kind !== "group"} aria-haspopup={p.kind === "group" ? "dialog" : undefined}
           onclick={() => p.kind === "group" ? (managing = { id: p.id, reveal: new Tween(0) }) : edit(p.id)}>
-          <span class="words"><span>{named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub clip">{detail(p)}</span>{/if}</span>
+          <span class="words"><span>{profileName(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub clip">{detail(p)}</span>{/if}</span>
           {#if p.kind === "group"}
             <span class="stack" aria-hidden="true">
               {#each members(p.id).slice(0, 3) as member (member.id)}
@@ -464,7 +447,7 @@
           {/if}
         </button>
         {#if profiles?.picks}
-          <button class="glyph" aria-label="{W.more} · {named(p)}" data-hint={W.more} aria-haspopup="menu" onclick={(e) => profileMenu(e, p)}><Icon name="more-horiz" /></button>
+          <button class="glyph" aria-label="{W.more} · {profileName(p)}" data-hint={W.more} aria-haspopup="menu" onclick={(e) => profileMenu(e, p)}><Icon name="more-horiz" /></button>
         {/if}
       </div>
     {/each}
@@ -497,15 +480,15 @@
     {#if a && b}
       <div class="group-label">{W.syncMergeTitle}</div>
       <div class="group merge-offer">
-        {#each [a, b] as p (p.id)}<div class="group-row profile"><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /><span class="words"><span>{named(p)}</span><span class="sub">{p.user}</span></span></div>{/each}
+        {#each [a, b] as p (p.id)}<div class="group-row profile"><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /><span class="words"><span>{profileName(p)}</span><span class="sub">{p.user}</span></span></div>{/each}
         <div class="merge-buttons">
           <button class="text-action" onclick={() => void sync.act("sync_keep_apart", o.a, o.b)}>{W.syncKeepBoth}</button>
-          <button class="text-action" id="merge" onclick={() => void sync.act("sync_merge", o.a, o.b).then(() => opened())}>{W.syncMerge}</button>
+          <button class="text-action" id="merge" onclick={() => void sync.act("sync_merge", o.a, o.b).then(() => remote.opened())}>{W.syncMerge}</button>
         </div>
       </div>
     {/if}
   {/each}
-  {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
+  {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), remote.opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
 {/snippet}
 
 {#snippet settingsPage()}
@@ -564,7 +547,7 @@
       <label class="group-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
         {#if W.settingLines[it.name]}<span class="words"><span>{label(it.name)}</span><span class="sub">{W.settingLines[it.name]}</span></span>
         {:else}<span class="words">{label(it.name)}</span>{/if}
-        <input type="checkbox" class="switch" aria-label={label(it.name)} checked={it.value === "true"} disabled={!r.enabled} onchange={(e) => void set(it.name, e.currentTarget.checked ? "true" : "false")} />
+        <input type="checkbox" class="switch" aria-label={label(it.name)} checked={it.value} disabled={!r.enabled} onchange={(e) => void set(it.name, e.currentTarget.checked ? "true" : "false")} />
       </label>
     {:else if it.type === "Choice" && it.chips}
       <div class="group-row chips-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
@@ -586,7 +569,7 @@
         ><span class="words">{label(it.name)}</span><span class="value">{W.choice(it.name, it.value)}</span><Icon name="nav-arrow-right" /></button
       >
     {:else if it.type === "Level"}
-      {@const value = preview?.row === r ? preview.value : Number(it.value)}
+      {@const value = preview?.row === r ? preview.value : it.value}
       {@const shown = W.level(it.name, value)}
       <div class="group-row level" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
         <span class="words">{label(it.name)}</span>

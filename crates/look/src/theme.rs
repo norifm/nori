@@ -300,12 +300,7 @@ impl Dye {
         if reads(0.0) {
             return w;
         }
-        let (mut short, mut far) = (0f32, 1f32);
-        for _ in 0..12 {
-            let t = (short + far) / 2.0;
-            if reads(t) { far = t } else { short = t }
-        }
-        towards(far)
+        towards(crate::cover::bisect(1.0, 0.0, reads))
     }
 }
 

@@ -119,8 +119,7 @@ pub(super) fn on_its_stop(a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Ro
     let mut p = blank(TransitionKind::MixRampFade, ending.exit.round() as i64, in_start, dur, String::new());
     p.in_fade_end_ms = MIN_FADE_MS;
     p.in_gain_db = loudness_trim(Some(a), b, s);
-    let tail = if why_not.is_empty() { String::new() } else { format!(" ({why_not})") };
-    p.reason = format!("on its stop, the next song under the ring-out{tail}");
+    p.reason = format!("on its stop, the next song under the ring-out{}", moves::tail(why_not));
     Some(p)
 }
 

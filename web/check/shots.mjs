@@ -24,7 +24,7 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-const read = async (q) => JSON.parse(await ask("read", JSON.stringify(q)));
+const read = (q) => page.evaluate((query) => window.read(query), q);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Opens `h` and waits for its page (`top`) to be drawn and its covers to load. */

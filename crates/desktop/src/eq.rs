@@ -4,10 +4,10 @@
 use nori_core::dsp::{eq_drawing, effective_preamp_db, eq_presets, graphic_bands, graphic_layouts, EqDrawing, EqPoint, CURVE_DB};
 use nori_core::numbers::{self, POINT};
 use nori_core::settings::{EqMode, StoredPrefs, EQ_RANGES};
-use nori_core::{EqKind, PresetKind};
+use nori_core::EqKind;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
-use crate::i18n_gen::tr;
+use nori_words::{band_kind, preset, tr};
 use crate::{AppWindow, EqBandRow};
 
 /// "+1.5", "−3.0": the core's decibels with a typographic minus.
@@ -15,30 +15,12 @@ pub fn signed(v: f32) -> String {
     numbers::signed_db(v, POINT).replace('-', "−")
 }
 
-pub fn preset_name(kind: PresetKind) -> &'static str {
-    match kind {
-        PresetKind::Flat => tr("Flat"),
-        PresetKind::BassBoost => tr("Bass boost"),
-        PresetKind::BassCut => tr("Bass cut"),
-        PresetKind::TrebleBoost => tr("Treble boost"),
-        PresetKind::TrebleCut => tr("Treble cut"),
-        PresetKind::VocalBoost => tr("Vocal boost"),
-        PresetKind::Loudness => tr("Loudness"),
-        PresetKind::SmallSpeakers => tr("Small speakers"),
-    }
-}
-
 fn kind_name(k: EqKind) -> &'static str {
-    match k {
-        EqKind::Peaking => tr("Peak"),
-        EqKind::LowShelf | EqKind::LowShelfSlope => tr("Low shelf"),
-        EqKind::HighShelf | EqKind::HighShelfSlope => tr("High shelf"),
-        EqKind::LowPass => tr("Low pass"),
-        EqKind::HighPass => tr("High pass"),
-        EqKind::BandPass => tr("Band pass"),
-        EqKind::Notch => tr("Notch"),
-        EqKind::AllPass => tr("All pass"),
-    }
+    band_kind(match k {
+        EqKind::LowShelfSlope => EqKind::LowShelf,
+        EqKind::HighShelfSlope => EqKind::HighShelf,
+        _ => k,
+    })
 }
 
 /// The curve's points as SVG path commands in a `w` x `h` box: 20 Hz..20 kHz across, ±[`CURVE_DB`]. `closed`
@@ -149,26 +131,9 @@ pub fn curve_only(ui: &AppWindow, p: &StoredPrefs) {
     }
 }
 
-/// The band kinds' names, in `EqKind` order.
+/// The band kinds in the same order as the core's editor.
 pub fn kind_names() -> Vec<SharedString> {
-    [
-        EqKind::Peaking,
-        EqKind::LowShelf,
-        EqKind::HighShelf,
-        EqKind::LowPass,
-        EqKind::HighPass,
-        EqKind::BandPass,
-        EqKind::Notch,
-        EqKind::AllPass,
-        EqKind::LowShelfSlope,
-        EqKind::HighShelfSlope,
-    ]
-    .map(|k| match k {
-        EqKind::LowShelfSlope => tr("Low shelf (slope)").into(),
-        EqKind::HighShelfSlope => tr("High shelf (slope)").into(),
-        k => kind_name(k).into(),
-    })
-    .to_vec()
+    nori_core::settings::BAND_KINDS.iter().map(|&kind| band_kind(kind).into()).collect()
 }
 
 /// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp set
@@ -190,7 +155,7 @@ pub fn fill(ui: &AppWindow, p: &StoredPrefs) {
     ui.set_eq_custom(custom(p));
     curve_only(ui, p);
     ui.set_eq_kinds(ModelRc::new(VecModel::from(kind_names())));
-    let presets: Vec<SharedString> = eq_presets().iter().map(|x| preset_name(x.kind).into()).collect();
+    let presets: Vec<SharedString> = eq_presets().iter().map(|x| preset(x.kind).into()).collect();
     ui.set_eq_presets(ModelRc::new(VecModel::from(presets)));
     let auto = p.eq_preamp_db.is_none();
     ui.set_eq_auto_preamp(auto);

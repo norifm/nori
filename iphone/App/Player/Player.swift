@@ -242,7 +242,7 @@ struct Player: View {
 
     /// Keep the current route available even while hosting or listening to a Jam.
     private func destination(_ now: Now) -> some View {
-        let d = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:], cast = Casts.shared.now
+        let d = takenValue(nori_ios_output_look()) as? [String: Any] ?? [:], cast = Casts.shared.now
         let glyph = now.device != nil ? Glyph.device(now.deviceKind) : cast.map { $0.tv ? Iconoir.tv : Iconoir.soundHigh } ?? Glyph.output(d["glyph"] as? Int ?? 0)
         let words = now.device ?? cast?.name ?? Say.outputLabel(port: d["port"] as? Int ?? 0, name: d["name"] as? String)
         return HStack(spacing: 0) {
@@ -353,7 +353,7 @@ struct DevicesSheet: View {
     @Environment(\.look) private var look
 
     private func pick(_ device: String) {
-        if device.isEmpty && Casts.shared.now != nil { Ask.castStop.go() }
+        if device.isEmpty && Casts.shared.now != nil { Ask(name: .castStop).go() }
         // Keep the result in sight, including a refusal from the other device.
         nori_ios_remote_pick(device)
     }
@@ -378,8 +378,7 @@ struct DevicesSheet: View {
     var body: some View {
         let nori = Nori.shared, now = nori.now, hosted = HostedJam.shared
         let _ = nori.changes
-        let previous = (try? JSONEncoder().encode(order)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
-        let snapshot = takenJSON(nori_ios_remote_devices(previous, 1)) as? [String: Any] ?? [:]
+        let snapshot = takenValue(nori_ios_remote_devices(Input.array(order.map(Input.text)).owned(), 1)) as? [String: Any] ?? [:]
         let keys = snapshot["order"] as? [String] ?? []
         let rows = (snapshot["rows"] as? [[String: Any]] ?? []).map(OutputPlace.init)
         // It goes with its device, or once there is nothing to do on it.
@@ -485,7 +484,7 @@ struct DevicesSheet: View {
 
     /// This iPhone while it plays: a tap opens the system's outputs.
     private func speakers(_ output: OutputPlace) -> some View {
-        let look = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
+        let look = takenValue(nori_ios_output_look()) as? [String: Any] ?? [:]
         let port = look["port"] as? Int ?? 0
         let name = Say.outputName(port: port, name: look["name"] as? String)
         return PlaceLabel(title: output.name, glyph: output.glyph, detail: port == 0 ? output.detail : name, plays: true, chevron: true)
@@ -622,7 +621,7 @@ struct VolumeBar: View {
         HStack(spacing: 12) {
             Glyph(Iconoir.soundLow, 20).foregroundStyle(look.soft)
             NoriSlider(value: held ?? Double(percent) / 100, range: 0...1) { held = $0; nori_ios_set_volume(Float($0)) } ended: { held = nil }
-                .accessibilityLabel(Say.volume)
+                .accessibilityLabel(L("Volume"))
             Glyph(Iconoir.soundHigh, 20).foregroundStyle(look.soft)
         }
     }

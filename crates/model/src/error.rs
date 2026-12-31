@@ -16,7 +16,7 @@ pub enum CoreError {
     /// Profiles of `kind` have no provider here: their plugin is not installed, or not on.
     #[error("no provider here for {kind}")]
     NoProvider { kind: String },
-    /// A smart playlist definition that does not read: where in its JSON (`match.rules[0].value`), and what.
+    /// A smart playlist definition that does not read: where in its rules (`match.rules[0].value`), and what.
     #[error("smart playlist {path}: {problem}")]
     Smart { path: String, problem: SmartProblem },
 }

@@ -3,7 +3,7 @@
 //! settings a client offers and when a row applies are decided here once.
 
 use crate::settings::{GainMode, HomeRow, StoredPrefs};
-use crate::settings_model::{value_of, SettingSpec, SettingsState};
+use crate::settings_model::{self, SettingControl, SettingsState};
 
 /// Which client the settings are drawn by: each offers what its platform has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,8 +171,8 @@ pub enum SettingsNote {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum RowItem {
-    /// A setting, changed by its spec's name; `chips`: few values, all on view.
-    Setting { spec: SettingSpec, value: String, chips: bool },
+    /// A setting, changed by name.
+    Setting { name: String, control: SettingControl },
     Link { to: SettingsLink },
     Action { action: SettingsAction },
     Note { note: SettingsNote },
@@ -233,6 +233,8 @@ pub struct PageFacts {
     pub indexed: bool,
     /// Saved server queues are a Subsonic feature.
     pub subsonic: bool,
+    /// An external DAC is receiving unprocessed audio.
+    pub dac_bit_perfect: bool,
     /// Drawn on a car's own screen.
     pub car: bool,
     /// The active server's music folders, by id.
@@ -283,10 +285,8 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
 /// Builds a page's rows.
 struct Page<'a> {
     p: &'a StoredPrefs,
-    s: &'a SettingsState,
     f: &'a PageFacts,
     client: SettingsClient,
-    specs: Vec<SettingSpec>,
 }
 
 fn row(item: RowItem) -> SettingsRow {
@@ -315,13 +315,7 @@ impl Page<'_> {
     }
 
     fn setting_as(&self, name: &str, chips: bool) -> SettingsRow {
-        let spec = self.specs.iter().find(|s| s.name == name).cloned().unwrap_or_else(|| panic!("{name} is a setting"));
-        let value = value_of(self.p, name).unwrap_or_default();
-        row(RowItem::Setting { spec, value, chips })
-    }
-
-    fn on(&self, name: &str) -> bool {
-        value_of(self.p, name).as_deref() == Some("true")
+        row(RowItem::Setting { name: name.into(), control: settings_model::setting(name, self.p, chips) })
     }
 
     fn phone(&self) -> bool {
@@ -371,7 +365,9 @@ impl Page<'_> {
             .iter()
             .filter_map(|r| Some(SettingsRow { depth: r.group.is_some() as u8, ..row(RowItem::Server { index: index(&r.id)? }) }))
             .collect();
-        accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
+        if self.f.parts.contains(&SettingsPart::ServerOptions) {
+            accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
+        }
         let shown = p.active_server().map(|s| s.music_folder_ids.clone()).unwrap_or_default();
         let folders = crate::settings::folder_switches(shown, self.f.folders.clone())
             .into_iter()
@@ -387,15 +383,15 @@ impl Page<'_> {
     }
 
     fn playing(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let (p, s) = (self.p, self.s);
-        let live = !s.untouched;
-        let mut between = vec![
-            row(RowItem::Note { note: SettingsNote::HeldByDac }).shown(s.untouched),
+        let p = self.p;
+        let live = !self.f.dac_bit_perfect;
+        let between = vec![
+            row(RowItem::Note { note: SettingsNote::HeldByDac }).shown(!live),
             self.chips("autoMix").enabled(live),
+            // AutoMix plans its own transitions, so the plain crossfade gives way to it.
+            self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()),
+            self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)),
         ];
-        // AutoMix plans its own transitions, so the plain crossfade gives way to it.
-        between.push(self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()));
-        between.push(self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)));
         let mut queue = vec![self.setting("skipExplicit")];
         if self.phone() && self.f.subsonic {
             queue.push(self.setting("queueOffer"));
@@ -422,7 +418,7 @@ impl Page<'_> {
 
     fn sound(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let p = self.p;
-        let effects_available = !p.sound_bypass && !self.s.untouched;
+        let effects_available = !p.sound_bypass && !self.f.dac_bit_perfect;
         let volume = vec![
             self.chips("replayGain"),
             self.setting("loudnessLevel").under().enabled(p.replay_gain != GainMode::Off),
@@ -472,10 +468,7 @@ impl Page<'_> {
             }
             return vec![(SectionId::Theme, theme), (SectionId::Home, home), (SectionId::Screen, window)];
         }
-        if !self.phone() {
-            return vec![(SectionId::Theme, theme), (SectionId::Home, home)];
-        }
-        let mut out = vec![(SectionId::Theme, theme)];
+        let mut out = vec![(SectionId::Theme, theme), (SectionId::Home, home)];
         if self.phone() {
             use crate::settings::DimIdle;
             let mut screen = vec![self.setting("hideStatusBar"), self.setting("keepAwake")];
@@ -491,7 +484,7 @@ impl Page<'_> {
                 self.chips("dimWhenIdle").under().enabled(p.burn_in_protection),
                 self.chips("dimLevel").under().enabled(p.burn_in_protection && p.dim_when_idle != DimIdle::Never),
             ];
-            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::ScreenProtection, protection), (SectionId::Motion, vec![self.chips("motion")])]);
+            out.extend([(SectionId::Screen, screen), (SectionId::ScreenProtection, protection), (SectionId::Motion, vec![self.chips("motion")])]);
         }
         out
     }
@@ -505,7 +498,7 @@ impl Page<'_> {
         if self.phone() {
             display.push(self.setting("lyricsKeepScreenOn"));
         }
-        let online = self.on("lyricsOnline");
+        let online = self.p.online_lyrics();
         let mut sources = vec![self.setting("lyricsOnline")];
         let section = if self.phone() {
             sources.push(row(RowItem::Link { to: SettingsLink::LyricsSources }).enabled(online));
@@ -521,18 +514,18 @@ impl Page<'_> {
 
     /// Home's rows shown, in their order, then those not shown.
     fn home_rows(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let rows = |shown: Vec<HomeRow>, on| shown.into_iter().map(|r| row(RowItem::HomeRow { row: r, on })).collect();
-        let mut out = vec![(SectionId::HomeRows, rows(self.p.home_rows.clone(), true))];
+        let rows = |shown: &[HomeRow], on| shown.iter().map(|&r| row(RowItem::HomeRow { row: r, on })).collect();
+        let mut out = vec![(SectionId::HomeRows, rows(&self.p.home_rows, true))];
         let hidden = crate::settings::home_rows_hidden(self.p.home_rows.clone());
         if !hidden.is_empty() {
-            out.push((SectionId::HomeHidden, rows(hidden, false)));
+            out.push((SectionId::HomeHidden, rows(&hidden, false)));
         }
         out
     }
 
     /// Every lyrics service in the order they are asked, each switched and keyed where it stands.
     fn lyrics_sources(&self) -> Vec<SettingsRow> {
-        let mut ranked: Vec<SettingsRow> = (0..self.s.lyrics_sources.len() as u32).map(|index| row(RowItem::LyricsSource { index })).collect();
+        let mut ranked: Vec<SettingsRow> = (0..crate::lyrics_sources::LyricsService::ALL.len() as u32).map(|index| row(RowItem::LyricsSource { index })).collect();
         ranked.push(row(RowItem::Note { note: SettingsNote::LyricsSources }));
         ranked
     }
@@ -648,27 +641,41 @@ fn section_part(page: SettingsPage, id: SectionId) -> SettingsPart {
     }
 }
 
-/// Page `page` as `client` draws it for these settings, state and facts: its sections in order, the
+/// Page `page` as `client` draws it for these settings and facts: its sections in order, the
 /// ones the profile opens ([`PageFacts::parts`]). Rows a setting hides are there with `shown` off, so
 /// a search finds them; rows this client or device does not have are left out.
-pub fn page(page: SettingsPage, client: SettingsClient, p: &StoredPrefs, s: &SettingsState, f: &PageFacts) -> Vec<SettingsSection> {
-    let b = Page { p, s, f, client, specs: crate::settings_model::specs() };
-    let server_options = f.parts.contains(&SettingsPart::ServerOptions);
+pub fn page(page: SettingsPage, client: SettingsClient, p: &StoredPrefs, f: &PageFacts) -> Vec<SettingsSection> {
+    let b = Page { p, f, client };
     b.sections(page)
         .into_iter()
-        .filter(|(id, _)| f.parts.contains(&section_part(page, *id)))
-        .map(|(id, rows)| {
-            let rows = rows.into_iter().filter(|r| server_options || !matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })).collect();
-            SettingsSection { id, rows }
-        })
-        .filter(|s| !s.rows.is_empty())
+        .filter(|(id, rows)| !rows.is_empty() && f.parts.contains(&section_part(page, *id)))
+        .map(|(id, rows)| SettingsSection { id, rows })
         .collect()
 }
 
-/// [`page`] for the platform.
+/// Android asks for one page to display or all pages to search. Resolve both from the same
+/// snapshot so that server and lyrics row indices still refer to the displayed records.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PhoneSettings {
+    pub state: SettingsState,
+    pub pages: std::collections::HashMap<SettingsPage, Vec<SettingsSection>>,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn settings_page(page: SettingsPage, client: SettingsClient, prefs: StoredPrefs, state: SettingsState, facts: PageFacts) -> Vec<SettingsSection> {
-    self::page(page, client, &prefs, &state, &facts)
+pub fn phone_settings(prefs: StoredPrefs, requested: Option<SettingsPage>, facts: PageFacts, usb: bool) -> PhoneSettings {
+    let client = SettingsClient::Phone;
+    let state = settings_model::state(&prefs, settings_model::Output { dac_bit_perfect: facts.dac_bit_perfect, usb });
+    let mut shown = pages(client, &facts.parts);
+    if let Some(pg) = requested {
+        // First run opens its own page outside the settings navigation.
+        if pg == SettingsPage::SetupOnline {
+            shown.push(pg);
+        }
+        shown.retain(|p| *p == pg);
+    }
+    let pages = shown.into_iter().map(|pg| (pg, page(pg, client, &prefs, &facts))).collect();
+    PhoneSettings { state, pages }
 }
 
 /// [`pages`] for the platform.
@@ -681,7 +688,6 @@ pub fn settings_pages(client: SettingsClient, parts: Vec<SettingsPart>) -> Vec<S
 mod tests {
     use super::*;
     use crate::settings::SavedServer;
-    use crate::settings_model::{state, Output, SettingKind};
 
     const ALL_PARTS: [SettingsPart; 12] = {
         use SettingsPart::*;
@@ -693,15 +699,14 @@ mod tests {
     }
 
     fn every_row(client: SettingsClient, p: &StoredPrefs, f: &PageFacts) -> Vec<SettingsRow> {
-        let s = state(p, Output::default());
-        pages(client, &f.parts).into_iter().flat_map(|pg| page(pg, client, p, &s, f)).flat_map(|s| s.rows).collect()
+        pages(client, &f.parts).into_iter().flat_map(|pg| page(pg, client, p, f)).flat_map(|s| s.rows).collect()
     }
 
     fn names(rows: &[SettingsRow], shown_only: bool) -> Vec<String> {
         rows.iter()
             .filter(|r| r.shown || !shown_only)
             .filter_map(|r| match &r.item {
-                RowItem::Setting { spec, .. } => Some(spec.name.clone()),
+                RowItem::Setting { name, .. } => Some(name.clone()),
                 _ => None,
             })
             .collect()
@@ -722,10 +727,9 @@ mod tests {
     #[test]
     fn device_and_download_preferences_have_one_home() {
         let p = StoredPrefs::default();
-        let state = state(&p, Output::default());
         let facts = facts();
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
-            let on = |pg| names(&page(pg, client, &p, &state, &facts).into_iter().flat_map(|s| s.rows).collect::<Vec<_>>(), false);
+            let on = |pg| names(&page(pg, client, &p, &facts).into_iter().flat_map(|s| s.rows).collect::<Vec<_>>(), false);
             let all = names(&every_row(client, &p, &facts), false);
             for (pg, key) in [
                 (SettingsPage::Playing, "autoFill"),
@@ -753,17 +757,17 @@ mod tests {
         // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's; the
         // Live Activity is the iPhone's. autoEqAuto is kept only for existing automatic presets.
         let elsewhere = ["autoEqAuto", "offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi", "liveActivity"];
-        for s in crate::settings_model::specs() {
-            if elsewhere.contains(&s.name.as_str()) {
+        for (name, _) in settings_model::values(&p) {
+            if elsewhere.contains(&name) {
                 continue;
             }
-            assert!(on_pages.contains(&s.name), "{} is on no page", s.name);
+            assert!(on_pages.iter().any(|n| n == name), "{name} is on no page");
         }
     }
 
     /// Whether `name`'s row acts for `p` on `client`'s pages.
     fn live(client: SettingsClient, p: &StoredPrefs, name: &str) -> bool {
-        every_row(client, p, &facts()).iter().any(|r| r.shown && r.enabled && matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == name))
+        every_row(client, p, &facts()).iter().any(|r| r.shown && r.enabled && matches!(&r.item, RowItem::Setting { name: key, .. } if key == name))
     }
 
     #[test]
@@ -782,11 +786,11 @@ mod tests {
     /// Page `pg`'s sections on `client`, each with its settings' names (a link or an action as `>` and its kind).
     fn layout(pg: SettingsPage, client: SettingsClient, f: &PageFacts) -> Vec<(SectionId, Vec<String>)> {
         let d = StoredPrefs::default();
-        page(pg, client, &d, &state(&d, Output::default()), f)
+        page(pg, client, &d, f)
             .into_iter()
             .map(|sec| {
                 let rows = sec.rows.iter().filter_map(|r| match &r.item {
-                    RowItem::Setting { spec, .. } => Some(format!("{}{}", "  ".repeat(r.depth as usize), spec.name)),
+                    RowItem::Setting { name, .. } => Some(format!("{}{}", "  ".repeat(r.depth as usize), name)),
                     RowItem::Link { to } => Some(format!(">{to:?}")),
                     RowItem::Action { action } => Some(format!(">{action:?}")),
                     _ => None,
@@ -851,7 +855,7 @@ mod tests {
             }
             advanced.push("soundBypass");
             assert_eq!(sound[4].1, advanced);
-            let rows = page(SettingsPage::Sound, client, &bypass, &state(&bypass, crate::settings_model::Output::default()), &facts());
+            let rows = page(SettingsPage::Sound, client, &bypass, &facts());
             let disabled: Vec<_> = rows.into_iter().flat_map(|s| s.rows).filter(|r| r.shown && !r.enabled).collect();
             assert_eq!(names(&disabled, true), ["headphoneSound", "compressor", "volumeBoostDb"]);
         }
@@ -866,8 +870,12 @@ mod tests {
         ];
         // Only a row's value and whether it acts may change.
         let position = |mut row: SettingsRow| {
-            if let RowItem::Setting { value, .. } = &mut row.item {
-                value.clear();
+            if let RowItem::Setting { control, .. } = &mut row.item {
+                match control {
+                    SettingControl::Switch { value } => *value = false,
+                    SettingControl::Choice { value, .. } | SettingControl::Flags { value, .. } => value.clear(),
+                    SettingControl::Level { value, .. } => *value = 0.0,
+                }
             }
             (row.item, row.shown, row.depth)
         };
@@ -904,7 +912,8 @@ mod tests {
         for client in [SettingsClient::Desktop, SettingsClient::Terminal] {
             let rows = every_row(client, &d, &facts());
             let has = names(&rows, false);
-            for phone_only in ["swipeLeft", "tapAction", "offload", "bitPerfect", "lyricsKeepScreenOn", "motion", "hideStatusBar", "mobile", "songsAheadMobile", "altMaxBitRate"] {
+            assert!(!rows.iter().any(|r| matches!(r.item, RowItem::Setting { control: SettingControl::Flags { .. }, .. })));
+            for phone_only in ["swipeLeft", "tapAction", "offload", "bitPerfect", "lyricsKeepScreenOn", "motion", "hideStatusBar", "keepAwake", "mobile", "songsAheadMobile", "altMaxBitRate"] {
                 assert!(phone.iter().any(|n| n == phone_only) && !has.iter().any(|n| n == phone_only), "{phone_only} offered by {client:?}");
             }
             assert!(has.iter().any(|n| n == "playOnBluetooth"), "{client:?} plays when Bluetooth connects");
@@ -912,7 +921,7 @@ mod tests {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::LyricsSources));
         }
         for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal] {
-            let sound = page(SettingsPage::Sound, client, &d, &state(&d, Output::default()), &facts());
+            let sound = page(SettingsPage::Sound, client, &d, &facts());
             let rows: Vec<_> = sound.into_iter().flat_map(|s| s.rows).collect();
             let auto: Vec<_> = names(&rows, true).into_iter().filter(|n| n.starts_with("autoEq")).collect();
             assert_eq!(auto, ["autoEqEnabled"], "{client:?}");
@@ -958,10 +967,9 @@ mod tests {
     fn home_rows_are_a_page_look_links_to() {
         use HomeRow::{Newest, Playlists, Recent, TopSongs};
         let p = StoredPrefs { home_rows: vec![Newest, Playlists, Recent], ..StoredPrefs::default() };
-        let s = state(&p, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
-            let look = page(SettingsPage::Look, client, &p, &s, &facts());
+            let look = page(SettingsPage::Look, client, &p, &facts());
             let links: Vec<_> = look.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
                 RowItem::Link { to } => Some(to),
                 _ => None,
@@ -969,7 +977,7 @@ mod tests {
             assert_eq!(links, [SettingsLink::HomeRows], "{client:?}");
             assert!(!look.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::HomeRow { .. })), "{client:?}: none on Look itself");
         }
-        let rows = page(SettingsPage::HomeRows, SettingsClient::Desktop, &p, &s, &facts());
+        let rows = page(SettingsPage::HomeRows, SettingsClient::Desktop, &p, &facts());
         let rows: Vec<_> = rows.iter().flat_map(|s| s.rows.iter()).filter_map(|r| match r.item {
             RowItem::HomeRow { row, on } => Some((row, on)),
             _ => None,
@@ -977,16 +985,15 @@ mod tests {
         assert_eq!(rows[..4], [(Newest, true), (Playlists, true), (Recent, true), (TopSongs, false)], "shown in order, then the rest");
         assert!(rows[3..].iter().all(|(r, on)| !on && *r != Playlists));
         let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
-        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");
     }
 
     #[test]
     fn every_client_reaches_your_devices_from_the_devices_page() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
-            let devices = page(SettingsPage::Devices, client, &d, &s, &facts());
+            let devices = page(SettingsPage::Devices, client, &d, &facts());
             let devices = devices.iter().find(|s| s.id == SectionId::Devices).expect("Other devices");
             assert_eq!(devices.rows[0].item, RowItem::Link { to: SettingsLink::YourDevices }, "{client:?}");
         }
@@ -995,18 +1002,17 @@ mod tests {
     #[test]
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default());
         let want = ["lyricsOnline", "similarListenBrainz"];
         assert_eq!(crate::setup::setup_asks(crate::setup::SetupStep::Online), want, "the first run's question asks every client's switches");
         for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::SetupOnline), "{client:?}: not a category of its own");
-            let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, client, &d, &s, &facts()).into_iter().flat_map(|s| s.rows).collect();
+            let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, client, &d, &facts()).into_iter().flat_map(|s| s.rows).collect();
             assert_eq!(names(&rows, true), want, "{client:?}");
             let settings = names(&every_row(client, &d, &facts()), true);
             assert!(want.iter().all(|n| settings.iter().any(|s| s == n)), "{client:?}: each also on a page of Settings, to change later");
         }
         let no_lyrics = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| *p != SettingsPart::Lyrics).collect(), ..facts() };
-        let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, SettingsClient::Phone, &d, &s, &no_lyrics).into_iter().flat_map(|s| s.rows).collect();
+        let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, SettingsClient::Phone, &d, &no_lyrics).into_iter().flat_map(|s| s.rows).collect();
         assert_eq!(names(&rows, true), want, "the same switches whatever the profile: the settings are the app's");
     }
 
@@ -1019,7 +1025,7 @@ mod tests {
         assert_eq!(sound[2].1, ["compressor", "volumeBoostDb"]);
         assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Devices, SettingsPage::Data, SettingsPage::About]);
         // About has no updates to check in a browser: the page draws itself.
-        assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default()), &facts()).is_empty());
+        assert!(page(SettingsPage::About, SettingsClient::Web, &d, &facts()).is_empty());
         let rows = every_row(SettingsClient::Web, &d, &facts());
         let has = names(&rows, false);
         for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsAutoSync", "lyricsSweep", "remoteControl", "season", "wifi"] {
@@ -1039,7 +1045,7 @@ mod tests {
         }).collect();
         assert_eq!(actions, [SettingsAction::ClearLyrics], "a browser keeps no songs, covers or backups of its own");
         assert!(!rows.iter().any(|r| matches!(r.item, RowItem::LyricsSource { .. })), "nothing the web has no screen or work for");
-        let data = page(SettingsPage::Data, SettingsClient::Web, &d, &state(&d, Output::default()), &facts());
+        let data = page(SettingsPage::Data, SettingsClient::Web, &d, &facts());
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage]);
         assert!(!live(SettingsClient::Web, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
     }
@@ -1069,10 +1075,10 @@ mod tests {
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
             let pages = pages(client, &local.parts);
             assert!(pages.contains(&SettingsPage::Devices) && !pages.contains(&SettingsPage::Library));
-            let sections = page(SettingsPage::Devices, client, &d, &state(&d, Output::default()), &local);
+            let sections = page(SettingsPage::Devices, client, &d, &local);
             let rows = &sections[0].rows;
             assert_eq!(rows[0].item, RowItem::Link { to: SettingsLink::YourDevices });
-            assert!(rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "remoteControl")));
+            assert!(rows.iter().any(|r| matches!(&r.item, RowItem::Setting { name, .. } if name == "remoteControl")));
         }
     }
 
@@ -1080,12 +1086,11 @@ mod tests {
     fn a_guest_sees_only_this_devices_settings() {
         let guest = PageFacts { indexed: false, subsonic: false, parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
-        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &s, &guest);
+        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &guest);
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
         assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })));
-        let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
+        let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &guest);
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Buffering, SectionId::Storage, SectionId::Backup]);
     }
 
@@ -1094,7 +1099,7 @@ mod tests {
     fn a_member_is_listed_under_its_group() {
         let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["b".into()], ..SavedServer::default() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "b".into(), ..SavedServer::default() }, SavedServer { id: "a".into(), ..SavedServer::default() }, group], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &state(&d, Output::default()), &facts());
+        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &facts());
         let listed: Vec<(u32, u8)> = servers[0].rows.iter().filter_map(|r| if let RowItem::Server { index } = r.item { Some((index, r.depth)) } else { None }).collect();
         assert_eq!(listed, [(1, 0), (2, 0), (0, 1)]);
     }
@@ -1102,22 +1107,20 @@ mod tests {
     #[test]
     fn storage_holds_no_settings() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
-            let data = page(SettingsPage::Data, client, &d, &s, &facts());
+            let data = page(SettingsPage::Data, client, &d, &facts());
             let storage = data.iter().find(|s| s.id == SectionId::Storage).unwrap();
             assert!(!storage.rows.iter().any(|r| matches!(r.item, RowItem::Setting { .. })), "{client:?}");
             let buffering = data.iter().find(|s| s.id == SectionId::Buffering).unwrap();
-            assert!(buffering.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "cacheMb")), "{client:?}");
+            assert!(buffering.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { name, .. } if name == "cacheMb")), "{client:?}");
         }
     }
 
     #[test]
     fn unsent_changes_show_when_there_are_some() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default());
         let unsent = |f: PageFacts| {
-            let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &f);
+            let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &f);
             data.into_iter().flat_map(|s| s.rows).find(|r| matches!(r.item, RowItem::Unsent { .. })).map(|r| (r.shown, r.item))
         };
         assert_eq!(unsent(facts()).map(|r| r.0), Some(false));
@@ -1130,15 +1133,27 @@ mod tests {
         let p = StoredPrefs { volume_boost_db: 3.0, ..StoredPrefs::default() };
         let rows = every_row(SettingsClient::Phone, &p, &facts());
         let boost = rows.iter().find_map(|r| match &r.item {
-            RowItem::Setting { spec, value, .. } if spec.name == "volumeBoostDb" => Some((spec.clone(), value.clone())),
+            RowItem::Setting { name, control } if name == "volumeBoostDb" => Some(control),
             _ => None,
         });
-        let (spec, value) = boost.unwrap();
-        assert_eq!((spec.kind, spec.min, spec.max, value.as_str()), (SettingKind::Level, 0.0, 12.0, "3"), "the slider's range is the setting's");
+        assert_eq!(boost, Some(&SettingControl::Level { min: 0.0, max: 12.0, value: 3.0 }), "the slider's range is the setting's");
         let folders: Vec<(bool, String)> = rows.iter().filter_map(|r| match &r.item {
             RowItem::MusicFolder { on, tapped, .. } => Some((*on, tapped.clone())),
             _ => None,
         }).collect();
         assert_eq!(folders, [(true, "2".to_string()), (true, "1".to_string())]);
+    }
+
+    #[test]
+    fn phone_search_and_navigation_use_the_same_visible_pages() {
+        let p = StoredPrefs { lyrics_online: true, third_party_lookups: false, ..Default::default() };
+        let f = PageFacts { parts: vec![SettingsPart::Playback], dac_bit_perfect: true, ..Default::default() };
+        let search = phone_settings(p.clone(), None, f.clone(), true);
+        assert!(!search.state.lyrics_online);
+        assert_eq!(search.state.eq_status, settings_model::EqStatus::BitPerfect);
+        assert_eq!(search.pages.len(), 1);
+        assert_eq!(search, phone_settings(p.clone(), Some(SettingsPage::Playing), f.clone(), true));
+        assert!(phone_settings(p.clone(), Some(SettingsPage::Look), f.clone(), true).pages.is_empty());
+        assert!(phone_settings(p, Some(SettingsPage::SetupOnline), f, true).pages.contains_key(&SettingsPage::SetupOnline));
     }
 }

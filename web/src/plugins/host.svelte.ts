@@ -1,9 +1,10 @@
 // The installed plugins: what's on, each one's worker and sound stage, and what they answer. Loaded only
 // once a plugin is installed, or by the Plugins page.
 
+import { pack, unpack, same } from "../records";
 import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import { ask, onPlayerUp, onRestart, onSaid, unlessElsewhere, workers } from "../rpc";
+import { type PluginAsk, ask, onPlayerUp, onRestart, onSaid, unlessElsewhere, workers } from "../rpc";
 import { player } from "../state/player.svelte";
 import { pluginsChanged } from "../state/search.svelte";
 import { sleeves } from "../state/sleeve.svelte";
@@ -154,9 +155,6 @@ function song(s: NonNullable<typeof player.song>) {
   };
 }
 
-/** A call of the core's on a plugin that fills Home or Search (crates/web companions.rs). */
-type PluginAsk = { id: number; plugin: string; call: "shelf" | "search"; arg: string };
-
 type Sleeve = { tag: "still"; val: string } | { tag: "loop"; val: { video: string; poster?: string } };
 
 class Plugins {
@@ -179,9 +177,9 @@ class Plugins {
   /** Settles once the plugins on at the page's start had theirs. */
   private begun: Promise<unknown> = Promise.resolve();
   /** What the core was last told they fill, and which worker's core. */
-  private filled = "";
+  private filled?: { workers: number; slots: Uint8Array };
   /** The layer may already have reached this core during lifecycle.start. */
-  private lastLayer = "";
+  private lastLayer?: { workers: number; overrides: [string, string][] };
   /** Startup can finish while a song's artwork is on the way. Reuse even empty answers. */
   private sleeveRequest?: { song: string; answers: WeakMap<Running, Promise<Sleeve | undefined>> };
 
@@ -189,7 +187,7 @@ class Plugins {
   load(): Promise<void> {
     return (this.loaded ??= (async () => {
       this.proxied = await proxyAnswers();
-      this.allOff = JSON.parse(await ask<string>("settings", "pluginsOff")).pluginsOff === "true";
+      this.allOff = unpack<{ pluginsOff?: string }>(await ask("settings", "pluginsOff")).pluginsOff === "true";
       this.installed = (await db.list()).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
       sleeves.failed = (id, status) => this.sleeveFailed(id, status);
       player.onCard = () => void this.stages();
@@ -197,8 +195,8 @@ class Plugins {
       onPlayerUp(() => this.told());
       onRestart(() => this.told());
       onSaid((s) => {
-        if (s.kind === "pluginAsk") this.answer(s as unknown as PluginAsk);
-        else if (s.kind === "pluginAskOver") this.wanted.delete(s.id as number);
+        if (s.kind === "pluginAsk") this.answer(s);
+        else if (s.kind === "pluginAskOver") this.wanted.delete(s.id);
       });
       $effect.root(() => {
         // Once a song: `player.song` is new on every refresh, and a new sleeve starts its loop again.
@@ -245,7 +243,7 @@ class Plugins {
     if (!this.needsWorker(i.plugin) || this.runningOf(id)) return;
     let worker: Running | undefined;
     try {
-      const servers = i.plugin.net.includes("server") ? ask<string[]>("plugin_server_urls") : Promise.resolve([]);
+      const servers = i.plugin.net.includes("server") ? ask("plugin_server_urls") : Promise.resolve([]);
       const [code, data, urls] = await Promise.all([db.code(id), db.data(id), servers]);
       // Moving a plugin keeps its installation. Replacing it invalidates a pending start.
       if (this.runningOf(id) || this.replacing.has(id) || this.find(id) !== i || !this.runs(i)) return;
@@ -269,11 +267,10 @@ class Plugins {
 
   /** Tells the core what the plugins running override, in their order: the last says. The page then wears the look in effect. */
   private lay() {
-    const overrides = JSON.stringify(this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []));
-    const layer = `${workers} ${overrides}`;
-    if (layer === this.lastLayer) return;
+    const layer = { workers, overrides: this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []) };
+    if (same(this.lastLayer, layer)) return;
     this.lastLayer = layer;
-    void ask("plugin_overrides", overrides).then(refreshTheme).catch(unlessElsewhere);
+    void ask("plugin_overrides", pack(layer.overrides)).then(refreshTheme).catch(unlessElsewhere);
   }
 
   /** Tells the core what the plugins on fill of Home and Search, where that is not what it holds or a row of one
@@ -288,11 +285,11 @@ class Plugins {
     }));
     const running = on.filter((f) => f.shelves.length || f.search);
     if (!running.length && !this.filled) return;
-    const slotsNow = JSON.stringify({ installed: this.installed.map((i) => i.plugin.id), running });
-    const filled = `${workers} ${slotsNow}`;
-    if (filled === this.filled && !moved) return;
+    const slotsNow = pack({ installed: this.installed.map((i) => i.plugin.id), running });
+    const filled = { workers, slots: slotsNow };
+    if (!moved && same(this.filled, filled)) return;
     this.filled = filled;
-    ask<string>("plugin_slots", slotsNow).then((search) => {
+    ask("plugin_slots", slotsNow).then((search) => {
       slots.rev++;
       return pluginsChanged(search);
     }).catch(unlessElsewhere);
@@ -311,7 +308,7 @@ class Plugins {
       await this.begun;
       if (!this.wanted.has(id)) return;
       const items = await this.runningOf(plugin)?.call<{ tag: string; val: { id: string } }[]>("slots", call, arg).catch((e) => console.warn(`plugin ${call}: ${e}`));
-      if (this.wanted.delete(id)) await ask("plugin_items", id, JSON.stringify(items ? items.map((i) => [i.tag, i.val.id]) : null));
+      if (this.wanted.delete(id)) await ask("plugin_items", id, pack(items ? items.map((i) => [i.tag, i.val.id]) : null));
     });
     this.queues.set(plugin, turn.catch(unlessElsewhere));
   }
@@ -401,7 +398,7 @@ class Plugins {
   async read(pack: Uint8Array, listed?: Version): Promise<Read> {
     const { read } = await import("./install");
     const got = await read(pack, this.proxied, listed);
-    if (!(await ask<boolean>("plugin_admits", this.find(got.plugin.id)?.key ?? "", got.key ?? ""))) throw new Refused("OtherKey");
+    if (!(await ask("plugin_admits", this.find(got.plugin.id)?.key ?? "", got.key ?? ""))) throw new Refused("OtherKey");
     return got;
   }
 
@@ -410,9 +407,9 @@ class Plugins {
   async install({ plugin, code, icon, readme, key }: Read, fromFile = false, anyHost = false) {
     const id = plugin.id;
     const had = this.find(id);
-    const standing = had && JSON.stringify({ on: had.on, held: !!had.held, place: had.at ?? 0 });
+    const standing = had && pack({ on: had.on, held: !!had.held, place: had.at ?? 0 });
     const next = Math.max(-1, ...this.installed.map((x) => x.at ?? 0)) + 1;
-    const s = JSON.parse(await ask<string>("plugin_installed_over", standing ?? "", next)) as { on: boolean; held: boolean; place: number };
+    const s = unpack<{ on: boolean; held: boolean; place: number }>(await ask("plugin_installed_over", standing ?? new Uint8Array(), next));
     this.stop(id);
     const i: Installed = { plugin, on: s.on, values: had ? $state.snapshot(had.values) : {}, icon, readme, held: s.held, fromFile, key: had?.key ?? key, at: s.place, anyHost };
     this.replacing.add(id);

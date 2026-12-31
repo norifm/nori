@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) use nori_model::letters::fold;
 use nori_model::letters::{is_apostrophe, is_filler, song_words, telling_words};
 use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
+use nori_net::transport::NetError;
 
 /// No song, album, artist or playlist.
 pub fn found_nothing(r: &SearchResult) -> bool {
@@ -211,13 +212,6 @@ pub(crate) fn folded(text: &str) -> String {
     text.chars().map(fold).collect()
 }
 
-/// The server could not be asked and the offline answer stays; `reason` as `SearchSession::failed` gave it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SearchFallback {
-    pub reason: Option<String>,
-}
-
 /// What one plugin found for the query, under its own heading below nori's results.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -273,7 +267,7 @@ pub enum SearchShown {
     /// The server is being asked. The index or an early provider result can already have matches.
     Asking { index: Option<SearchResult> },
     /// The server could not be asked; the index's answer stays.
-    Failed { index: Option<SearchResult>, fallback: SearchFallback },
+    Failed { index: Option<SearchResult>, error: Option<NetError> },
     /// The server's answer. Empty when only the plugins found something ([`SearchView::groups`]).
     Found { result: SearchResult },
     /// The server answered with nothing, and no plugin has found anything.
@@ -311,7 +305,7 @@ pub enum Answer {
     /// A source has shown matches. A late index answer must not replace them.
     Preview(SearchResult),
     /// The server could not be asked; the index's answer stays.
-    Failed { index: Option<SearchResult>, fallback: SearchFallback },
+    Failed { index: Option<SearchResult>, error: Option<NetError> },
     /// The server's answer, which nothing else replaces for the same query.
     Server(SearchResult),
 }
@@ -485,7 +479,7 @@ impl Session {
             Answer::Blank => SearchShown::Blank,
             Answer::Asking(index) => SearchShown::Asking { index: index.clone() },
             Answer::Preview(r) => SearchShown::Asking { index: Some(r.clone()) },
-            Answer::Failed { index, fallback } => SearchShown::Failed { index: index.clone(), fallback: fallback.clone() },
+            Answer::Failed { index, error } => SearchShown::Failed { index: index.clone(), error: error.clone() },
             Answer::Server(r) if found_nothing(r) && groups.is_empty() => SearchShown::NothingFound,
             Answer::Server(r) => SearchShown::Found { result: r.clone() },
         };
@@ -628,19 +622,15 @@ pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
         let score = if named.names(&s.title, &s.artist) { 3 } else if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
-    let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
-    let others = [
-        (SearchKind::Artists, best(&mut r.artists.iter().map(|a| a.name.as_str()))),
-        (SearchKind::Albums, r.albums.iter().position(|a| named.names(&a.name, &a.artist)).map(|i| (3, i)).or(best(&mut r.albums.iter().map(|a| a.name.as_str())))),
-        (SearchKind::Playlists, best(&mut r.playlists.iter().map(|p| p.name.as_str()))),
-    ];
-    let better = others
-        .iter()
-        .filter_map(|&(kind, found)| found.map(|(score, at)| (score, SearchItem { kind, at: at as u32 })))
-        .filter(|&(score, _)| score > song.map_or(0, |(s, _)| s))
-        .fold(None::<(u8, SearchItem)>, |held, next| if held.is_some_and(|h| h.0 >= next.0) { held } else { Some(next) });
-    let first_of = || others.iter().find_map(|&(kind, found)| found.map(|_| SearchItem { kind, at: 0 }));
-    let top = better.or(song).map(|(_, item)| item).or_else(first_of);
+    // min_by_key keeps the first tie, including when every score is zero.
+    let names = r.artists.iter().enumerate().map(|(i, a)| (SearchKind::Artists, i, &a.name, None))
+        .chain(r.albums.iter().enumerate().map(|(i, a)| (SearchKind::Albums, i, &a.name, Some(&a.artist))))
+        .chain(r.playlists.iter().enumerate().map(|(i, p)| (SearchKind::Playlists, i, &p.name, None)));
+    let others = names.map(|(kind, i, name, by)| {
+        let score = if by.is_some_and(|by| named.names(name, by)) { 3 } else { q.answering(name) };
+        (score, SearchItem { kind, at: i as u32 })
+    });
+    let top = song.into_iter().chain(others).min_by_key(|(score, _)| Reverse(*score)).map(|(_, item)| item);
     let sections = SEARCH_KINDS
         .iter()
         .filter_map(|&kind| {
@@ -931,7 +921,7 @@ mod tests {
         let v = s.view();
         assert!(matches!(&v.answer, SearchShown::Found { result } if found_nothing(result)), "{:?}", v.answer);
         assert!(v.kinds.is_empty() && v.layout == SearchLayout::default(), "the chips and the layout are the answer's");
-        s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: None } };
+        s.answer = Answer::Failed { index: None, error: None };
         assert_eq!(plugins(&s.view()), ["mood"]);
         // A playlist changed: the same query is asked again.
         s.answer = Answer::Asking(None);

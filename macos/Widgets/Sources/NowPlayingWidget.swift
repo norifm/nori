@@ -51,10 +51,7 @@ struct NowPlayingWidgetView: View {
     private var family: WidgetFamily { overrideFamily ?? envFamily }
 
     private var activeLook: LookSnapshot {
-        if let np = snapshot.nowPlaying, let coverLook = np.coverLook, snapshot.theme.coversTint {
-            return coverLook
-        }
-        return snapshot.theme
+        snapshot.nowPlaying?.coverLook ?? snapshot.theme
     }
 
     private var appearance: NoriAppearance {
@@ -92,7 +89,7 @@ struct NowPlayingWidgetView: View {
                 artwork(np, art, app)
                 VStack(spacing: WidgetSpacing.gap) {
                     FavoriteButton(filled: np.favorite, appearance: app)
-                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
+                    PlaybackButton(playing: np.playing, appearance: app, size: 32)
                 }
             }
             trackLabel(np, app, size: 13, lines: 1)
@@ -159,7 +156,7 @@ struct NowPlayingWidgetView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Previous Track")
-            PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 34)
+            PlaybackButton(playing: np.playing, appearance: app, size: 34)
             widgetButton(intent: NextTrackIntent()) {
                 NoriGlyph(Iconoir.forwardSolid, size: 23)
                     .frame(width: 32, height: 32)
@@ -174,7 +171,7 @@ struct NowPlayingWidgetView: View {
 
     private func progressBar(np: NowPlayingSnapshot, app: NoriAppearance) -> some View {
         Group {
-            if snapshot.appRunning, let interval = np.progressInterval {
+            if let interval = np.progressInterval {
                 ProgressView(timerInterval: interval, countsDown: false) {
                     EmptyView()
                 } currentValueLabel: {

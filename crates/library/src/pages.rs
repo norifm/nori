@@ -490,7 +490,7 @@ pub fn total_seconds(songs: &[Song]) -> u64 {
     songs.iter().map(|s| s.duration as u64).sum()
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct AlbumDetail {
     pub album: Album,
@@ -498,9 +498,12 @@ pub struct AlbumDetail {
     /// Names of discs that have one (OpenSubsonic `discTitles`).
     pub disc_titles: Vec<DiscTitle>,
     /// [`album_discs`].
+    #[serde(skip)]
     pub discs: Vec<DiscGroup>,
     /// The songs' summed length in seconds.
+    #[serde(skip)]
     pub seconds: u64,
+    #[serde(skip)]
     pub queue: std::sync::Arc<PageQueue>,
 }
 
@@ -538,7 +541,7 @@ impl AlbumDetail {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ArtistDetail {
     pub artist: Artist,
@@ -547,10 +550,13 @@ pub struct ArtistDetail {
     /// shows none.
     pub songs: Vec<Song>,
     /// [`release_groups`].
+    #[serde(skip)]
     pub groups: Vec<ReleaseGroup>,
     /// How many songs its releases hold; None when one of them does not say (a service's often does
     /// not), so a part is never shown as the whole.
+    #[serde(skip)]
     pub release_songs: Option<u32>,
+    #[serde(skip)]
     pub queue: std::sync::Arc<PageQueue>,
     /// What this device knows of the artist, shown while the source answers, which may add releases: no
     /// count of them stands yet.
@@ -573,13 +579,15 @@ impl ArtistDetail {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct PlaylistDetail {
     pub playlist: Playlist,
     pub songs: Vec<Song>,
     /// The songs' summed length in seconds.
+    #[serde(skip)]
     pub seconds: u64,
+    #[serde(skip)]
     pub queue: std::sync::Arc<PageQueue>,
     /// More of its songs are on their way: the source showed its first pages before the whole. A queue
     /// started from it takes the rest when they come.
@@ -627,7 +635,7 @@ pub fn newer_places(shown: Vec<String>, fresh: Vec<String>) -> Vec<Option<u32>> 
     row_keys(fresh).into_iter().map(|k| was.get(&k).copied()).collect()
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Starred {
     pub artists: Vec<Artist>,

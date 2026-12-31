@@ -364,7 +364,7 @@ fn a_departure_outlives_the_copy_that_recorded_it() {
         settle(&all);
         if renewed {
             // As an older nori saves it, which knows of no note.
-            let mut copy: serde_json::Value = serde_json::from_slice(&group.key.open(crate::keys::Sealed::Copy, &old_copy).unwrap()).unwrap();
+            let mut copy: serde_json::Value = crate::packed::decode(&group.key.open(crate::keys::Sealed::Copy, &old_copy).unwrap()).unwrap();
             copy.as_object_mut().unwrap().remove("noted");
             hub.forget_copy(&group.key.room());
             let link = hub.link();
@@ -463,7 +463,7 @@ fn a_copy_turned_on_again_is_saved_with_the_note_read_and_then_left_alone() {
         away(d, &all);
         back(d, &all);
     }
-    let plain: serde_json::Value = serde_json::from_slice(&group.key.open(crate::keys::Sealed::Copy, &copy()).unwrap()).unwrap();
+    let plain: serde_json::Value = crate::packed::decode(&group.key.open(crate::keys::Sealed::Copy, &copy()).unwrap()).unwrap();
     assert_eq!(plain["noted"], true);
     let settled = copy();
     for d in [&mac, &pixel] {

@@ -22,7 +22,7 @@ pub(crate) use import::{capture, ImportFiles};
 use std::collections::HashMap;
 
 use nori_library::merged::{file_ending, Candidates, OneItem, SourceKind};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 
 use crate::client::Client;
 use crate::{db, Core, ItemKey, Keyed, Song};
@@ -51,13 +51,19 @@ impl Core {
         if !self.is_group() {
             return None;
         }
+        self.with_copy_view(|_, view| view)
+    }
+
+    fn with_copy_view<T>(&self, read: impl FnOnce(&rusqlite::Connection, Option<CopyView>) -> Option<T>) -> Option<T> {
+        if !self.is_group() {
+            return read(&self.db.lock(), None);
+        }
         let mut members = self.copy_members();
         if !members.iter().any(|m| m.device) {
             return None;
         }
         let c = self.db.lock();
-        copy_revisions(&c, &mut members).ok()?;
-        CopyView::current(&c, &members).ok().flatten().filter(|v| v.matched > 0)
+        CopyView::with_current(&c, &mut members, |view| read(&c, view.filter(|v| v.matched > 0))).ok()?
     }
 }
 
@@ -151,47 +157,47 @@ impl Client {
     /// The song of the profile's files that server song `id` plays from, as the last sync matched them;
     /// None for a song with none.
     fn copy_of(&self, id: &ItemKey) -> Option<ItemKey> {
-        let view = self.core.copy_view();
-        if let Some(view) = view.as_ref().filter(|v| v.by_file.is_some()) {
-            return mirror::lookup(&self.core.db.lock(), view, id.source.as_deref()?, &id.id, false);
-        }
-        let file = {
-            let c = self.core.db.lock();
+        self.core.with_copy_view(|c, view| {
+            if let Some(view) = view.as_ref().filter(|v| v.by_file.is_some()) {
+                return mirror::lookup(c, view, id.source.as_deref()?, &id.id, false);
+            }
             let mut st = c.prepare_cached(
                 "SELECT file_source, file_id, EXISTS(SELECT 1 FROM kv WHERE server=sid() AND key=?3)
                  FROM copy_matches WHERE server=sid() AND song_source=?1 AND song_id=?2"
             ).ok()?;
-            st.query_row(params![stored(&id.source), id.id, COPY_VIEW], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))).optional().ok()??
-        };
-        // A row ID can be reused after a rescan from another profile. Older installations
-        // have pairs but no revisions until the first sync, so keep those playable.
-        if file.2 && self.core.is_group() && view.is_none() {
-            return None;
-        }
-        Some(ItemKey { source: source_of(file.0), id: file.1 })
+            let file = st.query_row(params![stored(&id.source), id.id, COPY_VIEW], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+            }).ok()?;
+            // Older installations have pairs but no revisions until the first sync.
+            if file.2 && self.core.is_group() && view.is_none() {
+                return None;
+            }
+            Some(ItemKey { source: source_of(file.0), id: file.1 })
+        })
     }
 
     /// A file selected directly from a folder or local playlist still belongs to
     /// its matched server in this group. Never guess across accounts or stale scans.
     pub(crate) fn server_of_file(&self, source: &str, file: &str) -> Option<ItemKey> {
-        let view = self.core.copy_view()?;
-        if !view.device(source) || !self.core.still_has(source) {
+        if !self.core.still_has(source) {
             return None;
         }
-        let c = self.core.db.lock();
-        if view.by_file.is_some() {
-            let song = mirror::lookup(&c, &view, source, file, true)?;
-            return self.core.still_has(song.source.as_deref()?).then_some(song);
-        }
-        let mut st = c.prepare_cached("SELECT song_source, song_id FROM copy_matches WHERE server=sid() AND file_source=?1 AND file_id=?2 LIMIT 2").ok()?;
-        let mut rows = st.query(params![source, file]).ok()?;
-        let row = rows.next().ok()??;
-        let server: String = row.get(0).ok()?;
-        let id = row.get(1).ok()?;
-        if rows.next().ok()?.is_some() || !view.members.iter().any(|m| !m.device && m.source.as_deref() == Some(&server)) {
-            return None;
-        }
-        self.core.still_has(&server).then_some(ItemKey { source: Some(server), id })
+        let song = self.core.with_copy_view(|c, view| {
+            let view = view.filter(|v| v.device(source))?;
+            if view.by_file.is_some() {
+                return mirror::lookup(c, &view, source, file, true);
+            }
+            let mut st = c.prepare_cached("SELECT song_source, song_id FROM copy_matches WHERE server=sid() AND file_source=?1 AND file_id=?2 LIMIT 2").ok()?;
+            let mut rows = st.query(params![source, file]).ok()?;
+            let row = rows.next().ok()??;
+            let server: String = row.get(0).ok()?;
+            let id = row.get(1).ok()?;
+            if rows.next().ok()?.is_some() || !view.members.iter().any(|m| !m.device && m.source.as_deref() == Some(&server)) {
+                return None;
+            }
+            Some(ItemKey { source: Some(server), id })
+        })?;
+        self.core.still_has(song.source.as_deref()?).then_some(song)
     }
 
     pub(crate) fn match_copies_again(&self) {
@@ -316,7 +322,7 @@ impl Client {
                 add.execute([row])?;
             }
         }
-        db::kv_put(&tx, COPY_VIEW, &serde_json::to_string(&view).expect("copy view contains only plain data"))?;
+        view.save(&tx)?;
         {
             let mut remove = tx.prepare("DELETE FROM copy_matches WHERE server=sid() AND song_source=?1 AND song_id=?2")?;
             for song in gone {
@@ -948,6 +954,60 @@ mod tests {
         g.refresh_copies().unwrap();
         assert_eq!(g.core.index_size().unwrap().songs, 2);
         assert_eq!(g.server_of_file("local", "f2").unwrap().id, "s2");
+    }
+
+    #[test]
+    fn upgrading_offline_mirrors_preserves_only_current_matches() {
+        let dir = TempDir::new("copy-upgrade");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let music = dir.join("music");
+        let id = ItemKey { source: Some("nd".into()), id: "s".into() };
+        let row = {
+            let g = group(&dir, &music, &[indexed("s", "Song", "01.flac", 100)]);
+            let local = g.core.source("local").unwrap();
+            let row = db::index(&mut local.core.db.lock(), &[], &[], &[indexed("f", "File", "01.flac", 100)]).unwrap()[0];
+            // The server revision predates totals. Its row is still part of the index.
+            let server = r#"{"generation":"FF1234567890ABCDEF1234567890ABCD","previous":null,"first":1,"last":1}"#;
+            let file = serde_json::json!({"generation":"0123456789ABCDEF0123456789ABCDEF", "previous":null,
+                "first":row, "last":row, "totals":{"start":row, "count":1}}).to_string();
+            db::kv_put(&g.core.source("nd").unwrap().core.db.lock(), db::SONG_REVISION, server).unwrap();
+            db::kv_put(&local.core.db.lock(), db::SONG_REVISION, &file).unwrap();
+            let view = serde_json::json!({"members":[
+                {"device":false,"source":"nd","revision":server},
+                {"device":true,"source":"local","revision":file}],
+                "matched":1,"extra":0,"by_file":1}).to_string();
+            let c = g.core.db.lock();
+            db::kv_put(&c, COPY_VIEW, &view).unwrap();
+            c.execute("INSERT INTO kv VALUES('stale',?1,?2)", params![COPY_VIEW, view.replace("FF12", "0012")]).unwrap();
+            c.execute_batch("PRAGMA user_version=0").unwrap();
+            row
+        };
+
+        let g = group(&dir, &music, &[]);
+        let view = g.core.copy_view().unwrap();
+        assert_eq!(view.members[0].revision.unwrap().bounds(), None);
+        assert_eq!(view.members[1].revision.unwrap().bounds(), Some((1, row, row)));
+        assert_eq!(g.core.index_size().unwrap().songs, 1);
+        assert_eq!(g.copy_of(&id).unwrap().id, "f");
+        let stale = db::open(&path, "stale").unwrap();
+        assert!(CopyView::saved(&stale).unwrap().is_some());
+        assert!(CopyView::with_current(&stale, &mut g.core.copy_members(), |v| v.is_none()).unwrap());
+
+        // A rescan can commit during lookup. The next lookup must see the edit.
+        let mut writer = db::open(&path, "local").unwrap();
+        let pair = g.core.with_copy_view(|c, view| {
+            db::index(&mut writer, &[], &[], &[indexed("f", "Different", "02.flac", 200)]).unwrap();
+            mirror::lookup(c, &view?, "nd", "s", false)
+        });
+        assert_eq!(pair.unwrap().id, "f");
+        assert!(g.copy_of(&id).is_none());
+        assert_eq!(g.core.index_size().unwrap().songs, 2);
+        db::kv_put(&writer, db::SONG_REVISION, &[0xc1u8][..]).unwrap();
+        assert_eq!(g.core.smart_count("{}".into()).unwrap(), 2);
+        assert_eq!(g.core.index_size().unwrap().songs, 2);
+        db::prune(&mut writer, &HashSet::from([row])).unwrap();
+        g.refresh_copies().unwrap();
+        assert!(g.copy_of(&id).is_none());
     }
 
     #[test]

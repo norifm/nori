@@ -383,7 +383,7 @@ fn a_chip_count_rolls_to_its_next_page() {
 /// preview, whose lines lead to the group's own songs; one that comes late moves nothing chosen.
 #[test]
 fn plugins_results_stand_below_the_answer() {
-    use nori_core::search::{search_ranked, Answer, SearchFallback, SearchGroup, SearchKind, Session};
+    use nori_core::search::{search_ranked, Answer, SearchGroup, SearchKind, Session};
     let r = rig(1280.0, 800.0, false);
     let ui = &r.ui;
     let group = |plugin: &str, query: &str| SearchGroup { plugin: plugin.into(), title: format!("From {plugin}"), result: fixture(query) };
@@ -396,7 +396,7 @@ fn plugins_results_stand_below_the_answer() {
     show(&r, s.view());
     r.shot("desktop-group-only");
     assert!(!ui.get_search_nothing() && !ui.get_search_busy() && ui.get_search_preview_plugins());
-    s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: Some("No route".into()) } };
+    s.answer = Answer::Failed { index: None, error: Some(nori_core::transport::NetError::Http { status: 503 }) };
     show(&r, s.view());
     r.shot("desktop-group-failed");
     assert!(!ui.get_search_note().is_empty() && ui.get_search_groups_shown());

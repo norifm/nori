@@ -50,7 +50,7 @@ import dev.nori.music.app.vm.PairStep
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.vm.SyncView
 import dev.nori.music.app.vm.SyncViewModel
-import dev.nori.music.app.vm.PairRole
+import dev.nori.music.ffi.sync.PairSide
 import dev.nori.music.app.vm.settingKey
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.sync.Came
@@ -361,17 +361,17 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     }
     (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm.view.value.keepsCopy, { vm.confirm(c.confirmation, it) }, vm::cancelQuestion) }
     (step as? PairStep.Join)?.let { j -> JoinQuestion(j, { if (j.mergeGroups) vm.mergeGroups(j.words) else vm.join() }, vm::cancelQuestion) }
-    val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
+    val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairSide.TAKE }
     // This side said yes: another way to pair would drop the one the other device is asked about.
     val agreed = step is PairStep.Waiting || step == PairStep.Merging
     // The code taken stays behind the question about who took it.
     val taken = remember { arrayOfNulls<PairStep.Code>(1) }
     (step as? PairStep.Code)?.let { taken[0] = it }
-    val shows = if (step is PairStep.Join) taken[0] else step.takeIf { role == PairRole.SHOWS && !agreed }
+    val shows = if (step is PairStep.Join) taken[0] else step.takeIf { role == PairSide.SHOW && !agreed }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
         if (role != null && !agreed && step !is PairStep.Join && step !is PairStep.Confirm) {
-            val selected = if (role == PairRole.TAKES) 0 else 1
+            val selected = if (role == PairSide.TAKE) 0 else 1
             ChipRow(
                 listOf(say.syncAnotherDevice, say.syncThisDevice), { it == selected },
                 Modifier.padding(horizontal = GROUP_MARGIN, vertical = Space.row),
@@ -385,7 +385,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         if (shows != null) {
             CodeCard(shows) { vm.showCode() }
             OwnServer(vm)
-        } else if (role == PairRole.TAKES && !agreed) {
+        } else if (role == PairSide.TAKE && !agreed) {
             val words = pairScan()
             val ready = step == PairStep.Idle || step is PairStep.Refused
             val focus = LocalFocusManager.current
@@ -404,7 +404,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
                 }
             }
         }
-        if (role == PairRole.TAKES && step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (role == PairSide.TAKE && step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (step == PairStep.Merging) Text(say.syncMergingGroups, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp))
         (step as? PairStep.Waiting)?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         refused?.let { r ->

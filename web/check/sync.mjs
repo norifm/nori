@@ -11,6 +11,7 @@
 // The browser's Sync this profile asks before it stops, and Reset pairing leaves the group. With SHOTS_DIR,
 // the sheet and Your devices are saved in Day and Night. NORI_CHECK_PRIVATE names a sync server with an auth
 // key, as "ADDRESS KEY": a new browser gets a terminal's profile with them alone, the terminal gone.
+import { callWorker } from "./fixtures.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,8 +92,8 @@ try {
   await page.goto(url, { waitUntil: "load" });
   await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
   await page.waitForSelector("#welcome", { timeout: 60000 });
-  const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-  const sync = async () => JSON.parse(await ask("sync_state", "{}"));
+  const ask = callWorker.bind(null, page);
+  const sync = async () => (await ask("sync_state", {}));
   const until = (f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 250 }, arg).then(() => true, () => false);
   const shot = async (name) => shots && (await page.screenshot({ path: join(shots, `${name}.png`) }));
   await ask("sync_server", server);
@@ -131,7 +132,7 @@ try {
   const music = process.env.NORI_CHECK_MUSIC;
   if (music) {
     await desk.ask(`files Rehearsals ${music}`);
-    check(await until(async () => JSON.parse(await window.ask("profiles")).list.some((p) => p.label === "Rehearsals")), "the desk's local library is available");
+    check(await until(async () => window.unpack(await window.ask("profiles")).list.some((p) => p.label === "Rehearsals")), "the desk's local library is available");
     const openProfile = async (label) => {
       await page.click("#profile-mark");
       const button = await page.waitForFunction((name) => [...document.querySelectorAll(".popover .popover-item.profile")].find((b) => b.innerText.includes(name)), {}, label);
@@ -153,7 +154,7 @@ try {
     check(await until(() => !document.querySelector(".library-wait") && document.body.innerText.includes("Morning Light")), "the owner's favorites open automatically");
     await page.reload({ waitUntil: "load" });
     check(await until(() => document.body.innerText.includes("Morning Light"), undefined, 60000), "the paired library also opens on a reload");
-    check(JSON.parse(await ask("profiles")).picks, "the owner's library keeps profile management available");
+    check((await ask("profiles")).picks, "the owner's library keeps profile management available");
 
     // Albums mounts its grid only when the owner is available. The waiting page itself
     // must allow startup to finish, or a fresh tab can wait for that grid indefinitely.
@@ -213,7 +214,7 @@ try {
 
     await openProfile("Home");
     await desk.ask("remove Rehearsals");
-    check(await until(async () => JSON.parse(await window.ask("profiles")).list.length === 1), "switching profiles and removing the library still work");
+    check(await until(async () => window.unpack(await window.ask("profiles")).list.length === 1), "switching profiles and removing the library still work");
   }
 
   // Your devices lists the terminal, in Day and in Night.
@@ -262,8 +263,8 @@ try {
 
   // Another address for the synced profile, the fixture Navidrome's own beside the page's proxy of it, asks
   // who uses it: this browser only, and the terminals stay at theirs. Going back to theirs asks nothing.
-  const id = JSON.parse(await ask("profiles")).list[0].id;
-  const profileUrl = async () => JSON.parse(await ask("profile_form", id)).url;
+  const id = (await ask("profiles")).list[0].id;
+  const profileUrl = async () => (await ask("profile_form", id)).url;
   const saved = await profileUrl();
   const other = "http://localhost:4533";
   const typeAddress = async (to) => {

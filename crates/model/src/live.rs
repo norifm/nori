@@ -16,8 +16,8 @@ const WORDS: [&str; 6] = ["unplugged", "live版", "现场版", "現場版", "现
 /// The same in two words, in the languages music is often tagged in.
 const PAIRS: [[&str; 2]; 8] = [["in", "concert"], ["en", "vivo"], ["ao", "vivo"], ["dal", "vivo"], ["en", "directo"], ["en", "concierto"], ["en", "concert"], ["na", "żywo"]];
 
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+fn words(lower: &str) -> alloc::vec::Vec<&str> {
+    lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect()
 }
 
 fn number(word: &str) -> bool {
@@ -26,17 +26,16 @@ fn number(word: &str) -> bool {
 
 /// Whether version `text` ("Live at Leeds", "2009 Remaster") is a live one.
 fn version_is_live(text: &str) -> bool {
-    let words = words(text);
-    let one = |w: &String| WORDS.contains(&w.as_str());
-    let two = |w: &[String]| PAIRS.iter().any(|p| w[0] == p[0] && w[1] == p[1]);
-    let live = |(i, w): (usize, &String)| {
-        let after = words.get(i + 1).map(String::as_str);
-        let before = i.checked_sub(1).map(|b| words[b].as_str());
+    let lower = text.to_lowercase();
+    let words = words(&lower);
+    let live = |(i, &w): (usize, &&str)| {
+        let after = words.get(i + 1).copied();
+        let before = i.checked_sub(1).map(|b| words[b]);
         w == "live"
             && after.is_none_or(|a| AFTER.contains(&a) || number(a))
             && (before.is_none_or(|b| BEFORE.contains(&b) || number(b)) || after.is_some_and(|a| SURE.contains(&a)))
     };
-    words.iter().any(one) || words.windows(2).any(two) || words.iter().enumerate().any(live)
+    words.iter().any(|w| WORDS.contains(w)) || words.windows(2).any(|w| PAIRS.iter().any(|p| w == p)) || words.iter().enumerate().any(live)
 }
 
 /// The versions `name` gives: what its brackets hold, and what follows each spaced dash.
@@ -57,8 +56,8 @@ pub fn album_is_live(name: &str) -> bool {
     if title_is_live(name) {
         return true;
     }
-    let words = words(name);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let lower = name.to_lowercase();
+    let words = words(&lower);
     let outright = match words.as_slice() {
         ["live"] => true,
         // "Live in Japan", "Live on KEXP"; not "Live On" or "Live in the Moment".

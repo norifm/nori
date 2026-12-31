@@ -52,23 +52,41 @@ pub(crate) fn words(l: &Lyrics) -> HashSet<String> {
     out
 }
 
+/// Nonempty lines, counting repeats and counting each normalized line once.
+pub(crate) fn line_counts(l: &Lyrics) -> (usize, usize) {
+    let mut total = 0;
+    let mut distinct = HashSet::new();
+    for text in l.lines.iter().map(|x| norm(&x.text)).filter(|t| !t.is_empty()) {
+        total += 1;
+        distinct.insert(text);
+    }
+    (total, distinct.len())
+}
+
+pub(crate) fn timed_starts(l: &Lyrics) -> impl Iterator<Item = i64> + '_ {
+    let lines = if l.synced { l.lines.as_slice() } else { &[] };
+    lines.iter().filter(|x| x.start_ms >= 0 && !x.text.trim().is_empty()).map(|x| x.start_ms)
+}
+
+/// Earliest and latest sung line, even when the answer is out of order.
+pub(crate) fn span(l: &Lyrics) -> Option<(i64, i64)> {
+    let mut times = timed_starts(l);
+    let first = times.next()?;
+    Some(times.fold((first, first), |(lo, hi), t| (lo.min(t), hi.max(t))))
+}
+
 /// Whether `l` can be `song`'s lyrics: some words, no line past the song's end, and more than a
 /// fragment unless sung across the song.
 pub fn plausible(l: &Lyrics, song: &Song) -> bool {
-    let texts: HashSet<String> = l.lines.iter().map(|x| norm(&x.text)).filter(|t| !t.is_empty()).collect();
-    if texts.is_empty() {
+    let (_, distinct) = line_counts(l);
+    if distinct == 0 {
         return false;
     }
-    let timed: Vec<i64> = if l.synced { l.lines.iter().filter(|x| x.start_ms >= 0 && !x.text.trim().is_empty()).map(|x| x.start_ms).collect() } else { Vec::new() };
     let song_ms = i64::from(song.duration) * 1000;
-    if song_ms > 0 && timed.iter().any(|t| *t > song_ms + PAST_END_MS) {
-        return false;
+    match span(l) {
+        Some((first, last)) if song_ms > 0 => last <= song_ms + PAST_END_MS && (distinct >= FEWEST_LINES || (last - first) as f64 >= song_ms as f64 * SPREAD_SHARE),
+        _ => distinct >= FEWEST_LINES,
     }
-    if texts.len() >= FEWEST_LINES {
-        return true;
-    }
-    let (Some(first), Some(last)) = (timed.iter().min(), timed.iter().max()) else { return false };
-    song_ms > 0 && (last - first) as f64 >= song_ms as f64 * SPREAD_SHARE
 }
 
 /// Whether `a` and `b` are the same song's words: each has at least half its words in the other.

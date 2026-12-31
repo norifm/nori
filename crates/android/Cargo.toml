@@ -35,12 +35,12 @@ nori-backup = { path = "../backup", features = ["ffi"] }
 nori-cert = { path = "../cert", features = ["ffi"] }
 nori-sync = { path = "../sync", features = ["ffi"] }
 nori-covers = { path = "../covers", features = ["ffi"] }
-async-trait = "0.1"
+async-trait.workspace = true
 nori-engine = { path = "../engine", features = ["core", "plugins"] }
 nori-host = { path = "../host", default-features = false, features = ["plugins"] }
-libc = "0.2"
+libc.workspace = true
 jni = { version = "0.21", default-features = false }
-parking_lot = "0.13"
+parking_lot.workspace = true
 uniffi = { workspace = true }
 # Our patched runtime, under the name the scaffolding uses.
 uniffi-bindgen-kotlin-jni-runtime = { package = "nori-uniffi-jni-runtime", path = "../uniffi-jni-runtime" }

@@ -1,11 +1,9 @@
 <script lang="ts">
   // One level of the folder tree (`Read::FolderById`): used on narrow windows and direct `#/folder/...` links.
   // Playback and queue actions live on the folder's long-press / right-click menu; tapping a song plays from it.
-  import { readShowing } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { libraryPage } from "../state/library.svelte";
   import { folderMark } from "../state/menus";
   import { itemHref, itemKey } from "../state/route.svelte";
-  import type { Directory } from "../state/types";
   import { W } from "../words";
   import Empty from "../ui/Empty.svelte";
   import Lines from "../ui/Lines.svelte";
@@ -13,7 +11,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source }: { id: string; source?: string } = $props();
-  const page = reading("folder", () => ({ kind: "folder", id, source }), (asked, shown: (part: Directory) => void) => readShowing<Directory>(asked, shown));
+  const page = libraryPage("folder", () => ({ kind: "folder", id, source }));
   const dir = $derived(page.data);
   const folders = $derived(dir?.folders ?? []);
   const songs = $derived(dir?.songs ?? []);

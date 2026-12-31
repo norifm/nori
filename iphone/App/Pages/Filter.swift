@@ -33,17 +33,16 @@ struct Narrowing: Equatable {
 
     mutating func drop(_ part: Part) { if part == .favorites { favorites = false } else { picked[part] = nil } }
 
-    /// As the library reads it (`Narrowing` in crates/ios/src/phone/mod.rs).
-    var sent: [String: Any] {
-        var fields: [String: Any] = ["favorites": favorites, "find": find]
+    var sent: [String: Input] {
+        var filter: [String: Input] = ["find": .text(find)]
         for (part, value) in picked {
             switch part {
-            case .year: fields["year"] = Int(value) ?? 0
-            case .compilation: fields["compilation"] = value == "1"
-            default: fields[part.rawValue] = value
+            case .year: filter["yearFrom"] = Int(value).map(Input.int); filter["yearTo"] = Int(value).map(Input.int)
+            case .compilation: filter["compilation"] = .bool(value == "1")
+            default: filter[part.rawValue] = .text(value)
             }
         }
-        return fields
+        return ["favorites": .bool(favorites), "filter": .object(filter)]
     }
 }
 
@@ -96,9 +95,9 @@ struct NarrowingChips: View {
 struct FilterSheet: View {
     let albums: Bool
     /// The genre's or decade's page it filters; nil for the Library's.
-    var scope: [String: Any]?
+    var scope: [String: Input]?
     @Binding var now: Narrowing
-    @State private var facets: [String: Any] = [:]
+    @State private var facets: [Narrowing.Part: [String]] = [:]
     @State private var picking: Narrowing.Part?
     @State private var query = ""
     @Environment(\.dismiss) private var dismiss
@@ -118,24 +117,19 @@ struct FilterSheet: View {
             .padding(.horizontal, Space.gutter).padding(.bottom, 6)
             if let part = picking { values(part) } else { parts }
         }
-        .task { facets = (try? await Ask.libraryFacets(albums: albums, scope: scope).answer()) as? [String: Any] ?? [:] }
+        .task {
+            let rows = try? await Ask.libraryFacets(albums: albums, scope: scope).answer() as? [[String: Any]]
+            for row in rows ?? [] {
+                if let name = row["field"] as? String, let part = Narrowing.Part(rawValue: name) {
+                    facets[part] = row["values"] as? [String]
+                }
+            }
+        }
     }
 
     private func turn(_ part: Narrowing.Part?) {
         query = ""
         withAnimation(Theme.shared.motion) { picking = part }
-    }
-
-    private func offered(_ part: Narrowing.Part) -> [String] {
-        switch part {
-        case .genre: return facets["genres"] as? [String] ?? []
-        case .year: return (facets["years"] as? [Int] ?? []).map(String.init)
-        case .grouping: return facets["groupings"] as? [String] ?? []
-        case .mood: return facets["moods"] as? [String] ?? []
-        case .releaseType: return albums ? facets["releaseTypes"] as? [String] ?? [] : []
-        case .compilation: return albums && facets["compilations"] as? Bool == true ? ["1", "0"] : []
-        case .favorites: return []
-        }
     }
 
     @ViewBuilder private var parts: some View {
@@ -146,14 +140,14 @@ struct FilterSheet: View {
                 }
             }
         }
-        let shown = Narrowing.Part.allCases.filter { !offered($0).isEmpty || now.picked[$0] != nil }
+        let shown = Narrowing.Part.allCases.filter { facets[$0]?.isEmpty == false || now.picked[$0] != nil }
         if !shown.isEmpty {
             Group { ForEach(shown) { p in GroupRow(Narrowing.name(p), value: now.picked[p].map { Narrowing.words(p, $0) } ?? L("Any"), arrow: true) { turn(p) } } }
         }
     }
 
     @ViewBuilder private func values(_ part: Narrowing.Part) -> some View {
-        let all = offered(part), words = query.trimmingCharacters(in: .whitespaces)
+        let all = facets[part] ?? [], words = query.trimmingCharacters(in: .whitespaces)
         let shown = words.isEmpty ? all : all.filter { $0.localizedStandardContains(words) }
         // A long list is searched.
         if all.count >= 10 { Field(hint: L("Filter values"), text: $query, glyph: Iconoir.search).padding(.horizontal, Space.gutter).padding(.bottom, 8) }

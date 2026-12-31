@@ -278,10 +278,11 @@ private val searchTaps = androidx.compose.runtime.mutableIntStateOf(0)
 internal fun searchFocusKey(): Int = searchTaps.intValue
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
-val LocalSongMenu = staticCompositionLocalOf<(Song) -> Unit> { {} }
-
-/** A playlist row's song menu, with the changes the row offers ([dev.nori.music.app.vm.RowEdits]). */
-val LocalSongRowMenu = staticCompositionLocalOf<(Song, dev.nori.music.app.vm.RowEdits) -> Unit> { { _, _ -> } }
+fun interface OpenSongMenu {
+    fun open(song: Song, remove: dev.nori.music.app.vm.RemoveFromPlaylist?)
+    operator fun invoke(song: Song) = open(song, null)
+}
+val LocalSongMenu = staticCompositionLocalOf { OpenSongMenu { _, _ -> } }
 
 /**
  * A page this version does not have: Android restores the pages open when nori was last closed, which another
@@ -347,18 +348,18 @@ val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.Mutabl
 
 /** The view models of each session's pages, apart: another profile opened, the last one's go with its pages. */
 internal class SessionPages : androidx.lifecycle.ViewModel() {
-    private val stores = HashMap<Any, androidx.lifecycle.ViewModelStore>()
+    private val stores = HashMap<Session, androidx.lifecycle.ViewModelStore>()
 
-    fun of(session: Any) = stores.getOrPut(session) { androidx.lifecycle.ViewModelStore() }
+    fun of(session: Session) = stores.getOrPut(session) { androidx.lifecycle.ViewModelStore() }
 
-    fun end(session: Any) { stores.remove(session)?.clear() }
+    fun end(session: Session) { stores.remove(session)?.clear() }
 
     override fun onCleared() = stores.keys.toList().forEach(::end)
 }
 
 /** Where [session]'s pages keep their view models: through a change of configuration, and no longer than it shows. */
 @Composable
-private fun pagesOf(session: Any): androidx.lifecycle.ViewModelStore {
+private fun pagesOf(session: Session): androidx.lifecycle.ViewModelStore {
     val pages: SessionPages = viewModel()
     val activity = androidx.activity.compose.LocalActivity.current
     androidx.compose.runtime.DisposableEffect(session) { onDispose { if (activity?.isChangingConfigurations != true) pages.end(session) } }
@@ -374,7 +375,7 @@ private fun pagesOf(session: Any): androidx.lifecycle.ViewModelStore {
  * What the app's screens are built for: a new one builds them again. [unopened] is why the profile did not
  * open, shown instead of them.
  */
-private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?) {
+internal data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?) {
     // The open pages are kept under this number: [kind]'s own is another in each process, and the pages would
     // not be found again once Android had ended the app.
     override fun hashCode() = java.util.Objects.hash(loggedIn, profile, guest, kind.javaClass.name, unopened)
@@ -507,11 +508,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val actions: ActionsViewModel = viewModel()
         val player: PlayerViewModel = viewModel()
         val snackbar = remember { SnackbarHostState() }
-        var menuSong by rememberKept<Song?> { null }
+        var menuSong by rememberKept<SongTarget?> { null }
         var menuCard by rememberKept<dev.nori.music.app.vm.CardItem?> { null }
-        var menuFromPlayer by rememberKept { false }
-        var menuPage by rememberKept<dev.nori.music.ffi.model.PageOrigin?> { null }
-        var menuEdits by rememberKept<dev.nori.music.app.vm.RowEdits?> { null }
         var devicesOpen by rememberKept { false }
         var devicesOnJam by rememberKept { false }
         // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
@@ -625,10 +623,11 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalPages provides pages,
             LocalPlayerSheet provides sheet,
             LocalDownloadMarks provides rememberDownloadMarks(actions),
-            LocalSongMenu provides { menuSong = it; menuFromPlayer = false; menuPage = pageOf(controller.currentBackStackEntry); menuEdits = null },
-            LocalSongRowMenu provides { s, edits -> menuSong = s; menuFromPlayer = false; menuPage = pageOf(controller.currentBackStackEntry); menuEdits = edits },
+            LocalSongMenu provides remember(controller) {
+                OpenSongMenu { song, remove -> menuSong = SongTarget.Row(song, pageOf(controller.currentBackStackEntry), remove) }
+            },
             LocalCardMenu provides { menuCard = it },
-            LocalPlayerMenu provides { menuSong = it; menuFromPlayer = true; menuEdits = null },
+            LocalPlayerMenu provides { menuSong = SongTarget.Player(it) },
             LocalDevices provides { devicesOnJam = false; devicesOpen = true },
             LocalJam provides { devicesOnJam = true; devicesOpen = true },
             LocalSealTap provides { s, on -> actions.star(s, on) },
@@ -935,7 +934,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             if (settings.welcome.collectAsStateWithLifecycle().value.page != dev.nori.music.ffi.WelcomePage.Picking) WelcomePages(settings)
             settings.setup.collectAsStateWithLifecycle().value?.let { SetupPages(settings, it) }
             }
-            SongMenu(menuSong, actions, onDismiss = { menuSong = null }, player = player.takeIf { menuFromPlayer }, page = menuPage.takeUnless { menuFromPlayer }, edits = menuEdits.takeUnless { menuFromPlayer })
+            SongMenu(menuSong, actions, player, onDismiss = { menuSong = null })
             CardMenu(menuCard, actions, onDismiss = { menuCard = null })
             DevicesHost(devicesOpen, devicesOnJam) { devicesOpen = false }
             SyncUpgradeHost(settings, pairNotice, waits = actions.analysisOffer.collectAsStateWithLifecycle().value != null) { nav.go("pair-device") }

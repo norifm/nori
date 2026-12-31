@@ -61,7 +61,7 @@ impl UserData {
             Self::MixExclusions => &["mix_excluded"],
             Self::Unsent => &["pending", "scrobbles_waiting"],
             Self::Downloads => &["downloads", "kept_playlists", "kept_songs", "kept_brought"],
-            Self::Queue => &["kv", "queue_songs"],
+            Self::Queue => &["kv", "queue_songs", "queue_place"],
         }
     }
 }
@@ -79,6 +79,23 @@ pub struct Repair {
 /// The `app_kv` key a [`Repair`] waits under until said.
 pub const REPAIR_KEY: &str = "repair";
 
+/// A repair may have recovered the notice but lost the old settings table. Check the
+/// notice's own format before reading it on startup.
+pub fn upgrade_notice(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let old = tx.query_row("SELECT value FROM app_kv WHERE key=?1 AND typeof(value)='text'", [REPAIR_KEY], |row| {
+        Ok(serde_json::from_slice::<Repair>(row.get_ref(0)?.as_bytes()?).ok())
+    }).optional()?.flatten();
+    if let Some(repair) = old {
+        tx.execute("UPDATE app_kv SET value=?2 WHERE key=?1", rusqlite::params![REPAIR_KEY, crate::pack(&repair)?])?;
+    }
+    Ok(())
+}
+
+/// The repair that has yet to be acknowledged.
+pub fn notice(c: &Connection) -> rusqlite::Result<Option<Repair>> {
+    c.prepare_cached("SELECT value FROM app_kv WHERE key=?1")?.query_row([REPAIR_KEY], |row| crate::unpack(row, 0)).optional()
+}
+
 /// The `app_kv` key, in a repair's new file until it takes the damaged file's place, of the name the
 /// damaged file and its log are set aside under: one name, however many starts the moves take.
 const ASIDE_KEY: &str = "repair.aside";
@@ -88,7 +105,7 @@ const ASIDE_KEY: &str = "repair.aside";
 const REFILLS: [&str; 11] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "song_loudness", "server_plays", "autoeq", "autoeq_missing", "stream_cached"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
-const READ_AT_OPEN: [&str; 7] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "queue_songs", "downloads"];
+const READ_AT_OPEN: [&str; 8] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "queue_songs", "queue_place", "downloads"];
 
 /// Whether `table`, among the `named` tables of its file, is read back. The index is, in a file from
 /// before `local_sealed` (1.2.1), for the local profiles' seals it alone keeps there ([`write`]).
@@ -498,7 +515,7 @@ fn write(c: &Connection, salvage: &Salvage, aside: Option<&str>) -> rusqlite::Re
         }
     }
     // File matches refer to rowids in the discarded index.
-    if tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('kv') WHERE name='key')", [], |r| r.get::<_, bool>(0))? {
+    if tx.column_exists(None, c"kv", c"key")? {
         tx.execute("DELETE FROM kv WHERE key IN (?1, ?2)", [crate::items::COPY_VIEW, crate::SONG_REVISION])?;
     }
     // The index of a file from before `local_sealed` (1.2.1) keeps a local profile's seals: they are
@@ -514,23 +531,60 @@ fn write(c: &Connection, salvage: &Salvage, aside: Option<&str>) -> rusqlite::Re
             alog::info(&format!("db: an index could not be made again: {e}"));
         }
     }
-    let lost = UserData::ALL
-        .into_iter()
-        .filter(|d| {
-            d.tables().iter().any(|name| match salvage.tables.iter().find(|t| t.name == *name) {
-                Some(t) => t.tree.damaged || short.contains(name),
-                None => salvage.schema_damaged,
-            })
-        })
-        .collect();
+    let damaged = |name: &str| match salvage.tables.iter().find(|t| t.name == name) {
+        Some(t) => t.tree.damaged || short.contains(&name),
+        None => salvage.schema_damaged,
+    };
+    if damaged("queue_songs") && tx.table_exists(None, c"kv")? {
+        incomplete_queues(&tx)?;
+    }
+    let lost = UserData::ALL.into_iter().filter(|d| d.tables().iter().any(|name| damaged(name))).collect();
     let repair = Repair { lost, saved: aside.is_some() };
     tx.execute_batch(crate::APP_SCHEMA)?;
     if let Some(aside) = aside {
         tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [ASIDE_KEY, aside])?;
     }
-    tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [REPAIR_KEY, &serde_json::to_string(&repair).expect("plain data")])?;
+    tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", rusqlite::params![REPAIR_KEY, crate::pack(&repair)?])?;
     tx.commit()?;
     Ok(repair)
+}
+
+/// Keep the recovered rows, but don't offer to resume a queue across a missing page.
+/// The other profiles in the same table can still have every song they named.
+fn incomplete_queues(c: &Connection) -> rusqlite::Result<()> {
+    #[derive(Deserialize)]
+    struct List {
+        rows: Vec<(u32, u32)>,
+    }
+    let mut count = c.table_exists(None, c"queue_songs")?
+        .then(|| c.prepare("SELECT count(*) FROM queue_songs WHERE server=?1 AND id>=?2 AND id<?3")).transpose()?;
+    let mut broken = Vec::new();
+    let mut lists = c.prepare("SELECT server, value FROM kv WHERE key='queue'")?;
+    let mut rows = lists.query([])?;
+    while let Some(r) = rows.next()? {
+        let Ok(server) = r.get_ref(0)?.as_str() else { continue };
+        let list = match r.get_ref(1)? {
+            rusqlite::types::ValueRef::Text(data) => serde_json::from_slice::<List>(data).ok(),
+            rusqlite::types::ValueRef::Blob(data) => rmp_serde::from_slice(data).ok(),
+            _ => None,
+        };
+        let Some(list) = list else { continue };
+        for (first, n) in list.rows {
+            let end = i64::from(first) + i64::from(n);
+            let kept = match &mut count {
+                Some(st) => st.query_row(rusqlite::params![server, first, end], |r| r.get::<_, u32>(0))?,
+                None => 0,
+            };
+            if kept != n {
+                broken.push(server.to_owned());
+                break;
+            }
+        }
+    }
+    for server in broken {
+        c.execute("UPDATE OR REPLACE kv SET key='queue.incomplete' WHERE server=?1 AND key='queue'", [server])?;
+    }
+    Ok(())
 }
 
 /// Inserts table `t`'s rows into its new table, each record's values into their columns; how many

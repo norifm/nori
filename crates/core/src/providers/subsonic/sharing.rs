@@ -2,7 +2,7 @@
 //! ([`crate::jam_share`]). Each call's answer is data; why sharing failed is a [`ShareError`].
 
 use super::wire;
-use crate::client::{pairs, Client, NetResult};
+use crate::client::{Client, NetResult};
 use crate::transport::{self, Exchange, NetError};
 
 /// The first Navidrome that shares unless its admin turned sharing off (major, minor, patch).
@@ -106,66 +106,64 @@ impl Client {
     }
 
     pub(crate) async fn share_track(&self, id: &str, name: &str, until: i64) -> NetResult<(String, String)> {
-        let params = pairs(&[("id", id.into()), ("description", name.into()), ("expires", until.to_string())]);
-        Ok(wire::made_share(&self.change("createShare", params, 15_000).await?)?)
+        let params = [("id".into(), id.into()), ("description".into(), name.into()), ("expires".into(), until.to_string())];
+        Ok(self.change("createShare", &params, 15_000).await?.made_share()?)
     }
 
     /// One call that changes the server, sent once (never through the offline queue), allowed
     /// `timeout_ms` (0: the platform's default); its answer.
-    async fn change(&self, endpoint: &str, params: Vec<(String, String)>, timeout_ms: u32) -> NetResult<Vec<u8>> {
-        let body = self.send(endpoint, params, false, timeout_ms).await?;
-        wire::parse(&body)?;
-        Ok(body)
+    async fn change(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<wire::Response> {
+        Ok(wire::parse(&self.send(endpoint, params, false, timeout_ms).await?)?)
     }
 
     /// A new, empty playlist named `name`; its id.
     pub(crate) async fn create_playlist(&self, name: &str) -> NetResult<String> {
-        Ok(wire::playlist(&self.change("createPlaylist", pairs(&[("name", name.into())]), 0).await?)?.0)
+        Ok(self.change("createPlaylist", &[("name".into(), name.into())], 0).await?.playlist()?.0)
     }
 
     /// Adds song `id` to the end of playlist `playlist`. A provider's song (octo-fiesta's `ext-` id) is
     /// fetched into the library first, which can take `timeout_ms`.
     pub(crate) async fn add_to_playlist(&self, playlist: &str, id: &str, timeout_ms: u32) -> NetResult<()> {
-        self.change("updatePlaylist", pairs(&[("playlistId", playlist.into()), ("songIdToAdd", id.into())]), timeout_ms).await.map(drop)
+        self.change("updatePlaylist", &[("playlistId".into(), playlist.into()), ("songIdToAdd".into(), id.into())], timeout_ms).await.map(drop)
     }
 
     /// Takes the song at `index` out of playlist `playlist`.
     pub(crate) async fn remove_from_playlist(&self, playlist: &str, index: usize) -> NetResult<()> {
-        self.change("updatePlaylist", pairs(&[("playlistId", playlist.into()), ("songIndexToRemove", index.to_string())]), 0).await.map(drop)
+        self.change("updatePlaylist", &[("playlistId".into(), playlist.into()), ("songIndexToRemove".into(), index.to_string())], 0).await.map(drop)
     }
 
     pub(crate) async fn delete_playlist(&self, id: &str) -> NetResult<()> {
-        self.change("deletePlaylist", pairs(&[("id", id.into())]), 0).await.map(drop)
+        self.change("deletePlaylist", &[("id".into(), id.into())], 0).await.map(drop)
     }
 
     /// The library ids of playlist `id`'s songs, in order.
     pub(crate) async fn playlist_song_ids(&self, id: &str) -> NetResult<Vec<String>> {
-        let (_, songs) = wire::playlist(&self.fetch("getPlaylist", pairs(&[("id", id.into())])).await?)?;
-        Ok(songs.into_iter().map(|s| s.id).collect())
+        let answer = wire::parse(&self.fetch("getPlaylist", vec![("id".into(), id.into())]).await?)?;
+        Ok(answer.playlist()?.1)
     }
 
     /// Song `id` as the server has it now: a provider's song octo-fiesta fetched is its library song.
     pub(crate) async fn song_now(&self, id: &str) -> NetResult<crate::Song> {
-        Ok(wire::song(&self.fetch("getSong", pairs(&[("id", id.into())])).await?)?)
+        Ok(wire::song(&self.fetch("getSong", vec![("id".into(), id.into())]).await?)?)
     }
 
     /// A public share of playlist `playlist` named `description`, until `expires_ms` (Unix ms).
     pub(crate) async fn create_share(&self, navidrome: Navidrome, playlist: &str, description: &str, expires_ms: i64) -> Result<Share, ShareError> {
-        let params = pairs(&[("id", playlist.into()), ("description", description.into()), ("expires", expires_ms.to_string())]);
-        let body = self.change("createShare", params, 0).await.map_err(|e| navidrome.refused(e))?;
-        let (id, url) = wire::made_share(&body).map_err(NetError::from)?;
+        let params = [("id".into(), playlist.into()), ("description".into(), description.into()), ("expires".into(), expires_ms.to_string())];
+        let answer = self.change("createShare", &params, 0).await.map_err(|e| navidrome.refused(e))?;
+        let (id, url) = answer.made_share().map_err(NetError::from)?;
         let path = share_path(&url).map_or_else(|| format!("{SHARE_PATH}{id}"), str::to_string);
         Ok(Share { id, path })
     }
 
     /// Share `share` now lasts until `expires_ms` (Unix ms).
     pub(crate) async fn extend_share(&self, navidrome: Navidrome, share: &Share, description: &str, expires_ms: i64) -> Result<(), ShareError> {
-        let params = pairs(&[("id", share.id.clone()), ("description", description.into()), ("expires", expires_ms.to_string())]);
-        self.change("updateShare", params, 0).await.map(drop).map_err(|e| navidrome.refused(e))
+        let params = [("id".into(), share.id.clone()), ("description".into(), description.into()), ("expires".into(), expires_ms.to_string())];
+        self.change("updateShare", &params, 0).await.map(drop).map_err(|e| navidrome.refused(e))
     }
 
     pub(crate) async fn delete_share(&self, id: &str) -> NetResult<()> {
-        self.change("deleteShare", pairs(&[("id", id.into())]), 0).await.map(drop)
+        self.change("deleteShare", &[("id".into(), id.into())], 0).await.map(drop)
     }
 
     /// The path of each of `share`'s songs after the server's address (`/share/s/<token>`), in the order
@@ -178,7 +176,7 @@ impl Client {
 
     /// The public address of album `id`'s cover; None when it has none.
     pub(crate) async fn album_cover(&self, id: &str) -> NetResult<Option<String>> {
-        let cover = wire::album_cover(&self.fetch("getAlbumInfo2", pairs(&[("id", id.into())])).await?)?;
+        let cover = wire::album_cover(&self.fetch("getAlbumInfo2", vec![("id".into(), id.into())]).await?)?;
         Ok(cover.as_deref().and_then(share_path).map(|p| self.public_address(p)))
     }
 

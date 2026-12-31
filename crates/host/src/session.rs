@@ -242,14 +242,19 @@ pub type Retake = Arc<dyn Fn(&SavedServer, &[SavedServer]) + Send + Sync>;
 
 /// Audio bytes over HTTP: refused when offline, requests counted.
 pub struct Audio {
-    http: Arc<dyn Net>,
-    offline: bool,
+    http: Option<Arc<dyn Net>>,
     pub requests: AtomicU64,
 }
 
 impl Audio {
     pub fn new(http: Arc<dyn Net>, offline: bool) -> Audio {
-        Audio { http, offline, requests: AtomicU64::new(0) }
+        Audio { http: (!offline).then_some(http), requests: AtomicU64::new(0) }
+    }
+
+    fn request(&self) -> Result<&dyn Net, nori_engine::OpenError> {
+        let http = self.http.as_deref().ok_or("offline")?;
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        Ok(http)
     }
 }
 
@@ -259,39 +264,26 @@ impl ByteSource for Audio {
     }
 
     fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, nori_engine::OpenError> {
-        if self.offline {
-            return Err("offline".into());
-        }
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        self.http.open_cancellable(url, key, from, cancel)
+        self.request()?.open_cancellable(url, key, from, cancel)
     }
 
     fn open_part(&self, url: &str, key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, nori_engine::OpenError> {
-        if self.offline {
-            return Err("offline".into());
-        }
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        self.http.open_part(url, key, from, end, cancel)
+        self.request()?.open_part(url, key, from, end, cancel)
     }
 
     fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
-        if self.offline {
-            return Err("offline".into());
-        }
-        self.http.open_live(url, cancel)
+        self.http.as_ref().ok_or("offline")?.open_live(url, cancel)
     }
 
     /// Never while the profile is opened offline: no network ends that.
     fn network_gone(&self, url: &str) -> bool {
-        !self.offline && self.http.network_gone(url)
+        self.http.as_ref().is_some_and(|http| http.network_gone(url))
     }
 
     /// The platform's HTTP fetches on its own events where nothing may block (the web).
     fn push(&self, fill: Filling) -> Option<Filling> {
-        if self.offline {
-            return Some(fill);
-        }
-        let given = self.http.push(fill);
+        let Some(http) = &self.http else { return Some(fill) };
+        let given = http.push(fill);
         if given.is_none() {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
@@ -299,11 +291,8 @@ impl ByteSource for Audio {
     }
 
     fn push_live(&self, tuning: Tuning) -> Option<Tuning> {
-        if self.offline {
-            Some(tuning)
-        } else {
-            self.http.push_live(tuning)
-        }
+        let Some(http) = &self.http else { return Some(tuning) };
+        http.push_live(tuning)
     }
 }
 
@@ -342,13 +331,7 @@ impl nori_core::browse::RulesShown for Ruled {
 }
 
 /// The core's star marks moved: the client reads its hearts again, and other devices see the queue's.
-struct Hearts {
-    out: Out,
-    remotes: Arc<crate::remote::Remotes>,
-    engine: Arc<Engine>,
-}
-
-impl StarsShown for Hearts {
+impl StarsShown for crate::remote::Shown {
     fn moved(&self) {
         self.remotes.played(&self.engine);
         (self.out)(Said::Starred);
@@ -415,23 +398,15 @@ const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
 /// The query to look up in the index next, for [`Handle::search_typed_soon`].
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-struct Searching {
-    next: Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)>,
-    running: bool,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Searching {
-    /// The next query; with none its thread ends.
-    fn take(&mut self) -> Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)> {
-        let next = self.next.take();
-        self.running = next.is_some();
-        next
-    }
+enum Searching {
+    #[default]
+    Idle,
+    Running,
+    Next(String, std::sync::mpsc::SyncSender<Option<SearchView>>),
 }
 
 /// A song handed over at most this far from where it already plays here goes on, rather than jump.
-const GOES_ON_MS: i64 = 1_500;
+const GOES_ON_MS: u64 = 1_500;
 
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
 /// engine.
@@ -994,16 +969,37 @@ impl Handle {
         self.tasks.spawn(Box::pin(work));
     }
 
-    /// An engine event, as the session takes it before the client does.
+    /// An engine event, as the session takes it before the client does: scrobbling, queue saves and refills,
+    /// the offline bridge and the other devices.
     fn heard(&self, e: &Event, at: Option<PlaybackPosition>) {
         #[cfg(feature = "desktop")]
         self.mpris_heard(e);
         #[cfg(feature = "plugins")]
         self.plugins_heard(e);
-        self.followed(e, at);
-        self.sleep_heard(e);
-        if let Event::Title(announced) = e {
-            self.aired(announced.clone());
+        // A receiver's server owns arrival, refill and play history on its timeline.
+        #[cfg(feature = "plugins")]
+        let ours = self.receiver.is_none();
+        #[cfg(not(feature = "plugins"))]
+        let ours = true;
+        if ours {
+            if let Some(at) = at {
+                self.listen(e, at);
+            }
+            match e {
+                Event::Song { .. } => self.arrived(),
+                Event::State(State::Ended) => self.ended(),
+                Event::State(State::Paused) => self.keep(QueueMoment::Paused),
+                Event::Bridge { .. } => self.bridge(),
+                Event::Error { .. } => self.sync_when_due(),
+                _ => {}
+            }
+        }
+        match e {
+            Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_)
+                | Event::Mixes { .. } | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_) => self.remotes.played(&self.engine),
+            Event::Stopped { .. } if !self.engine.superseded(e) => self.core.session.sleep_stopped(),
+            Event::Title(announced) => self.aired(announced.clone()),
+            _ => {}
         }
     }
 
@@ -1075,7 +1071,7 @@ impl Handle {
             }
             let _ = me.client.flush_pending().await;
             if ok {
-                me.client.clone().queue_favourites_missed(me.hearts()).await;
+                me.client.clone().queue_favourites_missed(me.shown()).await;
             }
         });
         self.imports_update();
@@ -1269,7 +1265,7 @@ impl Handle {
             self.follow();
         }
         if !self.offline {
-            let (client, hearts) = (self.client.clone(), self.hearts());
+            let (client, hearts) = (self.client.clone(), self.shown());
             self.run(async move { client.queue_favourites(hearts).await });
         }
     }
@@ -1420,7 +1416,7 @@ impl Handle {
             // The last song stays visible after the queue ends, but there is nothing to resume.
             None => self.engine.status_with(|s| s.id.clone().filter(|_| matches!(s.state, State::Playing | State::Paused))),
         };
-        let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing;
+        let keep = playing.as_ref().zip(songs.get(at)).is_some_and(|(key, song)| song.is(key));
         self.play_kept(songs, at, false, from, keep);
         keep
     }
@@ -1500,14 +1496,8 @@ impl Handle {
 
     /// Plays or pauses; a queue restored but never started starts where it was.
     pub fn toggle(&self) {
-        if self.there(Press::Toggle) {
-            return;
-        }
-        match self.restored() {
-            Some((at, ms)) => {
-                self.engine.play_at(at, ms);
-            }
-            None => self.engine.toggle(),
+        if !self.there(Press::Toggle) && !self.start_restored() {
+            self.engine.toggle();
         }
     }
 
@@ -1520,10 +1510,9 @@ impl Handle {
 
     /// Plays here; a queue restored but never started starts where it was.
     pub(crate) fn play_here(&self) {
-        match self.restored() {
-            Some((at, ms)) => self.engine.play_at(at, ms),
-            None => self.engine.play(),
-        };
+        if !self.start_restored() {
+            self.engine.play();
+        }
     }
 
     /// Pauses, on the device playing.
@@ -1533,10 +1522,12 @@ impl Handle {
         }
     }
 
-    /// The song of a queue restored but never started, and where it was.
-    fn restored(&self) -> Option<(usize, i64)> {
-        let st = self.engine.status();
-        self.core.session.playlist(|p| p.current()).filter(|_| st.state == State::Idle).map(|at| (at, st.position_now()))
+    /// Resume a restored queue before the engine has started it.
+    fn start_restored(&self) -> bool {
+        let Some(ms) = self.engine.status_with(|s| (s.state == State::Idle).then(|| s.position_now())) else { return false };
+        let Some(at) = self.core.session.playlist(|p| p.current()) else { return false };
+        self.engine.play_at(at, ms);
+        true
     }
 
     pub fn previous(&self) {
@@ -1619,8 +1610,7 @@ impl Handle {
         self.player_shown(seen);
         if !seen {
             self.core.session.settings.clone().checkpoint();
-        }
-        if seen {
+        } else {
             self.retry_pending();
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
             if self.core.any_rescans() {
@@ -1714,8 +1704,7 @@ impl Handle {
             #[cfg(not(feature = "desktop"))]
             let discovery = self.discovery.clone();
             let player = Arc::new(crate::remote::HostPlayer(self.clone()));
-            let shown = crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() };
-            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.sync.clone(), self.tasks.clone());
+            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, self.shown(), discovery, self.sync.clone(), self.tasks.clone());
             #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
@@ -1769,21 +1758,19 @@ impl Handle {
     /// Undoes the last clear where it was made (here, or on the device playing): the songs it took out
     /// go back where they were; the playing song is unchanged.
     pub fn put_back_cleared(&self) {
-        let back = match self.elsewhere() {
-            Some(e) => e.put_back_cleared(),
-            None => self.restore_all_here(),
-        };
-        if !back {
-            self.note(Note::NothingToPutBack);
-        }
+        self.put_back_removed(None);
     }
 
-    /// Undoes the removal of `id` where it was removed (here, or on the device playing); the playing
-    /// song is unchanged.
+    /// Undoes the removal of `id` where it was removed.
     pub fn put_back(&self, id: &ItemKey) {
-        let back = match self.elsewhere() {
-            Some(e) => e.put_back(id),
-            None => self.restore_here(id),
+        self.put_back_removed(Some(id));
+    }
+
+    fn put_back_removed(&self, id: Option<&ItemKey>) {
+        let back = match (self.elsewhere(), id) {
+            (Some(e), Some(id)) => e.put_back(id),
+            (Some(e), None) => e.put_back_cleared(),
+            (None, id) => self.restore_here(id),
         };
         if !back {
             self.note(Note::NothingToPutBack);
@@ -1796,7 +1783,7 @@ impl Handle {
         let dismissed = self.plays.lock().dismissed_queue.take();
         if let Some(id) = dismissed {
             self.dismiss_previous(id, true);
-        } else if self.elsewhere().is_some() || !self.restore_all_here() {
+        } else if self.elsewhere().is_some() || !self.restore_here(None) {
             self.note(Note::NothingToPutBack);
         }
     }
@@ -1897,12 +1884,10 @@ impl Handle {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let metered = self.client.metered();
+        let free = || self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
         let size = match &request {
-            DownloadRequest::Account(batch, _) => batch.ask(self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()))),
-            DownloadRequest::Songs(songs) | DownloadRequest::Playlist(_, songs) => {
-                let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
-                self.core.download_ask(songs.clone(), free)
-            }
+            DownloadRequest::Account(batch, _) => batch.ask(free()),
+            DownloadRequest::Songs(songs) | DownloadRequest::Playlist(_, songs) => self.core.download_ask_for(songs, free()),
             // Failed rows are already accounted for in the queue.
             DownloadRequest::Retry(_) => None,
         };
@@ -2210,8 +2195,8 @@ impl Handle {
         if ids.is_empty() {
             return Ok(());
         }
-        let names = ids.iter().map(|id| self.core.download_name(id)).collect::<Vec<_>>();
         if let Some(store) = &self.store {
+            let names = ids.iter().map(|id| self.core.download_name(id)).collect::<Vec<_>>();
             store.delete_downloads(&names).map_err(|e| nori_core::CoreError::Db { reason: e.to_string() })?;
         }
         self.core.download_settle(ids.to_vec(), vec![false; ids.len()])?;
@@ -2482,28 +2467,28 @@ impl Handle {
     /// the queries typed meanwhile only the last is searched for.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn search_typed_soon(&self, text: &str) -> Option<SearchView> {
-        use std::sync::mpsc::{sync_channel, SyncSender};
+        use std::sync::mpsc::{sync_channel, TrySendError};
         let view = self.search.typed(text.to_string());
         if view.query.is_empty() {
             return Some(view);
         }
         // Without room of its own: an answer is taken only by a caller still waiting.
-        let (tx, answer): (SyncSender<Option<SearchView>>, _) = sync_channel(0);
-        let start = {
-            let mut s = self.searching.lock();
-            s.next = Some((view.query.clone(), tx));
-            !std::mem::replace(&mut s.running, true)
-        };
+        let (tx, answer) = sync_channel(0);
+        let next = Searching::Next(view.query.clone(), tx);
+        let start = matches!(std::mem::replace(&mut *self.searching.lock(), next), Searching::Idle);
         if start {
             let me = self.clone();
-            crate::spawn("nori-search", move || {
-                while let Some((query, asked)) = me.searching.lock().take() {
-                    let found = me.search.indexed(me.core.clone(), query, me.offline);
-                    if let Err(std::sync::mpsc::TrySendError::Full(v) | std::sync::mpsc::TrySendError::Disconnected(v)) = asked.try_send(found) {
-                        if let Some(v) = v {
-                            (me.out)(Said::Search(v));
-                        }
-                    }
+            crate::spawn("nori-search", move || loop {
+                // Release the slot before reading the index so typing can replace a pending query.
+                let (query, asked) = {
+                    let mut slot = me.searching.lock();
+                    let Searching::Next(query, asked) = std::mem::take(&mut *slot) else { return };
+                    *slot = Searching::Running;
+                    (query, asked)
+                };
+                let found = me.search.indexed(me.core.clone(), query, me.offline);
+                if let Err(TrySendError::Full(Some(v)) | TrySendError::Disconnected(Some(v))) = asked.try_send(found) {
+                    (me.out)(Said::Search(v));
                 }
             });
         }
@@ -2533,14 +2518,14 @@ impl Handle {
         self.search.plugins_changed(self.client.clone())
     }
 
-    /// Searches the server in the background. `error` words a failure for the results.
-    pub fn search_server(&self, query: String, error: fn(&NetError) -> String) {
+    /// Searches the server in the background, reporting typed failures with the offline results.
+    pub fn search_server(&self, query: String) {
         if self.offline || query.trim().is_empty() {
             return;
         }
         let (search, client, out) = (self.search.clone(), self.client.clone(), self.out.clone());
         self.run(async move {
-            if let Some(v) = search.answer(client, query, error, |v| out(Said::Search(v))).await {
+            if let Some(v) = search.answer(client, query, |v| out(Said::Search(v))).await {
                 out(Said::Search(v));
             }
         });
@@ -2572,11 +2557,11 @@ impl Handle {
 
     /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;
     /// None offline or when stale.
-    pub fn search_server_showing_now(&self, query: String, error: fn(&NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {
+    pub fn search_server_showing_now(&self, query: String, show: impl FnMut(SearchView)) -> Option<SearchView> {
         if self.offline || query.trim().is_empty() {
             return None;
         }
-        block_on(self.search.answer(self.client.clone(), query, error, show))
+        block_on(self.search.answer(self.client.clone(), query, show))
     }
 
     /// Saved profile `id` signed in to again (its form saved), or joined to the group open here: where it
@@ -2696,7 +2681,7 @@ impl Handle {
     fn write_star(&self, key: ItemKey, kind: Starrable, on: bool, failed: impl FnOnce(NetError) + Send + 'static) {
         // The executor may poll the next press first.
         let source = key.source.clone();
-        let press = self.client.clone().prepare_star(key.source, kind, key.id, on, self.hearts());
+        let press = self.client.clone().prepare_star(key.source, kind, key.id, on, self.shown());
         let me = self.clone();
         self.run(async move {
             let result = match press {
@@ -2719,7 +2704,7 @@ impl Handle {
     /// Whether `song` shows starred: as `there` (the device playing, while it is another one) shows it
     /// when the song is in its queue, else its source's mark over the song's record.
     pub fn starred(&self, song: &Song, there: Option<&crate::remote::Elsewhere>) -> bool {
-        there.and_then(|e| e.starred(&song.key())).unwrap_or_else(|| self.core.starred_in(song.source.clone(), Starrable::Song, &song.id, song.starred))
+        there.and_then(|e| e.starred(&song.key())).unwrap_or_else(|| self.core.starred_from(song.source.as_deref(), Starrable::Song, &song.id, song.starred))
     }
 
     /// [`Handle::starred`] of each of `songs`, that device's queue read once for them all.
@@ -2731,7 +2716,7 @@ impl Handle {
     /// Whether song `key` shows starred, its record saying `listed`, as [`Handle::starred`] does with the
     /// device playing elsewhere, without copying that device's queue.
     pub fn song_starred(&self, key: &ItemKey, listed: bool) -> bool {
-        self.remotes.get().and_then(|r| r.mirrored_starred(key)).unwrap_or_else(|| self.core.starred_in(key.source.clone(), Starrable::Song, &key.id, listed))
+        self.remotes.get().and_then(|r| r.mirrored_starred(key)).unwrap_or_else(|| self.core.starred_from(key.source.as_deref(), Starrable::Song, &key.id, listed))
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
@@ -2804,28 +2789,6 @@ impl Handle {
         self.note(Note::Done(chore));
     }
 
-    /// Feeds an engine event to the core: scrobbling, queue saves and refills, the offline bridge.
-    fn followed(&self, e: &Event, at: Option<PlaybackPosition>) {
-        // The server owns arrival, refill and play history on this timeline.
-        #[cfg(feature = "plugins")]
-        if self.receiver.is_some() && !matches!(e, Event::Output { .. }) {
-            self.report_playback(e);
-            return;
-        }
-        if let Some(at) = at {
-            self.listen(e, at);
-        }
-        match e {
-            Event::Song { .. } => self.arrived(),
-            Event::State(State::Ended) => self.ended(),
-            Event::State(State::Paused) => self.keep(QueueMoment::Paused),
-            Event::Bridge { .. } => self.bridge(),
-            Event::Error { .. } => self.sync_when_due(),
-            _ => {}
-        }
-        self.report_playback(e);
-    }
-
     fn listen(&self, e: &Event, at: PlaybackPosition) {
         use nori_core::scrobble::TrackChange;
         let q = &self.core.session;
@@ -2881,13 +2844,6 @@ impl Handle {
             }
             me.client.playback_position(listen.key, listen.sequence, at).await;
         });
-    }
-
-    fn report_playback(&self, e: &Event) {
-        if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::Mixes { .. }
-                | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
-            self.remotes.played(&self.engine);
-        }
     }
 
     /// Runs the core's steps for a new song (`nori_queue::Session::song_arrived`).
@@ -2981,14 +2937,18 @@ impl Handle {
         self.run(async move {
             let songs = me.client.queue_ended(end.last.clone()).await;
             let after = end.after;
-            if me.core.session.append_after_end(end, songs.iter().map(Keyed::key).collect()).is_none() {
-                return;
-            }
-            me.edited();
-            if let Some(end) = after {
-                me.engine.resume_after_refill(end);
+            if me.core.session.append_after_end(end, songs.iter().map(Keyed::key).collect()).is_some() {
+                me.extended(after);
             }
         });
+    }
+
+    /// A queue that played out while songs were fetched can continue at its old end.
+    fn extended(&self, after: Option<u64>) {
+        self.edited();
+        if let Some(after) = after {
+            self.engine.resume_after_refill(after);
+        }
     }
 
     /// A media key or button pressed: what it does is the core's (`Session::media_button`).
@@ -3078,9 +3038,9 @@ impl Handle {
         (self.out)(Said::Volume(self.level.get()));
     }
 
-    /// The marks moving, as this session shows them.
-    fn hearts(&self) -> Arc<Hearts> {
-        Arc::new(Hearts { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() })
+    /// Notifications for both the core's star marks and remote playback.
+    fn shown(&self) -> Arc<crate::remote::Shown> {
+        Arc::new(crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() })
     }
 
     /// Another device favourited a song (or not): the server is told, and the core's marks follow; the
@@ -3113,54 +3073,40 @@ impl Handle {
         let change = self.core.session.remove(index as u32, index as u32 + 1);
         self.edited();
         if let (true, Some(at)) = (current == Some(index), change.at) {
-            if playing {
-                self.engine.play_at(at as usize, 0);
-            } else {
-                self.engine.go_to(at as usize, 0);
-            }
+            self.position_at(at as usize, 0, playing);
         }
     }
 
-    /// Puts back `id` where it was taken out; false when it was not the last song removed.
-    fn restore_here(&self, id: &ItemKey) -> bool {
-        let q = &self.core.session;
-        let was_empty = q.playlist(|p| p.is_empty());
-        if q.restore(id.clone()).at.is_none() {
-            return false;
+    fn position_at(&self, at: usize, ms: i64, play: bool) {
+        if play {
+            self.engine.play_at(at, ms);
+        } else {
+            self.engine.go_to(at, ms);
         }
-        self.edited();
-        if was_empty {
-            self.engine.go_to(0, 0);
-        }
-        true
     }
 
-    /// Puts back everything the last removal here took out while its undo is on offer; false when
-    /// nothing went back.
-    pub(crate) fn restore_all_here(&self) -> bool {
-        let q = &self.core.session;
-        let was_empty = q.playlist(|p| p.is_empty());
-        if q.restore_all().is_empty() {
-            return false;
-        }
-        self.edited();
-        if was_empty {
-            self.engine.go_to(0, 0);
-        }
+    /// Restore one removal or a whole clear without copying the songs back out of the store.
+    pub(crate) fn restore_here(&self, id: Option<&ItemKey>) -> bool {
+        let Some(before) = self.core.session.restore_in_place(id) else { return false };
+        self.inserted(before);
         true
     }
 
     /// Another device's undo: `song` back where it was taken out, else at list index `index`.
     pub(crate) fn put_back_from_afar(&self, song: Song, index: usize) {
-        if self.restore_here(&song.key()) {
-            return;
+        let id = song.key();
+        if !self.restore_here(Some(&id)) {
+            let q = &self.core.session;
+            q.register(vec![song]);
+            let len = q.playlist(|p| p.len());
+            q.take(index.min(len) as u32, vec![id], vec![Hand::No]);
+            self.inserted(len);
         }
-        let q = &self.core.session;
-        let (len, id) = (q.playlist(|p| p.len()), song.key());
-        q.register(vec![song]);
-        q.take(index.min(len) as u32, vec![id], vec![Hand::No]);
+    }
+
+    fn inserted(&self, before: usize) {
         self.edited();
-        if len == 0 {
+        if before == 0 {
             self.engine.go_to(0, 0);
         }
     }
@@ -3198,22 +3144,22 @@ impl Handle {
         }
         self.picked();
         let q = &self.core.session;
-        q.register(songs.clone());
-        let index = index.min(songs.len() - 1);
+        let ids = q.register_keys(songs);
+        let index = index.min(ids.len() - 1);
         // The song playing here with another list around it, as a tap on it from afar asks: it goes on.
-        let st = self.engine.status();
-        let goes_on = play && !shuffle && st.state == State::Playing && st.id == Some(songs[index].key())
-            && (st.position_now() - position_ms).abs() < GOES_ON_MS;
+        let goes_on = play && !shuffle && self.engine.status_with(|st| {
+            st.state == State::Playing && st.id.as_ref() == Some(&ids[index]) && st.position_now().abs_diff(position_ms) < GOES_ON_MS
+        });
         let added: Vec<_> = match &marks {
             Some(m) if m.started => {
                 let auto: std::collections::HashSet<_> = m.auto.iter().copied().collect();
-                songs.iter().enumerate().filter(|(i, _)| !auto.contains(&(*i as u32))).map(|(_, song)| song.key()).collect()
+                ids.iter().enumerate().filter(|(i, _)| !auto.contains(&(*i as u32))).map(|(_, id)| id.clone()).collect()
             }
-            Some(m) => m.queued.iter().filter_map(|&i| songs.get(i as usize).map(Keyed::key)).collect(),
+            Some(m) => m.queued.iter().filter_map(|&i| ids.get(i as usize).cloned()).collect(),
             None => Vec::new(),
         };
         self.queue_replaced(&added);
-        let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
+        let change = q.handed(ids, index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
         self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
@@ -3247,15 +3193,24 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
-        let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
-            Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
-            _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
+        let (songs, start) = if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Search) {
+            let Some(song) = songs.into_iter().nth(start) else { return };
+            (vec![song], 0)
+        } else {
+            let mut picked = 0;
+            let songs: Vec<_> = songs.into_iter().enumerate()
+                .filter(|(i, s)| *i == start || !s.is_provider())
+                .enumerate().map(|(at, (i, song))| {
+                    if i == start {
+                        picked = at;
+                    }
+                    song
+                }).collect();
+            (songs, picked)
         };
         if songs.is_empty() {
             return;
         }
-        let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
-        let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
         if self.guest {
             // A guest plays the host's library, not a station of its own.
             if let Some(r) = self.remotes.get().filter(|_| !songs.iter().any(|s| nori_core::is_radio(&s.id))) {
@@ -3274,17 +3229,7 @@ impl Handle {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
         self.queue_replaced(&[]);
-        let q = &self.core.session;
-        q.register(songs.clone());
-        let ids: Vec<_> = songs.iter().map(Keyed::key).collect();
-        let change = if shuffle {
-            match nori_core::actions::shuffle_plan(songs) {
-                nori_core::actions::ShufflePlan::Order { order } => q.set_shuffled(ids, order, None, from),
-                _ => q.set(ids, None, true, from),
-            }
-        } else {
-            q.set(ids, Some(start as u32), false, from)
-        };
+        let change = self.core.session.start_songs(songs, (!shuffle).then_some(start as u32), from);
         self.edited();
         if !keep {
             self.engine.play_at(change.at.unwrap_or(0) as usize, 0);
@@ -3313,10 +3258,7 @@ impl Handle {
         let me = self.clone();
         self.run(async move {
             let Some(followed) = me.client.queue_follow().await else { return };
-            me.edited();
-            if let Some(after) = followed.after {
-                me.engine.resume_after_refill(after);
-            }
+            me.extended(followed.after);
         });
     }
 
@@ -3342,7 +3284,6 @@ impl Handle {
         }
     }
 
-
     pub(crate) fn enqueue_here(&self, songs: Vec<Song>, next: bool) {
         let songs = queueable(songs);
         if songs.is_empty() {
@@ -3354,16 +3295,13 @@ impl Handle {
         }
         let n = songs.len();
         let q = &self.core.session;
-        q.register(songs.clone());
-        let hand = if next { Hand::Next } else { Hand::Last };
-        let ids: Vec<ItemKey> = songs.iter().map(Keyed::key).collect();
-        q.drop_auto(ids.clone(), vec![hand; n]);
+        let ids = q.register_keys(songs);
+        let hands = vec![if next { Hand::Next } else { Hand::Last }; n];
+        q.drop_auto(ids.clone(), hands.clone());
+        // Playlist::take chooses the position for hand-added songs, including under shuffle.
         let len = q.playlist(|p| p.len());
-        q.take(len as u32, ids, vec![hand; n]);
-        self.edited();
-        if len == 0 {
-            self.engine.go_to(0, 0);
-        }
+        q.take(len as u32, ids, hands);
+        self.inserted(len);
         self.note(Note::Queued { next, songs: n });
     }
 }
@@ -3648,7 +3586,7 @@ mod tests {
         let buds = "Bluetooth: WH-1000XM6";
         let bound = || s.core.profiles().unwrap().iter().any(|p| p.outputs.iter().any(|o| o == buds));
         let speaker = nori_core::outputs::outputs_speaker();
-        s.core.profile_save(nori_core::SoundProfile { name: "Room".into(), json: nori_core::settings::sound_json(&room), outputs: vec![speaker] }).unwrap();
+        s.core.profile_save(nori_core::SoundProfile { name: "Room".into(), sound: room.clone(), outputs: vec![speaker] }).unwrap();
         route(&mut engine, OutputKind::Bluetooth);
         assert_eq!(http.requests.load(Ordering::Relaxed), 1);
         if matches!(during, DuringFetch::Duplicate | DuringFetch::Reconnect) {
@@ -3859,7 +3797,7 @@ mod tests {
             assert!(!s.rules().stars_here);
         };
         resume();
-        let press = |on| s.client.clone().prepare_star(None, Starrable::Song, "who".into(), on, s.hearts()).unwrap();
+        let press = |on| s.client.clone().prepare_star(None, Starrable::Song, "who".into(), on, s.shown()).unwrap();
         let (add, remove) = (press(true), press(false));
         let mut waiting = std::pin::pin!(remove.send());
         assert!(waiting.as_mut().now_or_never().is_none());
@@ -4168,7 +4106,7 @@ mod tests {
         let (queue, group) = saved_group(dir.path());
         let server = Arc::new(Asked::default());
         let s = Session::open(Open { http: server.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
-        let press = |on| s.client.clone().prepare_star(Some("nd1".into()), Starrable::Song, "1".into(), on, s.hearts()).unwrap();
+        let press = |on| s.client.clone().prepare_star(Some("nd1".into()), Starrable::Song, "1".into(), on, s.shown()).unwrap();
         let (add, remove) = (press(true), press(false));
         let mut waiting = std::pin::pin!(remove.send());
         assert!(waiting.as_mut().now_or_never().is_none());
@@ -4771,6 +4709,10 @@ mod tests {
         assert_eq!(ids(), (vec![nori_core::ItemKey::own("b")], Some(0)));
         s.keep_playing(found, 2, search());
         assert_eq!(ids(), (vec![nori_core::ItemKey::own("c")], Some(0)));
+        // On a regular page only the picked occurrence of a provider song may enter the queue.
+        let page = ["ext-x", "a", "ext-x", "a", "ext-y"].map(|id| Song { id: id.into(), ..Default::default() });
+        s.play(page.into(), 2, false, None);
+        assert_eq!(ids(), (["a", "ext-x", "a"].map(nori_core::ItemKey::own).into(), Some(1)));
         s.close();
     }
 
@@ -4788,7 +4730,7 @@ mod tests {
         let s = Session::open(test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))).unwrap();
         for typed in ["do", "dogs"] {
             s.search_typed(typed);
-            s.search_server(typed.into(), |_| String::new());
+            s.search_server(typed.into());
         }
         assert!(s.core.search_history().unwrap().is_empty());
         s.search_used();

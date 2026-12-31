@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{auth::Session, segment, Jellyfin};
 use crate::client::{Client, NetResult, Starrable, Write};
-use crate::providers::{nowhere, subsonic::{rows, server::DELETE_PLAYLIST}, RowEdit};
+use crate::providers::{nowhere, subsonic::{rows, server::{PendingParams, DELETE_PLAYLIST}}};
 use crate::transport::{HttpMethod::{Delete, Post}, NetError, Outcome};
 
 const CHANGE: &str = "jellyfin:change";
@@ -71,7 +71,7 @@ impl Jellyfin {
             Write::CreateRadio { .. } | Write::DeleteRadio { .. } | Write::SaveQueue { .. } => return Err(nowhere("such server operation")),
             // Use the common delete marker so an imported playlist stops following its link only
             // when the server confirms the deletion.
-            Write::DeletePlaylist { id } => return client.queue_behind(DELETE_PLAYLIST, &[("id".into(), id.clone())]).await,
+            Write::DeletePlaylist { id } => return client.queue_behind(|| client.core.pending_add(DELETE_PLAYLIST, &[("id".into(), id.clone())])).await,
             // A bare index has no meaning later. The UI sends a RowEdit, including when offline.
             Write::RemoveFromPlaylist { id, index } => {
                 let from = u32::try_from(*index).map_err(|_| NetError::PlaylistChanged)?;
@@ -79,30 +79,33 @@ impl Jellyfin {
             }
             _ => {}
         }
-        let params = || [("write".into(), serde_json::to_string(&write).expect("a plain record"))];
+        let queue = || client.core.pending_add(CHANGE, &[("write".into(), serde_json::to_string(&write).expect("a plain record"))]);
         if client.core.pending_any()? {
-            return client.queue_behind(CHANGE, &params()).await;
+            return client.queue_behind(queue).await;
         }
         if let Err(e) = self.send_change(client, &write).await {
             if !e.nothing_sent() && (!repeatable(&write) || e.outcome() == Outcome::Refused) {
                 return Err(e);
             }
             self.same_session(&session)?;
-            client.core.pending_add(CHANGE, &params())?;
+            queue()?;
         }
         Ok(())
     }
 
-    pub(super) async fn retry_change(&self, client: &Client, endpoint: &str, params: &mut Vec<(String, String)>) -> NetResult<()> {
-        match (endpoint, params.as_slice()) {
-            (rows::ROW, _) => {
-                let (id, mut edit) = rows::parsed(params).ok_or(NetError::PlaylistChanged)?;
-                let sent = self.edit_row(client, &id, Row::Edit(&mut edit)).await.map_err(playlist_error);
+    pub(super) async fn retry_change(&self, client: &Client, endpoint: &str, params: &mut PendingParams) -> NetResult<()> {
+        let params = match params {
+            PendingParams::Row { playlist, edit } => {
+                let mut tried = edit.clone();
+                let sent = self.edit_row(client, playlist, Row::Edit(&mut tried)).await.map_err(playlist_error);
                 if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
-                    *params = rows::kept_params(&id, &edit);
+                    *edit = tried;
                 }
-                sent
+                return sent;
             }
+            PendingParams::Form(params) => params.as_slice(),
+        };
+        match (endpoint, params) {
             (DELETE_PLAYLIST, [(key, id)]) if key == "id" => {
                 // DELETE Items also deletes media files. Verify it really is a playlist before
                 // using this endpoint, including when replaying a saved delete.
@@ -184,7 +187,7 @@ impl Jellyfin {
         let mut ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
         let (from, to) = match &row {
             Row::Index(index) => (*index, None),
-            Row::Edit(edit) => match edit.checked(&ids)? {
+            Row::Edit(edit) => match rows::placed(edit, &ids, String::as_str)? {
                 Some(change) => change,
                 None => return Ok(()),
             },
@@ -202,7 +205,7 @@ impl Jellyfin {
                 return Err(NetError::PlaylistChanged);
             }
             if let (Row::Edit(edit), Some(to)) = (row, to) {
-                edit.remember_move(&ids, from as u32, to);
+                *edit = rows::with_sent_order(edit, &ids, from as u32, to);
             }
             let moved = ids.remove(from);
             if let Some(to) = to {
@@ -211,7 +214,7 @@ impl Jellyfin {
             self.send(client, Post, &path, &[], Some(json!({"Ids":ids}))).await?;
         } else if let Some(to) = to {
             if let Row::Edit(edit) = row {
-                edit.remember_move(&ids, from as u32, to);
+                *edit = rows::with_sent_order(edit, &ids, from as u32, to);
             }
             self.send(client, Post, &format!("{path}/Items/{}/Move/{to}", segment(entry)), &[], None).await?;
         } else {
@@ -274,7 +277,7 @@ impl Jellyfin {
 
 enum Row<'a> {
     Index(u32),
-    Edit(&'a mut RowEdit),
+    Edit(&'a mut nori_model::RowEdit),
 }
 
 fn repeatable(write: &Write) -> bool {

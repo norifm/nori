@@ -1,28 +1,39 @@
 <script lang="ts" module>
-  import type { LibraryFacets, LibraryFilter } from "../state/types";
+  import type { FilterField, LibraryFilter } from "../state/types";
+  import type { FilterChoices } from "../state/filterChoices.svelte";
+  import Icon from "./Icon.svelte";
   import { W } from "../words";
 
-  export type FilterField = "genre" | "year" | "grouping" | "mood" | "releaseType" | "compilation";
+  const fields = ["genre", "year", "grouping", "mood", "releaseType", "compilation"] as const;
+  export { filterBar };
 
   export function filterEmpty(f: LibraryFilter): boolean {
     return !f.genre && !f.yearFrom && !f.yearTo && !f.grouping && !f.mood && f.compilation == null && !f.releaseType;
   }
 
-  export function filterChips(f: LibraryFilter): { field: FilterField; label: string }[] {
-    const out: { field: FilterField; label: string }[] = [];
-    if (f.genre) out.push({ field: "genre", label: f.genre });
-    if (f.yearFrom) out.push({ field: "year", label: f.yearTo && f.yearTo > f.yearFrom ? `${f.yearFrom}–${f.yearTo}` : String(f.yearFrom) });
-    if (f.grouping) out.push({ field: "grouping", label: f.grouping });
-    if (f.mood) out.push({ field: "mood", label: f.mood });
-    if (f.releaseType) out.push({ field: "releaseType", label: f.releaseType });
-    if (f.compilation != null) out.push({ field: "compilation", label: f.compilation ? W.compilations : W.notCompilations });
+  function picked(f: LibraryFilter, field: FilterField) {
+    if (field === "compilation") return f.compilation == null ? "" : f.compilation ? "1" : "0";
+    if (field === "year") return String(f.yearFrom || "");
+    return f[field] ?? "";
+  }
+
+  function label(field: FilterField, value: string) {
+    if (!value) return W.any;
+    return field === "compilation" ? value === "1" ? W.compilations : W.notCompilations : value;
+  }
+
+  function chips(filter: LibraryFilter) {
+    const out: { field: FilterField; text: string }[] = [];
+    for (const field of fields) {
+      const value = picked(filter, field);
+      if (!value) continue;
+      const range = field === "year" && filter.yearTo && filter.yearTo > Number(value);
+      out.push({ field, text: range ? `${value}–${filter.yearTo}` : label(field, value) });
+    }
     return out;
   }
 
-  /** No facets: a list whose songs have no tags read, which the Filter still narrows to its favorites. */
-  export const NO_FACETS: LibraryFacets = { genres: [], years: [], groupings: [], moods: [], releaseTypes: [], hasCompilations: false };
-
-  export function removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter {
+  function removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter {
     const next = { ...f };
     if (field === "year") {
       delete next.yearFrom;
@@ -38,26 +49,10 @@
   // Two-step filter sheet matching Desktop and Android: the favorites switched on or off, then pick a facet
   // (Genre, Year, Grouping, Mood, Release type, Compilation), then a value (or Any). Only facets present in
   // the library are shown.
-  import { ask } from "../rpc";
-  import Icon from "./Icon.svelte";
+  import { ask, latest } from "../rpc";
 
-  let {
-    albums,
-    facets,
-    filter,
-    onchange,
-    favorites,
-    onfavorites,
-    close,
-  }: {
-    albums: boolean;
-    facets: LibraryFacets;
-    filter: LibraryFilter;
-    onchange: (next: LibraryFilter) => void;
-    favorites: boolean;
-    onfavorites: (on: boolean) => void;
-    close: () => void;
-  } = $props();
+  let { panel }: { panel: FilterChoices } = $props();
+  const filter = $derived(panel.selected.metaFilter);
 
   let dialog = $state<HTMLDialogElement>();
   let picking = $state<FilterField | null>(null);
@@ -79,99 +74,65 @@
 
   function backdrop(e: MouseEvent) {
     const r = dialog!.getBoundingClientRect();
-    if (e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) close();
+    if (e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) panel.close();
   }
 
-  const rows = $derived.by(() => {
-    const out: { field: FilterField; label: string; value: string; active: boolean }[] = [];
-    if (facets.genres.length || filter.genre) out.push({ field: "genre", label: W.genre, value: filter.genre || W.any, active: !!filter.genre });
-    if (facets.years.length || filter.yearFrom) out.push({ field: "year", label: W.year, value: filter.yearFrom ? String(filter.yearFrom) : W.any, active: !!filter.yearFrom });
-    if (facets.groupings.length || filter.grouping) out.push({ field: "grouping", label: W.grouping, value: filter.grouping || W.any, active: !!filter.grouping });
-    if (facets.moods.length || filter.mood) out.push({ field: "mood", label: W.mood, value: filter.mood || W.any, active: !!filter.mood });
-    if (albums && (facets.releaseTypes.length || filter.releaseType)) out.push({ field: "releaseType", label: W.releaseType, value: filter.releaseType || W.any, active: !!filter.releaseType });
-    if (albums && (facets.hasCompilations || filter.compilation != null)) {
-      const v = filter.compilation == null ? W.any : filter.compilation ? W.compilations : W.notCompilations;
-      out.push({ field: "compilation", label: W.compilation, value: v, active: filter.compilation != null });
-    }
-    return out;
-  });
-
-  const choices = $derived.by((): { value: string; label: string; chosen: boolean }[] => {
-    switch (picking) {
-      case "genre":
-        return [{ value: "", label: W.any, chosen: !filter.genre }, ...facets.genres.map((g) => ({ value: g, label: g, chosen: filter.genre === g }))];
-      case "year":
-        return [{ value: "", label: W.any, chosen: !filter.yearFrom }, ...facets.years.map((y) => ({ value: String(y), label: String(y), chosen: filter.yearFrom === y && filter.yearTo === y }))];
-      case "grouping":
-        return [{ value: "", label: W.any, chosen: !filter.grouping }, ...facets.groupings.map((g) => ({ value: g, label: g, chosen: filter.grouping === g }))];
-      case "mood":
-        return [{ value: "", label: W.any, chosen: !filter.mood }, ...facets.moods.map((m) => ({ value: m, label: m, chosen: filter.mood === m }))];
-      case "releaseType":
-        return [{ value: "", label: W.any, chosen: !filter.releaseType }, ...facets.releaseTypes.map((r) => ({ value: r, label: r, chosen: filter.releaseType === r }))];
-      case "compilation":
-        return [
-          { value: "", label: W.any, chosen: filter.compilation == null },
-          { value: "1", label: W.compilations, chosen: filter.compilation === true },
-          { value: "0", label: W.notCompilations, chosen: filter.compilation === false },
-        ];
-      default:
-        return [];
-    }
-  });
-
-  // Whether the values offer a search, and those the query keeps, as the core decides (`filter_values`); Any
-  // stands aside while one is typed.
-  let searched = $state.raw<{ of: typeof choices; query: string; offered: boolean; kept: Set<number> } | null>(null);
+  // Active fields stay removable while a profile's tags are loading or no longer present.
+  const rows = $derived(fields.filter((field) => picked(filter, field) || panel.facets?.some((r) => r.field === field && r.values.length)));
+  const facet = $derived(panel.facets?.find((row) => row.field === picking));
+  const searchable = $derived(facet?.searchable);
+  const selectedValue = $derived(picking && !(picking === "year" && filter.yearFrom && filter.yearFrom !== filter.yearTo)
+    ? picked(filter, picking) : undefined);
+  const values = $derived(picking === "compilation" ? ["1", "0"] : facet?.values ?? []);
+  const searching = $derived(searchable && query.trim().length > 0);
+  const keys = $derived(searching ? ask("choice_keys", values) : undefined);
+  let matches = $state.raw<{ values: string[]; shown: string[] }>();
   $effect(() => {
-    const of = choices;
-    const q = query;
-    let gone = false;
-    void ask<string>("filter_values", of.map((c) => c.label), q).then((r) => {
-      if (gone) return;
-      const v = JSON.parse(r) as { offered: boolean; kept: number[] };
-      searched = { of, query: q, offered: v.offered, kept: new Set(v.kept) };
+    if (!keys) return;
+    const all = values;
+    return latest(Promise.all([keys, ask("choice_keys", [query])]), ([folded, [q]]) => {
+      matches = { values: all, shown: all.filter((_, i) => folded[i].includes(q)) };
     });
-    return () => {
-      gone = true;
-    };
   });
-  const known = $derived(searched?.of === choices ? searched : null);
-  const searchable = $derived(known?.offered ?? false);
-  const shownChoices = $derived(known?.offered && known.query.trim() ? choices.filter((c, i) => c.value !== "" && known.kept.has(i)) : choices);
+  const shownChoices = $derived(searching && matches?.values === values ? matches.shown : ["", ...values]);
 
-  const title = $derived(
-    picking === "genre" ? W.genre
-    : picking === "year" ? W.year
-    : picking === "grouping" ? W.grouping
-    : picking === "mood" ? W.mood
-    : picking === "releaseType" ? W.releaseType
-    : picking === "compilation" ? W.compilation
-    : albums ? W.filterAlbums : W.filterSongs,
-  );
+  const title = $derived(picking ? W[picking] : panel.albums ? W.filterAlbums : W.filterSongs);
 
   function pickValue(value: string) {
     if (!picking) return;
-    const next: LibraryFilter = { ...filter };
-    if (!value) {
-      onchange(removeFilterField(next, picking));
-    } else if (picking === "year") {
-      const y = Number(value);
-      next.yearFrom = y;
-      next.yearTo = y;
-      onchange(next);
-    } else if (picking === "compilation") {
-      next.compilation = value === "1";
-      onchange(next);
-    } else {
-      next[picking] = value;
-      onchange(next);
-    }
+    if (!value) panel.selected.metaFilter = removeFilterField(filter, picking);
+    else if (picking === "year") panel.selected.metaFilter = { ...filter, yearFrom: Number(value), yearTo: Number(value) };
+    else if (picking === "compilation") panel.selected.metaFilter = { ...filter, compilation: value === "1" };
+    else panel.selected.metaFilter = { ...filter, [picking]: value };
     picking = null;
   }
 </script>
 
+{#snippet filterBar(panel: FilterChoices, shuffle?: () => unknown)}
+  {@const selected = panel.selected}
+  {@const filtered = selected.favorites || !filterEmpty(selected.metaFilter)}
+  <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} aria-busy={panel.phase === "waiting"} onpointerdown={panel.read} onclick={() => void panel.show()}>
+    <Icon name="filter-list" />{W.filter}
+  </button>
+  {#if shuffle}
+    <div class="list-tools">
+      <button aria-label={W.shuffle} data-hint class="glyph bar-glyph" onclick={shuffle}><Icon name="shuffle" /></button>
+    </div>
+  {/if}
+  {#if selected.favorites}
+    <button class="chip on list-action active-filter" onclick={() => (selected.favorites = false)}>
+      <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
+    </button>
+  {/if}
+  {#each chips(selected.metaFilter) as { field, text } (field)}
+    <button class="chip on list-action active-filter" onclick={() => (selected.metaFilter = removeFilterField(selected.metaFilter, field))}>
+      {text}<Icon name="xmark" />
+    </button>
+  {/each}
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog class="menu card" bind:this={dialog} onclose={close} onclick={backdrop} aria-label={title}>
+<dialog class="menu card" bind:this={dialog} onclose={panel.close} onclick={backdrop} aria-label={title}>
   <div class="body">
     <div class="head">
       {#if picking}
@@ -183,25 +144,26 @@
       <div class="group">
         <label class="group-row">
           <Icon name="sealed" /><span class="words">{W.favorites}</span>
-          <input type="checkbox" class="switch" checked={favorites} onchange={(e) => onfavorites(e.currentTarget.checked)} />
+          <input type="checkbox" class="switch" bind:checked={panel.selected.favorites} />
         </label>
       </div>
       {#if rows.length}
       <div class="group">
-        {#each rows as r (r.field)}
-          <button type="button" class="group-row" onclick={() => (picking = r.field)}>
-            <span class="words">{r.label}</span>
-            <span class="val" class:active={r.active}>{r.value}</span>
+        {#each rows as field (field)}
+          {@const current = picked(filter, field)}
+          <button type="button" class="group-row" onclick={() => (picking = field)}>
+            <span class="words">{W[field]}</span>
+            <span class="val" class:active={!!current}>{label(field, current)}</span>
             <Icon name="nav-arrow-right" />
           </button>
         {/each}
       </div>
       {/if}
       <div class="end">
-        {#if !filterEmpty(filter) || favorites}
-          <button type="button" class="text-action" onclick={() => (onchange({}), onfavorites(false))}>{W.clear}</button>
+        {#if !filterEmpty(filter) || panel.selected.favorites}
+          <button type="button" class="text-action" onclick={() => { panel.selected.metaFilter = {}; panel.selected.favorites = false; }}>{W.clear}</button>
         {/if}
-        <button type="button" class="text-action" onclick={close}>{W.done}</button>
+        <button type="button" class="text-action" onclick={panel.close}>{W.done}</button>
       </div>
     {:else}
       {#if searchable}
@@ -216,7 +178,7 @@
             onkeydown={(e) => {
               if (e.key === "Enter" && shownChoices.length > 0) {
                 e.preventDefault();
-                pickValue(shownChoices[0].value);
+                pickValue(shownChoices[0]);
               }
             }}
           />
@@ -226,10 +188,10 @@
         {#if shownChoices.length === 0}
           <p class="none">{W.nothingMatchesValues}</p>
         {:else}
-          {#each shownChoices as c (c.value)}
-            <button type="button" class="group-row" onclick={() => pickValue(c.value)}>
-              <span class="words">{c.label}</span>
-              {#if c.chosen}<span class="check"><Icon name="check" /></span>{/if}
+          {#each shownChoices as value (value)}
+            <button type="button" class="group-row" onclick={() => pickValue(value)}>
+              <span class="words">{label(picking, value)}</span>
+              {#if value === selectedValue}<span class="check"><Icon name="check" /></span>{/if}
             </button>
           {/each}
         {/if}

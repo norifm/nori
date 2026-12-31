@@ -124,16 +124,10 @@ forget_added() {
   local p; for p in $added_profiles; do "$app" forget "$p" >/dev/null; done
   added_profiles=""
 }
-# Every saved profile but the fixture's, one a line, as forget names it: another account by its user, any other
-# kind by its kind (kindTag in LoginScreen.kt; a plugin's is stored as its id).
+# Every saved profile but the fixture's, one per line as forget names it.
 other_profiles() {
-  device_query "select value from settings where key='servers'" | python3 -c '
-import json, sys
-seen = set()
-for p in json.loads(json.loads(sys.stdin.read())["s"]):
-    kind = p.get("kind", "subsonic")
-    name = (p.get("user") if p.get("user") != sys.argv[1] else "") if kind == "subsonic" else kind if kind in ("local", "group") else "plugin:" + kind
-    if name and name not in seen: seen.add(name); print(name)' "$USER"
+  "$app" sync others "$USER" | python3 -c 'import json, sys
+for name in json.load(sys.stdin): print(name)'
 }
 only_fixture() { local o; o=$(other_profiles) && [ -z "$o" ]; }
 # The tools/header-proxy.py processes running, stopped at the end.
@@ -2131,9 +2125,9 @@ peer_playing() {
   python3 - "$data/nori.db" <<'PY'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-  db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-  db.executemany("INSERT OR REPLACE INTO settings VALUES(?, ?)", [
-      ("remoteControl", '{"b":true}'), ("crossfadeSec", '{"i":4}'),
+  db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, kind TEXT NOT NULL, data ANY NOT NULL) WITHOUT ROWID, STRICT")
+  db.executemany("INSERT OR REPLACE INTO settings(key, kind, data) VALUES(?, ?, ?)", [
+      ("remoteControl", "b", 1), ("crossfadeSec", "i", 4),
   ])
   # Midway, so a volume key the peer misses, up or down, would show on it.
   db.execute("CREATE TABLE IF NOT EXISTS app_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")

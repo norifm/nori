@@ -105,11 +105,11 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
         unpaired_by: None,
     };
     let welcome =
-        serde_json::to_vec(&Welcome { names: Default::default(), pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
+        rmp_serde::to_vec_named(&Welcome { names: Default::default(), pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
             .unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();
-    eve.send(&meeting, To::Everyone, Meet::Welcome { sealed: b64(&sealed) }.bytes());
+    eve.send(&meeting, To::Everyone, Meet::Welcome(&sealed).bytes());
     assert!(matches!(&join_steps(&mac, &mut m.joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]), "no yes, no group");
 }
 
@@ -121,16 +121,17 @@ fn a_reveal_of_another_key_than_the_one_committed_to_is_refused() {
     let link = shown(&mac, &mut joining);
     let code = Code::parse(&link).unwrap();
     pixel.join(&code.meeting, RoomKind::Meeting);
-    pixel.send(&code.meeting, To::Everyone, Meet::Commit { hash: b64(&commitment(&code.meeting, Lock::new().key(), "Pixel")) }.bytes());
+    pixel.send(&code.meeting, To::Everyone, Meet::Commit(&commitment(&code.meeting, Lock::new().key(), "Pixel")).bytes());
     assert!(join_steps(&mac, &mut joining, Duration::ZERO).is_empty());
-    let Some(Meet::Nonce { nonce }) = pixel.heard().into_iter().find_map(|h| match h {
-        Heard::Message { payload, .. } => Meet::read(&payload),
+    let heard = pixel.heard();
+    let Some(Meet::Nonce(nonce)) = heard.iter().find_map(|h| match h {
+        Heard::Message { payload, .. } => Meet::read(payload),
         _ => None,
     }) else { panic!("a nonce") };
-    let nonce = crate::keys::bytes32(&nonce).unwrap();
-    let swapped = serde_json::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
+    let nonce = nonce.try_into().unwrap();
+    let swapped = rmp_serde::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
     let sealed = code.lock.seal(&swapped, &reveal_info(&code.meeting, &code.lock, &nonce), None).unwrap();
-    pixel.send(&code.meeting, To::Everyone, Meet::Reveal { sealed: b64(&sealed) }.bytes());
+    pixel.send(&code.meeting, To::Everyone, Meet::Reveal(&sealed).bytes());
     assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));
 }
 
@@ -215,7 +216,7 @@ fn codes_that_are_wrong_or_from_a_newer_nori_are_refused() {
         (String::new(), "empty"),
         ("https://example.com".into(), "a web page"),
         ("nori://jam?s=x&k=y".into(), "a jam invite"),
-        (link.replace("v=1", "v=x"), "no version"),
+        (link.replace("v=3", "v=x"), "no version"),
         (cut("r"), "no meeting"),
         (cut("l"), "no lock"),
         (link.replace("&l=", "&l=AA"), "a lock cut wrong"),
@@ -227,7 +228,10 @@ fn codes_that_are_wrong_or_from_a_newer_nori_are_refused() {
         assert_eq!(read(&text), Some(PairingRefused::NotACode), "{why}");
     }
     // Links pairing refuses still open the pairing screen, which says why (#464).
-    let newer = link.replace("v=1", "v=2");
+    let newer = link.replace("v=3", "v=4");
+    for old in ["v=1", "v=2"] {
+        assert_eq!(read(&link.replace("v=3", old)), Some(PairingRefused::Older));
+    }
     let older = format!("nori://pair#k={}&d=desk&a=10.0.0.2%3A41234&n=Desk", "ab".repeat(32));
     for (text, why) in [(newer, PairingRefused::Newer), (older, PairingRefused::Older), (cut("e"), PairingRefused::NotACode)] {
         assert_eq!(read(&text), Some(why.clone()));
@@ -243,8 +247,12 @@ fn garbage_in_the_meeting_is_refused_and_the_device_waits_on() {
     let link = shown(&mac, &mut joining);
     let meeting = Code::parse(&link).unwrap().meeting;
     pixel.join(&meeting, RoomKind::Meeting);
-    pixel.send(&meeting, To::Everyone, b"nonsense".to_vec());
-    assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));
+    let mut trailing = Meet::Commit(&[255; 32]).bytes();
+    trailing.push(0);
+    for bad in [b"nonsense".to_vec(), Meet::Commit(&[255; 31]).bytes(), Meet::Commit(&[255; 33]).bytes(), trailing] {
+        pixel.send(&meeting, To::Everyone, bad);
+        assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));
+    }
     pixel.leave(&meeting);
     pixel.heard();
     mac.heard();
@@ -345,7 +353,7 @@ fn a_device_alone_in_its_group_leaves_nobody() {
     let link = hub.link();
     let mut single = Joining::start(Some(&link), SERVER.into(), "MacBook".into(), &phone(), Some(mac.session()), Duration::ZERO, NOW + 1);
     let code = shown(&link, &mut single);
-    assert!(code.contains("v=1&") && code.contains("&g=0&"));
+    assert!(code.contains("v=3&") && code.contains("&g=0&"));
     let scan = |text| Admitting::scan(text, "Phone".into(), None, &phone(), Duration::ZERO).unwrap();
     assert!(scan(&code).request.is_some());
     assert!(scan(&code.replace("&m=1", "")).request.is_none(), "old displays only understand ordinary pairing");

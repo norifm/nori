@@ -21,7 +21,7 @@
 
   async function copy() {
     try {
-      const source = await ask<string>("source_report");
+      const source = await ask("source_report");
       await navigator.clipboard.writeText(W.aboutReport(title, build, lines, source));
       ui.say(W.copied);
     } catch {

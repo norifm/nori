@@ -3,7 +3,7 @@
 //! (`nori_ios_keep_now`). Doors that reach the network block: the app calls them off the main thread.
 
 use nori_core::Keyed;
-use std::ffi::{c_char, CString};
+use std::ffi::c_char;
 
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::{NetResult, Starrable};
@@ -14,33 +14,12 @@ use nori_core::share::{ShareKind, ShareLasts};
 use nori_core::{PageOrigin, Song};
 use serde_json::{json, Value};
 
-use crate::pages::{action, keep_list, list_edit, list_edits, list_origin, list_song, owned, ItemRef};
+use crate::pages::{action, keep_list, list_edit, list_song, song_menu_row, ItemRef};
+use crate::value::owned;
 use crate::session::{c_text, report, server, with_session, NOTE_SONGS_FAILED, REPORT_NOTE};
 
-fn action_code(a: &SongAction) -> i32 {
-    match a {
-        SongAction::Favourite { .. } => 0,
-        SongAction::PlayNext => 1,
-        SongAction::AddToQueue => 2,
-        SongAction::AddToPlaylist => 3,
-        SongAction::RemoveDownload => 4,
-        SongAction::StopDownload => 5,
-        SongAction::Download => 6,
-        SongAction::GoToAlbum { .. } => 7,
-        SongAction::GoToArtist { .. } => 8,
-        SongAction::AddToLibrary => 9,
-        SongAction::SleepTimer => 10,
-        SongAction::Radio => 11,
-        SongAction::ExcludeFromMixes { .. } => 13,
-        SongAction::Share => 14,
-        SongAction::Details => 15,
-        SongAction::Lyrics => 19,
-        SongAction::PlayOriginal => 20,
-    }
-}
-
 /// Menu line `m` of `song`'s menu; its album and artist links in the song's source ([`ItemRef::sent`]).
-fn item_json(m: &SongMenuItem, song: &Song) -> Value {
+fn item_json(m: &SongMenuItem, source: &Option<String>) -> Value {
     use nori_core::menus::SongMenuPlace as Place;
     let place = match m.place {
         Place::Title => 0,
@@ -48,17 +27,28 @@ fn item_json(m: &SongMenuItem, song: &Song) -> Value {
         Place::Glyphs => 2,
         Place::Line => 3,
     };
-    let mut v = json!({ "a": action_code(&m.action), "place": place, "more": m.more, "enabled": m.enabled });
-    match &m.action {
-        SongAction::Favourite { on } | SongAction::ExcludeFromMixes { on } => v["on"] = json!(on),
-        SongAction::GoToAlbum { id } => v["id"] = json!(ItemRef::sent(id, &song.source, false)),
-        SongAction::GoToArtist { id, name, named } => {
-            v["id"] = json!(ItemRef::sent(id, &song.source, false));
-            v["name"] = json!(name);
-            v["named"] = json!(named);
-        }
-        _ => {}
-    }
+    let mut v = match &m.action {
+        SongAction::Favourite { on } => json!({ "a": 0, "on": on }),
+        SongAction::PlayNext => json!({ "a": 1 }),
+        SongAction::AddToQueue => json!({ "a": 2 }),
+        SongAction::AddToPlaylist => json!({ "a": 3 }),
+        SongAction::RemoveDownload => json!({ "a": 4 }),
+        SongAction::StopDownload => json!({ "a": 5 }),
+        SongAction::Download => json!({ "a": 6 }),
+        SongAction::GoToAlbum { id } => json!({ "a": 7, "id": ItemRef::sent(id, source, false) }),
+        SongAction::GoToArtist { id, name, named } => json!({ "a": 8, "id": ItemRef::sent(id, source, false), "name": name, "named": named }),
+        SongAction::AddToLibrary => json!({ "a": 9 }),
+        SongAction::SleepTimer => json!({ "a": 10 }),
+        SongAction::Radio => json!({ "a": 11 }),
+        SongAction::ExcludeFromMixes { on } => json!({ "a": 13, "on": on }),
+        SongAction::Share => json!({ "a": 14 }),
+        SongAction::Details => json!({ "a": 15 }),
+        SongAction::Lyrics => json!({ "a": 19 }),
+        SongAction::PlayOriginal => json!({ "a": 20 }),
+    };
+    v["place"] = place.into();
+    v["more"] = m.more.into();
+    v["enabled"] = m.enabled.into();
     v
 }
 
@@ -89,19 +79,22 @@ fn plays_here(s: &nori_host::session::Session) -> bool {
 }
 
 /// A page omits its own album or artist. Only the player can switch back to the original recording.
-fn menu_json(song: &Song, starred: bool, excluded: bool, download: SongDownload, rules: &ProfileRules, from: MenuFrom) -> Value {
+fn menu_json(song: Song, starred: bool, excluded: bool, download: SongDownload, rules: &ProfileRules, from: MenuFrom) -> Value {
     let (player, original, page) = match from {
         MenuFrom::Page(page) => (false, false, page),
         MenuFrom::Player { original } => (true, original, None),
     };
     // Whether the words shown for the song playing can be timed.
     let lyrics = player && crate::pages::held_lyrics(&song.key()).is_some_and(|l| !l.lines.is_empty());
-    let items = song_menu(song.clone(), starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page);
+    let mut menu = json!({});
+    menu["details"] = details_json(&song);
+    let source = song.source.clone();
+    let items = song_menu(song, starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page);
     let items = if original { offer_original(items) } else { items };
-    let items: Vec<Value> = items.iter()
-        .map(|i| item_json(i, song))
+    menu["items"] = items.iter()
+        .map(|i| item_json(i, &source))
         .collect();
-    json!({ "items": items, "details": details_json(song) })
+    menu
 }
 
 fn song_at(token: u64, index: i32) -> Option<Song> {
@@ -152,7 +145,7 @@ pub unsafe extern "C" fn nori_ios_playlist_preview(press: *const PlaylistPress) 
 /// # Safety
 /// `press` is NULL or a reservation from the doors below, consumed exactly once.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_send(press: *mut PlaylistPress, commit: bool) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_send(press: *mut PlaylistPress, commit: bool) -> *mut Value {
     nori_core::door::door(|| {
         if press.is_null() { return std::ptr::null_mut() }
         // SAFETY: the caller transfers the box created for this edit.
@@ -186,25 +179,24 @@ pub extern "C" fn nori_ios_keep_now(token: u64) -> u64 {
     })
 }
 
-/// Song `index` of list `list`'s menu as JSON to free: `{items: [{a, place, more, on?, id?, name?, named?}],
-/// details}`. `starred` as shown; `player`: opened from the player (adds the sleep timer).
+/// Song `index` of list `list`'s menu as an owned result: `{items: [{a, place, more, on?, id?, name?, named?}],
+/// details, edits}`. `starred` as shown; `player`: opened from the player (adds the sleep timer).
 #[no_mangle]
-pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player: i32) -> *mut Value {
     nori_core::door::door(|| {
-        let Some(song) = song_at(list, index) else {
-            return std::ptr::null_mut();
-        };
-        let page = if player != 0 { None } else { list_origin(list) };
+        let Some((song, origin, edits)) = song_menu_row(list, index) else { return std::ptr::null_mut() };
         with_session(|s| {
             let song = s.song_shown(song);
-            let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&song.key()));
+            let key = song.key();
+            let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&key));
             let from = if player != 0 {
-                MenuFrom::Player { original: plays_here(s) && s.client.original_available(song.key()) }
+                MenuFrom::Player { original: plays_here(s) && s.client.original_available(key.clone()) }
             } else {
-                MenuFrom::Page(page)
+                MenuFrom::Page(origin)
             };
-            let mut menu = menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), &s.rules(), from);
-            if let Some(info) = s.client.recording_info(song.key()).filter(|_| plays_here(s)) {
+            let mut menu = menu_json(song, starred != 0, excluded, s.download_state(&key), &s.rules(), from);
+            menu["edits"] = edits.into_iter().map(edit_bit).fold(0, |all, bit| all | bit).into();
+            if let Some(info) = s.client.recording_info(key).filter(|_| plays_here(s)) {
                 let details = &mut menu["details"];
                 details["playingFrom"] = info.label.into();
                 details["playingKind"] = info.kind.id().into();
@@ -212,9 +204,8 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
                     details["fallback"] = format!("{reason:?}").into();
                 }
             }
-            owned(&menu)
-        })
-            .unwrap_or(std::ptr::null_mut())
+            owned(menu)
+        }).unwrap_or(std::ptr::null_mut())
     })
 }
 
@@ -229,47 +220,29 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
         if action == 11 {
             return play_radio(song);
         }
-        with_session(|s| match action {
-            0 => {
-                s.star(song.source.clone(), Starrable::Song, song.id.clone(), on != 0);
-                1
+        with_session(|s| {
+            match action {
+                // Add to Library (9) always stars the song. Favorite (0) sets the requested state.
+                0 | 9 => s.star(song.source, Starrable::Song, song.id, action == 9 || on != 0),
+                1 | 2 => s.enqueue(vec![song], action == 1),
+                4 => s.downloads_remove(&[song.key()]),
+                5 => s.downloads_stop(&[song.key()]),
+                6 => s.download(vec![song]),
+                13 => return i32::from(s.core.mix_excluded_set(song.key(), on != 0).is_ok()),
+                20 if plays_here(s) => {
+                    let Some(at) = s.client.play_original(song.key()) else { return 0 };
+                    s.jump(at as usize);
+                }
+                _ => return 0,
             }
-            1 | 2 => {
-                s.enqueue(vec![song.clone()], action == 1);
-                1
-            }
-            4 => {
-                s.downloads_remove(&[song.key()]);
-                1
-            }
-            5 => {
-                s.downloads_stop(&[song.key()]);
-                1
-            }
-            6 => {
-                s.download(vec![song.clone()]);
-                1
-            }
-            9 => {
-                s.star(song.source.clone(), Starrable::Song, song.id.clone(), true);
-                1
-            }
-            13 => i32::from(s.core.mix_excluded_set(song.key(), on != 0).is_ok()),
-            20 if plays_here(s) => {
-                let Some(at) = s.client.play_original(song.key()) else { return 0 };
-                s.jump(at as usize);
-                1
-            }
-            _ => 0,
-        })
-        .unwrap_or(0)
+            1
+        }).unwrap_or(0)
     })
 }
 
-/// The share sheet's link to song `index` of list `list` ([`share`]), to free; NULL when it could not be
-/// made. Blocks.
+/// The share sheet's action result for song `index` of list `list`. Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32, in_nori: i32) -> *mut Value {
     nori_core::door::door(|| {
         let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
@@ -280,31 +253,12 @@ pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloa
 
 /// The share sheet's link to `kind` `id` of `source` named `name` (`Client::share`): with `in_nori` (1)
 /// one that opens in nori, else its server's public link, open for `lasts` (an index into
-/// [`ShareLasts::ALL`]), `downloads` (1) letting whoever opens that download; to free, NULL when it could
-/// not be made. Blocks.
-pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, name: String, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
+/// [`ShareLasts::ALL`]), `downloads` (1) letting whoever opens that download. Blocks.
+pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, name: String, lasts: i32, downloads: i32, in_nori: i32) -> *mut Value {
     let lasts = usize::try_from(lasts).ok().and_then(|i| ShareLasts::ALL.get(i).copied()).unwrap_or_default();
     let Some((client, _)) = server() else { return std::ptr::null_mut() };
     let set = nori_core::share::ShareSet { lasts, downloadable: downloads != 0, in_nori: in_nori != 0 };
-    match nori_core::transport::block_on(client.share(source, kind, id, name, set)) {
-        Ok(link) => CString::new(link).map_or(std::ptr::null_mut(), CString::into_raw),
-        Err(e) => {
-            *UNSHARED.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
-            std::ptr::null_mut()
-        }
-    }
-}
-
-/// Why the last link could not be made.
-static UNSHARED: std::sync::Mutex<Option<nori_core::transport::NetError>> = std::sync::Mutex::new(None);
-
-/// Why the last link could not be made, as an action's `{error, detail}` to free; NULL when nothing is known. Told once.
-#[no_mangle]
-pub extern "C" fn nori_ios_unshared() -> *mut c_char {
-    nori_core::door::door(|| match UNSHARED.lock().unwrap_or_else(|p| p.into_inner()).take() {
-        Some(e) => action(Err::<Value, _>(e)),
-        None => std::ptr::null_mut(),
-    })
+    action(nori_core::transport::block_on(client.share(source, kind, id, name, set)))
 }
 
 /// Whether the share sheet makes links that open in nori (1), as it was last left.
@@ -316,7 +270,7 @@ pub extern "C" fn nori_ios_share_in_nori() -> i32 {
 /// The link a visitor's profile was put in use for, until it is known where it leads.
 static VISITING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Where nori link `link` leads (`Client::shared_at`), as JSON to free: `{at: "here", page, arg, title}`, the
+/// Where nori link `link` leads (`Client::shared_at`), as an owned result: `{at: "here", page, arg, title}`, the
 /// page of that kind to open on `arg`, or `{at: "elsewhere", name, public, left}`, `left` where the visitor's
 /// profile put in use for it is dropped. `{at: "visit"}` puts such a profile in use, none being: it is asked
 /// again once that is open ([`nori_core::share::visit`]). NULL for a link that is none. Blocks.
@@ -324,7 +278,7 @@ static VISITING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// # Safety
 /// `link` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         use nori_core::share::SharedAt;
         let link = c_text(link);
@@ -335,7 +289,7 @@ pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char 
             Some((client, _)) => nori_core::transport::block_on(client.shared_at(link)),
             None if settings.as_ref().is_some_and(|s| nori_core::share::visit(s, &link).is_some()) => {
                 *visiting() = Some(link);
-                return CString::new(json!({ "at": "visit" }).to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+                return owned(json!({ "at": "visit" }));
             }
             None => nori_core::share::shared_elsewhere(&link),
         };
@@ -349,7 +303,7 @@ pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char 
             }
             None => return std::ptr::null_mut(),
         };
-        CString::new(said.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+        owned(said)
     })
 }
 
@@ -362,50 +316,59 @@ fn picker_songs(list: u64, index: i32) -> Vec<Song> {
     }
 }
 
-/// The positions matching a search of the playlist names, as JSON to free.
+/// The positions matching a search of the playlist names, as an owned result.
 ///
 /// # Safety
-/// Both strings are NUL-terminated UTF-8. `names` is a JSON array.
+/// `names` transfers an owned array of strings. `query` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_matches(names: *const c_char, query: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_matches(names: crate::value::Input, query: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
-        let names = serde_json::from_str(&c_text(names)).unwrap_or_default();
-        owned(&json!(nori_core::browse::matching_choices(names, &c_text(query))))
+        let names = crate::value::read(names).unwrap_or_default();
+        owned(json!(nori_core::browse::matching_choices(names, &c_text(query))))
     })
 }
 
+/// Keep the positions in Rust. Swift displays the summaries and returns one row number.
+pub struct PlaylistSelection {
+    list: u64,
+    index: i32,
+    choices: Vec<nori_core::menus::PlaylistChoice>,
+}
+
 /// The playlists offered for a song, album or queue. Blocks.
+///
+/// # Safety
+/// `out` points to a writable handle. Free the returned handle once the picker closes.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_choices(list: u64, index: i32, out: *mut *mut PlaylistSelection) -> *mut Value {
     nori_core::door::door(|| {
-        let songs = picker_songs(list, index);
+        let Some(out) = (unsafe { out.as_mut() }) else { return std::ptr::null_mut() };
+        *out = std::ptr::null_mut();
         let Some((client, core)) = server() else { return std::ptr::null_mut() };
+        let songs = picker_songs(list, index);
         if songs.is_empty() {
             return action(Ok(Vec::<Value>::new()));
         }
         let asked = songs.len();
-        let positions: std::collections::HashMap<_, _> = songs.iter().enumerate().rev().map(|(i, s)| (s.key(), i)).collect();
         let choices = nori_core::transport::block_on(client.playlist_choices(songs));
         action(choices.map(|choices| {
             let prefs = core.session.settings.current().unwrap_or_default();
-            let several = prefs.active_server().is_some_and(|p| p.is_group());
-            choices.into_iter().map(|c| {
-                let p = c.playlist;
-                let mut row = crate::pages::playlist_json(&p);
-                let adds: Vec<_> = c.adds.iter().filter_map(|s| positions.get(&s.key())).collect();
-                row["disabled"] = json!(adds.is_empty());
+            let members = prefs.active_server().filter(|g| g.is_group()).map(|g| nori_core::settings::group_members_in(&prefs.servers, g));
+            let rows = choices.iter().map(|c| {
+                let p = &c.playlist;
+                let mut row = crate::pages::playlist_json(p);
+                row["disabled"] = json!(c.adds.is_empty());
                 row["holds"] = json!(c.holds);
                 row["asked"] = json!(asked);
                 row["refused"] = json!(c.refused.is_some());
-                row["choice"] = json!(json!([row["ref"], adds]).to_string());
-                if several && !p.mixed {
-                    let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
-                    let name = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source)
-                        .map(|s| crate::account::member_label(&members, &s)).unwrap_or_default();
+                if let Some(members) = members.as_ref().filter(|_| !p.mixed) {
+                    let name = prefs.source_profile(p.source.as_deref()).map(|s| crate::account::member_label(members, s)).unwrap_or_default();
                     row["on"] = json!(name);
                 }
                 row
-            }).collect::<Vec<_>>()
+            }).collect::<Vec<_>>();
+            *out = Box::into_raw(Box::new(PlaylistSelection { list, index, choices }));
+            rows
         }))
     })
 }
@@ -413,17 +376,26 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
 /// Reserves adding only the songs missing from the selected playlist.
 ///
 /// # Safety
-/// `choice` is the picker's NUL-terminated UTF-8 choice.
+/// `selection` is null or a live picker handle borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *const c_char) -> *mut PlaylistPress {
+pub unsafe extern "C" fn nori_ios_playlist_add(selection: *const PlaylistSelection, row: usize) -> *mut PlaylistPress {
     nori_core::door::door(|| {
-        let Ok((playlist, adds)) = serde_json::from_str::<(String, Vec<usize>)>(&c_text(choice)) else { return std::ptr::null_mut() };
-        let asked = picker_songs(list, index);
-        let Some(songs) = adds.into_iter().map(|i| asked.get(i).cloned()).collect::<Option<Vec<_>>>() else { return std::ptr::null_mut() };
-        if songs.is_empty() {
-            return std::ptr::null_mut();
+        let Some(picker) = (unsafe { selection.as_ref() }) else { return std::ptr::null_mut() };
+        let Some(choice) = picker.choices.get(row) else { return std::ptr::null_mut() };
+        let Some(songs) = crate::pages::list_selected(picker.list, picker.index, &choice.adds) else { return std::ptr::null_mut() };
+        prepare(choice.playlist.clone(), PlaylistChange::Add { songs })
+    })
+}
+
+/// # Safety
+/// `selection` is null or a live picker handle, never used again.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_selection_free(selection: *mut PlaylistSelection) {
+    nori_core::door::door(|| {
+        if !selection.is_null() {
+            // SAFETY: nori_ios_playlist_choices transferred this box to the picker.
+            drop(unsafe { Box::from_raw(selection) });
         }
-        prepare(ItemRef::taken(&playlist).playlist(), PlaylistChange::Add { songs })
     })
 }
 
@@ -432,7 +404,7 @@ pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *c
 /// # Safety
 /// `name` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_create(list: u64, index: i32, name: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_create(list: u64, index: i32, name: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         let songs = picker_songs(list, index);
         let name = c_text(name);
@@ -462,7 +434,7 @@ pub extern "C" fn nori_ios_keep_queue() -> u64 {
 /// # Safety
 /// `title` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_save_list(list: u64, title: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_save_list(list: u64, title: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         let Some((songs, _)) = crate::pages::list_songs(list) else { return std::ptr::null_mut() };
         let Some((client, _)) = server() else { return std::ptr::null_mut() };
@@ -493,16 +465,6 @@ pub extern "C" fn nori_ios_row_swipe(left: i32, starred: i32) -> i32 {
             Some(RowSwipeAct::Favourite { on: false }) => 3,
             Some(RowSwipeAct::Download) => 4,
         }
-    })
-}
-
-/// What song `index` of list `list` offers to change in its playlist, as `NORI_EDIT_*` bits: none unless
-/// the list is a playlist the account may change.
-#[no_mangle]
-pub extern "C" fn nori_ios_playlist_edits(list: u64, index: i32) -> i32 {
-    nori_core::door::door(|| {
-        let Ok(index) = u32::try_from(index) else { return 0 };
-        list_edits(list, index).iter().map(|e| edit_bit(*e)).fold(0, |all, b| all | b)
     })
 }
 
@@ -585,7 +547,7 @@ pub unsafe extern "C" fn nori_ios_station_ready(name: *const c_char, url: *const
 /// # Safety
 /// The strings are NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_station_create(name: *const c_char, url: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_station_create(name: *const c_char, url: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         let (name, url) = (c_text(name).trim().to_string(), c_text(url).trim().to_string());
         with_session(|s| nori_host::session::Handle::clone(s)).map_or(std::ptr::null_mut(), |h| {
@@ -597,7 +559,7 @@ pub unsafe extern "C" fn nori_ios_station_create(name: *const c_char, url: *cons
 /// Deletes the radio station of row `index` of list `list` off its server. Blocks. The action value is true
 /// when done.
 #[no_mangle]
-pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut Value {
     nori_core::door::door(|| {
         let station = usize::try_from(index).ok().and_then(|i| crate::pages::list_song(list, i)).and_then(|s| {
                 let id = s.id.strip_prefix("radio:")?.to_string();
@@ -608,17 +570,17 @@ pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut c_char 
     })
 }
 
-/// The sleep timer's choices as JSON to free: `[{minutes, end, songs}]`, all zeros for "Off" (first,
+/// The sleep timer's choices as an owned result: `[{minutes, end, songs}]`, all zeros for "Off" (first,
 /// while one runs).
 #[no_mangle]
-pub extern "C" fn nori_ios_sleep_choices() -> *mut c_char {
+pub extern "C" fn nori_ios_sleep_choices() -> *mut Value {
     nori_core::door::door(|| {
         let (running, elsewhere) = with_session(|s| (s.sleep() != nori_core::sleep::Sleep::Off, s.elsewhere().is_some())).unwrap_or_default();
         let rows: Vec<Value> = sleep_choices(running, elsewhere)
             .iter()
             .map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs }))
             .collect();
-        owned(&Value::Array(rows))
+        owned(Value::Array(rows))
     })
 }
 
@@ -657,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_menu_carries_each_line_by_code_with_what_it_needs() {
-        let v = menu_json(&song(), true, false, SongDownload::Done, &profile_rules(false), MenuFrom::Page(None));
+        let v = menu_json(song(), true, false, SongDownload::Done, &profile_rules(false), MenuFrom::Page(None));
         let items = v["items"].as_array().unwrap();
         assert_eq!((items[0]["a"].as_i64(), items[0]["on"].as_bool()), (Some(0), Some(false)));
         assert!(codes(&v).contains(&4), "a downloaded song offers removing it: {v}");
@@ -666,16 +628,16 @@ mod tests {
         let artist = items.iter().find(|i| i["a"] == 8).unwrap();
         assert_eq!((artist["id"].as_str(), artist["named"].as_bool()), (Some("ar"), Some(false)));
         assert!(!codes(&v).contains(&10), "the sleep timer is the player's");
-        let player = codes(&menu_json(&song(), false, false, SongDownload::Pending, &profile_rules(false), MenuFrom::Player { original: false }));
+        let player = codes(&menu_json(song(), false, false, SongDownload::Pending, &profile_rules(false), MenuFrom::Player { original: false }));
         assert!(player.contains(&10) && player.contains(&5), "the sleep timer and Stop download: {player:?}");
         assert_eq!(v["details"]["title"], "Blue");
         // A jam guest's asks the host, and has nothing of the account's.
-        assert_eq!(codes(&menu_json(&song(), false, false, SongDownload::None, &profile_rules(true), MenuFrom::Player { original: false })), [1, 2, 7, 8, 15]);
+        assert_eq!(codes(&menu_json(song(), false, false, SongDownload::None, &profile_rules(true), MenuFrom::Player { original: false })), [1, 2, 7, 8, 15]);
     }
 
     #[test]
     fn only_a_player_using_a_copy_offers_the_original() {
-        let menu = |from| menu_json(&song(), false, false, SongDownload::None, &profile_rules(false), from);
+        let menu = |from| menu_json(song(), false, false, SongDownload::None, &profile_rules(false), from);
         assert!(!codes(&menu(MenuFrom::Page(None))).contains(&20));
         assert!(!codes(&menu(MenuFrom::Player { original: false })).contains(&20));
         let v = menu(MenuFrom::Player { original: true });
@@ -705,7 +667,10 @@ mod tests {
             SongAction::Lyrics,
             SongAction::PlayOriginal,
         ];
-        // The app dispatches these numbers directly in Sheets.swift.
-        assert_eq!(actions.each_ref().map(action_code), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20]);
+        let codes = actions.map(|action| {
+            let item = SongMenuItem { action, place: nori_core::menus::SongMenuPlace::Line, more: false, enabled: true };
+            item_json(&item, &None)["a"].as_i64().unwrap()
+        });
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20]);
     }
 }

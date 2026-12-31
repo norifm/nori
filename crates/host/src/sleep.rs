@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use nori_core::menus::SleepChoice;
 use nori_core::sleep::Sleep;
-use nori_engine::Event;
 
 use crate::session::Handle;
 
@@ -45,13 +44,6 @@ impl Handle {
         match self.sleep() {
             Sleep::At { at_ms } => Some((at_ms - now_ms()).max(0)),
             _ => None,
-        }
-    }
-
-    /// The music stopped by itself: a timer for that song's end is over.
-    pub(crate) fn sleep_heard(&self, e: &Event) {
-        if matches!(e, Event::Stopped { .. }) && !self.engine.superseded(e) {
-            self.core.session.sleep_stopped();
         }
     }
 }

@@ -82,8 +82,6 @@ enum GlanceStore {
         return (plist["Entitlements"] as? [String: Any])?["com.apple.security.application-groups"] as? [String] ?? []
     }
 
-    private static var file: URL? { folder?.appendingPathComponent("glance.json") }
-
     /// The kinds of widget that stand somewhere: a file the extension adds to as one is first drawn, so the app
     /// writes nothing for widgets nobody added.
     static var shown: Set<String> {
@@ -95,23 +93,24 @@ enum GlanceStore {
     }
     static var widgets: Bool { !shown.isEmpty }
 
-    static func shelves() -> GlanceShelves {
-        guard let url = folder?.appendingPathComponent("shelves.json"), let data = try? Data(contentsOf: url) else { return GlanceShelves() }
-        return (try? JSONDecoder().decode(GlanceShelves.self, from: data)) ?? GlanceShelves()
+    private static let glanceFile = folder?.appendingPathComponent("glance.plist")
+    private static let shelvesFile = folder?.appendingPathComponent("shelves.plist")
+
+    static func read() -> GlanceState { read(glanceFile) ?? GlanceState() }
+    static func write(_ state: GlanceState) { write(state, to: glanceFile) }
+    static func shelves() -> GlanceShelves { read(shelvesFile) ?? GlanceShelves() }
+    static func write(_ shelves: GlanceShelves) { write(shelves, to: shelvesFile) }
+
+    private static func read<T: Decodable>(_ file: URL?) -> T? {
+        guard let file, let data = try? Data(contentsOf: file) else { return nil }
+        return try? PropertyListDecoder().decode(T.self, from: data)
     }
 
-    static func write(_ shelves: GlanceShelves) {
-        guard let url = folder?.appendingPathComponent("shelves.json"), let data = try? JSONEncoder().encode(shelves) else { return }
-        try? data.write(to: url, options: .atomic)
-    }
-
-    static func read() -> GlanceState {
-        guard let file, let data = try? Data(contentsOf: file), let state = try? JSONDecoder().decode(GlanceState.self, from: data) else { return GlanceState() }
-        return state
-    }
-
-    static func write(_ state: GlanceState) {
-        guard let file, let data = try? JSONEncoder().encode(state) else { return }
+    private static func write<T: Encodable>(_ value: T, to file: URL?) {
+        guard let file else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(value) else { return }
         try? data.write(to: file, options: .atomic)
     }
 

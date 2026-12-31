@@ -58,7 +58,7 @@ impl Core {
             files.elapsed += begin.elapsed();
         }
         db::index_batch(c, artists, albums, songs, |before, revision| {
-            if files.revision.as_deref() == before {
+            if files.revision == before {
                 files.revision = Some(revision);
                 *slot = Some(files);
             }
@@ -88,7 +88,7 @@ struct Key {
 pub(crate) struct ImportFiles {
     #[cfg(test)]
     pub(super) elapsed: std::time::Duration,
-    revision: Option<String>,
+    revision: Option<db::SongRevision>,
     // A paged import appends to one part. A large local scan can build
     // independent parts in parallel and match them without joining buffers.
     parts: Vec<Buckets>,
@@ -904,7 +904,7 @@ pub(super) fn matched(core: &Core, members: &[CopyMember]) -> rusqlite::Result<O
 
     let known = |member: &CopyMember, cached: &Option<ImportFiles>| match cached {
         Some(files) => Some((files.count as u32, 0, 0)),
-        None => member.revision.as_deref().and_then(db::song_bounds),
+        None => member.revision.as_ref().and_then(db::SongRevision::bounds),
     };
     let mut ba = known(a, &first);
     let mut bb = known(b, &second);
@@ -1184,7 +1184,7 @@ mod tests {
             db::items::copy_revisions(&core.db.lock(), &mut m).unwrap();
             m
         };
-        // With song_bounds revisions.
+        // With known song bounds.
         assert_eq!(matched(&core, &load_members()).unwrap(), Some(n as u32));
 
         // Legacy fallback without SONG_REVISION.

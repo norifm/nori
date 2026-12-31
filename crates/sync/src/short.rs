@@ -25,8 +25,8 @@ use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use subtle::ConstantTimeEq;
 
-use crate::keys::{b64, digest, random, unb64, RoomName, System};
-use crate::pairing::PairingRefused;
+use crate::keys::{digest, random, RoomName, System};
+use crate::pairing::{binary, PairingRefused};
 use crate::room::{Asked, Heard, Member, Refusal, Relay, RoomKind, To};
 
 /// What a short code is written in: digits and capitals without the look-alikes 0, O, 1, I and L.
@@ -88,25 +88,29 @@ impl ShortCode {
 
 /// What the two devices say in the short code's room.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "camelCase")]
-enum Say {
+enum Say<'a> {
     /// The typing device's SPAKE2 message.
-    Start { m: String },
+    Start(#[serde(serialize_with = "binary")] &'a [u8]),
     /// The showing device's SPAKE2 message and its proof of the key.
-    Answer { m: String, c: String },
+    Answer {
+        #[serde(serialize_with = "binary")]
+        message: &'a [u8],
+        #[serde(serialize_with = "binary")]
+        proof: &'a [u8],
+    },
     /// The typing device's proof of the key.
-    Proof { c: String },
+    Proof(#[serde(serialize_with = "binary")] &'a [u8]),
     /// The showing device's pairing link, sealed under the key.
-    Link { s: String },
+    Link(#[serde(serialize_with = "binary")] &'a [u8]),
 }
 
-impl Say {
+impl<'a> Say<'a> {
     fn bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("a short code message serializes")
+        rmp_serde::to_vec(self).expect("a short code message serializes")
     }
 
-    fn read(payload: &[u8]) -> Option<Say> {
-        serde_json::from_slice(payload).ok()
+    fn read(payload: &'a [u8]) -> Option<Self> {
+        nori_remote::lan::read_body(payload).ok()
     }
 }
 
@@ -128,22 +132,21 @@ impl Agreed {
         self.derive(&[b"nori short code proof ", side].concat())
     }
 
-    fn proves(&self, side: &[u8], text: &str) -> bool {
-        unb64(text).is_some_and(|c| bool::from(c.as_slice().ct_eq(&self.proof(side))))
+    fn proves(&self, side: &[u8], proof: &[u8]) -> bool {
+        bool::from(proof.ct_eq(&self.proof(side)))
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new(&self.derive(b"nori short code link").into())
     }
 
-    fn seal(&self, link: &str) -> String {
+    fn seal(&self, link: &str) -> Vec<u8> {
         let nonce = random::<24>();
         let sealed = self.cipher().encrypt(&nonce.into(), Payload { msg: link.as_bytes(), aad: b"nori short code link" }).expect("a link fits");
-        b64(&[&nonce[..], &sealed].concat())
+        [&nonce[..], &sealed].concat()
     }
 
-    fn open(&self, text: &str) -> Option<String> {
-        let sealed = unb64(text)?;
+    fn open(&self, sealed: &[u8]) -> Option<String> {
         let (nonce, body) = sealed.split_first_chunk::<24>()?;
         let plain = self.cipher().decrypt(nonce.into(), Payload { msg: body, aad: b"nori short code link" }).ok()?;
         String::from_utf8(plain).ok()
@@ -231,17 +234,17 @@ impl Showing {
 
     fn message(mut self, relay: &dyn Relay, from: Member, payload: &[u8], link: Option<&str>) -> Option<Showing> {
         match (Say::read(payload), &self.state, link) {
-            (Some(Say::Start { m }), Shown::Open, Some(_)) => {
+            (Some(Say::Start(message)), Shown::Open, Some(_)) => {
                 let (pake, answer) = Spake2::<Ed25519Group>::start_b_with_rng(&self.code.password(), &Identity::new(TYPED), &Identity::new(SHOWN), System);
-                let Some(key) = unb64(&m).and_then(|m| pake.finish(&m).ok()) else { return self.next(relay) };
+                let Ok(key) = pake.finish(message) else { return self.next(relay) };
                 let agreed = Agreed { key, room: self.room.clone() };
-                relay.send(&self.room, To::Member(from), Say::Answer { m: b64(&answer), c: b64(&agreed.proof(SHOWN)) }.bytes());
+                relay.send(&self.room, To::Member(from), Say::Answer { message: &answer, proof: &agreed.proof(SHOWN) }.bytes());
                 self.state = Shown::Answered { from, agreed };
                 Some(self)
             }
-            (Some(Say::Proof { c }), Shown::Answered { from: answered, agreed }, Some(link)) if *answered == from => {
-                if agreed.proves(TYPED, &c) {
-                    relay.send(&self.room, To::Member(from), Say::Link { s: agreed.seal(link) }.bytes());
+            (Some(Say::Proof(proof)), Shown::Answered { from: answered, agreed }, Some(link)) if *answered == from => {
+                if agreed.proves(TYPED, proof) {
+                    relay.send(&self.room, To::Member(from), Say::Link(&agreed.seal(link)).bytes());
                 }
                 // Right or wrong, this code had its one attempt.
                 self.next(relay)
@@ -315,7 +318,7 @@ impl Seeking {
                 None => self.end(relay, Sought::Refused(self.unanswered())),
                 Some(&to) => {
                     let (pake, start) = Spake2::<Ed25519Group>::start_a_with_rng(&self.code.password(), &Identity::new(TYPED), &Identity::new(SHOWN), System);
-                    relay.send(&self.room, To::Member(to), Say::Start { m: b64(&start) }.bytes());
+                    relay.send(&self.room, To::Member(to), Say::Start(&start).bytes());
                     self.state = Seek::Started { to, pake };
                     None
                 }
@@ -333,14 +336,14 @@ impl Seeking {
 
     fn message(&mut self, relay: &dyn Relay, payload: &[u8]) -> Option<Sought> {
         match (Say::read(payload), std::mem::replace(&mut self.state, Seek::Done)) {
-            (Some(Say::Answer { m, c }), Seek::Started { to, pake }) => {
-                let agreed = unb64(&m).and_then(|m| pake.finish(&m).ok()).map(|key| Agreed { key, room: self.room.clone() });
-                let Some(agreed) = agreed.filter(|a| a.proves(SHOWN, &c)) else { return self.end(relay, Sought::Refused(PairingRefused::WrongCode)) };
-                relay.send(&self.room, To::Member(to), Say::Proof { c: b64(&agreed.proof(TYPED)) }.bytes());
+            (Some(Say::Answer { message, proof }), Seek::Started { to, pake }) => {
+                let agreed = pake.finish(message).ok().map(|key| Agreed { key, room: self.room.clone() });
+                let Some(agreed) = agreed.filter(|a| a.proves(SHOWN, proof)) else { return self.end(relay, Sought::Refused(PairingRefused::WrongCode)) };
+                relay.send(&self.room, To::Member(to), Say::Proof(&agreed.proof(TYPED)).bytes());
                 self.state = Seek::Proved { to, agreed };
                 None
             }
-            (Some(Say::Link { s }), Seek::Proved { agreed, .. }) => match agreed.open(&s) {
+            (Some(Say::Link(sealed)), Seek::Proved { agreed, .. }) => match agreed.open(sealed) {
                 Some(link) => self.end(relay, Sought::Link(link)),
                 None => self.end(relay, Sought::Refused(PairingRefused::Tampered)),
             },

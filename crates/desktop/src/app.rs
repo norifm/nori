@@ -1,6 +1,7 @@
 //! Window state and UI callbacks, on Slint's event loop thread. Worker results arrive as [`Msg`]s through
 //! the inbox ([`session::Tx`]). The only repeating timer is the seek bar's, and only while playing.
 
+use nori_words::{filters, tr};
 use nori_host::desktop::{Opened, Opening, Root};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -9,7 +10,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use nori_core::browse::{AlbumOrder, AlbumSort, LibraryFacets, LibraryFilter, LibrarySort, SortDirection, SortedList};
+use nori_core::browse::{AlbumOrder, AlbumSort, FilterFacet, FilterField, LibraryFilter, LibrarySort, SongSort, SortDirection, SortedList};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
@@ -22,6 +23,7 @@ use nori_covers::loader::{Shown, Ticket};
 use nori_covers::memory::Image as Picture;
 use nori_engine::{Event, State};
 use nori_host::remote::Elsewhere;
+use nori_host::session::{Chore, Note, Said, UpdateFound};
 use nori_look::cover::CoverColours;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 
@@ -34,8 +36,7 @@ use nori_core::sources::{PlaylistAt, PlaylistChange as PlaylistEditRequest, Play
 use nori_core::home::HomePlace;
 use nori_host::pages::{HomePart, PageAsk, PageGot, ShelfItems};
 use nori_host::player::{Playback, QueueShown};
-use crate::settings::{chore_name, Act, Chore, SourceMark, Target};
-use crate::i18n_gen::tr;
+use crate::settings::{chore_name, Act, SourceMark, Target};
 use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
 use crate::words;
@@ -338,10 +339,10 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
     let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref(), &t.id));
     let genres = st.top_genres.iter().map(|t| line(&t.name, String::new(), t.plays, None, &t.name));
     let tops = [
-        (Ranking::Songs, words::top_songs(), songs.collect::<Vec<_>>()),
-        (Ranking::Artists, words::top_artists(), artists.collect()),
-        (Ranking::Albums, words::top_albums(), albums.collect()),
-        (Ranking::Genres, words::top_genres(), genres.collect()),
+        (Ranking::Songs, tr("Top songs"), songs.collect::<Vec<_>>()),
+        (Ranking::Artists, tr("Top artists"), artists.collect()),
+        (Ranking::Albums, tr("Top albums"), albums.collect()),
+        (Ranking::Genres, tr("Top genres"), genres.collect()),
     ];
     let tops = tops.into_iter().filter(|(_, _, rows)| !rows.is_empty()).map(|(kind, title, rows)| crate::TopList {
         kind,
@@ -417,15 +418,15 @@ fn can_swipe(ui: &AppWindow, history: &History, forward: bool) -> bool {
 struct AppHandle(Weak<RefCell<App>>);
 
 impl AppHandle {
-    /// Runs `f` on the app; dropped if the app is gone or already borrowed (a re-entrant callback, named
-    /// by where it is wired).
+    /// A closed window or reentrant callback yields the Slint return type's default.
     #[track_caller]
-    fn with(&self, f: impl FnOnce(&mut App)) {
-        let Some(app) = self.0.upgrade() else { return };
-        match app.try_borrow_mut() {
-            Ok(mut a) => f(&mut a),
-            Err(_) => nori_core::alog::info(&format!("a callback came while the window's state was busy ({}); dropped", std::panic::Location::caller())),
+    fn with<T: Default>(&self, f: impl FnOnce(&mut App) -> T) -> T {
+        let Some(app) = self.0.upgrade() else { return T::default() };
+        let Ok(mut a) = app.try_borrow_mut() else {
+            nori_core::alog::info(&format!("a callback came while the window's state was busy ({}); dropped", std::panic::Location::caller()));
+            return T::default();
         };
+        f(&mut a)
     }
 }
 
@@ -447,10 +448,6 @@ const PLAY_ORIGINAL: i32 = 22;
 /// Library lists as loaded, before the find filter.
 #[derive(Default)]
 struct Lists {
-    // Identifies the rows already displayed, independently of a pending sort/filter change.
-    album_query: Option<(AlbumOrder, bool, LibraryFilter)>,
-    albums: Vec<nori_core::Album>,
-    artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<nori_core::browse::GenreTile>,
     decades: Vec<nori_core::browse::Decade>,
@@ -469,7 +466,7 @@ struct Scope {
     page: PageAsk,
     filter: LibraryFilter,
     summary: nori_core::browse::ScopeSummary,
-    library: LibraryAside,
+    library: LibraryLists,
     /// Opened before its answer ([`Scope::opening`]): its views and counts still to come.
     reading: bool,
 }
@@ -491,7 +488,7 @@ impl Scope {
             PageAsk::Decade(start) => decade_scope(*start),
             _ => return None,
         };
-        Some(Scope { page, filter, summary: Default::default(), library: LibraryAside::default(), reading: true })
+        Some(Scope { page, filter, summary: Default::default(), library: LibraryLists::default(), reading: true })
     }
 
     /// Its name: the genre's, or the decade's.
@@ -535,9 +532,9 @@ fn show_scope_tabs(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
     let views = songs_views(summary);
     let label = |v: &SongsView| {
         let (name, count) = match v {
-            SongsView::Albums => (crate::i18n_gen::tr("Albums"), summary.albums),
-            SongsView::Artists => (crate::i18n_gen::tr("Artists"), summary.artists),
-            SongsView::Songs => (crate::i18n_gen::tr("Songs"), summary.songs),
+            SongsView::Albums => (tr("Albums"), summary.albums),
+            SongsView::Artists => (tr("Artists"), summary.artists),
+            SongsView::Songs => (tr("Songs"), summary.songs),
         };
         CountedTab { label: name.into(), count: count.to_string().into() }
     };
@@ -545,19 +542,28 @@ fn show_scope_tabs(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
     ui.set_scope_view(views.iter().position(|v| Some(*v) == scope_view_of(ui.get_view())).map_or(-1, |at| at as i32));
 }
 
-/// The Library's lists as read and how its Filter narrows them, aside while a genre's or a decade's page
-/// uses the lists ([`Scope`]).
 #[derive(Default)]
-struct LibraryAside {
-    albums_favorites: bool,
-    albums_filter: LibraryFilter,
-    albums_facets: Option<LibraryFacets>,
-    songs_favorites: bool,
-    songs_filter: LibraryFilter,
-    songs_facets: Option<LibraryFacets>,
+struct ListFilter {
+    favorites: bool,
+    fields: LibraryFilter,
+    facets: Option<Vec<FilterFacet>>,
+}
+
+/// These lists and filters belong to the current genre, decade or the whole library.
+#[derive(Default)]
+struct LibraryLists {
+    album_filter: ListFilter,
+    song_filter: ListFilter,
+    // Identifies the rows already displayed, independently of a pending sort/filter change.
     album_query: Option<(AlbumOrder, bool, LibraryFilter)>,
     albums: Vec<nori_core::Album>,
     artists: Vec<nori_core::Artist>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FilterList {
+    Albums,
+    Songs,
 }
 
 /// Uniquely identifies a folder across single-server and group profiles: `(source, id)`.
@@ -1118,9 +1124,7 @@ struct Moving {
 enum PageShown {
     Album,
     Artist,
-    /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); whether
-    /// it follows the link it was imported from; and, once read, the order its songs show in.
-    Playlist { editable: Option<nori_core::Playlist>, imported: bool, order: Option<Box<PlaylistShown>> },
+    Playlist(Option<Box<PlaylistShown>>),
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
@@ -1136,20 +1140,38 @@ struct PlaylistShown {
     order: nori_core::browse::PlaylistSongOrder,
     /// Each shown row's index in the playlist's own list.
     places: Vec<u32>,
-    /// Its rows can be moved and taken out: a downloaded playlist's are only some of the playlist's.
-    rows_editable: bool,
+    access: PlaylistAccess,
+    imported: bool,
     /// The orders its menu offers.
     sorts: Vec<nori_core::browse::PlaylistSongSort>,
 }
 
 impl PlaylistShown {
     /// Edits apply to the unfiltered playlist in its own order, including repeated songs.
-    fn detail(&self, songs: &[Song], imported: bool, filling: bool) -> nori_core::pages::PlaylistDetail {
+    fn detail(&self, songs: &[Song], filling: bool) -> nori_core::pages::PlaylistDetail {
         let mut page = nori_core::pages::PlaylistDetail::new(self.playlist.clone(), in_own_order(songs.iter().cloned(), &self.places));
-        page.imported = imported;
+        page.imported = self.imported;
         page.filling = filling;
         page
     }
+}
+
+/// A downloaded playlist shows only some rows, so edits to the playlist exclude row edits.
+#[derive(Clone, Copy, PartialEq)]
+enum PlaylistAccess {
+    ReadOnly,
+    PlaylistOnly,
+    All,
+}
+
+/// Playback for a resolved row. Only a collection plays the rest of its songs.
+enum RowPlay<'a> {
+    Queue,
+    Search,
+    Page,
+    Library,
+    Folder,
+    Shelf(&'a [Song]),
 }
 
 /// What the queue's undo would put back.
@@ -1231,20 +1253,9 @@ pub struct App {
     /// Home's mixes, whose cards take their first cover's colors once known.
     mixes: Vec<nori_core::mixes::board::MixTile>,
     songs: Rc<Vec<Song>>,
-    /// The search's songs listed: beside the top result, or every one with Songs picked.
-    search_songs: Rc<Vec<Song>>,
+    search_page: SearchPage,
     /// The page in view that failed to load, to read again ([`App::retry`]).
     failed: Option<Req>,
-    /// The search's answer shown, as the core laid it out, and its kind chips after All.
-    search_found: nori_core::SearchResult,
-    search_layout: nori_core::search::SearchLayout,
-    /// The view shown ([`SearchView::turn`]).
-    search_turn: u64,
-    search_kinds: Vec<nori_core::search::SearchKind>,
-    /// The search field's preview of the answer shown, line by line as the main window lists it.
-    search_preview: Vec<Hit>,
-    /// What each plugin found.
-    search_groups: Vec<GroupFound>,
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
@@ -1301,22 +1312,16 @@ pub struct App {
     editing: Option<String>,
     /// The sign-in form on its kind's page, or the Edit page's.
     form: Option<crate::form::Form>,
-    /// The album list's pages, its order, and whether only the favorites.
+    browse: LibraryLists,
+    /// Album pages in the chosen order.
     album_pages: Paged<u32>,
     /// The next page of an order the server keeps, read as the grid nears its end ([`App::albums_more`]).
     albums_next: Option<Req>,
     album_order: AlbumOrder,
-    albums_favorites: bool,
-    albums_filter: LibraryFilter,
-    albums_facets: Option<LibraryFacets>,
-    /// The songs list's pages, its order (a `browse::song_sorts` name, turned around or not), and whether
-    /// only the favorites.
+    /// Song pages in the chosen order.
     song_pages: Paged<u32>,
-    song_sort: String,
+    song_sort: SongSort,
     song_reversed: bool,
-    songs_favorites: bool,
-    songs_filter: LibraryFilter,
-    songs_facets: Option<LibraryFacets>,
     artist_sort: nori_core::browse::ArtistSort,
     artist_reversed: bool,
     playlist_sort: nori_core::browse::PlaylistSort,
@@ -1329,11 +1334,9 @@ pub struct App {
     library_seed: u64,
     library_sort: LibrarySort,
     library_reversed: bool,
-    /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
-    /// currently being chosen (None: the facet list).
-    filter_for_albums: bool,
-    filter_picking: Option<String>,
-    filter_query: String,
+    filter_list: FilterList,
+    /// The field and search query while picking a value, absent on the facet list.
+    filter_picking: Option<(FilterField, String)>,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
     /// The Library hub section last shown, reopened when clicking the Library tab.
@@ -1582,11 +1585,9 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
             });
             return m.invoke_card_menu_at(card, picture, x, y);
         }
-        let mut found = false;
-        app.with(|a| {
-            let at = a.shelf_song_at(&card.id, &card.source);
-            found = at.is_some();
-            a.card_song = found.then(|| (card.id.to_string(), card.source.to_string()));
+        let found = app.with(|a| {
+            a.card_song = a.shelf_song_at(&card.id, &card.source).map(|_| (card.id.to_string(), card.source.to_string()));
+            a.card_song.is_some()
         });
         if found {
             m.invoke_row_menu_at(5, 0, SharedString::default(), card.title, card.sub, card.art, card.source, x, y);
@@ -1850,30 +1851,12 @@ fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: 
     (pages.ask(), !unchanged)
 }
 
-fn filter_chips(f: &LibraryFilter, favorites: bool) -> ModelRc<FilterChip> {
+fn filter_chips(filter: &ListFilter) -> ModelRc<FilterChip> {
     let mut out = Vec::new();
-    if favorites {
-        out.push(FilterChip { field: "favorites".into(), label: words::favorites_only().into() });
+    if filter.favorites {
+        out.push(FilterChip { field: "favorites".into(), label: tr("Favorites").into() });
     }
-    if let Some(g) = &f.genre {
-        out.push(FilterChip { field: "genre".into(), label: g.as_str().into() });
-    }
-    if f.year_from > 0 {
-        let label = if f.year_to > f.year_from { format!("{}–{}", f.year_from, f.year_to) } else { f.year_from.to_string() };
-        out.push(FilterChip { field: "year".into(), label: label.into() });
-    }
-    if let Some(g) = &f.grouping {
-        out.push(FilterChip { field: "grouping".into(), label: g.as_str().into() });
-    }
-    if let Some(m) = &f.mood {
-        out.push(FilterChip { field: "mood".into(), label: m.as_str().into() });
-    }
-    if let Some(r) = &f.release_type {
-        out.push(FilterChip { field: "release_type".into(), label: r.as_str().into() });
-    }
-    if let Some(c) = f.compilation {
-        out.push(FilterChip { field: "compilation".into(), label: words::compilations(c).into() });
-    }
+    filters::chips(&filter.fields, |field, label| out.push(FilterChip { field: filters::key(field).into(), label: label.into() }));
     ModelRc::new(VecModel::from(out))
 }
 
@@ -2040,8 +2023,8 @@ fn fixed_words(ui: &AppWindow) {
     ui.set_show_all_text(crate::words::show_all().into());
     ui.set_mixing_label(crate::words::mixing().into());
     ui.set_first_run_words(words::first_run());
-    ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
-    ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+    ui.set_open_in_browser_text(tr("Open in browser").into());
+    ui.set_copy_link_text(tr("Copy link").into());
     ui.global::<crate::PairSheet>().set_words(words::pair_words());
     let page = ui.global::<crate::YourDevices>();
     page.set_title(words::your_devices().into());
@@ -2114,14 +2097,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             offer: Offered::default(),
             mixes: Vec::new(),
             songs: Rc::default(),
-            search_songs: Rc::default(),
+            search_page: SearchPage::default(),
             failed: None,
-            search_found: Default::default(),
-            search_layout: Default::default(),
-            search_turn: 0,
-            search_kinds: Vec::new(),
-            search_preview: Vec::new(),
-            search_groups: Vec::new(),
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
             scrobbler_approved: None,
@@ -2153,14 +2130,12 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             home_rows: Vec::new(),
             editing: None,
             form: None,
+            browse: LibraryLists::default(),
             album_pages: Paged::new(0),
             albums_next: None,
             song_pages: Paged::new(0),
-            song_sort: String::new(),
+            song_sort: SongSort::Title,
             song_reversed: false,
-            songs_favorites: false,
-            songs_filter: LibraryFilter::default(),
-            songs_facets: None,
             artist_sort: nori_core::browse::ArtistSort::ByName,
             artist_reversed: false,
             playlist_sort: nori_core::browse::PlaylistSort::ByName,
@@ -2171,9 +2146,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             library_sort: LibrarySort::Favorite,
             library_reversed: false,
             library_seed: 0,
-            filter_for_albums: true,
+            filter_list: FilterList::Albums,
             filter_picking: None,
-            filter_query: String::new(),
             history_pages: Paged::new(None),
             library_section: View::All,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
@@ -2181,9 +2155,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             stats_server: None,
             stats_page: None,
             album_order: AlbumOrder { sort: AlbumSort::ByName, reversed: false },
-            albums_favorites: false,
-            albums_filter: LibraryFilter::default(),
-            albums_facets: None,
             backdrop: None,
             dyed_on: None,
             page_cover: None,
@@ -2378,7 +2349,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             a.say(&words::plugins_safe(&safe, &names), true);
         }
         if let Some(crash) = crashed {
-            a.ask(crate::i18n_gen::tr("nori closed unexpectedly"), crate::i18n_gen::tr("Report"), Asked::Crash(crash));
+            a.ask(tr("nori closed unexpectedly"), tr("Report"), Asked::Crash(crash));
         }
         a.plugins_read();
         let wake = a.me.clone();
@@ -2707,36 +2678,20 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
     on!(ui.on_go, h, |a, v| a.go(v));
     on!(ui.on_shelf_song, h, |a, shelf, id| {
-        let shelf = shelf.max(0) as usize;
-        // Shown whole, its songs as they have come.
-        if let Some(v) = a.row_view.as_ref().filter(|_| a.ui().get_view() == View::Shelf) {
-            if let Some(at) = v.songs.iter().position(|s| s.id == id.as_str()) {
-                let songs = v.songs.clone();
-                a.on_session(|s| s.play(songs, at, false, None));
-            }
-            return;
-        }
-        let songs = a.shelf_songs.get(shelf).map_or(&[][..], Vec::as_slice);
+        let songs = match a.open_shelf() {
+            Some(v) => &v.songs,
+            None => a.shelf_songs_of(shelf.max(0) as usize),
+        };
         if let Some(at) = songs.iter().position(|s| s.id == id.as_str()) {
-            a.home_song(shelf, at, -1);
+            a.on_session(|s| s.play(songs.to_vec(), at, false, None));
         }
     });
     card_menus(ui, h);
     on!(ui.on_shelf_more_asked, h, |a| a.row_more());
     on!(ui.on_albums_more_asked, h, |a| a.albums_more());
-    on!(ui.on_home_song, h, |a, shelf, i, how| a.home_song(shelf.max(0) as usize, i.max(0) as usize, how));
-    let menu = h.clone();
-    ui.on_home_song_menu(move |shelf, i| {
-        let mut lines = ModelRc::default();
-        menu.with(|a| lines = a.home_song_menu(shelf.max(0) as usize, i.max(0) as usize));
-        lines
-    });
-    let menu = h.clone();
-    ui.on_library_song_menu(move |shelf, i| {
-        let mut lines = ModelRc::default();
-        menu.with(|a| lines = a.library_song_menu(shelf.max(0) as usize, i.max(0) as usize));
-        lines
-    });
+    on!(ui.on_home_song, h, |a, shelf, i, how| a.shelf_song(App::shelf_songs_of, shelf, i, how));
+    on!(ui.on_home_song_menu, h, |a, shelf, i| a.shelf_menu(a.shelf_songs.get(shelf.max(0) as usize).and_then(|songs| songs.get(i.max(0) as usize))));
+    on!(ui.on_library_song_menu, h, |a, shelf, i| a.shelf_menu(a.library_songs(shelf.max(0) as usize).get(i.max(0) as usize)));
     on!(ui.on_back, h, |a| a.back());
     on!(ui.on_forward, h, |a| a.forward());
     on!(ui.on_note_act, h, |a| a.note_act());
@@ -2756,39 +2711,16 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     plugin_menus.on_matches(matching_choices);
     on!(plugin_menus.on_run, h, |a, kind, i, id, title| a.plugin_card_menu(kind, i as usize, None, id.into(), title.into()));
     on!(plugin_menus.on_rate, h, |a, kind, i, step, id, title| a.plugin_card_menu(kind, i as usize, Some(step), id.into(), title.into()));
-    {
-        let h = h.clone();
-        plugin_menus.on_entries(move |kind, id, _| {
-            let mut lines = ModelRc::default();
-            h.with(|a| lines = a.card_plugin_lines(kind, &id));
-            lines
-        });
-    }
-    {
-        let h = h.clone();
-        plugin_menus.on_rating(move |id, _| {
-            let mut r = 0;
-            h.with(|a| r = a.album_rating(&id));
-            r
-        });
-    }
+    on!(plugin_menus.on_entries, h, |a, kind, id, _title| a.card_plugin_lines(kind, &id));
+    on!(plugin_menus.on_rating, h, |a, id, _title| a.album_rating(&id));
     let icons = ui.global::<crate::ProfileIcons>();
-    let picker = h.clone();
-    icons.on_picker(move |id| {
-        let mut shown = crate::IconPicker::default();
-        picker.with(|a| shown = a.icon_picker(&id));
-        shown
-    });
+    on!(icons.on_picker, h, |a, id| a.icon_picker(&id));
     on!(icons.on_picked, h, |a, id, at| a.profile_icon_picked(&id, at.max(0) as usize));
     on!(icons.on_choose_picture, h, |a, id| a.choose_picture(id.into()));
     on!(icons.on_remove_picture, h, |a, id| a.profile_icon_set(&id, nori_core::settings::ProfileIcon::Letter));
-    let drops = h.clone();
     playing_clock(ui);
-    ui.global::<crate::ProfileDrops>().on_takes(move |held, onto| {
-        let mut takes = false;
-        drops.with(|a| takes = a.profile_takes(&held, &onto));
-        takes
-    });
+    let drops = ui.global::<crate::ProfileDrops>();
+    on!(drops.on_takes, h, |a, held, onto| a.profile_takes(&held, &onto));
     on!(ui.on_member_placed, h, |a, id, at| {
         let group = a.ui().get_group_id();
         let servers = a.kinds().profile_roles(a.root.app.settings.prefs(|p| p.servers.clone()));
@@ -2797,26 +2729,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_profile_dropped, h, |a, id, onto| a.profile_dropped(&id, &onto));
-    let marks = h.clone();
-    ui.global::<crate::SourceMarks>().on_mark(move |source| {
-        let mut mark = crate::Mark::default();
-        marks.with(|a| mark = a.source_mark(&source_of(&source)));
-        mark
-    });
+    let marks = ui.global::<crate::SourceMarks>();
+    on!(marks.on_mark, h, |a, source| a.source_mark(&source_of(&source)));
     on!(ui.on_move_playlist_song, h, |a, from, to| a.move_playlist_song(from, to));
     on!(ui.on_song, h, |a, list, i, id, how| a.song(list, i as usize, &id, how));
-    let menu = h.clone();
-    ui.on_song_menu(move |list, i, id| {
-        let mut lines = ModelRc::default();
-        menu.with(|a| lines = a.song_menu(list, i as usize, &id));
-        lines
-    });
-    let menu = h.clone();
-    ui.on_player_menu(move || {
-        let mut lines = ModelRc::default();
-        menu.with(|a| lines = a.player_menu());
-        lines
-    });
+    on!(ui.on_song_menu, h, |a, list, i, id| a.song_menu(list, i as usize, &id));
+    on!(ui.on_player_menu, h, |a| a.player_menu());
     on!(ui.on_player_act, h, |a, kind, id| a.player_act(kind, &id));
     on!(ui.on_sleep, h, |a, i| a.sleep(i as usize));
     on!(ui.on_lyrics_nudge, h, |a, dir| a.lyrics_nudge(dir));
@@ -2885,13 +2803,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_toggle_shuffle, h, |a| {
         let on = !a.ui().get_shuffle();
         a.on_session(|s| s.shuffle(on));
-        a.say(if on { crate::i18n_gen::tr("Shuffle on") } else { crate::i18n_gen::tr("Shuffle off") }, false);
+        a.say(if on { tr("Shuffle on") } else { tr("Shuffle off") }, false);
         a.follow();
     });
     on!(ui.on_cycle_repeat, h, |a| {
         a.on_session(|s| s.cycle_repeat());
         let shown = a.session.as_ref().map_or(0, |s| s.now().repeat);
-        a.say([crate::i18n_gen::tr("Repeat off"), crate::i18n_gen::tr("Repeat one"), crate::i18n_gen::tr("Repeat all")][shown.min(2) as usize], false);
+        a.say([tr("Repeat off"), tr("Repeat one"), tr("Repeat all")][shown.min(2) as usize], false);
         a.follow();
     });
     on!(ui.on_lyric_tapped, h, |a, line| a.lyric_tapped(line));
@@ -2942,16 +2860,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.full_seen = full;
     });
     on!(ui.on_pick_device, h, |a, id| a.pick_device(id.to_string()));
-    on!(ui.on_disconnect_device, h, |a, id| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.disconnect(id.to_string());
-        }
-    });
-    on!(ui.on_connect_device, h, |a, id| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.connect(id.to_string());
-        }
-    });
+    on!(ui.on_disconnect_device, h, |a, id| a.on_remote(|r| r.disconnect(id.to_string())));
+    on!(ui.on_connect_device, h, |a, id| a.on_remote(|r| r.connect(id.to_string())));
     let go = ui.global::<crate::Go>();
     on!(go.on_artist, h, |a, id, source| a.open_page(PageAsk::Artist(id.into(), source_of(&source))));
     on!(go.on_album, h, |a, id, source| a.open_page(PageAsk::Album(id.into(), source_of(&source))));
@@ -2971,11 +2881,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         g.set_starting(false);
         a.on_session(|s| s.jam_open(choice))
     });
-    on!(jam.on_end, h, |a| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_close();
-        }
-    });
+    on!(jam.on_end, h, |a| a.on_remote(|r| r.jam_close()));
     on!(jam.on_copy_link, h, |a| a.jam_copy_link());
     let sheet = ui.global::<crate::PairSheet>();
     on!(sheet.on_role_chosen, h, |a, i| a.pair_role(if i == 0 { crate::pairing::Role::Show } else { crate::pairing::Role::Take }));
@@ -3086,21 +2992,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_code_page, h, |a| a.open_sign_in_link(a.ui().get_signin_link()));
     on!(ui.on_copy_code, h, |a| a.copy_code());
     on!(jam.on_listen, h, |a, on| a.listen_to_jam(on));
-    on!(jam.on_set_remote_songs, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_remote_songs(on);
-        }
-    });
-    on!(jam.on_set_auto_accept, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_auto_accept(on);
-        }
-    });
-    on!(jam.on_set_nearby, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_nearby(on);
-        }
-    });
+    on!(jam.on_set_remote_songs, h, |a, on| a.on_remote(|r| r.jam_remote_songs(on)));
+    on!(jam.on_set_auto_accept, h, |a, on| a.on_remote(|r| r.jam_auto_accept(on)));
+    on!(jam.on_set_nearby, h, |a, on| a.on_remote(|r| r.jam_nearby(on)));
     on!(ui.on_join_look, h, |a, _on| a.join_nearby_shown());
     on!(ui.on_join_nearby_picked, h, |a, i| {
         if let Some(j) = a.nearby_jams.get(i as usize) {
@@ -3108,16 +3002,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(jam.on_peer_answer, h, |a, allow| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+        if let Some(r) = a.remote() {
             r.jam_peer_answer(allow);
             a.jam_shown();
         }
     });
-    on!(jam.on_set_along, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_along(on);
-        }
-    });
+    on!(jam.on_set_along, h, |a, on| a.on_remote(|r| r.jam_along(on)));
     on!(jam.on_decide, h, |a, request, accept| {
         if let Ok(request) = request.parse() {
             a.jam_act(Op::Decide { request, accept });
@@ -3125,18 +3015,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(jam.on_answer, h, |a, member, request, accept| {
         let op = if member.is_empty() { request.parse().map(|request| Op::Decide { request, accept }).ok() } else { Some(Op::Admit { member: member.into(), accept }) };
-        if let (Some(op), Some(r)) = (op, a.session.as_ref().and_then(|s| s.remote())) {
-            r.jam_answer(op);
+        if let Some(op) = op {
+            a.on_remote(|r| r.jam_answer(op));
         }
     });
     on!(jam.on_promote, h, |a, member, admin| a.jam_act(Op::Promote { member: member.into(), admin }));
     on!(jam.on_send_out, h, |a, member| a.jam_act(Op::Kick { member: member.into() }));
     on!(jam.on_admit, h, |a, member, accept| a.jam_act(Op::Admit { member: member.into(), accept }));
-    on!(jam.on_set_ask_first, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_ask_first(on);
-        }
-    });
+    on!(jam.on_set_ask_first, h, |a, on| a.on_remote(|r| r.jam_ask_first(on)));
     on!(ui.on_login, h, |a| a.login(AfterAdding::Remind));
     on!(ui.on_proxy_saved, h, |a, address, user, password| a.on_form(|f, ui, _| f.proxy_saved(ui, address.into(), user.into(), password.into())));
     on!(ui.on_option_typed, h, |a, field, text| a.on_form(|f, ui, _| f.typed(ui, field, text.into())));
@@ -3181,8 +3067,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
-    on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
-    on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
+    on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(FilterList::Albums));
+    on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(FilterList::Albums, field.as_str()));
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
@@ -3206,19 +3092,20 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_library_shelf_opened, h, |a, at| a.library_shelf_opened(at.max(0) as usize));
-    on!(ui.on_library_song, h, |a, shelf, i, how| a.library_song(shelf.max(0) as usize, i.max(0) as usize, how));
-    on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
-    on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
+    on!(ui.on_library_song, h, |a, shelf, i, how| a.shelf_song(App::library_songs, shelf, i, how));
+    on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(FilterList::Songs));
+    on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(FilterList::Songs, field.as_str()));
     on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
     on!(ui.on_meta_filter_back, h, |a| {
         a.filter_picking = None;
-        a.filter_query.clear();
         a.show_meta_filter_dialog();
     });
     on!(ui.on_meta_filter_picked, h, |a, value| a.apply_meta_filter_value(value.as_str()));
     on!(ui.on_meta_filter_query_edited, h, |a, q| {
-        a.filter_query = q.to_string();
-        a.show_meta_filter_dialog();
+        if let Some((_, query)) = &mut a.filter_picking {
+            *query = q.to_string();
+            a.show_meta_filter_dialog();
+        }
     });
     on!(ui.on_meta_filter_query_accepted, h, |a| a.accept_meta_filter_query());
     on!(ui.on_meta_filter_cleared, h, |a| a.clear_meta_filter());
@@ -3461,9 +3348,9 @@ impl App {
     fn window_settings(&mut self) {
         let (shown, language) = self.root.app.settings.in_effect(|p| (p.tray_icon, p.language));
         let language = language.resolve(&nori_core::settings::system_locale_from_env());
-        let reworded = language != crate::i18n_gen::language();
+        let reworded = language != nori_words::language();
         if reworded {
-            crate::i18n_gen::set_language(language);
+            nori_words::set_language(language);
             let ui = self.ui();
             fixed_words(&ui);
             // These captions normally change only when the queue or the lyrics change. Leave the
@@ -3476,7 +3363,7 @@ impl App {
                 ui.set_lyrics_note(self.lyrics_caption(lyrics));
                 self.lyrics_sheet(false);
             } else if ui.get_lyrics_waiting() {
-                ui.set_lyrics_note(crate::i18n_gen::tr("Looking for lyrics…").into());
+                ui.set_lyrics_note(tr("Looking for lyrics…").into());
             } else if !ui.get_lyrics_note().is_empty() {
                 ui.set_lyrics_note(words::lyrics_failed().into());
             }
@@ -3511,6 +3398,16 @@ impl App {
     fn on_session(&self, f: impl FnOnce(&Session)) {
         if let Some(s) = &self.session {
             f(s);
+        }
+    }
+
+    fn remote(&self) -> Option<Arc<nori_core::remote::Remote>> {
+        self.session.as_ref()?.remote()
+    }
+
+    fn on_remote(&self, f: impl FnOnce(Arc<nori_core::remote::Remote>)) {
+        if let Some(remote) = self.remote() {
+            f(remote);
         }
     }
 
@@ -3609,7 +3506,7 @@ impl App {
                 self.download_location_change = Some(DownloadLocationChange::Choosing(parent));
                 ui.set_download_location_open(true);
             }
-            Err(_) => self.say(crate::i18n_gen::tr("Choose a folder nori can write to"), true),
+            Err(_) => self.say(tr("Choose a folder nori can write to"), true),
         }
     }
 
@@ -3683,7 +3580,7 @@ impl App {
         let (words, error) = match self.root.app.settings.repair() {
             Some(repair) => (words::repaired(&repair), !repair.saved),
             None => match self.sync.unpaired_by() {
-                Some(name) => (words::sync_event(&nori_core::sync::SyncEvent::Unpaired { name }), false),
+                Some(name) => (words::sync_notice(&nori_core::sync::SyncEvent::Unpaired { name }), false),
                 None => (String::new(), false),
             },
         };
@@ -3718,7 +3615,7 @@ impl App {
         }
         self.follow_sync();
         self.profiles_shown();
-        self.waiting = self.kinds().waits(profile.clone()).map(|_| profile.clone());
+        self.waiting = self.kinds().profile_wait(&profile).map(|_| profile.clone());
         if self.waiting.is_some() {
             // The first screen, where its plugin's row installs it or turns it on; one built for an older
             // nori is updated now, and the profile opens once it is (`open_waiting`).
@@ -3780,12 +3677,13 @@ impl App {
                 ui.set_library_tabs(tabs);
                 ui.set_can_shuffle(s.rules().account);
                 self.scope_left();
-                self.albums_filter = LibraryFilter::default();
-                self.albums_facets = None;
-                self.songs_filter = LibraryFilter::default();
-                self.songs_facets = None;
+                // Preserve both Favorites switches when changing profiles.
+                self.browse = LibraryLists {
+                    album_filter: ListFilter { favorites: self.browse.album_filter.favorites, ..Default::default() },
+                    song_filter: ListFilter { favorites: self.browse.song_filter.favorites, ..Default::default() },
+                    ..Default::default()
+                };
                 self.filter_picking = None;
-                self.filter_query.clear();
                 ui.set_meta_filter_open(false);
                 // The last profile's places are not this one's: Back and Forward start again.
                 self.history.clear();
@@ -4020,12 +3918,12 @@ impl App {
     }
 
     fn copy_link_feedback(&self, link: SharedString) -> SharedString {
-        if self.compositor.copy(link.into()).is_ok() { crate::i18n_gen::tr("Link copied").into() } else { crate::i18n_gen::tr("Couldn’t copy the link").into() }
+        if self.compositor.copy(link.into()).is_ok() { tr("Link copied").into() } else { tr("Couldn’t copy the link").into() }
     }
 
     fn copy_code(&self) {
         if let SignInShown::Code { code: Some(c), .. } = &self.sign_in.shown {
-            self.copy(c.code.clone(), words::code_copied());
+            self.copy(c.code.clone(), tr("Code copied"));
         }
     }
 
@@ -4266,11 +4164,8 @@ impl App {
             View::Albums => {
                 self.album_order = AlbumOrder::saved(self.root.app.settings.current().unwrap_or_default().list_prefs, self.session.as_ref().is_some_and(|s| s.rules().indexed));
                 self.show_album_sorts();
-                self.load_facets_if_needed(true);
-                self.album_pages.reset();
-                self.albums_next = None;
-                let (order, favorites, filter) = (self.album_order, self.albums_favorites, self.locked(&self.albums_filter));
-                self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { order, offset, favorites, filter: filter.clone() }))
+                if !self.stars() { self.load_facets_if_needed(FilterList::Albums); }
+                self.first_album_page()
             }
             View::Shelf => self.row_open(),
             View::Artists => {
@@ -4305,7 +4200,7 @@ impl App {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
                 self.song_sort = nori_core::browse::song_sort_saved(lists.clone());
                 self.song_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Songs);
-                self.load_facets_if_needed(false);
+                if !self.stars() { self.load_facets_if_needed(FilterList::Songs); }
                 self.read_songs();
                 None
             }
@@ -4348,7 +4243,7 @@ impl App {
             }
             View::Licences => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
-                ui.set_sub_title(words::licences().into());
+                ui.set_sub_title(tr("Licenses").into());
                 ui.set_licence_close(words::close().into());
                 ui.set_sub_rows(crate::settings::licence_rows(&prefs, &self.facts, crate::look::Today::now()));
                 None
@@ -4375,10 +4270,10 @@ impl App {
             // without replacing visible cards with a loading sketch.
             let ready = reuse && match &r {
                 Req::Page(PageAsk::Albums { order, favorites, filter, .. }) => {
-                    self.lists.album_query.as_ref().is_some_and(|(o, f, q)| (o, f, q) == (order, favorites, filter))
-                        && !self.lists.albums.is_empty()
+                    self.browse.album_query.as_ref().is_some_and(|(o, f, q)| (o, f, q) == (order, favorites, filter))
+                        && !self.browse.albums.is_empty()
                 }
-                Req::Page(PageAsk::Artists) => !self.lists.artists.is_empty(),
+                Req::Page(PageAsk::Artists) => !self.browse.artists.is_empty(),
                 _ => false,
             };
             if ready { self.request(r); } else { self.load(r); }
@@ -4621,14 +4516,14 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false, order: None }),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist(None)),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::Folder(id, source) => (Fetch::Folder(id.clone(), source.clone()), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, order: None }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist(None)),
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
@@ -4685,7 +4580,7 @@ impl App {
         }
         if notes && ui.get_page_sub().is_empty() {
             let downloads = self.downloads_stored.as_ref().map_or(&[][..], |v| v.playlists.as_slice());
-            if let Some(p) = opening_playlist(&ask, ui.get_view(), &self.library, &self.lists.playlists, &self.search_found.playlists, downloads) {
+            if let Some(p) = opening_playlist(&ask, ui.get_view(), &self.library, &self.lists.playlists, &self.search_page.found.playlists, downloads) {
                 ui.set_page_sub(nori_core::pages::playlist_header_note(p, true).unwrap_or_default().into());
                 if ui.get_page_title().is_empty() {
                     self.show_known(&playlist_card(p));
@@ -4748,7 +4643,7 @@ impl App {
         self.now_cover = Some(c.clone());
         #[cfg(target_os = "macos")]
         if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
-            w.player_changed(self.now_cover.clone(), self.compositor.system_dark());
+            w.player_changed(self.now_cover.as_ref(), self.compositor.system_dark());
         }
         self.repaint();
     }
@@ -4889,7 +4784,8 @@ impl App {
             return;
         }
         if let Req::Page(PageAsk::Albums { order, favorites, filter, .. }) = &req {
-            if (*order, *favorites, filter) != (self.album_order, self.albums_favorites, &self.locked(&self.albums_filter)) {
+            let (stars, fields) = self.list_filter(&self.browse.album_filter);
+            if (*order, *favorites, filter) != (self.album_order, stars, &fields) {
                 return;
             }
         }
@@ -4933,7 +4829,7 @@ impl App {
             self.failure_over();
         }
         match d {
-            // A star draws the tiles again from the core (`Msg::Starred`): offline mode's Home keeps none.
+            // A star draws the tiles again from the core (`Said::Starred`): offline mode's Home keeps none.
             Data::Home(HomePart::Mixes(tiles)) if ui.get_offline_mode() && !tiles.is_empty() => {}
             Data::Home(HomePart::Mixes(tiles)) => {
                 // A like reads the tiles again; unchanged, nothing on Home is drawn anew, unless "For you" is still
@@ -4970,22 +4866,22 @@ impl App {
                 let Req::Page(PageAsk::Albums { order, offset, favorites, filter }) = req else { return };
                 if offset == 0 {
                     let query = (order, favorites, filter.clone());
-                    if self.lists.album_query.as_ref() != Some(&query) {
-                        self.lists.album_query = Some(query);
-                        self.lists.albums.clear();
+                    if self.browse.album_query.as_ref() != Some(&query) {
+                        self.browse.album_query = Some(query);
+                        self.browse.albums.clear();
                     }
                 }
-                let (next, changed) = albums_paged(&mut self.lists.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v);
+                let (next, changed) = albums_paged(&mut self.browse.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v);
                 // An order the index has costs no requests; one the server keeps is read as far as it is looked at,
                 // to where it was read before, or whole for Find.
-                let whole = !matches!(order.sort, AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent) || !self.find.trim().is_empty() || next.is_some_and(|n| self.lists.albums.len() > n as usize);
+                let whole = !matches!(order.sort, AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent) || !self.find.trim().is_empty() || next.is_some_and(|n| self.browse.albums.len() > n as usize);
                 // The server's copy of a page says nothing new of the next, which is held or on its way already.
                 match next {
                     Some(next) => self.albums_next = Some(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })),
                     None if self.album_pages.more() => {}
                     None => self.albums_next = None,
                 }
-                if changed || self.lists.albums.is_empty() {
+                if changed || self.browse.albums.is_empty() {
                     self.narrow(|v| v == View::Albums);
                 }
                 if whole {
@@ -4997,10 +4893,10 @@ impl App {
             // The Library's artists or a genre's or decade's page's, whichever shows.
             Data::Page(PageGot::Artists(_)) if req != self.artists_req() => {}
             Data::Page(PageGot::Artists(v)) => {
-                if self.lists.artists == v && !ui.get_artist_chosen().is_empty() {
+                if self.browse.artists == v && !ui.get_artist_chosen().is_empty() {
                     return;
                 }
-                self.lists.artists = v;
+                self.browse.artists = v;
                 let ordered = self.ordered_artists();
                 self.narrow(|v| v == View::Artists);
                 // The Artists view opens on its first artist, unless one of these is chosen already (the last
@@ -5044,7 +4940,8 @@ impl App {
             }
             Data::Page(PageGot::Songs { songs: v, exhausted }) => {
                 let Req::Page(PageAsk::Songs { sort, reversed, favorites, offset, filter }) = req else { return };
-                if ui.get_view() != View::Songs || (sort, reversed, favorites, &filter) != (self.song_sort.clone(), self.song_reversed, self.songs_favorites, &self.locked(&self.songs_filter)) {
+                if ui.get_view() != View::Songs || sort != self.song_sort.name() || reversed != self.song_reversed
+                    || (favorites, filter) != self.list_filter(&self.browse.song_filter) {
                     return;
                 }
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
@@ -5059,20 +4956,19 @@ impl App {
                 if req != self.facets_req(albums) {
                     return;
                 }
-                if albums {
-                    self.albums_facets = Some(facets);
-                    self.show_album_sorts();
-                } else {
-                    self.songs_facets = Some(facets);
-                    self.show_song_sorts();
+                let list = if albums { FilterList::Albums } else { FilterList::Songs };
+                self.filter_mut(list).facets = Some(facets);
+                match list {
+                    FilterList::Albums => self.show_album_sorts(),
+                    FilterList::Songs => self.show_song_sorts(),
                 }
-                if ui.get_meta_filter_open() && self.filter_for_albums == albums {
+                if ui.get_meta_filter_open() && self.filter_list == list {
                     self.show_meta_filter_dialog();
                 }
             }
             // Page details apply only if that page is still shown.
             Data::Page(PageGot::Album(d)) if shown => {
-                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.album.source.clone(), nori_core::client::Starrable::Album, &d.album.id, d.album.starred)));
+                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_from(d.album.source.as_deref(), nori_core::client::Starrable::Album, &d.album.id, d.album.starred)));
                 ui.set_page_title(d.album.name.as_str().into());
                 ui.set_page_sub(d.album.artist.as_str().into());
                 ui.set_page_sub_artist(d.album.artist_id.clone().unwrap_or_default().into());
@@ -5097,7 +4993,7 @@ impl App {
                 newer_shelves(ui.get_artist_shelves(), release_shelves(&d), |m| ui.set_artist_shelves(m));
             }
             Data::Page(PageGot::Artist(d)) if shown => {
-                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.artist.source.clone(), nori_core::client::Starrable::Artist, &d.artist.id, d.artist.starred)));
+                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_from(d.artist.source.as_deref(), nori_core::client::Starrable::Artist, &d.artist.id, d.artist.starred)));
                 ui.set_page_title(d.artist.name.as_str().into());
                 ui.set_page_sub("".into());
                 ui.set_page_caption(artist_caption(&d).into());
@@ -5112,7 +5008,7 @@ impl App {
                 // the account can't keep it (the core's), as on Android.
                 ui.set_page_seals(d.playlist.starred.is_some());
                 let listed = d.playlist.starred.unwrap_or(false);
-                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
+                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_from(d.playlist.source.as_deref(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 playlist_detail_note(&ui, &d.playlist, notes);
@@ -5129,11 +5025,16 @@ impl App {
                 let order = nori_core::browse::playlist_song_order_saved(lists, d.playlist.clone());
                 let ordered = nori_core::browse::playlist_songs_in_order(&d.songs, order);
                 let songs = in_places(d.songs, &ordered.places);
-                let shown = PlaylistShown { playlist: d.playlist.clone(), order, places: ordered.places, rows_editable: !d.downloaded, sorts: ordered.sorts };
-                let editable = Some(d.playlist).filter(|p| self.editable(p));
-                ui.set_page_editable(editable.is_some());
-                let imported = d.imported && editable.is_some();
-                self.page = Some(PageShown::Playlist { editable, imported, order: Some(Box::new(shown)) });
+                let access = match (self.editable(&d.playlist), d.downloaded) {
+                    (false, _) => PlaylistAccess::ReadOnly,
+                    (true, true) => PlaylistAccess::PlaylistOnly,
+                    (true, false) => PlaylistAccess::All,
+                };
+                ui.set_page_editable(access != PlaylistAccess::ReadOnly);
+                let imported = d.imported && access != PlaylistAccess::ReadOnly;
+                self.page = Some(PageShown::Playlist(Some(Box::new(PlaylistShown {
+                    playlist: d.playlist, order, places: ordered.places, sorts: ordered.sorts, access, imported,
+                }))));
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(songs);
                 self.page_actions(self.playlist_kind(imported));
@@ -5341,7 +5242,7 @@ impl App {
                     None => self.page_songs.to_vec(),
                 };
                 let Some(text) = self.page_playlist().and_then(|p| nori_core::m3u::export(p, &own)) else {
-                    return self.say(words::failed(), true);
+                    return self.say(tr("Failed"), true);
                 };
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-export-file", move || {
@@ -5390,7 +5291,7 @@ impl App {
             Some(PageShown::Album) => PageKind::Album,
             Some(PageShown::Artist) => PageKind::Artist,
             Some(PageShown::Mix(Some(_))) => PageKind::Mix { refreshable: true },
-            Some(PageShown::Playlist { imported, .. }) => self.playlist_kind(*imported),
+            Some(PageShown::Playlist(p)) => self.playlist_kind(p.as_ref().is_some_and(|p| p.imported)),
             Some(PageShown::Mix(None) | PageShown::Songs) | None => PageKind::Playlist { imported: false },
         });
     }
@@ -5553,7 +5454,7 @@ impl App {
         let Some(mut scope) = Scope::of(page, summary) else { return self.show_page_songs() };
         // The page opens with nothing else holding the Library's lists (`show_page` left any before).
         self.scope_left();
-        self.swap_library(&mut scope.library);
+        scope.library = std::mem::take(&mut self.browse);
         let view = scope.view(self.root.app.settings.current().unwrap_or_default().list_prefs);
         self.scope = Some(scope);
         self.show_scope_view(view, true);
@@ -5566,7 +5467,7 @@ impl App {
         let ui = self.ui();
         ui.set_page_title(scope.title().into());
         ui.set_scope_reading(true);
-        self.swap_library(&mut scope.library);
+        scope.library = std::mem::take(&mut self.browse);
         let view = nori_core::browse::songs_view_saved(self.root.app.settings.current().unwrap_or_default().list_prefs);
         self.scope = Some(scope);
         // The lists shown are still the Library's: drawn again from the page's, empty until read.
@@ -5607,24 +5508,10 @@ impl App {
         self.read_view(ui.get_view(), false);
     }
 
-    /// The Library's lists and Filter given to a genre's or a decade's page for the ones in `aside`, or back.
-    fn swap_library(&mut self, aside: &mut LibraryAside) {
-        use std::mem::swap;
-        swap(&mut self.albums_favorites, &mut aside.albums_favorites);
-        swap(&mut self.albums_filter, &mut aside.albums_filter);
-        swap(&mut self.albums_facets, &mut aside.albums_facets);
-        swap(&mut self.songs_favorites, &mut aside.songs_favorites);
-        swap(&mut self.songs_filter, &mut aside.songs_filter);
-        swap(&mut self.songs_facets, &mut aside.songs_facets);
-        swap(&mut self.lists.album_query, &mut aside.album_query);
-        swap(&mut self.lists.albums, &mut aside.albums);
-        swap(&mut self.lists.artists, &mut aside.artists);
-    }
-
     /// The genre's or decade's page is left: the Library's lists are its own again.
     fn scope_left(&mut self) {
-        let Some(mut scope) = self.scope.take() else { return };
-        self.swap_library(&mut scope.library);
+        let Some(scope) = self.scope.take() else { return };
+        self.browse = scope.library;
         self.ui().set_scope_views(ModelRc::default());
         self.ui().set_scope_reading(false);
         // The lists shown are still the page's: drawn again from the Library's own, as the refresh that follows
@@ -5677,9 +5564,8 @@ impl App {
         self.show_scope_view(view, true);
     }
 
-    /// `filter` as the list shown reads it ([`Scope::locked`]).
-    fn locked(&self, filter: &LibraryFilter) -> LibraryFilter {
-        Scope::locked(self.scope.as_ref(), filter)
+    fn list_filter(&self, filter: &ListFilter) -> (bool, LibraryFilter) {
+        (filter.favorites, Scope::locked(self.scope.as_ref(), &filter.fields))
     }
 
     fn artists_req(&self) -> Req {
@@ -5722,9 +5608,9 @@ impl App {
     /// their covers and the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
-        let rows = self.rows(&self.search_songs);
+        let rows = self.rows(&self.search_page.songs);
         show_songs_in(ui.get_search_songs(), rows, |m| ui.set_search_songs(m));
-        for (g, shown) in self.search_groups.iter().zip(ui.get_search_groups().iter()) {
+        for (g, shown) in self.search_page.groups.iter().zip(ui.get_search_groups().iter()) {
             if let Some(m) = shown.songs.as_any().downcast_ref::<SongRows>() {
                 m.put(self.rows(&g.songs));
             }
@@ -5777,7 +5663,7 @@ impl App {
         let ids: Vec<nori_core::ItemKey> = shown.iter().map(nori_core::Keyed::key).collect();
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let sealed = self.session.as_ref().filter(|s| s.rules().stars).map(|s| s.starred_each(shown, self.there())).unwrap_or_default();
-        let asked: Option<SharedString> = (!self.asked.is_empty()).then(|| words::asked().into());
+        let asked: Option<SharedString> = (!self.asked.is_empty()).then(|| tr("Asked").into());
         let mark = |(i, s): (usize, &Song)| Mark {
             index: (from + i) as u32,
             playing: heard.is_some_and(|h| nori_core::Keyed::is(s, h)),
@@ -5803,21 +5689,14 @@ impl App {
 
     /// The mark of the profile's source `source` (None: the profile's own), as its circle shows it.
     fn source_mark(&self, source: &Option<String>) -> crate::Mark {
-        let Some(sv) = self.source_profile(source) else { return crate::Mark::default() };
+        let profile = self.root.app.settings.prefs(|p| p.source_profile(source.as_deref()).cloned());
+        let Some(sv) = profile else { return crate::Mark::default() };
         crate::settings::profile_mark(&self.plugged, &sv, &words::profile_label(&sv, self.kinds()))
     }
 
-    /// The saved profile the profile's source `source` is (None: the profile's own).
-    fn source_profile(&self, source: &Option<String>) -> Option<nori_core::settings::SavedServer> {
-        let prefs = self.root.app.settings.current().unwrap_or_default();
-        nori_core::settings::source_profile(prefs.servers, prefs.active_server_id, source.clone())
-    }
-
-    /// What the profile's source `source` is called (None: the profile's own): as a member of the group in use.
     fn source_name(&self, source: &Option<String>) -> String {
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
-        self.source_profile(source).map(|p| words::member_label(&members, &p, self.kinds())).unwrap_or_default()
+        words::source_name(&prefs, self.kinds(), source.as_deref())
     }
 
     /// The favorite albums and artists the find field keeps.
@@ -5896,7 +5775,7 @@ impl App {
     /// The Albums list, or its rows by artist, with what `find` keeps of it.
     fn show_albums(&self, find: &nori_core::pages::Find) {
         let ui = self.ui();
-        let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
+        let albums: Vec<nori_core::Album> = self.browse.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
         ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
         if self.album_order.sort == AlbumSort::ArtistRows {
             let starts = nori_core::browse::artist_rows(albums.clone());
@@ -5927,11 +5806,9 @@ impl App {
         put_cards(ui.get_albums(), albums.iter().map(album_card).collect(), |m| ui.set_albums(m));
     }
 
-    /// Whether the Albums (`albums`) or the Songs list offers its metadata filter: the profile is indexed and
-    /// the list's songs are tagged, or a filter is on.
-    fn described(&self, albums: bool) -> bool {
-        let (facets, filter) = if albums { (&self.albums_facets, &self.albums_filter) } else { (&self.songs_facets, &self.songs_filter) };
-        self.session.as_ref().is_some_and(|s| s.rules().indexed) && (facets.as_ref().is_some_and(|f| !f.is_empty()) || !filter.is_empty())
+    fn described(&self, filter: &ListFilter) -> bool {
+        self.session.as_ref().is_some_and(|s| s.rules().indexed)
+            && (!filter.fields.is_empty() || filter.facets.as_ref().is_some_and(|rows| rows.iter().any(|row| !row.values.is_empty())))
     }
 
     /// Whether the profile keeps favorites, which the Filter narrows a list to.
@@ -5942,10 +5819,10 @@ impl App {
     /// The Albums page's sort menu, the order in use marked, and its Filter with a chip for each filter on.
     fn show_album_sorts(&self) {
         let ui = self.ui();
-        ui.set_albums_filter_offered(self.stars() || self.described(true));
-        ui.set_albums_filter_chips(filter_chips(&self.albums_filter, self.albums_favorites));
+        ui.set_albums_filter_offered(self.stars() || self.described(&self.browse.album_filter));
+        ui.set_albums_filter_chips(filter_chips(&self.browse.album_filter));
         show_album_order(&ui, self.album_order);
-        if self.lists.albums.is_empty() {
+        if self.browse.albums.is_empty() {
             ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
         }
     }
@@ -5964,13 +5841,9 @@ impl App {
 
     /// The Filter's Favorites switched: the list it is open for shows only the favorites, or all again, in the same order.
     fn toggle_favorites_filter(&mut self) {
-        if self.filter_for_albums {
-            self.albums_favorites = !self.albums_favorites;
-            self.reload_albums();
-        } else {
-            self.songs_favorites = !self.songs_favorites;
-            self.read_songs();
-        }
+        let filter = self.filter_mut(self.filter_list);
+        filter.favorites = !filter.favorites;
+        self.reload_filtered(self.filter_list);
         self.show_meta_filter_dialog();
     }
 
@@ -5991,39 +5864,39 @@ impl App {
 
     /// Reads the album list again from the top, in its order and filter.
     fn reload_albums(&mut self) {
-        self.albums_next = None;
         self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Albums { .. })));
         self.show_album_sorts();
-        self.album_pages.reset();
-        if let Some(offset) = self.album_pages.ask() {
-            self.load(Req::Page(PageAsk::Albums { order: self.album_order, offset, favorites: self.albums_favorites, filter: self.locked(&self.albums_filter) }));
+        if let Some(req) = self.first_album_page() {
+            self.load(req);
         }
+    }
+
+    fn first_album_page(&mut self) -> Option<Req> {
+        self.album_pages.reset();
+        self.albums_next = None;
+        let offset = self.album_pages.ask()?;
+        let (favorites, filter) = self.list_filter(&self.browse.album_filter);
+        Some(Req::Page(PageAsk::Albums { order: self.album_order, offset, favorites, filter }))
     }
 
     /// The Songs tab's order menu, the order in use marked with the way it runs, and its Filter with a chip for each filter on.
     fn show_song_sorts(&self) {
-        use nori_core::browse::{song_sort_direction, song_sorts, sort_way, SortDirection};
         let ui = self.ui();
-        ui.set_songs_filter_offered(self.stars() || self.described(false));
-        ui.set_songs_filter_chips(filter_chips(&self.songs_filter, self.songs_favorites));
-        let sorts = song_sorts();
-        ui.set_song_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|s| SharedString::from(words::song_sort(&s.name))).collect::<Vec<_>>())));
-        let way = |name: &str, reversed| match sort_way(song_sort_direction(name.into()), reversed) {
-            SortDirection::Ascending => 1,
-            SortDirection::Descending => -1,
-            SortDirection::Shuffled => 0,
-        };
-        ui.set_song_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|s| way(&s.name, s.name == self.song_sort && self.song_reversed)).collect::<Vec<i32>>())));
-        ui.set_song_sort(sorts.iter().position(|s| s.name == self.song_sort).unwrap_or(0) as i32);
+        ui.set_songs_filter_offered(self.stars() || self.described(&self.browse.song_filter));
+        ui.set_songs_filter_chips(filter_chips(&self.browse.song_filter));
+        let (labels, ways, at) = sort_menu(nori_core::browse::song_sorts(), self.song_sort, self.song_reversed, words::song_sort, nori_core::browse::song_sort_direction);
+        ui.set_song_sorts(labels);
+        ui.set_song_sort_ways(ways);
+        ui.set_song_sort(at);
     }
 
     /// Order `at` of the menu chosen: another order in its own way, the same one turned around (the core's
     /// `sort_picked`); kept, and the songs read again in it.
     fn sort_songs(&mut self, at: usize) {
         use nori_core::browse::song_sort_kept;
-        let Some((sort, reversed)) = song_order_picked(&self.song_sort, self.song_reversed, at) else { return };
+        let Some((sort, reversed)) = song_order_picked(self.song_sort, self.song_reversed, at) else { return };
         (self.song_sort, self.song_reversed) = (sort, reversed);
-        self.keep_sort(song_sort_kept(self.song_sort.clone()), SortedList::Songs, reversed);
+        self.keep_sort(song_sort_kept(sort), SortedList::Songs, reversed);
         self.read_songs();
     }
 
@@ -6031,16 +5904,20 @@ impl App {
     fn read_songs(&mut self) {
         self.show_song_sorts();
         self.song_pages.reset();
-        if let Some(offset) = self.song_pages.ask() {
-            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset, filter: self.locked(&self.songs_filter) }));
-        }
+        self.next_song_page();
+    }
+
+    fn next_song_page(&mut self) {
+        let Some(offset) = self.song_pages.ask() else { return };
+        let (favorites, filter) = self.list_filter(&self.browse.song_filter);
+        self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.name().into(), reversed: self.song_reversed, favorites, offset, filter }));
     }
 
     fn ordered_artists(&self) -> Vec<nori_core::Artist> {
         self.session
             .as_ref()
-            .and_then(|s| s.core.artists_in_order(self.lists.artists.clone(), self.artist_sort, self.artist_reversed).ok())
-            .unwrap_or_else(|| self.lists.artists.clone())
+            .and_then(|s| s.core.artists_in_order(self.browse.artists.clone(), self.artist_sort, self.artist_reversed).ok())
+            .unwrap_or_else(|| self.browse.artists.clone())
     }
 
     fn keep_sort(&self, order: nori_core::browse::ListPref, list: SortedList, reversed: bool) {
@@ -6150,109 +6027,67 @@ impl App {
         }
     }
 
-    /// Plays the All page's songs shelf `shelf` from song `i` (`how` -1), or does menu line `how` to that song.
-    fn library_song(&mut self, shelf: usize, i: usize, how: i32) {
-        let songs = self.library_songs(shelf).to_vec();
-        let Some(one) = songs.get(i).cloned() else { return };
-        match how {
-            -1 => self.on_session(|s| s.play(songs, i, false, None)),
-            _ => self.song_act(one, how),
+    fn filter(&self, list: FilterList) -> &ListFilter {
+        match list {
+            FilterList::Albums => &self.browse.album_filter,
+            FilterList::Songs => &self.browse.song_filter,
         }
     }
 
-    fn library_song_menu(&self, shelf: usize, i: usize) -> ModelRc<SongGo> {
-        match self.library_songs(shelf).get(i) {
-            Some(one) => ModelRc::new(VecModel::from(self.menu_lines(one.clone(), false, None))),
-            None => ModelRc::default(),
+    fn filter_mut(&mut self, list: FilterList) -> &mut ListFilter {
+        match list {
+            FilterList::Albums => &mut self.browse.album_filter,
+            FilterList::Songs => &mut self.browse.song_filter,
         }
     }
 
-    fn load_facets_if_needed(&self, albums: bool) {
-        let missing = if albums { self.albums_facets.is_none() } else { self.songs_facets.is_none() };
-        if missing && self.session.as_ref().is_some_and(|s| s.rules().indexed) {
-            let req = self.facets_req(albums);
-            self.on_session(|s| s.load(req));
+    fn reload_filtered(&mut self, list: FilterList) {
+        match list {
+            FilterList::Albums => self.reload_albums(),
+            FilterList::Songs => self.read_songs(),
         }
     }
 
-    fn open_meta_filter(&mut self, albums: bool) {
-        self.filter_for_albums = albums;
+    fn load_facets_if_needed(&self, list: FilterList) {
+        if self.filter(list).facets.is_none() {
+            if let Some(s) = self.session.as_ref().filter(|s| s.rules().indexed) {
+                s.load(self.facets_req(list == FilterList::Albums));
+            }
+        }
+    }
+
+    fn open_meta_filter(&mut self, list: FilterList) {
+        self.filter_list = list;
         self.filter_picking = None;
-        self.filter_query.clear();
-        self.load_facets_if_needed(albums);
+        self.load_facets_if_needed(list);
         self.show_meta_filter_dialog();
         self.ui().set_meta_filter_open(true);
     }
 
     fn pick_meta_filter_field(&mut self, field: &str) {
-        self.filter_picking = Some(field.to_string());
-        self.filter_query.clear();
+        self.filter_picking = filters::field(field).map(|field| (field, String::new()));
         self.show_meta_filter_dialog();
     }
 
     fn show_meta_filter_dialog(&self) {
         let ui = self.ui();
-        let albums = self.filter_for_albums;
-        let filter = if albums { &self.albums_filter } else { &self.songs_filter };
-        let favorites = if albums { self.albums_favorites } else { self.songs_favorites };
-        let empty = LibraryFacets::default();
-        let facets = if albums { self.albums_facets.as_ref() } else { self.songs_facets.as_ref() }.filter(|_| self.described(albums)).unwrap_or(&empty);
+        let state = self.filter(self.filter_list);
+        let (filter, favorites) = (&state.fields, state.favorites);
+        let facets = state.facets.as_deref().filter(|_| self.described(state)).unwrap_or_default();
         ui.set_meta_filter_any(!filter.is_empty() || favorites);
         ui.set_meta_filter_favorites_offered(self.stars());
         ui.set_meta_filter_favorites(favorites);
-        if let Some(field) = &self.filter_picking {
+        if let Some((field, query)) = &self.filter_picking {
             ui.set_meta_filter_picking(true);
-            ui.set_meta_filter_title(words::filter_field(field).into());
+            ui.set_meta_filter_title(filters::label(*field).into());
             let mut choices = Vec::new();
-            let push = |out: &mut Vec<FilterChoice>, value: &str, label: &str, chosen: bool| {
-                out.push(FilterChoice { value: value.into(), label: label.into(), chosen });
-            };
-            match field.as_str() {
-                "genre" => {
-                    push(&mut choices, "", words::filter_any(), filter.genre.is_none());
-                    for g in &facets.genres {
-                        push(&mut choices, g, g, filter.genre.as_deref() == Some(g.as_str()));
-                    }
-                }
-                "year" => {
-                    push(&mut choices, "", words::filter_any(), filter.year_from == 0);
-                    for &y in &facets.years {
-                        let s = y.to_string();
-                        push(&mut choices, &s, &s, filter.year_from == y && filter.year_to == y);
-                    }
-                }
-                "grouping" => {
-                    push(&mut choices, "", words::filter_any(), filter.grouping.is_none());
-                    for g in &facets.groupings {
-                        push(&mut choices, g, g, filter.grouping.as_deref() == Some(g.as_str()));
-                    }
-                }
-                "mood" => {
-                    push(&mut choices, "", words::filter_any(), filter.mood.is_none());
-                    for m in &facets.moods {
-                        push(&mut choices, m, m, filter.mood.as_deref() == Some(m.as_str()));
-                    }
-                }
-                "release_type" => {
-                    push(&mut choices, "", words::filter_any(), filter.release_type.is_none());
-                    for r in &facets.release_types {
-                        push(&mut choices, r, r, filter.release_type.as_deref() == Some(r.as_str()));
-                    }
-                }
-                "compilation" => {
-                    push(&mut choices, "", words::filter_any(), filter.compilation.is_none());
-                    push(&mut choices, "1", words::compilations(true), filter.compilation == Some(true));
-                    push(&mut choices, "0", words::compilations(false), filter.compilation == Some(false));
-                }
-                _ => {}
-            }
-            let searchable = nori_core::browse::filter_search_offered(choices.len() as u32);
+            let searchable = filters::choices(*field, filter, facets, nori_host::desktop::folder::Client::Desktop, query, |value, label, chosen| {
+                let text = SharedString::from(label);
+                choices.push(FilterChoice { value: if value == label { text.clone() } else { value.into() }, label: text, chosen });
+            });
             ui.set_meta_filter_search_offered(searchable);
-            if ui.get_meta_filter_query().as_str() != self.filter_query {
-                ui.set_meta_filter_query(self.filter_query.as_str().into());
-            }
-            if searchable && !self.filter_query.trim().is_empty() {
-                choices.retain(|c| !c.value.is_empty() && nori_core::browse::filter_value_matches(c.label.as_str(), &self.filter_query));
+            if ui.get_meta_filter_query().as_str() != query {
+                ui.set_meta_filter_query(query.as_str().into());
             }
             ui.set_meta_filter_choices(ModelRc::new(VecModel::from(choices)));
         } else {
@@ -6261,35 +6096,16 @@ impl App {
             if !ui.get_meta_filter_query().is_empty() {
                 ui.set_meta_filter_query(SharedString::default());
             }
-            ui.set_meta_filter_title(words::filter_title(albums).into());
+            ui.set_meta_filter_title(filters::title(self.filter_list == FilterList::Albums).into());
             let mut rows = Vec::new();
-            let mut add = |field: &str, value: Option<String>| {
-                let active = value.is_some();
+            filters::rows(filter, facets, |field, value| {
                 rows.push(FilterRow {
-                    field: field.into(),
-                    label: words::filter_field(field).into(),
-                    value: value.unwrap_or_else(|| words::filter_any().into()).into(),
-                    active,
+                    field: filters::key(field).into(),
+                    label: filters::label(field).into(),
+                    value: value.unwrap_or_else(|| tr("Any")).into(),
+                    active: value.is_some(),
                 });
-            };
-            if !facets.genres.is_empty() || filter.genre.is_some() {
-                add("genre", filter.genre.clone());
-            }
-            if !facets.years.is_empty() || filter.year_from > 0 {
-                add("year", (filter.year_from > 0).then(|| filter.year_from.to_string()));
-            }
-            if !facets.groupings.is_empty() || filter.grouping.is_some() {
-                add("grouping", filter.grouping.clone());
-            }
-            if !facets.moods.is_empty() || filter.mood.is_some() {
-                add("mood", filter.mood.clone());
-            }
-            if albums && (!facets.release_types.is_empty() || filter.release_type.is_some()) {
-                add("release_type", filter.release_type.clone());
-            }
-            if albums && (facets.has_compilations || filter.compilation.is_some()) {
-                add("compilation", filter.compilation.map(|c| words::compilations(c).into()));
-            }
+            });
             ui.set_meta_filter_rows(ModelRc::new(VecModel::from(rows)));
         }
     }
@@ -6302,67 +6118,33 @@ impl App {
     }
 
     fn apply_meta_filter_value(&mut self, value: &str) {
-        let Some(field) = self.filter_picking.take() else { return };
-        self.filter_query.clear();
-        let filter = if self.filter_for_albums { &mut self.albums_filter } else { &mut self.songs_filter };
-        let opt = (!value.is_empty()).then(|| value.to_string());
-        match field.as_str() {
-            "genre" => filter.genre = opt,
-            "year" => {
-                let y = value.parse::<u32>().unwrap_or(0);
-                (filter.year_from, filter.year_to) = (y, y);
-            }
-            "grouping" => filter.grouping = opt,
-            "mood" => filter.mood = opt,
-            "release_type" => filter.release_type = opt,
-            "compilation" => filter.compilation = match value {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => None,
-            },
-            _ => {}
-        }
+        let Some((field, _)) = self.filter_picking.take() else { return };
+        field.set(&mut self.filter_mut(self.filter_list).fields, value);
         self.show_meta_filter_dialog();
-        if self.filter_for_albums {
-            self.reload_albums();
-        } else {
-            self.read_songs();
-        }
+        self.reload_filtered(self.filter_list);
     }
 
-    fn remove_meta_filter(&mut self, albums: bool, field: &str) {
-        let filter = if albums { &mut self.albums_filter } else { &mut self.songs_filter };
+    fn remove_meta_filter(&mut self, list: FilterList, field: &str) {
+        let filter = self.filter_mut(list);
         match field {
-            "favorites" if albums => self.albums_favorites = false,
-            "favorites" => self.songs_favorites = false,
-            "genre" => filter.genre = None,
-            "year" => (filter.year_from, filter.year_to) = (0, 0),
-            "grouping" => filter.grouping = None,
-            "mood" => filter.mood = None,
-            "release_type" => filter.release_type = None,
-            "compilation" => filter.compilation = None,
-            _ => return,
+            "favorites" => filter.favorites = false,
+            _ => {
+                let Some(field) = filters::field(field) else { return };
+                field.set(&mut filter.fields, "");
+            }
         }
-        if self.ui().get_meta_filter_open() && self.filter_for_albums == albums {
+        if self.ui().get_meta_filter_open() && self.filter_list == list {
             self.show_meta_filter_dialog();
         }
-        if albums {
-            self.reload_albums();
-        } else {
-            self.read_songs();
-        }
+        self.reload_filtered(list);
     }
 
     fn clear_meta_filter(&mut self) {
-        if self.filter_for_albums {
-            (self.albums_filter, self.albums_favorites) = (LibraryFilter::default(), false);
-            self.reload_albums();
-        } else {
-            (self.songs_filter, self.songs_favorites) = (LibraryFilter::default(), false);
-            self.read_songs();
-        }
+        let filter = self.filter_mut(self.filter_list);
+        filter.fields = LibraryFilter::default();
+        filter.favorites = false;
+        self.reload_filtered(self.filter_list);
         self.filter_picking = None;
-        self.filter_query.clear();
         self.show_meta_filter_dialog();
     }
 
@@ -6370,7 +6152,7 @@ impl App {
     fn shuffle_library(&self, albums: bool) {
         let Some(s) = &self.session else { return };
         let (play, tx) = (s.pending_play(), self.tx.clone());
-        let listed = (!albums).then(|| (self.songs_favorites, self.locked(&self.songs_filter)));
+        let listed = (!albums).then(|| self.list_filter(&self.browse.song_filter));
         nori_host::spawn("nori-shuffle", move || {
             if let Err(text) = play_shuffled(play, listed) {
                 tx.send(Msg::Note { text, error: true });
@@ -6444,8 +6226,8 @@ impl App {
     fn stands(&self, req: &Req) -> bool {
         let Req::Page(page) = req else { return false };
         match page {
-            PageAsk::Albums { .. } => !self.lists.albums.is_empty(),
-            PageAsk::Artists => !self.lists.artists.is_empty(),
+            PageAsk::Albums { .. } => !self.browse.albums.is_empty(),
+            PageAsk::Artists => !self.browse.artists.is_empty(),
             PageAsk::Playlists => !self.lists.playlists.is_empty(),
             PageAsk::Genres => !self.lists.genres.is_empty(),
             PageAsk::Songs { .. } | PageAsk::Favorites => !self.songs.is_empty(),
@@ -6508,7 +6290,7 @@ impl App {
         ui.set_artist_chosen(id.as_str().into());
         ui.set_artist_chosen_source(source.clone().unwrap_or_default().into());
         self.chosen_artist_source = source.clone();
-        let name = self.lists.artists.iter().find(|a| a.id == id && a.source == source).map_or("", |a| a.name.as_str());
+        let name = self.browse.artists.iter().find(|a| a.id == id && a.source == source).map_or("", |a| a.name.as_str());
         ui.set_artist_name(name.into());
         ui.set_artist_caption("".into());
         ui.set_artist_shelves(ModelRc::default());
@@ -6703,8 +6485,8 @@ impl App {
             if let Some(after) = self.history_pages.ask() {
                 self.load(Req::Page(PageAsk::History(after)));
             }
-        } else if let Some(offset) = self.song_pages.ask() {
-            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset, filter: self.locked(&self.songs_filter) }));
+        } else {
+            self.next_song_page();
         }
     }
 
@@ -6720,7 +6502,7 @@ impl App {
         }
         match s.search_typed_soon(text) {
             Some(view) => self.show_search(view),
-            // The index is busy: its answer replaces what is shown (`Msg::Search`).
+            // The index is busy: its answer replaces what is shown (`Said::Search`).
             None => {
                 ui.set_search_blank(false);
                 ui.set_search_query(query.as_str().into());
@@ -6764,32 +6546,25 @@ impl App {
     }
 
     fn show_search(&mut self, v: SearchView) {
-        self.search_turn = v.turn;
         let ui = self.ui();
         if v.query.trim().is_empty() {
             let recent = self.session.as_ref().and_then(|s| s.core.search_history().ok()).unwrap_or_default();
             ui.set_recent_searches(ModelRc::new(VecModel::from(recent.into_iter().map(SharedString::from).collect::<Vec<_>>())));
         }
-        let page = search_shown(&ui, v);
+        self.search_page = search_shown(&ui, v);
         if let Some(t) = &self.top {
             t.set_search_busy(ui.get_search_busy());
         }
-        self.search_songs = Rc::new(page.songs);
-        self.search_found = page.found;
-        self.search_layout = page.layout;
-        self.search_kinds = page.kinds;
-        self.search_preview = page.preview;
-        self.search_groups = page.groups;
         self.show_search_songs();
     }
 
     fn search_kind(&self) -> Option<nori_core::search::SearchKind> {
-        (self.ui().get_search_chip() as usize).checked_sub(1).and_then(|i| self.search_kinds.get(i).copied())
+        (self.ui().get_search_chip() as usize).checked_sub(1).and_then(|i| self.search_page.kinds.get(i).copied())
     }
 
     /// Kind chip `i` picked (0 All): its results shown whole, in place.
     fn search_chip(&mut self, i: usize) {
-        let kind = i.checked_sub(1).and_then(|k| self.search_kinds.get(k).copied());
+        let kind = i.checked_sub(1).and_then(|k| self.search_page.kinds.get(k).copied());
         let Some(s) = &self.session else { return };
         let next = kind.filter(|&k| Some(k) != self.search_kind());
         self.history.moved(self.here(), Spot::of(&self.ui()), &Where::Search(self.ui().get_search_query().into(), next));
@@ -6849,7 +6624,7 @@ impl App {
     /// Tab (`by` 1) or Shift+Tab (-1) in the field on the search page: the next or the previous chip, round
     /// the ends.
     fn search_chip_step(&mut self, by: i32) {
-        let n = self.search_kinds.len() as i32 + 1;
+        let n = self.search_page.kinds.len() as i32 + 1;
         if n > 1 {
             self.search_chip((self.ui().get_search_chip() + by).rem_euclid(n) as usize);
         }
@@ -6858,15 +6633,15 @@ impl App {
     /// The top result opened (a song plays), or played.
     fn search_top(&mut self, play: bool) {
         use nori_core::search::SearchKind;
-        let Some(top) = self.search_layout.top else { return };
+        let Some(top) = self.search_page.top else { return };
         self.search_used();
         if top.kind == SearchKind::Songs {
-            if let Some(song) = self.search_found.songs.get(top.at as usize).cloned() {
+            if let Some(song) = self.search_page.found.songs.get(top.at as usize).cloned() {
                 self.play_found(song);
             }
             return;
         }
-        let card = top_card(&self.search_found, top);
+        let card = top_card(&self.search_page.found, top);
         if !play {
             return self.open_card(card);
         }
@@ -6948,7 +6723,7 @@ impl App {
             top.invoke_end_search();
         }
         let card = ui.get_search_preview().row_data(i).unwrap_or_default();
-        let line = self.search_preview.get(i).copied();
+        let line = self.search_page.preview.get(i).copied();
         // Opening a collection records its query in open_page. A song keeps the query itself.
         if matches!(line, Some(Hit::All)) {
             self.search_used();
@@ -6995,70 +6770,59 @@ impl App {
         }
     }
 
-    fn list_song(&self, list: i32, i: usize) -> Option<Song> {
-        match list {
-            0 => self.page_songs.get(i),
-            1 => self.songs.get(i),
-            3 => self.queue.as_ref().and_then(|q| q.songs.get(i)).map(|s| &**s),
-            4 => self.preview_song(i),
-            5 => self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)).and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)),
-            6 => self.folders.songs.get(i),
-            GROUP_LISTS.. => self.group_songs(list).get(i),
-            _ => self.search_songs.get(i),
-        }
-        .cloned()
-    }
-
-    /// Song `id`, drawn at row `i` of `list`, and its index there now ([`nori_core::menus::held_at`]). The
-    /// preview's and the song cards' (4, 5) are found by their row.
-    fn list_song_of(&self, list: i32, i: usize, id: &str) -> Option<(usize, Song)> {
-        let songs: &[Song] = match list {
-            0 => &self.page_songs,
-            1 => &self.songs,
+    /// Resolve Slint's list number once, keeping the index when the same song occurs twice.
+    fn list_song_of(&self, list: i32, i: usize, id: &str) -> Option<(usize, &Song, RowPlay<'_>)> {
+        use nori_core::menus::held_at;
+        let (songs, play): (&[Song], _) = match list {
+            0 => (&self.page_songs, RowPlay::Page),
+            1 => (&self.songs, RowPlay::Library),
+            2 => (&self.search_page.songs, RowPlay::Search),
             3 => {
-                let songs = self.queue.as_ref().map_or(&[][..], |q| &q.songs[..]);
-                let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
-                return Some((at, Song::clone(&songs[at])));
+                let songs = &self.queue.as_ref()?.songs;
+                let at = held_at(songs, i, |s| s.id == id)?;
+                return Some((at, &songs[at], RowPlay::Queue));
             }
-            4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
-            6 => &self.folders.songs,
-            GROUP_LISTS.. => self.group_songs(list),
-            _ => &self.search_songs,
+            4 => return Some((i, self.preview_song(i)?, RowPlay::Search)),
+            5 => {
+                let (id, source) = self.card_song.as_ref()?;
+                let (shelf, at) = self.shelf_song_at(id, source)?;
+                let songs = self.shelf_songs_of(shelf);
+                return Some((at, songs.get(at)?, RowPlay::Shelf(songs)));
+            }
+            6 => (&self.folders.songs, RowPlay::Folder),
+            GROUP_LISTS.. => (&self.search_page.groups.get((list - GROUP_LISTS) as usize)?.songs, RowPlay::Search),
+            _ => return None,
         };
-        let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
-        Some((at, songs[at].clone()))
+        let at = held_at(songs, i, |s| s.id == id)?;
+        Some((at, &songs[at], play))
     }
 
     /// The song at line `i` of the search field's preview.
     fn preview_song(&self, i: usize) -> Option<&Song> {
-        match *self.search_preview.get(i)? {
-            Hit::Song { group: None, at } => self.search_found.songs.get(at),
-            Hit::Song { group: Some(g), at } => self.search_groups.get(g)?.songs.get(at),
+        match *self.search_page.preview.get(i)? {
+            Hit::Song { group: None, at } => self.search_page.found.songs.get(at),
+            Hit::Song { group: Some(g), at } => self.search_page.groups.get(g)?.songs.get(at),
             _ => None,
         }
-    }
-
-    /// The songs of the plugin's group that is `list` ([`GROUP_LISTS`]).
-    fn group_songs(&self, list: i32) -> &[Song] {
-        self.search_groups.get((list - GROUP_LISTS) as usize).map_or(&[], |g| g.songs.as_slice())
     }
 
     /// The menu of song `id` at row `i` of `list`, made as it opens. A song of a playlist the profile may
     /// change also offers to take it out, after Add to playlist.
     fn song_menu(&self, list: i32, i: usize, id: &str) -> ModelRc<SongGo> {
-        let Some((i, one)) = self.list_song_of(list, i, id) else { return ModelRc::default() };
-        // The page's own songs are list 0: their menu leaves out the page's album or artist.
+        let Some((_, one, play)) = self.list_song_of(list, i, id) else { return ModelRc::default() };
+        // The page's own songs leave out the page's album or artist.
+        let on_page = matches!(play, RowPlay::Page);
         let ui = self.ui();
-        let page = (list == 0).then(|| ui.get_page_id().to_string()).filter(|id| !id.is_empty()).and_then(|id| match ui.get_page_kind() {
+        let page = on_page.then(|| ui.get_page_id().to_string()).filter(|id| !id.is_empty()).and_then(|id| match ui.get_page_kind() {
             PageLayout::Album => Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, id)),
             PageLayout::Artist => Some(nori_core::PageOrigin::new(nori_core::OriginKind::Artist, id)),
             PageLayout::List => None,
         });
-        let mut lines = self.menu_lines(one, false, page);
+        let mut lines = self.menu_lines(one.clone(), false, page);
         // A sorted or filtered playlist still offers removal at the original position.
-        if list == 0 && self.rows_editable() && i < self.page_songs.len() {
+        if on_page && self.rows_editable() {
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
-            lines.insert(at, SongGo { title: words::remove_from_playlist().into(), kind: 18, place: SongPlace::Main, enabled: true, ..Default::default() });
+            lines.insert(at, SongGo { title: tr("Remove from playlist").into(), kind: 18, place: SongPlace::Main, enabled: true, ..Default::default() });
         }
         ModelRc::new(VecModel::from(lines))
     }
@@ -7145,42 +6909,37 @@ impl App {
 
     /// Plays song `id` at row `i` of `list` (`how` -1), or does its menu's line `how` (`SongGo::kind`).
     fn song(&mut self, list: i32, i: usize, id: &str, how: i32) {
-        if list == 5 {
-            if let Some((shelf, at)) = self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)) {
-                self.home_song(shelf, at, how);
-            }
-            return;
-        }
-        let Some((i, one)) = self.list_song_of(list, i, id) else { return };
-        // A queue jump or menu action only needs this row, even on a long playlist.
+        let Some((at, song, play)) = self.list_song_of(list, i, id) else { return };
         match how {
-            18 => return self.remove_playlist_song(i),
-            -1 if list == 3 => return self.on_session(|s| s.jump(i)),
-            -1 if list == 2 || list == 4 || list >= GROUP_LISTS => {
-                self.search_used();
-                return self.play_found(one);
-            }
-            -1 => {}
-            _ => return self.song_act(one, how),
-        }
-        let (songs, origin) = match list {
-            0 => (self.page_songs.to_vec(), self.page_fetch.as_ref().map(Fetch::origin)),
-            1 => {
-                let kind = if self.ui().get_view() == View::Downloads { nori_core::OriginKind::Downloads } else { nori_core::OriginKind::Songs };
-                (self.songs.to_vec(), Some(nori_core::PageOrigin::new(kind, "")))
-            }
-            6 => (self.folders.songs.to_vec(), self.folders.selected().map(|(_, id)| nori_core::PageOrigin::new(nori_core::OriginKind::Folder, id.clone()))),
-            _ => (self.search_songs.to_vec(), None),
-        };
-        if list == 0 && matches!(self.page_fetch, Some(Fetch::Album(..) | Fetch::DownloadedAlbum(..))) {
-            self.on_session(|s| { s.keep_playing(songs, i, origin); });
-        } else {
-            self.on_session(|s| s.play(songs, i, false, origin));
+            18 if matches!(play, RowPlay::Page) => self.remove_playlist_song(at),
+            -1 => self.on_session(|s| match play {
+                RowPlay::Queue => s.jump(at),
+                RowPlay::Search => {
+                    s.search_used();
+                    self.play_found(song.clone());
+                }
+                RowPlay::Page => {
+                    let origin = self.page_fetch.as_ref().map(Fetch::origin);
+                    if matches!(self.page_fetch, Some(Fetch::Album(..) | Fetch::DownloadedAlbum(..))) {
+                        s.keep_playing(self.page_songs.to_vec(), at, origin);
+                    } else {
+                        s.play(self.page_songs.to_vec(), at, false, origin);
+                    }
+                }
+                RowPlay::Library => {
+                    let kind = if self.ui().get_view() == View::Downloads { nori_core::OriginKind::Downloads } else { nori_core::OriginKind::Songs };
+                    s.play(self.songs.to_vec(), at, false, Some(nori_core::PageOrigin::new(kind, "")));
+                }
+                RowPlay::Folder => {
+                    let origin = self.folders.selected().map(|(_, id)| nori_core::PageOrigin::new(nori_core::OriginKind::Folder, id.clone()));
+                    s.play(self.folders.songs.to_vec(), at, false, origin);
+                }
+                RowPlay::Shelf(songs) => s.play(songs.to_vec(), at, false, None),
+            }),
+            _ => self.song_act(song.clone(), how),
         }
     }
 
-    /// Song `i` of Home's section `shelf`: played with the section's songs after it (`how` -1), or its menu's
-    /// line `how` (`SongGo::kind`).
     /// Shows Home's section `shown-shelf` whole: a source's feed shelf as it is, a row of the profile's from
     /// its first page (the shelf's own, shown meanwhile), then a page after another as the grid nears its end.
     fn row_open(&mut self) -> Option<Req> {
@@ -7238,40 +6997,38 @@ impl App {
         ui.set_shelf_more(more);
     }
 
-    fn home_song(&mut self, shelf: usize, i: usize, how: i32) {
-        let songs = self.shelf_songs_of(shelf);
-        let Some(one) = songs.get(i).cloned() else { return };
+    fn shelf_song(&mut self, list: fn(&Self, usize) -> &[Song], shelf: i32, i: i32, how: i32) {
+        let songs = list(self, shelf.max(0) as usize);
+        let at = i.max(0) as usize;
+        let Some(song) = songs.get(at) else { return };
         match how {
-            -1 => {
-                let songs = songs.to_vec();
-                self.on_session(|s| s.play(songs, i, false, None));
-            }
-            _ => self.song_act(one, how),
+            -1 => self.on_session(|s| s.play(songs.to_vec(), at, false, None)),
+            _ => self.song_act(song.clone(), how),
         }
     }
 
-    /// The songs of Home's shelf `shelf`: on its Show all, all its pages that have come.
+    fn shelf_menu(&self, song: Option<&Song>) -> ModelRc<SongGo> {
+        song.map_or_else(ModelRc::default, |one| ModelRc::new(VecModel::from(self.menu_lines(one.clone(), false, None))))
+    }
+
+    fn open_shelf(&self) -> Option<&RowView> {
+        self.row_view.as_ref().filter(|_| self.ui().get_view() == View::Shelf)
+    }
+
     fn shelf_songs_of(&self, shelf: usize) -> &[Song] {
-        match self.row_view.as_ref().filter(|v| v.at == shelf && self.ui().get_view() == View::Shelf) {
+        match self.open_shelf().filter(|v| v.at == shelf) {
             Some(v) => &v.songs,
             None => self.shelf_songs.get(shelf).map_or(&[], Vec::as_slice),
         }
     }
 
-    /// Song card `id` of `source`'s shelf and place there. Several shelves may hold the song: the one shown
-    /// whole is meant while it is.
+    /// The same song may occur on several shelves. Prefer the one shown whole.
     fn shelf_song_at(&self, id: &str, source: &str) -> Option<(usize, usize)> {
-        if let Some(v) = self.row_view.as_ref().filter(|_| self.ui().get_view() == View::Shelf) {
-            return Some((v.at, v.songs.iter().position(|s| s.id == id && card_source(&s.source) == source)?));
+        let matches = |s: &Song| s.id == id && s.source.as_deref().unwrap_or_default() == source;
+        if let Some(v) = self.open_shelf() {
+            return Some((v.at, v.songs.iter().position(matches)?));
         }
-        (0..self.shelf_songs.len()).find_map(|shelf| Some((shelf, self.shelf_songs_of(shelf).iter().position(|s| s.id == id && card_source(&s.source) == source)?)))
-    }
-
-    fn home_song_menu(&self, shelf: usize, i: usize) -> ModelRc<SongGo> {
-        match self.shelf_songs.get(shelf).and_then(|v| v.get(i)) {
-            Some(one) => ModelRc::new(VecModel::from(self.menu_lines(one.clone(), false, None))),
-            None => ModelRc::default(),
-        }
+        self.shelf_songs.iter().enumerate().find_map(|(shelf, songs)| Some((shelf, songs.iter().position(matches)?)))
     }
 
     fn plays_here(&self, s: &Session) -> bool {
@@ -7318,7 +7075,7 @@ impl App {
             12 | 19 => {
                 let done = self.session.as_ref().is_some_and(|s| s.core.mix_excluded_set(nori_core::Keyed::key(&one), how == 12).is_ok());
                 if done {
-                    self.say(if how == 12 { words::excluded_from_mixes() } else { words::back_in_mixes() }, false);
+                    self.say(if how == 12 { tr("Left out of mixes") } else { tr("Back in mixes") }, false);
                 }
             }
             13 => self.ask_share(nori_core::share::ShareKind::Song, one.source.clone(), one.id.clone(), &one.title, &one.artist, &one.cover_art.clone().unwrap_or_default()),
@@ -7343,7 +7100,7 @@ impl App {
                 self.mix_details();
                 if self.plugins_fill(nori_plugins::Place::SongInfo) {
                     let (host, tx) = (self.plugin_host().clone(), self.tx.clone());
-                    nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, crate::i18n_gen::language().into())) }));
+                    nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, nori_words::language().into())) }));
                 }
             }
             k if k >= PLUGIN_SCALE => {
@@ -7366,7 +7123,7 @@ impl App {
     }
 
     fn lyrics_caption(&self, lyrics: &crate::lyrics::SongLyrics) -> SharedString {
-        if lyrics.is_empty() { words::no_lyrics_for_song().into() } else { lyrics.credit(&|id| self.plugin_name(id)).into() }
+        if lyrics.is_empty() { tr("No lyrics for this song").into() } else { lyrics.credit(&|id| self.plugin_name(id)).into() }
     }
 
     /// Fills the lyrics' sheet from the lyrics shown, opening it when `open`.
@@ -7384,7 +7141,7 @@ impl App {
     }
 
     /// The lyrics shown a step sooner (`dir` > 0), later (< 0) or back to the check's timing (0); they
-    /// come back as [`Msg::Lyrics`].
+    /// come back as [`Said::Lyrics`].
     fn lyrics_nudge(&mut self, dir: i32) {
         if let Some(s) = &self.session {
             s.lyrics_nudge(dir);
@@ -7415,7 +7172,7 @@ impl App {
             LyricsNow::Looking { .. } => {
                 self.lyrics = None;
                 ui.set_lyrics_active(-1);
-                ui.set_lyrics_note(crate::i18n_gen::tr("Looking for lyrics…").into());
+                ui.set_lyrics_note(tr("Looking for lyrics…").into());
                 ui.set_lyrics_waiting(true);
             }
             LyricsNow::Failed { .. } | LyricsNow::NoSong => {
@@ -7472,7 +7229,7 @@ impl App {
     /// says, signed in to that source as its user, by that source's rules.
     fn editable(&self, p: &nori_core::Playlist) -> bool {
         let Some(s) = &self.session else { return false };
-        let user = self.source_profile(&p.source).map(|sv| sv.user).unwrap_or_default();
+        let user = self.root.app.settings.prefs(|prefs| prefs.source_profile(p.source.as_deref()).map(|sv| sv.user.clone()).unwrap_or_default());
         s.client.playlist_editable_in(p, &user)
     }
 
@@ -7485,10 +7242,10 @@ impl App {
         }
         match to {
             Ok(i) => {
-                let Some(c) = self.picker.get(i) else { return };
-                let (playlist, songs) = (c.playlist.clone(), c.adds.clone());
-                let done = words::added_to_playlist(&playlist.name);
-                self.playlist_change(playlist, PlaylistEditRequest::Add { songs }, done);
+                let Some(c) = std::mem::take(&mut self.picker).into_iter().nth(i) else { return };
+                let done = words::added_to_playlist(&c.playlist.name);
+                let songs = c.added(songs);
+                self.playlist_change(c.playlist, PlaylistEditRequest::Add { songs }, done);
             }
             Err(name) => {
                 let name = name.trim().to_string();
@@ -7525,7 +7282,7 @@ impl App {
     /// A picked file's lists: none is said, one is reviewed, several are offered to choose from.
     fn import_file_read(&mut self, mut lists: Vec<nori_core::m3u::ImportList>) {
         match lists.len() {
-            0 => self.say(words::import_file_empty(), true),
+            0 => self.say(tr("No playlists in this file"), true),
             1 => {
                 self.import_opened();
                 self.import_review(lists.remove(0), false);
@@ -7736,7 +7493,7 @@ impl App {
     fn sync_playlist(&mut self) {
         let Some(p) = self.page_playlist().cloned() else { return };
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
-        self.say(words::syncing(), false);
+        self.say(tr("Syncing…"), false);
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-sync", move || tx.send(Msg::Synced(p.clone(), handle.playlist_import_update(p))));
     }
@@ -7755,7 +7512,7 @@ impl App {
                     self.review_shown();
                 }
             }
-            Ok(ImportUpdated::Unreadable) => self.say(words::sync_unreadable(), true),
+            Ok(ImportUpdated::Unreadable) => self.say(tr("Its link no longer shows this playlist"), true),
             // Syncing by itself already: its page is read again once it ends.
             Ok(ImportUpdated::Busy) => {}
             Err(e) => self.say(&words::sync_failed(&words::net_error(&e)), true),
@@ -7791,26 +7548,12 @@ impl App {
 
     /// The playlist shown, while the profile may change it.
     fn page_playlist(&self) -> Option<&nori_core::Playlist> {
-        match &self.page {
-            Some(PageShown::Playlist { editable, .. }) => editable.as_ref(),
-            _ => None,
-        }
+        self.page_order().filter(|o| o.access != PlaylistAccess::ReadOnly).map(|o| &o.playlist)
     }
 
-    /// The order the playlist page's songs show in, once read.
     fn page_order(&self) -> Option<&PlaylistShown> {
-        match &self.page {
-            Some(PageShown::Playlist { order, .. }) => order.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// The page's songs as the playlist itself holds them, and where shown row `row` stands among them;
-    /// none for a row the page does not show.
-    fn own_songs(&self, row: usize) -> Option<(Vec<&Song>, usize)> {
-        let Some(o) = self.page_order() else { return (row < self.page_songs.len()).then(|| (self.page_songs.iter().collect(), row)) };
-        let &at = o.places.get(row)?;
-        Some((in_own_order(self.page_songs.iter(), &o.places), at as usize))
+        let PageShown::Playlist(order) = self.page.as_ref()? else { return None };
+        order.as_deref()
     }
 
     /// The playlist page's orders in its menu ([`PlaylistShown`]), none on another page or where the core
@@ -7829,7 +7572,7 @@ impl App {
     /// (`playlist_song_order_picked`), kept for this playlist; the rows slide to their new places.
     fn sort_page(&mut self, at: usize) {
         use nori_core::browse::{playlist_song_order_kept, playlist_song_order_picked, playlist_songs_in_order};
-        let Some(PageShown::Playlist { order: Some(o), .. }) = &mut self.page else { return };
+        let Some(PageShown::Playlist(Some(o))) = &mut self.page else { return };
         let Some(&picked) = o.sorts.get(at) else { return };
         o.order = playlist_song_order_picked(o.order, picked);
         let kept = playlist_song_order_kept(o.playlist.clone(), o.order);
@@ -7845,7 +7588,7 @@ impl App {
 
     /// Whether the playlist page's rows can be moved and taken out.
     fn rows_editable(&self) -> bool {
-        self.page_playlist().is_some() && self.ui().get_page_editable() && self.page_order().is_some_and(|o| o.rows_editable)
+        self.ui().get_page_editable() && self.page_order().is_some_and(|o| o.access == PlaylistAccess::All)
     }
 
     fn can_reorder_playlist(&self) -> bool {
@@ -7869,19 +7612,19 @@ impl App {
         moved.insert(to as usize, song);
         self.newer_songs(moved);
         self.show_page_rows(&[]);
-        self.playlist_change(p, PlaylistEditRequest::Move { songs, from, to }, words::moved().into());
+        self.playlist_change(p, PlaylistEditRequest::Move { songs, from, to }, tr("Moved").into());
     }
 
     fn remove_playlist_song(&mut self, row: usize) {
         if !self.rows_editable() {
             return;
         }
-        let Some(p) = self.page_playlist().cloned() else { return };
-        let Some((own, index)) = self.own_songs(row) else { return };
-        let songs = nori_core::sources::playlist_row_ids(&p, own);
+        let Some(o) = self.page_order() else { return };
+        let Some(&index) = o.places.get(row) else { return };
+        let p = o.playlist.clone();
+        let songs = nori_core::sources::playlist_row_ids(&p, in_own_order(self.page_songs.iter(), &o.places));
         let done = words::removed_from_playlist(&p.name);
-        let edit = PlaylistEditRequest::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
-        self.playlist_change(p, edit, done);
+        self.playlist_change(p, PlaylistEditRequest::Edit { songs, index, edit: PlaylistEdit::Remove }, done);
     }
 
     fn save_playlist(&mut self, card: Card, name: &str) {
@@ -7892,7 +7635,7 @@ impl App {
         self.ui().set_rename_open(false);
         let p = card_playlist(&card);
         let cover = self.picked_cover.take();
-        let (done, name) = (crate::i18n_gen::tr("Playlist saved").into(), name.to_string());
+        let (done, name) = (tr("Playlist saved").into(), name.to_string());
         self.playlist_change(p, PlaylistEditRequest::Details { name, cover }, done);
     }
 
@@ -7974,8 +7717,8 @@ impl App {
 
     fn preview_playlist_page(&mut self, press: &PlaylistWrite, ask: &PageAsk, deleted: bool) {
         let ui = self.ui();
-        let Some(PageShown::Playlist { order: Some(shown), imported, .. }) = &self.page else { return };
-        if !shown.rows_editable || playlist_ask(&shown.playlist) != *ask {
+        let Some(PageShown::Playlist(Some(shown))) = &self.page else { return };
+        if shown.access != PlaylistAccess::All || playlist_ask(&shown.playlist) != *ask {
             return;
         }
         if deleted {
@@ -7984,7 +7727,7 @@ impl App {
             ui.set_page_reorderable(false);
             return;
         }
-        let mut detail = shown.detail(&self.page_songs, *imported, ui.get_page_filling());
+        let mut detail = shown.detail(&self.page_songs, ui.get_page_filling());
         if press.preview_detail(&mut detail) {
             self.data(Req::Page(ask.clone()), Ok(Data::Page(PageGot::Playlist(Box::new(detail)))));
         }
@@ -8046,7 +7789,7 @@ impl App {
                 }
                 _ => s.load(Req::Page(PageAsk::Playlists)),
             }
-            if !self.search_found.playlists.is_empty() || self.search_groups.iter().any(|g| g.playlists) {
+            if !self.search_page.found.playlists.is_empty() || self.search_page.groups.iter().any(|g| g.playlists) {
                 s.search_server(ui.get_search_query().to_string());
             }
         });
@@ -8418,7 +8161,7 @@ impl App {
             ProfilePart::AddMember => {
                 let prefs = settings.current().unwrap_or_default();
                 let places = crate::settings::member_places(&self.plugged, &prefs, self.kinds(), &id);
-                return self.ask_place(crate::i18n_gen::tr("Add profiles"), places, "");
+                return self.ask_place(tr("Add profiles"), places, "");
             }
             ProfilePart::Sync if on => nori_host::profile_look(settings, &id, |p| p.sync_off = false),
             // A profile the other devices have: asked whether they keep it.
@@ -8451,7 +8194,7 @@ impl App {
             Ok(nori_host::desktop::ProfileRemoved::Last) => self.choose_provider(),
             Err(e) => {
                 nori_core::alog::info(&format!("removing a profile: {e}"));
-                self.say(crate::i18n_gen::tr("Could not save the profiles."), true);
+                self.say(tr("Could not save the profiles."), true);
                 // Still saved: it opens again.
                 if let Some(p) = active {
                     self.open(p, None);
@@ -8520,7 +8263,7 @@ impl App {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = prefs.servers.iter().find(|s| &s.id == id) else { return };
         let name = words::server_called(profile, self.kinds());
-        self.ask_sheet(&words::provider_sign_in(&name), &words::signed_you_out(&name), &format!("{}{id}", crate::settings::SIGN_IN_AGAIN), words::sign_in(), None, false);
+        self.ask_sheet(&words::provider_sign_in(&name), &words::signed_you_out(&name), &format!("{}{id}", crate::settings::SIGN_IN_AGAIN), tr("Sign in"), None, false);
     }
 
     /// A profile whose provider came to refuse to play without an account opens its account sheet, once.
@@ -8580,9 +8323,9 @@ impl App {
 
     /// Opens the waiting profile once its plugin runs.
     fn open_waiting(&mut self) {
-        match self.waiting.clone() {
-            Some(profile) if self.kinds().waits(profile.clone()).is_none() => self.open(profile, None),
-            _ => {}
+        match self.waiting.take() {
+            Some(profile) if self.kinds().profile_wait(&profile).is_none() => self.open(profile, None),
+            waiting => self.waiting = waiting,
         }
     }
 
@@ -8590,7 +8333,7 @@ impl App {
     fn waiting_line(&self) -> Option<String> {
         let profile = self.waiting.as_ref()?;
         let nori_core::settings::ServerKind::Plugin { id } = &profile.kind else { return None };
-        let wait = self.kinds().waits(profile.clone())?;
+        let wait = self.kinds().profile_wait(profile)?;
         let name = nori_plugins::plugin_display_name(id.clone(), self.plugged.cards.clone(), self.plugged.offers().to_vec());
         Some(words::profile_waits(&name, wait))
     }
@@ -8617,7 +8360,7 @@ impl App {
     /// Reads the plugins and repos again.
     fn plugins_read(&mut self) {
         let host = self.plugin_host().clone();
-        let lang = crate::i18n_gen::language();
+        let lang = nori_words::language();
         let mut cards = host.cards(lang.into());
         // What was installed since the repos were asked shows as installed.
         if let crate::settings::Shelf::Read(offers) = &mut self.plugged.shelf {
@@ -8739,7 +8482,7 @@ impl App {
 
     /// Album `id`'s rating as shown on its card menu.
     fn album_rating(&self, id: &str) -> i32 {
-        let listed = self.lists.albums.iter().find(|a| a.id == id).map_or(0, |a| a.user_rating);
+        let listed = self.browse.albums.iter().find(|a| a.id == id).map_or(0, |a| a.user_rating);
         self.session.as_ref().map_or(listed, |s| s.core.rating(id, listed)) as i32
     }
 
@@ -8747,7 +8490,7 @@ impl App {
     fn card_items(&self, kind: i32, id: &str, name: String) -> Option<nori_plugins::Items> {
         use nori_plugins::Items;
         Some(match kind {
-            0 => Items::Albums(vec![self.lists.albums.iter().find(|a| a.id == id).cloned().unwrap_or(nori_core::Album { id: id.into(), name, ..Default::default() })]),
+            0 => Items::Albums(vec![self.browse.albums.iter().find(|a| a.id == id).cloned().unwrap_or(nori_core::Album { id: id.into(), name, ..Default::default() })]),
             1 => Items::Artists(vec![nori_core::Artist { id: id.into(), name, ..Default::default() }]),
             2 => Items::Playlists(vec![self.lists.playlists.iter().find(|p| p.id == id).cloned().unwrap_or(nori_core::Playlist { id: id.into(), name, ..Default::default() })]),
             _ => return None,
@@ -8889,13 +8632,13 @@ impl App {
     /// What the ask sheet took for a backup: its file, then its password, which makes or restores it.
     fn backup_typed(&mut self, act: Act, text: String) {
         match act {
-            Act::Backup { restore } if !text.trim().is_empty() => self.ask_field(words::backup_password(), &crate::settings::backup_password(restore, text.trim()), true),
+            Act::Backup { restore } if !text.trim().is_empty() => self.ask_field(tr("The backup's password"), &crate::settings::backup_password(restore, text.trim()), true),
             Act::BackupPassword { restore: false, path } => {
                 let tx = self.tx.clone();
                 self.root.make_backup(path.into(), text, move |r| tx.send(Msg::BackedUp(r)));
             }
             Act::BackupPassword { restore: true, path } => {
-                self.welcome_restore(words::backup_working(), false, true);
+                self.welcome_restore(tr("Working…"), false, true);
                 let tx = self.tx.clone();
                 self.root.restore_backup(path.into(), text, move |r| tx.send(Msg::Restored(r.map(Box::new))));
             }
@@ -8926,7 +8669,7 @@ impl App {
         let unfinished = s.core.download_queue_counts().map_or(0, |c| c.waiting + c.failed);
         if nori_core::menus::stop_all_asks(unfinished) {
             let (title, note) = words::stop_all(unfinished);
-            self.ask_sheet(title, &note, words::STOP_ALL, words::stop_all_button(), None, false);
+            self.ask_sheet(title, &note, words::STOP_ALL, tr("Stop all"), None, false);
         } else {
             s.downloads_stop_all();
         }
@@ -8951,7 +8694,7 @@ impl App {
         ui.set_share_title(title.into());
         ui.set_share_line(line.into());
         ui.set_share_cover(cover.into());
-        ui.set_share_caption(words::share_lasts().to_uppercase().into());
+        ui.set_share_caption(tr("Link works for").to_uppercase().into());
         let lasts: Vec<SharedString> = ShareLasts::ALL.iter().map(|l| words::share_lasts_choice(*l).into()).collect();
         ui.set_share_lasts(ModelRc::new(VecModel::from(lasts)));
         ui.set_share_last(ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0) as i32);
@@ -9005,7 +8748,7 @@ impl App {
             return self.plugins_shown();
         }
         if let (PluginAct::Category, nori_plugins::Value::Choice(i)) = (&act, &v) {
-            let (all, _) = crate::settings::categories(&crate::settings::found(&self.plugged), None);
+            let (all, _) = nori_plugins::Offer::categories(&crate::settings::found(&self.plugged), None);
             self.plugged.category_shown = all.get(*i as usize).copied();
             return self.plugins_shown();
         }
@@ -9048,7 +8791,7 @@ impl App {
                     _ => host.act(id, row),
                 }
             }
-            PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), words::remove_plugin_note(), words::remove(), PluginAct::Remove(id)),
+            PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), tr("Its settings go with it."), words::remove(), PluginAct::Remove(id)),
             PluginAct::AllowPipes(id) => {
                 let Some(c) = self.plugged.cards.iter().find(|c| c.id == id) else { return };
                 let Some(package) = c.package_id.clone() else { return };
@@ -9066,7 +8809,7 @@ impl App {
                     };
                     let Some(file) = tx.picked(picked) else { return };
                     let preview = match file.to_str() {
-                        Some(path) => host.preview_file(path.into(), crate::i18n_gen::language().into()),
+                        Some(path) => host.preview_file(path.into(), nori_words::language().into()),
                         None => Err(nori_plugins::Refusal::Unreadable("Non-UTF-8 plugin path".into())),
                     };
                     tx.send(Msg::PluginPreview(preview));
@@ -9074,7 +8817,7 @@ impl App {
                 return;
             }
             PluginAct::AddRepo => {
-                self.ask_sheet(words::add_repo(), words::trust_repo(), &PluginAct::AddRepo.name(), words::add(), Some(""), false);
+                self.ask_sheet(tr("Add repo"), tr("This repo isn’t nori’s. Its plugins can do what their pages say; add it only if you trust it."), &PluginAct::AddRepo.name(), tr("Add"), Some(""), false);
                 let ui = self.ui();
                 ui.set_ask_placeholder(words::REPO_HINT.into());
                 ui.set_ask_stays(true);
@@ -9086,7 +8829,7 @@ impl App {
             }
             PluginAct::RenameRepo(url) => {
                 let Some(name) = self.plugged.repos.iter().find(|r| r.url == url).and_then(|r| r.name.clone()) else { return };
-                return self.ask_sheet(words::rename_repo(), "", &PluginAct::RenameRepo(url).name(), words::rename(), Some(name.as_str()), false);
+                return self.ask_sheet(tr("Rename repo"), "", &PluginAct::RenameRepo(url).name(), tr("Rename"), Some(name.as_str()), false);
             }
             PluginAct::Open(url) => return nori_host::desktop::open_in_browser(&url),
             PluginAct::Browser => return self.plugin_pages(|s| s.push(crate::settings::PluginPage::Browser)),
@@ -9134,7 +8877,7 @@ impl App {
                 }
                 self.plugged.getting = Some(id);
                 let tx = self.tx.clone();
-                nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, crate::i18n_gen::language().into())))));
+                nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, nori_words::language().into())))));
                 return self.plugins_shown();
             }
             PluginAct::AllowMobile(id) => host.allow_mobile_assets(id),
@@ -9171,7 +8914,7 @@ impl App {
             PluginAct::AddRepo if !text.trim().is_empty() && !self.plugged.adding_repo => {
                 self.plugged.adding_repo = true;
                 let ui = self.ui();
-                ui.set_ask_status(words::looking().into());
+                ui.set_ask_status(tr("Looking…").into());
                 ui.set_ask_failed(false);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-repo", move || tx.send(Msg::RepoAdded(nori_core::transport::block_on(host.add_repo(text)))));
@@ -9261,7 +9004,7 @@ impl App {
     /// and out, so nothing else opens.
     fn account_apart(&mut self, profile: SavedServer) {
         let tx = self.tx.clone();
-        match self.root.account(&profile, Box::new(move || tx.send(Msg::Pictured))) {
+        match self.root.account(&profile, Box::new(move || tx.send(Msg::Session(Said::Pictured)))) {
             Ok(account) => {
                 let offer = account.client().sign_in_offer();
                 self.apart = Some((account, profile));
@@ -9279,7 +9022,7 @@ impl App {
         let out = matches!(self.sign_in.shown, SignInShown::Offered { why: SignInWhy::Ended | SignInWhy::Blocked });
         let user = if out { String::new() } else { profile.user.clone() };
         let info = self.kinds().providers().into_iter().find(|i| i.kind == profile.kind);
-        let service = words::provider_of(self.kinds(), &profile.kind).name;
+        let service = words::provider_kind(self.kinds(), &profile.kind);
         let ui = self.ui();
         ui.set_signin_user(user.into());
         ui.set_signin_page_url(info.as_ref().and_then(|i| i.page()).unwrap_or_default().into());
@@ -9288,7 +9031,7 @@ impl App {
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
         let mut code = words::code_words(&service);
         if profile.kind == nori_core::settings::ServerKind::Jellyfin {
-            code.how = crate::i18n_gen::tr("In Jellyfin, open Quick Connect and enter this code.").into();
+            code.how = tr("In Jellyfin, open Quick Connect and enter this code.").into();
         }
         ui.set_signin_code_words(code);
         let paste = info.as_ref().is_some_and(|i| i.sign_in.contains(&nori_core::providers::SignIn::Paste));
@@ -9359,7 +9102,7 @@ impl App {
         saved || self.identities.iter().any(|i| i.picture.as_deref() == Some(id))
     }
 
-    /// A sync of the library started or ended ([`Msg::Syncing`]): followed, and once it ends the index's
+    /// A sync of the library started or ended ([`Said::Syncing`]): followed, and once it ends the index's
     /// counts read again while Settings is open.
     fn sync_said(&mut self) {
         self.follow_sync();
@@ -9404,7 +9147,7 @@ impl App {
             Some(p) => {
                 ui.set_work(work_card(p));
                 ui.set_working(true);
-                // Nothing moves until the session says so ([`Msg::Working`]).
+                // Nothing moves until the session says so ([`Said::Working`]).
                 if p.held() {
                     self.work.stop();
                 }
@@ -9468,7 +9211,7 @@ impl App {
         let Some(&kind) = nori_core::scrobblers::scrobbler_kinds().get(i) else { return };
         let fields: Vec<ScrobblerField> = nori_core::scrobblers::scrobbler_fields(kind).into_iter().map(|a| a.field).collect();
         let ui = self.ui();
-        let key = if fields.contains(&ScrobblerField::Token) { crate::i18n_gen::tr("User token") } else if fields.contains(&ScrobblerField::ApiKey) { crate::i18n_gen::tr("API key") } else { "" };
+        let key = if fields.contains(&ScrobblerField::Token) { tr("User token") } else if fields.contains(&ScrobblerField::ApiKey) { tr("API key") } else { "" };
         ui.set_scrobbler_key_label(key.into());
         ui.set_scrobbler_key_hidden(fields.contains(&ScrobblerField::Token));
         ui.set_scrobbler_asks_secret(fields.contains(&ScrobblerField::Secret));
@@ -9571,7 +9314,7 @@ impl App {
         ui.set_signin_page_url(start.as_str().into());
         ui.set_signin_link_note("".into());
         let tx = self.tx.clone();
-        let title = words::provider_sign_in(&words::provider_of(self.kinds(), &kind).name);
+        let title = words::provider_sign_in(&words::provider_kind(self.kinds(), &kind));
         let done = move |id, result: Result<Option<String>, _>| {
             tx.send(Msg::SignInWindowDone(id, result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)))));
         };
@@ -9649,8 +9392,8 @@ impl App {
         if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
             w.library_changed();
         }
-        self.albums_facets = None;
-        self.songs_facets = None;
+        self.browse.album_filter.facets = None;
+        self.browse.song_filter.facets = None;
         // Read again where the list is scrolled to and narrowed by kept.
         let view = self.ui().get_view();
         if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Radio | View::Favorites) {
@@ -9673,11 +9416,11 @@ impl App {
     fn join_jam(&mut self, link: String) {
         let ui = self.ui();
         if !nori_core::remote::is_invite(&link) {
-            return ui.set_join_error(words::not_an_invite().into());
+            return ui.set_join_error(tr("Not a Jam invite").into());
         }
         ui.set_join_busy(true);
         ui.set_join_error("".into());
-        let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.session.as_ref().and_then(|s| s.remote()), self.root.app.settings.clone());
+        let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.remote(), self.root.app.settings.clone());
         nori_host::spawn("nori-jam-join", move || {
             let joined = nori_host::jam_join(http, &settings, link, &nori_host::device_name(), remote);
             tx.send(Msg::Joined(joined.map_err(|e| words::jam_join_failed(&e))))
@@ -9690,16 +9433,14 @@ impl App {
         ui.set_join_busy(false);
         ui.set_join_open(false);
         ui.set_join_link("".into());
-        let guest = nori_host::jam_joined(&self.root.app.settings, pass, words::jam_guest());
+        let guest = nori_host::jam_joined(&self.root.app.settings, pass, tr("Jam"));
         self.open(guest, None);
     }
 
     /// Leaves the jam this guest is in, at once; the relay is told on the way.
     fn leave_jam(&mut self) {
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_leave();
-        }
-        self.left(words::jam_left());
+        self.on_remote(|r| r.jam_leave());
+        self.left(tr("You left the Jam"));
     }
 
     /// The guest profile is dropped, and the user's own opened again; `said` says why.
@@ -9720,9 +9461,39 @@ impl App {
         self.say(said, false);
     }
 
+    fn session_note(&mut self, note: Note) {
+        use words::net_error;
+        match note {
+            Note::Queued { next, songs } => self.say(&words::queued(next, songs as u64), false),
+            Note::Asked(song) => self.say(&tr("Asked the host for “{song}”").replace("{song}", &song), false),
+            Note::NothingToPlay => self.say(tr("Nothing to play"), false),
+            Note::SongsFailed(e) => self.say(&tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
+            Note::NothingToPutBack => self.say(tr("Nothing to put back"), false),
+            Note::Downloading(n) => self.say(&words::downloading(n as u64), false),
+            Note::DownloadFailed(e) => self.say(&tr("Could not download the library: {why}").replace("{why}", &e.to_string()), true),
+            Note::StarFailed(e) => self.say(&tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
+            Note::Indexing => self.say(tr("Filling the offline index…"), false),
+            Note::Indexed(t) => {
+                if self.ui().get_view() == View::Downloads {
+                    self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
+                }
+                self.say(&tr("Offline index: {songs}").replace("{songs}", &words::songs(t.songs as usize)), false);
+                self.library_changed();
+            }
+            Note::IndexStopped(e) => self.say(&tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
+            Note::CurveFailed(e) => self.say(&tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
+            Note::Done(chore) => self.say(match chore {
+                Chore::ClearDownloads => tr("Cleared the downloads"),
+                Chore::ClearStream => tr("Cleared the streamed music"),
+                Chore::ClearLyrics => tr("Cleared the lyrics found online"),
+                _ => tr("Cleared the covers"),
+            }, false),
+        }
+    }
+
     fn take(&mut self, m: Msg) {
         match m {
-            Msg::Engine(e) => {
+            Msg::Session(Said::Engine(e)) => {
                 match &e {
                     // A seek landed: the lyrics follow from the new place.
                     Event::Position { .. } => self.lyrics_step(true),
@@ -9766,12 +9537,12 @@ impl App {
             Msg::Cover { key, image, colours, shown } => self.cover(key, &image, colours, shown),
             Msg::NoCover(key) => self.art.borrow_mut().failed(key, Instant::now()),
             // A keystroke may have changed the field since the host sent this answer.
-            Msg::Search(v) => {
-                if v.turn >= self.search_turn && v.query == self.ui().get_search_query().as_str() {
+            Msg::Session(Said::Search(v)) => {
+                if v.turn >= self.search_page.turn && v.query == self.ui().get_search_query().as_str() {
                     self.show_search(v);
                 }
             }
-            Msg::Lyrics(now) => self.lyrics_now(now),
+            Msg::Session(Said::Lyrics(now)) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 self.logins_shown(f.rules.signed_out.clone());
                 self.accounts_needed(f.rules.needs_account.clone());
@@ -9789,7 +9560,7 @@ impl App {
             Msg::Note { text, error } => self.say(&text, error),
             Msg::ImportRead(serial, read) => self.import_read(serial, read),
             Msg::Synced(playlist, done) => self.synced(playlist, done),
-            Msg::Imported => self.imports_synced(),
+            Msg::Session(Said::Imported) => self.imports_synced(),
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
             Msg::ImportMade(serial, done) => self.import_made(serial, done),
             Msg::ImportFile(lists) => self.import_file_read(lists),
@@ -9806,13 +9577,7 @@ impl App {
             Msg::OutputPicker => self.devices_watched(),
             #[cfg(target_os = "macos")]
             Msg::WidgetOpen(route) => self.widget_open(route),
-            Msg::Indexed(text) => {
-                if self.ui().get_view() == View::Downloads {
-                    self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
-                }
-                self.say(&text, false);
-                self.library_changed();
-            }
+            Msg::Session(Said::Note(n)) => self.session_note(n),
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::Stations => {
                 if self.ui().get_view() == View::Radio {
@@ -9832,7 +9597,7 @@ impl App {
                     match choices {
                         Ok(picker) if picker.songs.is_empty() => {
                             ui.set_picker_open(false);
-                            self.say(crate::i18n_gen::tr("Nothing to play"), false);
+                            self.say(tr("Nothing to play"), false);
                         }
                         Ok(picker) => {
                             self.picking = picker.songs;
@@ -9853,14 +9618,22 @@ impl App {
             }
             Msg::Shared(None) => {
                 self.ui().set_share_busy(false);
-                self.say(words::share_failed(), true);
+                self.say(tr("The server made no link"), true);
             }
-            Msg::DownloadAsk(id, ask) => {
+            Msg::Session(Said::DownloadAsk(id, ask)) => {
                 let (title, note) = words::download_ask(&ask);
-                self.ask_sheet(&title, &note, &format!("{}{id}", words::DOWNLOAD_ASK), words::download(), None, false);
+                self.ask_sheet(&title, &note, &format!("{}{id}", words::DOWNLOAD_ASK), tr("Download"), None, false);
             }
-            Msg::Ask { text, action, arrival } => self.ask(&text, &action, Asked::Curve(arrival)),
-            Msg::Installer(update) => self.updates.offer(&self.ui(), update),
+            Msg::Session(Said::Curve { arrival, notice }) => {
+                let (text, action) = words::curve_notice(&notice);
+                self.ask(&text, action, Asked::Curve(arrival));
+            }
+            Msg::Session(Said::Update(found)) => match found {
+                UpdateFound::Installer(update) => self.updates.offer(&self.ui(), update),
+                UpdateFound::Newer { version, page } => self.ask(&tr("nori {version} is out").replace("{version}", &version), tr("Get it"), Asked::Page(page)),
+                UpdateFound::Latest(v) => self.say(&words::android_form(tr("You have the latest version (%1$s)"), &v), false),
+                UpdateFound::Failed(e) => self.say(&words::update_failed(&e), true),
+            },
             Msg::UpdateProgress(job, progress) => {
                 let ui = self.ui();
                 if let Some(s) = &self.session {
@@ -9869,8 +9642,7 @@ impl App {
                     }
                 }
             }
-            Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
-            Msg::AnalysisOffer(offer) => {
+            Msg::Session(Said::AnalysisOffer(offer)) => {
                 let (title, why, time) = words::analysis_offer(&offer);
                 let ui = self.ui();
                 ui.set_analysis_title(title.into());
@@ -9879,7 +9651,7 @@ impl App {
                 ui.set_analysis_heavy(offer.heavy);
                 ui.set_analysis_open(true);
             }
-            Msg::Reachable(Err(e)) => self.say(&e, true),
+            Msg::Session(Said::Reachable(Err(e))) => self.say(&words::net_error(&e), true),
             Msg::Opened(id) => {
                 if let Some(opened) = self.openings.take(id) {
                     self.opened(id, opened);
@@ -9890,19 +9662,20 @@ impl App {
                     self.on_session(|s| s.facts());
                 }
             }
-            Msg::NetworkBack => {
+            Msg::Session(Said::NetworkBack) => {
                 self.retry();
                 self.albums_wanted();
                 if self.art.borrow_mut().try_failed() {
                     self.covers_moved();
                 }
             }
-            Msg::Reachable(Ok(())) | Msg::From(..) => {}
+            Msg::Session(Said::Reachable(Ok(()))) | Msg::From(..) => {}
             Msg::Cast => {
                 self.devices_shown();
                 self.output_shown();
             }
-            Msg::Remote => {
+            // Who waits in the jam is read with it.
+            Msg::Session(Said::Remote | Said::JamCalled(_)) => {
                 self.library_waits_changed();
                 self.playback_read();
                 self.devices_shown();
@@ -9946,15 +9719,16 @@ impl App {
                     false => self.say(&e, true),
                 }
             }
-            Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
-            Msg::Working => self.follow_work(),
-            Msg::Overridden => {
+            Msg::Session(Said::JamEnded { host }) => self.left(&words::jam_ended(host.as_deref())),
+            // No computer says its network is metered: a mobile ask only draws the downloads again.
+            Msg::Session(Said::Working | Said::DownloadMobile(..)) => self.follow_work(),
+            Msg::Session(Said::Overridden) => {
                 self.window_settings();
                 self.settings_shown();
             }
-            Msg::Rules => self.account_changed(),
-            Msg::Syncing => self.sync_said(),
-            Msg::Pictured => {
+            Msg::Session(Said::Rules) => self.account_changed(),
+            Msg::Session(Said::Syncing) => self.sync_said(),
+            Msg::Session(Said::Pictured) => {
                 self.profiles_shown();
                 self.settings_shown();
             }
@@ -9967,10 +9741,10 @@ impl App {
                 self.read_identities();
             }
             Msg::IdentityChosen(Err(e)) => {
-                self.say(&format!("{} ({e})", words::identity_failed()), true);
+                self.say(&format!("{} ({e})", tr("Could not switch")), true);
                 self.read_identities();
             }
-            Msg::Starred => {
+            Msg::Session(Said::Starred) => {
                 self.on_session(|s| s.mpris_changed());
                 self.follow();
                 self.mark_playing();
@@ -10008,8 +9782,8 @@ impl App {
                     }
                 }
             }
-            Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
-            Msg::Volume(_) => {}
+            Msg::Session(Said::Volume(v)) if self.there().is_none() => self.ui().set_volume(v),
+            Msg::Session(Said::Volume(_)) => {}
             Msg::AutoEqCurve(arrival, name, curve) => {
                 let ui = self.ui();
                 ui.set_eq_autoeq_busy(false);
@@ -10022,7 +9796,7 @@ impl App {
                         Some(Err(e)) => words::sound_error(&e).into(),
                         None => String::new(),
                     },
-                    Ok(None) => words::autoeq_no_curve().into(),
+                    Ok(None) => tr("AutoEQ has no curve for these headphones.").into(),
                     Err(e) => e,
                 };
                 ui.set_eq_autoeq_note(note.into());
@@ -10041,7 +9815,7 @@ impl App {
                 self.plugins_read();
                 match r {
                     Ok(id) => {
-                        self.say(words::plugin_installed(), false);
+                        self.say(tr("Plugin installed"), false);
                         if self.add.page == (AddPage::Offered { plugin: id.clone() }) {
                             self.close_plugins();
                             self.provider_turned_on(id);
@@ -10170,11 +9944,11 @@ impl App {
             Msg::SyncEvent(e) => {
                 use nori_core::sync::SyncEvent as E;
                 match &e {
-                    E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::use_other(), Asked::UseOther(id.clone())),
-                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::restore_removed(), Asked::UseOther(id.clone())),
+                    E::Conflict { id, .. } => self.ask(&words::sync_notice(&e), tr("Use the other"), Asked::UseOther(id.clone())),
+                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_notice(&e), tr("Restore"), Asked::UseOther(id.clone())),
                     // It stands until closed, the window in the background or not.
                     E::Unpaired { .. } => self.show_standing(),
-                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
+                    _ => self.say(&words::sync_notice(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
                 }
                 self.settings_shown();
             }
@@ -10224,15 +9998,15 @@ impl App {
                 self.settings_shown();
                 if result.is_err() {
                     let text = if moving {
-                        crate::i18n_gen::tr("Could not move all downloads. Check the storage and free space.")
+                        tr("Could not move all downloads. Check the storage and free space.")
                     } else {
-                        crate::i18n_gen::tr("Choose a folder nori can write to")
+                        tr("Choose a folder nori can write to")
                     };
                     self.say(text, true);
                 }
             }
             Msg::BackedUp(r) => match r {
-                Ok(()) => self.say(words::backup_saved(), false),
+                Ok(()) => self.say(tr("Backup saved"), false),
                 Err(f) => self.say(&words::backup_failed(&f), true),
             },
             Msg::Restored(Ok(r)) => {
@@ -10284,10 +10058,10 @@ impl App {
             Msg::SignInBrowserFailed(url) => {
                 let ui = self.ui();
                 if ui.get_signin_open() && (ui.get_signin_link() == url || ui.get_signin_page_url() == url) {
-                    ui.set_signin_link_note(crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
+                    ui.set_signin_link_note(tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
                 }
                 if ui.get_scrobbler_page() == url {
-                    ui.set_scrobbler_link_note(crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
+                    ui.set_scrobbler_link_note(tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
                 }
             }
             Msg::CodeStep { code, event } => {
@@ -10660,7 +10434,7 @@ impl App {
     fn dismiss_queue(&mut self) {
         if let Some(id) = self.queue.as_ref().and_then(|q| q.previous.as_ref()).map(|p| p.id) {
             self.on_session(|s| s.dismiss_previous(id, false));
-            self.offer_undo(words::removed(words::previous_queue()), Taken::Previous(id));
+            self.offer_undo(words::removed(tr("Previous queue")), Taken::Previous(id));
         }
     }
 
@@ -10698,7 +10472,7 @@ impl App {
             s.output_picker(open);
         }
         // A jam guest follows its jam all along.
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()).filter(|_| !self.guest()) {
+        if let Some(r) = self.remote().filter(|_| !self.guest()) {
             r.watch(open);
         }
         if open {
@@ -10716,7 +10490,7 @@ impl App {
             bridge.changed(crate::local_api::Watch::Outputs);
         }
         let ui = self.ui();
-        let remote = self.session.as_ref().and_then(|s| s.remote());
+        let remote = self.remote();
         let cast = self.cast();
         // Guests can choose their own speakers. The shared list omits handoff targets for them.
         ui.set_devices_on(true);
@@ -10763,7 +10537,7 @@ impl App {
             let (id, name, kind, line) = match row.kind {
                 PlaceKind::Here => {
                     let line = match (row.detail, &self.song) {
-                        (PlaceDetail::Bring, _) => words::move_here().into(),
+                        (PlaceDetail::Bring, _) => tr("Move the music here").into(),
                         (PlaceDetail::Playing, Some(s)) if ui.get_playing() => words::playing_song(&s.title),
                         _ => String::new(),
                     };
@@ -10818,7 +10592,7 @@ impl App {
     /// The headphones this computer plays on, when a plugin controls their noise and the music is this
     /// computer's own: not another device's, a cast's or a jam's.
     fn noise_headphones(&self) -> Option<&nori_plugins::ControlledDevice> {
-        let remote = self.session.as_ref().and_then(|s| s.remote());
+        let remote = self.remote();
         let cast = self.cast();
         let here = matches!(nori_core::destination::destination(remote, cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here { hosting: false });
         self.output_device().filter(|d| here && !d.noise_modes.is_empty())
@@ -10842,7 +10616,7 @@ impl App {
     fn output_shown(&self) {
         use nori_core::outputs::{output_look, OutputGlyph};
         use nori_core::destination::Destination;
-        let remote = self.session.as_ref().and_then(|s| s.remote());
+        let remote = self.remote();
         let cast = self.cast();
         let (elsewhere, glyph, name) = match (nori_core::destination::destination(remote, cast.as_ref().map(Into::into)), self.there(), cast) {
             (Destination::Mirroring { .. }, Some(e), _) => (true, words::device_glyph(e.mirror.kind), e.mirror.name.clone()),
@@ -10910,7 +10684,7 @@ impl App {
             }
             return host.cast_to(target);
         }
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
+        if let Some(r) = self.remote() {
             if let Some(output) = r.outputs().into_iter().find(|o| words::reached_id(o) == id) {
                 return r.cast_on(output);
             }
@@ -10918,7 +10692,7 @@ impl App {
         if id.is_empty() && self.cast().is_some() {
             host.cast_button(nori_plugins::CastButton::Stop);
         }
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
+        if let Some(r) = self.remote() {
             r.pick((!id.is_empty()).then_some(id));
         }
     }
@@ -10998,8 +10772,7 @@ impl App {
     /// on the top pill, and whether covers show their source's mark.
     fn profiles_shown(&mut self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
-        self.ui().global::<crate::SourceMarks>().set_shown(nori_core::settings::source_marks_shown(list));
+        self.ui().global::<crate::SourceMarks>().set_shown(prefs.source_marks_shown());
         let wanted = prefs.servers.iter().filter_map(|s| self.plugged.picture_of(s)).collect();
         self.want_pictures(wanted);
         let ui = self.ui();
@@ -11031,7 +10804,7 @@ impl App {
     fn queue_settings_shown(&self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let modes = self.playback.modes(|| nori_core::settings_model::queue_modes(&prefs));
-        self.ui().set_queue_settings(crate::settings::queue_settings(&prefs, modes));
+        self.ui().set_queue_settings(crate::settings::queue_settings(modes));
     }
 
     /// Choice `i` of AutoMix or autofill over the queue: this computer's, or the playing device's.
@@ -11056,8 +10829,8 @@ impl App {
             self.lyrics_step(true);
         }
         ui.set_can_pair(prefs.sync);
-        ui.set_offline_label(crate::i18n_gen::tr("Offline mode").into());
-        ui.set_offline_off(crate::i18n_gen::tr("Turn off").into());
+        ui.set_offline_label(tr("Offline mode").into());
+        ui.set_offline_off(tr("Turn off").into());
         if ui.get_offline_mode() != prefs.offline_mode {
             ui.set_offline_mode(prefs.offline_mode);
             ui.set_offer_shown(false);
@@ -11620,12 +11393,16 @@ impl App {
         let g = ui.global::<crate::Jam>();
         let guest = self.guest();
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
-        let remote = self.session.as_ref().and_then(|s| s.remote()).filter(|_| jams);
+        let remote = self.remote().filter(|_| jams);
         let unsupported = remote.as_ref().is_some_and(|r| r.jam_start() == nori_core::remote::JamStart::Unsupported);
         let view = remote.as_ref().and_then(|r| r.jam_view());
         g.set_route_label(remote.as_ref().map_or("", |r| words::jam_route(r.jam_route())).into());
         g.set_peer_prompt(view.as_ref().is_some_and(|v| v.peer_prompt));
-        g.set_peer_notice(if guest { words::jam_peer_guest() } else { words::jam_peer_host() }.into());
+        g.set_peer_notice(if guest {
+            tr("Other ways to play this audio didn’t work. P2P connects you directly to the host. You can see each other’s IP address.")
+        } else {
+            tr("A listener needs another way to play audio. Your device will upload to each listener who uses P2P. You can see each other’s IP address.")
+        }.into());
         g.set_on(remote.is_some() && !unsupported && !guest);
         g.set_guest(guest);
         g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });
@@ -11687,7 +11464,7 @@ impl App {
         let strip = shown.as_ref().map_or_else(String::new, |s| s.strip.clone());
         // Paused here while the jam plays on: play joins it again.
         let strip = match g.get_audio() {
-            GuestAudio::HostPaused => words::jam_host_paused().to_string(),
+            GuestAudio::HostPaused => tr("Paused by host").to_string(),
             GuestAudio::Paused => words::jam_paused_here().to_string(),
             GuestAudio::Hidden if self.jam_controls.is_some_and(|c| c.paused_here) => words::jam_paused_here().to_string(),
             _ if self.jam_controls.is_some_and(|c| c.waiting) => words::waiting_for_server().to_string(),
@@ -11729,16 +11506,12 @@ impl App {
 
     /// Who and what waits in the jam is listed on screen: it is not asked about over it.
     fn jam_seen(&self) {
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_seen();
-        }
+        self.on_remote(|r| r.jam_seen());
     }
 
     /// A jam op of the host's own: accepting or refusing a request, a role, sending someone out.
     fn jam_act(&self, op: nori_core::remote::wire::Op) {
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_act(op);
-        }
+        self.on_remote(|r| r.jam_act(op));
     }
 
     fn jam_copy_link(&self) {
@@ -11855,7 +11628,7 @@ impl App {
                 ui.set_eq_chosen(-1);
                 self.settings_shown();
             }
-            Err(SoundError::NoFilters) => ui.set_eq_paste_note(crate::i18n_gen::tr("No filters found in that text").into()),
+            Err(SoundError::NoFilters) => ui.set_eq_paste_note(tr("No filters found in that text").into()),
             Err(e) => ui.set_eq_paste_note(words::sound_error(&e).into()),
         }
     }
@@ -12005,8 +11778,8 @@ impl App {
 
     /// Makes saved profile `i`'s sound the one in use.
     fn profile_apply(&mut self, i: usize) {
-        let Some(sound) = self.profiles.get(i).and_then(|p| nori_core::settings::sound_from_json(p.json.clone())) else {
-            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not apply the sound curve").into());
+        let Some(sound) = self.profiles.get(i).map(|p| p.sound.clone()) else {
+            self.ui().set_eq_profile_note(tr("Could not apply the sound curve").into());
             return;
         };
         self.ui().set_eq_profile_note("".into());
@@ -12045,7 +11818,7 @@ impl App {
         let Some(s) = &self.session else { return };
         if let Err(e) = s.core.profile_delete(name.to_string()) {
             nori_core::alog::info(&format!("deleting a sound profile: {e}"));
-            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not save the profiles.").into());
+            self.ui().set_eq_profile_note(tr("Could not save the profiles.").into());
             return;
         }
         self.ui().set_eq_profile_note("".into());
@@ -12096,9 +11869,10 @@ impl App {
 
     /// Profile `id`'s circle shows the icon at `at` among those offered.
     fn profile_icon_picked(&mut self, id: &str, at: usize) {
-        let Some(p) = self.root.app.settings.prefs(|p| p.servers.iter().find(|s| s.id == id).cloned()) else { return };
-        let Some(&icon) = crate::settings::picker_icons(&p).get(at) else { return };
-        self.profile_icon_set(id, icon);
+        let icon = self.root.app.settings.prefs(|p| p.servers.iter().find(|s| s.id == id)?.picker_icons().nth(at));
+        if let Some(icon) = icon {
+            self.profile_icon_set(id, icon);
+        }
     }
 
     /// Profile `id`'s circle shows `icon`; any but its picture lets the picture go.
@@ -12159,19 +11933,17 @@ impl App {
 
     /// Whether saved profile `held`, dragged onto the row of `onto`, can be dropped there.
     fn profile_takes(&self, held: &str, onto: &str) -> bool {
-        let servers = self.root.app.settings.prefs(|p| p.servers.clone());
-        nori_core::providers::profile_drop(servers, held.to_string(), onto.to_string()).is_some()
+        self.root.app.settings.prefs(|p| nori_core::providers::profile_drop_in(&p.servers, held, onto)).is_some()
     }
 
     /// Saved profile `id` dropped on the row of `onto`: it goes into that group, or makes a new one with
     /// that profile once named.
     fn profile_dropped(&mut self, id: &str, onto: &str) {
-        let servers = self.root.app.settings.prefs(|p| p.servers.clone());
-        match nori_core::providers::profile_drop(servers, id.to_string(), onto.to_string()) {
+        match self.root.app.settings.prefs(|p| nori_core::providers::profile_drop_in(&p.servers, id, onto)) {
             Some(nori_core::providers::ProfileDrop::Into) => self.profile_moving(id, ProfilePlace::Group { group: onto.to_string(), before: None }),
             Some(nori_core::providers::ProfileDrop::NewGroup) => {
                 self.grouping = Some((onto.to_string(), id.to_string()));
-                self.ask_field(crate::words::new_group(), crate::settings::GROUPING_NAME, false);
+                self.ask_field(tr("New group"), crate::settings::GROUPING_NAME, false);
             }
             None => {}
         }
@@ -12282,7 +12054,7 @@ impl App {
     /// A change to the saved profiles that couldn't be written, so nothing changed: said.
     fn profiles_unsaved(&self, e: nori_core::CoreError) {
         nori_core::alog::info(&format!("moving a profile: {e}"));
-        self.say(crate::i18n_gen::tr("Could not save the profiles."), true);
+        self.say(tr("Could not save the profiles."), true);
     }
 
     /// The groups emptied by their last member's move, agreed to on the ask sheet: the member moves and the
@@ -12314,7 +12086,7 @@ impl App {
             }
             Some(Act::CopyReport) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report());
-                self.copy(crate::settings::about_report(source), words::report_copied())
+                self.copy(crate::settings::about_report(source), tr("Copied"))
             }
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::HomeRows) => self.go(View::HomeRows),
@@ -12343,11 +12115,11 @@ impl App {
             }
             Some(Act::Edit(id)) => self.edit_profile(id),
             Some(Act::Members(id)) => self.show_group(&id),
-            Some(Act::NewGroup) => self.ask_sheet(crate::words::new_group(), crate::words::new_group_how(), crate::settings::GROUP_NAME, crate::words::create_group(), Some(""), false),
+            Some(Act::NewGroup) => self.ask_sheet(tr("New group"), tr("Open the group to add profiles, or drag them onto it in Settings."), crate::settings::GROUP_NAME, tr("Create group"), Some(""), false),
             Some(Act::Move(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let places = crate::settings::move_places(&self.plugged, &prefs, self.kinds(), &id);
-                self.ask_place(crate::i18n_gen::tr("Move to group"), places, "");
+                self.ask_place(tr("Move to group"), places, "");
                 self.placing = Some(id);
             }
             Some(Act::UseWith(id)) => self.ask_use_with(&id),
@@ -12355,8 +12127,8 @@ impl App {
             Some(Act::JoinGroup(id, group)) => self.profile_moving(&id, ProfilePlace::Group { group, before: None }),
             Some(Act::Place(at)) => {
                 let Some(id) = self.placing.take() else { return };
-                let servers = self.root.app.settings.prefs(|p| p.servers.clone());
-                if let Some(to) = nori_core::providers::profile_places(servers, id.clone()).into_iter().nth(at) {
+                let to = self.root.app.settings.prefs(|p| nori_core::providers::profile_places_in(&p.servers, &id).into_iter().nth(at));
+                if let Some(to) = to {
                     self.profile_moving(&id, to);
                 }
             }
@@ -12371,7 +12143,7 @@ impl App {
             Some(Act::BackupPassword { .. }) => {}
             Some(Act::CheckUpdate) => {
                 self.on_session(|s| s.desktop_update_check(true, self.updates.package()));
-                self.say(crate::i18n_gen::tr("Checking…"), false);
+                self.say(tr("Checking…"), false);
             }
             Some(Act::YourDevices) => self.devices_page(true),
             Some(Act::PairDevice) => {
@@ -12554,7 +12326,7 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if let Some(w) = &s.widgets {
-            w.player_changed(self.now_cover.clone(), self.compositor.system_dark());
+            w.player_changed(self.now_cover.as_ref(), self.compositor.system_dark());
         }
         // Copy the queue only when it changed.
         let queue = s.queue_stale(self.queue.as_ref()).then(|| s.queue_shown(self.queue.as_ref()));
@@ -12608,7 +12380,7 @@ impl App {
                 // Bound travel to nearby rows even on a shuffle of thousands of entries.
                 let shift = previous.as_ref().and_then(|old| old.get(&i)).map_or(0, |old| (old - at).clamp(-3, 3));
                 // A jam guest's song it can't get is skipped here.
-                let by = q.by.get(&i).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().into())).unwrap_or_default();
+                let by = q.by.get(&i).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| tr("Skipped here").into())).unwrap_or_default();
                 Some(Mark { index: i, playing: at == now, played: at < now, shift, by, ..Default::default() })
             }).collect();
             let rows = Rows { songs: Songs::Queued(q.songs.clone(), q.seqs.clone()), marks };
@@ -12624,7 +12396,7 @@ impl App {
             self.queue_settings_shown();
             // The server dropped and the queue went on with the downloads.
             if q.view.bridging && !self.queue.as_ref().is_some_and(|q| q.view.bridging) {
-                self.say(words::bridging(), false);
+                self.say(tr("Playing downloads until you’re online"), false);
             }
             self.queue = Some(q);
         }
@@ -12693,7 +12465,7 @@ fn download_sections_shown(
 /// than it lists; and their songs, by the place their buttons send.
 fn download_lines(s: &nori_core::transfers::DownloadSections, failures: &[Option<nori_core::transfers::DownloadFailure>]) -> (Vec<DownloadLine>, Vec<nori_core::ItemKey>) {
     let (mut lines, mut keys) = (Vec::new(), Vec::new());
-    let sections: [(&str, &[Song], u32, i32); 3] = [(words::downloading_now(), &s.active, 0, 0), (words::waiting(), &s.queued, s.queued_more, 1), (words::failed(), &s.failed, s.failed_more, 2)];
+    let sections: [(&str, &[Song], u32, i32); 3] = [(tr("Downloading"), &s.active, 0, 0), (tr("Waiting"), &s.queued, s.queued_more, 1), (tr("Failed"), &s.failed, s.failed_more, 2)];
     // Those downloading but saved already (3) have nothing left to stop.
     let phase_of = |phase: i32, i: usize| if phase == 0 && i < s.saved as usize { 3 } else { phase };
     for (title, songs, more, phase) in sections {
@@ -12702,7 +12474,7 @@ fn download_lines(s: &nori_core::transfers::DownloadSections, failures: &[Option
         }
         lines.push(DownloadLine { kind: 0, height: 34, phase, title: title.into(), ..Default::default() });
         for (i, song) in songs.iter().enumerate() {
-            let line = if phase == 2 { words::download_failure(failures.get(i).copied().flatten()).to_string() } else { song.artist.clone() };
+            let line = if phase == 2 { words::download_failure(failures.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other)) } else { song.artist.clone() };
             lines.push(DownloadLine { kind: 1, height: 44, title: song.title.clone().into(), line: line.into(), phase: phase_of(phase, i), at: keys.len() as i32, shift: 0 });
             keys.push(nori_core::Keyed::key(song));
         }
@@ -12949,12 +12721,14 @@ enum Hit {
 }
 
 /// The search's answer as the page and the field's preview hold it.
+#[derive(Default)]
 struct SearchPage {
+    turn: u64,
     found: nori_core::SearchResult,
-    layout: nori_core::search::SearchLayout,
+    top: Option<nori_core::search::SearchItem>,
     kinds: Vec<nori_core::search::SearchKind>,
     /// The songs listed (rows the caller draws, with their marks).
-    songs: Vec<Song>,
+    songs: Rc<Vec<Song>>,
     preview: Vec<Hit>,
     groups: Vec<GroupFound>,
 }
@@ -12972,7 +12746,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_more(v.kind.is_some_and(|k| v.more_to_load.contains(&k)));
     ui.set_search_loading_more(v.kind.is_some() && v.loading_more == v.kind);
     let note = match &v.answer {
-        SearchShown::Failed { fallback, .. } => words::search_fallback(fallback.reason.as_deref()),
+        SearchShown::Failed { error, .. } => words::search_fallback(error.as_ref().map(words::net_error).as_deref()),
         _ => String::new(),
     };
     ui.set_search_note(note.into());
@@ -12980,7 +12754,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let found = v.answer.into_result().unwrap_or_default();
     let own = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview_plugins(own.is_empty() && !v.groups.is_empty());
-    let (preview, lines): (Vec<Hit>, Vec<Card>) = preview_lines(&own, &found, &v.groups).into_iter().unzip();
+    let (preview, lines) = preview_lines(&own, &found, &v.groups);
     // The line the keys or the pointer chose stays so while it stands there: plugins answer long after the
     // server, below it.
     let at = ui.get_search_preview_at();
@@ -13020,7 +12794,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
         ui.set_search_top(top_card(&found, t));
         ui.set_search_top_kind(words::top_kind(t.kind).into());
     }
-    let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map(|s| s.items.clone()).unwrap_or_default();
+    let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map_or(&[][..], |s| s.items.as_slice());
     // In place, as the songs: a next page of albums adds cards under those shown.
     put_cards(ui.get_search_albums(), items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize])).collect(), |m| ui.set_search_albums(m));
     put_cards(ui.get_search_artists(), items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize])).collect(), |m| ui.set_search_artists(m));
@@ -13028,7 +12802,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();
     put_groups(ui, &v.groups);
     let groups = v.groups.into_iter().map(|g| GroupFound { songs: Rc::new(g.result.songs), playlists: !g.result.playlists.is_empty() }).collect();
-    SearchPage { found, layout: v.layout, kinds: v.kinds, songs, preview, groups }
+    SearchPage { turn: v.turn, found, top: v.layout.top, kinds: v.kinds, songs: Rc::new(songs), preview, groups }
 }
 
 /// What a plugin found but its songs, as cards in the order the page has the kinds.
@@ -13061,49 +12835,39 @@ fn put_groups(ui: &AppWindow, groups: &[nori_core::search::SearchGroup]) {
 
 /// The search field's preview: the answer's own `lines` of `found`, the first of what each plugin found under
 /// its title, and the way to every result; each line as a click takes it and as it is drawn.
-fn preview_lines(lines: &[nori_core::search::PreviewLine], found: &nori_core::SearchResult, groups: &[nori_core::search::SearchGroup]) -> Vec<(Hit, Card)> {
+fn preview_lines(lines: &[nori_core::search::PreviewLine], found: &nori_core::SearchResult, groups: &[nori_core::search::SearchGroup]) -> (Vec<Hit>, Vec<Card>) {
     use nori_core::search::PreviewLine;
-    let hit = |l: &PreviewLine| match *l {
-        PreviewLine::Top | PreviewLine::Head { .. } => Hit::Head,
-        PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. } => Hit::Page,
-        PreviewLine::Song { at } => Hit::Song { group: None, at: at as usize },
-        PreviewLine::All => Hit::All,
+    let mut hits = Vec::with_capacity(lines.len());
+    let mut cards = Vec::with_capacity(lines.len());
+    let mut push = |(hit, card)| {
+        hits.push(hit);
+        cards.push(card);
     };
-    let mut out: Vec<(Hit, Card)> = lines.iter().map(hit).zip(preview_cards(lines, found)).collect();
-    if groups.is_empty() {
-        return out;
+    let heading = |title: &str| (Hit::Head, Card { kind: -1, title: title.into(), ..Default::default() });
+    let row = |line, result: &nori_core::SearchResult, group| {
+        match line {
+            PreviewLine::Top => heading(tr("TOP RESULT")),
+            PreviewLine::Head { kind } => heading(words::preview_group(kind)),
+            PreviewLine::Artist { at } => (Hit::Page, artist_card(&result.artists[at as usize])),
+            PreviewLine::Album { at } => (Hit::Page, album_card(&result.albums[at as usize])),
+            PreviewLine::Playlist { at } => (Hit::Page, playlist_card(&result.playlists[at as usize])),
+            PreviewLine::Song { at } => (Hit::Song { group, at: at as usize }, song_card(&result.songs[at as usize])),
+            PreviewLine::All => (Hit::All, Card { kind: 5, title: tr("All results").into(), ..Default::default() }),
+        }
+    };
+    for &line in lines.strip_suffix(&[PreviewLine::All]).unwrap_or(lines) {
+        push(row(line, found, None));
     }
-    let all = out.pop().unwrap_or_else(|| (Hit::All, preview_cards(&[PreviewLine::All], found).remove(0)));
     for (i, g) in groups.iter().enumerate() {
-        out.push((Hit::Head, Card { kind: -1, title: g.title.to_uppercase().into(), ..Default::default() }));
-        let lines = nori_core::search::group_preview(&g.result);
-        let hit = |l: &PreviewLine| match *l {
-            PreviewLine::Song { at } => Hit::Song { group: Some(i), at: at as usize },
-            _ => Hit::Page,
-        };
-        out.extend(lines.iter().map(hit).zip(preview_cards(&lines, &g.result)));
+        push(heading(&g.title.to_uppercase()));
+        for line in nori_core::search::group_preview(&g.result) {
+            push(row(line, &g.result, Some(i)));
+        }
     }
-    out.push(all);
-    out
-}
-
-/// The search field's preview `lines` of `found` as the main window draws them: a group's head as kind -1,
-/// every result as kind 5, the rest as their cards.
-fn preview_cards(lines: &[nori_core::search::PreviewLine], found: &nori_core::SearchResult) -> Vec<Card> {
-    use nori_core::search::PreviewLine;
-    let words_card = |kind: i32, title: &str| Card { id: SharedString::default(), title: title.into(), sub: SharedString::default(), art: SharedString::default(), sub_artist: SharedString::default(), kind, ..Default::default() };
-    lines
-        .iter()
-        .map(|l| match *l {
-            PreviewLine::Top => words_card(-1, words::top_result_group()),
-            PreviewLine::Head { kind } => words_card(-1, words::preview_group(kind)),
-            PreviewLine::Artist { at } => artist_card(&found.artists[at as usize]),
-            PreviewLine::Album { at } => album_card(&found.albums[at as usize]),
-            PreviewLine::Playlist { at } => playlist_card(&found.playlists[at as usize]),
-            PreviewLine::Song { at } => song_card(&found.songs[at as usize]),
-            PreviewLine::All => words_card(5, words::all_results()),
-        })
-        .collect()
+    if !lines.is_empty() || !groups.is_empty() {
+        push(row(PreviewLine::All, found, None));
+    }
+    (hits, cards)
 }
 
 /// The preview's line `by` lines on from `at` (-1 for none), past the groups' heads and round its ends.
@@ -13186,16 +12950,8 @@ fn in_own_order<T>(shown: impl IntoIterator<Item = T>, places: &[u32]) -> Vec<T>
     slots.into_iter().flatten().collect()
 }
 
-/// The songs list's order (a `browse::song_sorts` name) and whether it runs turned around, after order `at`
-/// of the menu is chosen while it is in order `now`: another order in its own way, the same one turned
-/// around (the core's `sort_picked`).
-fn song_order_picked(now: &str, reversed: bool, at: usize) -> Option<(String, bool)> {
-    use nori_core::browse::{song_sort_direction, song_sorts, sort_picked, SortDirection, SortPick};
-    let sorts = song_sorts();
-    let chosen = sorts.get(at)?;
-    let now = SortPick { order: sorts.iter().position(|s| s.name == now).unwrap_or(0) as u32, reversed };
-    let picked = sort_picked(now, at as u32, song_sort_direction(chosen.name.clone()) != SortDirection::Shuffled);
-    Some((chosen.name.clone(), picked.reversed))
+fn song_order_picked(now: SongSort, reversed: bool, at: usize) -> Option<(SongSort, bool)> {
+    order_picked(nori_core::browse::song_sorts(), now, reversed, at, nori_core::browse::song_sort_direction)
 }
 
 /// Plays random albums, or random songs of those `listed` keeps, favorites or not and the filter
@@ -13261,7 +13017,7 @@ fn artist_card(a: &nori_core::Artist) -> Card {
 }
 
 fn pick_picture() -> crate::picker::Picked {
-    crate::picker::file(None, Some((crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"])))
+    crate::picker::file(None, Some((tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"])))
 }
 
 fn card_playlist(c: &Card) -> nori_core::Playlist {
@@ -15078,9 +14834,7 @@ pub(crate) mod tests {
     #[test]
     fn a_right_press_on_any_item_opens_its_menu() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let card = |kind: i32, id: &str| Card { id: id.into(), title: format!("Title {id}").into(), kind, ..Default::default() };
         let shelf = |c: Card| Shelf { loaded: true, cards: cards([c].into_iter()), ..Default::default() };
         let row = |album: &str, artist: &str| SongRow { title: "Song".into(), album: format!("Album {album}").into(), album_id: album.into(), artist: format!("Artist {artist}").into(), artist_id: artist.into(), ..Default::default() };
@@ -15176,9 +14930,7 @@ pub(crate) mod tests {
             ui.show().unwrap();
             let settle = || {
                 for _ in 0..2 {
-                    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-                    slint::platform::update_timers_and_animations();
-                    ui.window().take_snapshot().unwrap();
+                    settled(&ui);
                 }
             };
             settle();
@@ -15320,11 +15072,7 @@ pub(crate) mod tests {
     #[test]
     fn what_to_give_follows_the_book_and_stays_in_the_window() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Playback"), SharedString::from("Support nori")])));
@@ -15351,11 +15099,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_seal_paid_while_the_page_is_open_is_thanked_for_and_carried_to_its_place() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_view(View::Support);
@@ -15452,11 +15196,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_continue_title_moves_nothing_under_it() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_offer_shown(true);
@@ -15477,11 +15217,7 @@ pub(crate) mod tests {
 
     #[test]
     fn back_returns_to_where_home_was_scrolled() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let scroll = ui.global::<crate::Scroll>();
         scroll.set_want(600.0);
         scroll.set_asked(1);
@@ -15510,11 +15246,7 @@ pub(crate) mod tests {
     /// An active profile edits directly. Its menu and a scrobbler's menu keep their own targets.
     #[test]
     fn a_rows_menu_sends_each_entry() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         // The pills as the compositor places them in a 1280 px window: Settings stands in their column.
         let chrome = ui.global::<crate::Chrome>();
         chrome.set_top_x(120.0);
@@ -15664,9 +15396,7 @@ pub(crate) mod tests {
         use std::net::TcpListener;
         use std::sync::Mutex;
 
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -15817,11 +15547,7 @@ pub(crate) mod tests {
     #[test]
     fn a_long_description_grows_its_row() {
         use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(520.0, 820.0));
+        let ui = shown_window(520.0, 820.0);
         let chrome = ui.global::<crate::Chrome>();
         chrome.set_top_x(16.0);
         chrome.set_top_w(488.0);
@@ -15897,9 +15623,7 @@ pub(crate) mod tests {
     #[test]
     fn settings_chips_that_do_not_fit_become_a_picker() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.set_view(View::Settings);
         let show = |words: [&str; 3]| {
@@ -16350,11 +16074,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lyrics_are_sharp_only_at_the_line_aimed_at_from_the_intro_on() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_full_player(true);
         ui.set_full_panel(Panel::Lyrics);
         ui.set_lyrics_synced(true);
@@ -16412,11 +16132,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lyric_rows_are_drawn_as_broken() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_lyrics_synced(true);
         ui.set_inspector(Panel::Lyrics);
         ui.show().unwrap();
@@ -16425,9 +16141,7 @@ pub(crate) mod tests {
             let shot = |text: &str| {
                 ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![crate::SungLine { text: text.into(), ..Default::default() }])));
                 ui.set_lyrics_side_rows(ModelRc::new(VecModel::from(vec![SharedString::from(text)])));
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-                slint::platform::update_timers_and_animations();
-                ui.window().take_snapshot().unwrap()
+                settled(&ui)
             };
             let (bare, drawn) = (shot("."), shot(text));
             let w = bare.width() as usize;
@@ -16446,12 +16160,7 @@ pub(crate) mod tests {
     /// the title at that margin, and what a page scrolls goes under the head into the paper.
     #[test]
     fn library_pages_share_one_head() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        )))
-        .unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
         ui.set_albums(cards(40, "Album"));
@@ -16493,10 +16202,7 @@ pub(crate) mod tests {
 
     #[test]
     fn both_players_animate_the_mix_marks_even_when_a_skip_interrupts_them() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        )))
-        .unwrap();
+        testing_platform();
         let (ui, bar) = window_and_pill();
         ui.set_view(View::Home);
         ui.set_full_player(true);
@@ -16544,11 +16250,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_page_and_sidebar_tops_move_and_maximize_the_window() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_caption_buttons(true);
         ui.set_inspector(Panel::Queue);
         let (drags, zooms) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(0)));
@@ -16578,9 +16280,7 @@ pub(crate) mod tests {
 
     #[test]
     fn resizing_does_not_animate_layout() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         for (view, full, panel) in [(View::Home, false, Panel::None), (View::Albums, false, Panel::Queue), (View::Home, true, Panel::Queue), (View::Home, true, Panel::Lyrics)] {
             let ui = window();
             ui.window().set_size(slint::PhysicalSize::new(1280, 820));
@@ -16604,9 +16304,7 @@ pub(crate) mod tests {
             ui.set_now_art("cover".into());
             ui.set_now_title("Playing track".into());
             ui.show().unwrap();
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            settled(&ui);
             for (width, height) in [(1600, 900), (960, 600), (1440, 820)] {
                 ui.window().set_size(slint::PhysicalSize::new(width, height));
                 let immediate = ui.window().take_snapshot().unwrap();
@@ -16635,9 +16333,7 @@ pub(crate) mod tests {
     /// A page's song rows show their songs: a row with a song draws more than an empty one.
     #[test]
     fn song_rows_show_their_songs() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let drawn = |song: SongRow| {
             let ui = window();
             ui.window().set_size(slint::PhysicalSize::new(1280, 820));
@@ -16660,11 +16356,7 @@ pub(crate) mod tests {
     /// the seal is told by its kind.
     #[test]
     fn a_songs_menu_entries_act() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Page);
         let sealed = Rc::new(std::cell::Cell::new(false));
         let menu = {
@@ -16695,18 +16387,13 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.global::<crate::Go>().on_album(move |id, _| seen.borrow_mut().push(format!("album {id}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         let press = |x: f32, y: f32, button| {
             let at = slint::LogicalPosition::new(x, y);
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button });
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button });
-            settle();
+            settled(&ui);
         };
         use slint::platform::PointerEventButton::{Left, Right};
         // The menu opens where the row is pressed: the song at its head with its two glyphs at the end, then
@@ -16733,11 +16420,7 @@ pub(crate) mod tests {
     /// A click on a page's song row plays it, as on the web and Android; so does one on a queue row.
     #[test]
     fn a_click_on_a_song_row_plays_it() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Page);
         ui.set_has_song(true);
         ui.set_page_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
@@ -16749,17 +16432,12 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_jump(move |i| seen.borrow_mut().push(format!("jump {i}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         use slint::platform::PointerEventButton::Left;
         press(ui.window(), 400.0, 400.0, Left);
-        settle();
+        settled(&ui);
         press(ui.window(), 1100.0, 271.0, Left);
-        settle();
+        settled(&ui);
         let did = did.borrow();
         assert_eq!(did.len(), 2, "{did:?}");
         assert_eq!(did[0], "song 0 0 -1");
@@ -16772,9 +16450,7 @@ pub(crate) mod tests {
     /// goes down, so a short click shows it too. `NORI_DESKTOP_SHOTS` keeps both.
     #[test]
     fn a_held_card_play_button_and_song_row_draw_pressed() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let album = nori_core::Album { id: "al".into(), name: "Glass Harbour".into(), artist: "Mira Vale".into(), cover_art: Some("glass".into()), ..Default::default() };
         let ui = AppWindow::new().unwrap();
         crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), false, crate::look::Today { month: 10, day: 19, southern: false }).paint(&ui);
@@ -16825,9 +16501,7 @@ pub(crate) mod tests {
     /// song, its lines and where the menu opens.
     #[test]
     fn a_songs_menu_head_keeps_its_glyphs_at_the_end() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let seal = |filled| crate::SongGo { kind: 0, title: "Favorite".into(), place: SongPlace::Title, enabled: true, filled, ..Default::default() };
         let details = crate::SongGo { kind: 14, title: "Details".into(), place: SongPlace::Title, enabled: true, ..Default::default() };
         let album = crate::SongGo { kind: 1, title: "Go to album".into(), id: "al".into(), place: SongPlace::Names, enabled: true, ..Default::default() };
@@ -16855,18 +16529,13 @@ pub(crate) mod tests {
             let row = SongRow { title: title.into(), artist: by.into(), album: on.into(), ..Default::default() };
             ui.set_page_songs(ModelRc::new(VecModel::from(vec![row])));
             ui.show().unwrap();
-            let settle = || {
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-                slint::platform::update_timers_and_animations();
-                ui.window().take_snapshot().unwrap()
-            };
-            settle();
+            settled(&ui);
             let point = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
             let button = slint::platform::PointerEventButton::Right;
             // The first row, under the head and the columns' heads.
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: point(x, 434.0), button });
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: point(x, 434.0), button });
-            settle();
+            settled(&ui);
             let (left, top) = {
                 let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
                 let popups = inner.active_popups();
@@ -16910,11 +16579,7 @@ pub(crate) mod tests {
     /// its kind.
     #[test]
     fn a_right_press_on_the_full_players_cover_opens_the_songs_menu() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_now_title("Song".into());
         ui.set_full_player(true);
@@ -16922,9 +16587,7 @@ pub(crate) mod tests {
         let seen = asked.clone();
         ui.on_player_menu(move || { seen.set(seen.get() + 1); ModelRc::default() });
         ui.show().unwrap();
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         // On the cover, in the middle of the window's left half.
         use slint::platform::PointerEventButton::{Left, Right};
         let at = slint::LogicalPosition::new(320.0, 300.0);
@@ -16940,11 +16603,7 @@ pub(crate) mod tests {
     /// reaches the app by its place; a profile without Edit opens none.
     #[test]
     fn a_profiles_circle_picks_its_icon() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         // The settings' column is as wide as the top pill, to 720.
         let chrome = ui.global::<crate::Chrome>();
         chrome.set_top_x(120.0);
@@ -16966,16 +16625,11 @@ pub(crate) mod tests {
         let seen = did.clone();
         icons.on_picked(move |id, at| seen.borrow_mut().push(format!("picked {id} {at}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let click = |at: slint::LogicalPosition| {
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
-            settle();
+            settled(&ui);
         };
         let middle = |e: &i_slint_backend_testing::ElementHandle| {
             let (at, size) = (e.absolute_position(), e.size());
@@ -16985,13 +16639,13 @@ pub(crate) mod tests {
         for (options, want) in [(&[][..], Vec::<String>::new()), (&["Rename"][..], vec!["picker a".into(), "picked a 2".into()])] {
             did.borrow_mut().clear();
             ui.set_settings(ModelRc::new(VecModel::from(vec![profile(options)])));
-            settle();
+            settled(&ui);
             click(middle(&circle()));
             // A popup's elements give where they are in it, not in the window: the choice is picked as a
             // screen reader would.
             if let Some(singing) = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Singing").next() {
                 singing.invoke_accessible_default_action();
-                settle();
+                settled(&ui);
             }
             assert_eq!(*did.borrow(), want, "with {options:?}");
         }
@@ -17022,11 +16676,7 @@ pub(crate) mod tests {
     fn a_controlled_devices_settings_open_in_a_dialog_over_the_page() {
         use i_slint_backend_testing::ElementHandle;
         use nori_core::settings::{StoredPrefs, ThemeMode};
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         let today = crate::look::Today { month: 10, day: 19, southern: false };
         let paint = |theme| crate::look::plain(&Default::default(), &StoredPrefs { theme, ..Default::default() }, false, today).paint(&ui);
         paint(ThemeMode::Light);
@@ -17044,17 +16694,12 @@ pub(crate) mod tests {
         ui.on_setting_toggled(move |name, on| seen.borrow_mut().push(format!("{name} {on}")));
         ui.set_inspector(Panel::Devices);
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap()
-        };
         let middle = |e: &ElementHandle| (e.absolute_position().x + e.size().width / 2.0, e.absolute_position().y + e.size().height / 2.0);
         let click = |(x, y): (f32, f32)| {
             press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
-        settle();
+        settled(&ui);
         let sheet = || ElementHandle::find_by_element_type_name(&ui, "Dialog").next().map(|d| d.query_descendants().match_inherits("MenuSheet").find_first().unwrap());
         assert!(sheet().is_none() && !ui.get_dialog_open());
         let view = ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
@@ -17071,7 +16716,7 @@ pub(crate) mod tests {
             crate::SettingRow { kind: 1, name: "plugin-row:dev.sony:wear".into(), title: "Wear detection".into(), on: true, enabled: true, last: true, ..Default::default() },
         ])));
         ui.set_device_open(true);
-        settle();
+        settled(&ui);
         let pane = sheet().expect("the dialog");
         let (x, width) = (pane.absolute_position().x, pane.size().width);
         assert!(ui.get_dialog_open(), "it blurs and holds the page as the other dialogs do");
@@ -17091,7 +16736,7 @@ pub(crate) mod tests {
         let mut papers = Vec::new();
         for (theme, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
             paint(theme);
-            let shot = settle();
+            let shot = settled(&ui);
             papers.push(paper(&shot));
             assert_eq!(papers.last(), Some(&ui.global::<crate::Theme>().get_ground()), "{name}");
             if let Some(dir) = &shots {
@@ -17107,7 +16752,7 @@ pub(crate) mod tests {
         click((40.0, 780.0));
         assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["device-close", "device-close"], "Done, then a press beside it");
         ui.set_device_open(false);
-        settle();
+        settled(&ui);
         assert!(sheet().is_none() && !ui.get_dialog_open());
         assert_eq!(chips(), 0, "noise modes stay in the dialog");
     }
@@ -17132,9 +16777,7 @@ pub(crate) mod tests {
 
     /// The window on the testing backend at 1280 × 820, and how it settles, presses and finds an element's middle.
     pub(crate) fn testing_window() -> AppWindow {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui
@@ -17461,9 +17104,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_right_press_on_the_pills_title_opens_the_songs_menu() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let (ui, bar) = window_and_pill();
         ui.set_full_player(true);
         ui.set_now_title("Glass Harbour".into());
@@ -17483,9 +17124,7 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_player_act(move |kind, id| seen.borrow_mut().push((kind, nori_core::ItemKey::from_text(&id))));
         let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            settled(&ui);
             bar.window().take_snapshot().unwrap();
         };
         settle();
@@ -17510,17 +17149,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_right_press_on_an_artists_name_offers_to_play_the_artist() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let (ui, bar) = window_and_pill();
         let played = Rc::new(RefCell::new(Vec::new()));
         let seen = played.clone();
         ui.on_play_artist(move |id, _| seen.borrow_mut().push(id.to_string()));
         let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            settled(&ui);
             bar.window().take_snapshot().unwrap();
         };
         settle();
@@ -17645,11 +17280,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_queue_follows_the_next_song_to_its_top() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
         let row = |i: i32, playing: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == playing, played: i < playing, ..Default::default() };
@@ -17659,22 +17290,17 @@ pub(crate) mod tests {
         let seen = jumped.clone();
         ui.on_jump(move |i| seen.borrow_mut().push(i));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         // A click plays the row under it.
         let play_at = || {
             press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
         play_at();
         for i in 0..40 {
             queue.set_row_data(i, row(i as i32, 10));
         }
-        settle();
+        settled(&ui);
         play_at();
         let j = jumped.borrow();
         assert_eq!(j.len(), 2, "{j:?}");
@@ -17685,38 +17311,29 @@ pub(crate) mod tests {
     /// once, 10,000 songs froze the window for seconds whenever it opened.
     #[test]
     fn a_long_queue_opens_on_the_song_playing_with_only_its_rows_in_sight() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_picks_loaded(true);
         let jumped = Rc::new(RefCell::new(Vec::new()));
         let seen = jumped.clone();
         ui.on_jump(move |i| seen.borrow_mut().push(i));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let row = |i: i32, playing: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == playing, played: i < playing, ..Default::default() };
         let click = || {
             press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
         // The row under the pointer with the song playing at the top, as a short queue shows it.
         let mut queue = Rc::new(VecModel::default());
         for (count, playing) in [(40, 0), (10_000, 5_000)] {
             ui.set_inspector(Panel::None);
-            settle();
+            settled(&ui);
             queue = Rc::new(VecModel::from((0..count).map(|i| row(i, playing)).collect::<Vec<_>>()));
             ui.set_queue(ModelRc::from(queue.clone()));
             ui.set_queue_playing(playing);
             ui.set_inspector(Panel::Queue);
-            settle();
-            settle();
+            settled(&ui);
+            settled(&ui);
             let made = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "QueueView::qrow").count();
             assert!((1..40).contains(&made), "{made} rows made for {count} songs");
             click();
@@ -17726,8 +17343,8 @@ pub(crate) mod tests {
             queue.set_row_data(i, row(i as i32, 7_000));
         }
         ui.set_queue_playing(7_000);
-        settle();
-        settle();
+        settled(&ui);
+        settled(&ui);
         click();
         let j = jumped.borrow();
         assert_eq!(j.len(), 3, "{j:?}");
@@ -17738,11 +17355,7 @@ pub(crate) mod tests {
     /// list took each of 20,000 rows added or removed as a change of its own, which held the window for seconds.
     #[test]
     fn a_long_list_enqueued_and_cleared_settles_at_once() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_picks_loaded(true);
         ui.set_inspector(Panel::Queue);
@@ -17789,11 +17402,7 @@ pub(crate) mod tests {
     #[test]
     fn a_queue_scrolled_away_stays_until_scrolled_back() {
         use slint::platform::WindowEvent;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_picks_loaded(true);
         ui.set_inspector(Panel::Queue);
@@ -17807,17 +17416,12 @@ pub(crate) mod tests {
         let seen = jumped.clone();
         ui.on_jump(move |i| seen.borrow_mut().push(i));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let play = |playing: i32| {
             for i in 0..60 {
                 queue.set_row_data(i, row(i as i32, playing));
             }
             ui.set_queue_playing(playing);
-            settle();
+            settled(&ui);
         };
         let position = slint::LogicalPosition::new(1100.0, 400.0);
         let scroll = |dy: f32| {
@@ -17834,13 +17438,13 @@ pub(crate) mod tests {
         };
         let clicked = || {
             press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
             *jumped.borrow().last().unwrap()
         };
         // Made, then opened, then open.
-        settle();
-        settle();
-        settle();
+        settled(&ui);
+        settled(&ui);
+        settled(&ui);
         assert!((11..15).all(|i| !queue.row_data(i).unwrap().fresh));
         // Song 10 at the top.
         let at = clicked();
@@ -17863,8 +17467,8 @@ pub(crate) mod tests {
         assert_eq!(clicked(), at + 5);
         // Return without changing songs, then keep following playback.
         click(&ui, "Show current song");
-        settle();
-        settle();
+        settled(&ui);
+        settled(&ui);
         assert_eq!(clicked(), at + 2);
         play(13);
         assert_eq!(clicked(), at + 3);
@@ -17874,11 +17478,7 @@ pub(crate) mod tests {
     /// reaches the app as the queue's (list 3) by the row's list index.
     #[test]
     fn a_right_press_on_a_queue_row_opens_its_songs_menu() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
         let rows: Vec<SongRow> = (0..6).map(|i| SongRow { title: format!("Song {i}").into(), index: 100 + i, playing: i == 0, ..Default::default() }).collect();
@@ -17893,12 +17493,7 @@ pub(crate) mod tests {
         let seen = asked.clone();
         ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         use slint::platform::PointerEventButton::{Left, Right};
         let row = (1100.0, 271.0);
         // Its 6 px inset, the song's head (53 px with its hairline), then 32 px rows, the menu flipped left
@@ -17906,13 +17501,13 @@ pub(crate) mod tests {
         let entry = |n: f32| row.1 + 6.0 + 53.0 + n * 32.0 + 16.0;
         let x = row.0 - 60.0;
         press(ui.window(), row.0, row.1, Right);
-        settle();
+        settled(&ui);
         press(ui.window(), x, entry(1.0), Left);
-        settle();
+        settled(&ui);
         press(ui.window(), row.0, row.1, Right);
-        settle();
+        settled(&ui);
         press(ui.window(), x, entry(0.0), Left);
-        settle();
+        settled(&ui);
         let asked = asked.borrow();
         assert_eq!(asked.len(), 4, "{asked:?}");
         let i: i32 = asked[0].trim_start_matches("menu 3 ").parse().unwrap_or_else(|_| panic!("the queue's menu: {asked:?}"));
@@ -17924,11 +17519,7 @@ pub(crate) mod tests {
     /// song's acts as the preview's (list 4) by its line.
     #[test]
     fn a_right_press_on_the_search_preview_opens_its_menus() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         // The field as the top pill reports it: 360 px, ending 84 px in from the pill's end.
@@ -17950,12 +17541,7 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         // Dismiss and refocus while the results are still leaving. They must stay under the field.
         let hits = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::hits").next().unwrap();
         let top = || hits.absolute_position().y;
@@ -17970,18 +17556,18 @@ pub(crate) mod tests {
         let (x, album, song) = (864.0, 64.0 + 6.0 + 24.0 + 24.0, 64.0 + 6.0 + 24.0 + 48.0 + 24.0);
         let entry = |y: f32, n: f32| y + 6.0 + 53.0 + n * 32.0 + 16.0;
         press(ui.window(), x, album, Right);
-        settle();
+        settled(&ui);
         press(ui.window(), x + 60.0, entry(album, 1.0), Left);
-        settle();
+        settled(&ui);
         // A plugin's action follows the album's own lines.
         press(ui.window(), x, album, Right);
-        settle();
+        settled(&ui);
         press(ui.window(), x + 60.0, entry(album, 3.0), Left);
-        settle();
+        settled(&ui);
         press(ui.window(), x, song, Right);
-        settle();
+        settled(&ui);
         press(ui.window(), x + 60.0, entry(song, 1.0), Left);
-        settle();
+        settled(&ui);
         assert_eq!(*did.borrow(), ["card 0 al1 true", "plugin 0 0 al1 al1", "song 4 2 6"]);
     }
 
@@ -18085,11 +17671,7 @@ pub(crate) mod tests {
     }
 
     fn check_queue_drop(shuffle: bool, late: bool) {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         // Home's For you is read: no placeholder shimmers behind the queue.
         ui.set_picks_loaded(true);
         ui.set_has_song(true);
@@ -18221,11 +17803,7 @@ pub(crate) mod tests {
     /// A lyrics service dragged past two others moves two places down, once let go.
     #[test]
     fn a_lyrics_service_is_dragged_to_its_rank() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
@@ -18331,11 +17909,7 @@ pub(crate) mod tests {
     /// stay in place.
     #[test]
     fn a_profile_is_dragged_to_its_place() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_view(View::Settings);
@@ -18397,11 +17971,7 @@ pub(crate) mod tests {
     /// no row; over one that doesn't, it is placed as before.
     #[test]
     fn a_profile_is_dropped_on_another() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_view(View::Settings);
@@ -18555,11 +18125,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_panel_tabs_stand_centered_and_lighting_one_moves_no_other() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_devices_on(true);
         ui.show().unwrap();
         // Where each of the side sheet's tabs is laid out, left edge and width.
@@ -18689,7 +18255,7 @@ pub(crate) mod tests {
     }
 
     fn queue_settings(p: &nori_core::settings::StoredPrefs) -> ModelRc<crate::SettingRow> {
-        crate::settings::queue_settings(p, Some(nori_core::settings_model::queue_modes(p)))
+        crate::settings::queue_settings(Some(nori_core::settings_model::queue_modes(p)))
     }
 
     #[test]
@@ -18766,11 +18332,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_queue_head_shows_what_the_queue_offers() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.show().unwrap();
         ui.set_inspector(Panel::Queue);
         // Clear stands on the "Playing next" line, so a song follows the one playing.
@@ -18792,11 +18354,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sideways_scroll_leaves_the_lyrics_in_place() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         // A row wider than either view, as one measured a hair narrower than the window draws it.
         let row = "All that I want is a little bit of buh-duh-dabba-dabba-dabba";
         let line = crate::SungLine { text: row.into(), backing: SharedString::default(), right: false, background: false };
@@ -18829,9 +18387,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_pills_seal_matches_the_output_beside_it() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         for dark in [false, true] {
             let bar = crate::PlayerBar::new().unwrap();
             let look = crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false });
@@ -18950,9 +18506,7 @@ pub(crate) mod tests {
 
     #[test]
     fn text_without_a_colour_takes_the_themes_ink() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         for dark in [false, true] {
             let ui = AppWindow::new().unwrap();
             crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false }).paint(&ui);
@@ -18965,9 +18519,7 @@ pub(crate) mod tests {
     #[test]
     fn the_volume_and_cover_finish_moving_with_the_sidebar() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = pill();
         bar.set_has_song(true);
         bar.set_now_title("Paper Boats".into());
@@ -19004,9 +18556,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_pills_transport_stays_put_whatever_the_song_says() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = pill();
         let (w, h) = (1000u32, 64u32);
         bar.window().set_size(slint::PhysicalSize::new(w, h));
@@ -19087,9 +18637,7 @@ pub(crate) mod tests {
     #[test]
     fn disabled_back_keeps_double_clicks_and_drags_off_the_title_strip() {
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = TopBar::new().unwrap();
         bar.window().set_size(slint::PhysicalSize::new(500, 48));
         bar.set_room(500.);
@@ -19146,9 +18694,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_top_pills_search_is_typed_in_where_it_is() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = TopBar::new().unwrap();
         bar.window().set_size(slint::PhysicalSize::new(1000, 48));
         bar.set_room(1000.0);
@@ -19214,9 +18760,7 @@ pub(crate) mod tests {
     #[test]
     fn the_top_pill_keeps_its_ends_inside_it_while_searching() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
         // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
@@ -19341,9 +18885,7 @@ pub(crate) mod tests {
     #[test]
     fn the_top_pills_tabs_are_the_profiles_sections() {
         use nori_core::settings::LibrarySection::*;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = TopBar::new().unwrap();
         bar.window().set_size(slint::PhysicalSize::new(1000, 48));
         bar.set_room(1000.0);
@@ -19371,7 +18913,7 @@ pub(crate) mod tests {
         let lines = [L::Top, L::Artist { at: 0 }, L::Head { kind: SearchKind::Songs }, L::Song { at: 0 }, L::Song { at: 1 }, L::All];
         let mut found = search_tests::fixture("alpha");
         found.songs[0].is_external = true;
-        let cards = ModelRc::new(VecModel::from(preview_cards(&lines, &found)));
+        let cards = ModelRc::new(VecModel::from(preview_lines(&lines, &found, &[]).1));
         assert_eq!(preview_step(&cards, true, 1, 1), 4, "Library skips the cloud song");
         for (at, by, to) in [(-1, 1, 1), (-1, -1, 5), (1, 1, 3), (3, -1, 1), (5, 1, 1), (1, -1, 5)] {
             assert_eq!(preview_step(&cards, false, at, by), to, "from {at} by {by}");
@@ -19382,9 +18924,7 @@ pub(crate) mod tests {
     #[test]
     fn a_guest_can_unmute_pause_and_rejoin_from_both_players() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let (ui, bar) = window_and_pill();
         let requests = Rc::new(RefCell::new(Vec::new()));
         let heard = requests.clone();
@@ -19438,9 +18978,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_wheel_moves_only_the_bar_under_it() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = pill();
         bar.window().set_size(slint::LogicalSize::new(1200.0, 64.0));
         bar.set_room(1200.0);
@@ -19476,9 +19014,7 @@ pub(crate) mod tests {
 
     #[test]
     fn volume_and_seek_animate_between_updates() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bar = pill();
         bar.window().set_size(slint::PhysicalSize::new(1000, 64));
         bar.set_room(1000.0);
@@ -19530,11 +19066,7 @@ pub(crate) mod tests {
     /// picked again; a profile picked is the one switched to, and the rows under them do what they say.
     #[test]
     fn the_profiles_menu_switches_to_the_profile_picked() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let chrome = ui.global::<crate::Chrome>();
         chrome.set_top_x(0.0);
         chrome.set_top_w(1280.0);
@@ -19564,11 +19096,7 @@ pub(crate) mod tests {
     #[test]
     fn the_first_screen_sends_what_is_chosen() {
         use crate::settings::{provider_rows, provider_top, Plugged, Shelf};
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         let repo = nori_plugins::Repo { url: nori_plugins::OFFICIAL.into(), official: true, name: None };
         let version = nori_plugins::Version { repo: repo.url.clone(), version: "1.0.0".into(), released: None, url: String::new(), sha256: String::new(), key: None, signature: None };
         let offer = nori_plugins::Offer { repo, id: "a.new".into(), name: "New".into(), about: None, source: None, readme: None, icon: None, points: vec!["provider".into()], category: nori_plugins::Category::Service, versions: vec![version], installed: None, state: nori_plugins::OfferState::New };
@@ -19644,18 +19172,14 @@ pub(crate) mod tests {
     /// with Open and Copy while it is checked; expired, only a new code is offered.
     #[test]
     fn the_account_sheet_shows_a_code_to_allow() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.set_signin_open(true);
         ui.set_signin_service("SoundCloud".into());
         ui.set_signin_code_first(true);
         ui.set_signin_window_too(true);
         ui.set_signin_code_words(words::code_words("SoundCloud"));
-        ui.set_open_in_browser_text(words::open_in_browser().into());
-        ui.set_copy_link_text(words::copy_link().into());
+        ui.set_open_in_browser_text(tr("Open in browser").into());
+        ui.set_copy_link_text(tr("Copy link").into());
         let did = Rc::new(RefCell::new(Vec::new()));
         for (name, seen) in ["code", "open", "copy", "link", "window", "open-cookie-page"].map(|n| (n, did.clone())) {
             let heard = move || seen.borrow_mut().push(name);
@@ -19669,14 +19193,9 @@ pub(crate) mod tests {
             }
         }
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let pressed = || {
             did.borrow_mut().clear();
-            settle();
+            settled(&ui);
             for position in touch_points(&ui, (440.0, 200.0, 400.0, 420.0)) {
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
@@ -19692,7 +19211,7 @@ pub(crate) mod tests {
         ui.set_signin_code("UJ6MYK".into());
         ui.set_signin_link("https://a.example/activate/UJ6MYK".into());
         assert_eq!(pressed(), ["copy", "link", "open"]);
-        ui.set_signin_link_note(words::browser_unavailable().into());
+        ui.set_signin_link_note(tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
         assert_eq!(pressed(), ["copy", "link", "open"], "browser failure keeps the code and link usable");
         ui.set_signin_code_expired(true);
         assert_eq!(pressed(), ["code"], "a new code");
@@ -19720,11 +19239,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_read_shows_placeholders_that_shimmer_until_its_answer() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_picks_loaded(true);
         ui.set_view(View::Albums);
         ui.show().unwrap();
@@ -19771,12 +19286,8 @@ pub(crate) mod tests {
     /// A change of page, to a tab's root or a page pushed over it, moves for the core's time and then stands.
     #[test]
     fn a_change_of_page_takes_the_cores_time() {
-        let _ = slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        )));
-        let ui = window();
+        let ui = testing_window();
         ui.global::<Motion>().set_page(nori_core::stage::stage().page_ms.into());
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui.set_picks_loaded(true);
         // Both pages show cards: an empty page moves nothing a frame could show.
         let cards = ModelRc::new(VecModel::from((0..6).map(|i| Card { id: i.to_string().into(), title: format!("Album {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
@@ -19887,11 +19398,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mixing_is_only_visible_in_fullscreen() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_mixing_label(words::mixing().into());
         // Home's For you is read: no placeholder shimmers behind the player.
         ui.set_picks_loaded(true);
@@ -19919,11 +19426,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fullscreen_does_not_draw_the_hidden_page() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Albums);
         ui.set_albums(ModelRc::new(VecModel::from(vec![crate::Card { art: "page".into(), ..Default::default() }; 50])));
         ui.set_now_art("playing".into());
@@ -19936,9 +19439,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
         ui.window().take_snapshot().unwrap();
         ui.set_full_player(true);
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         requests.borrow_mut().clear();
         ui.set_covers_rev(1);
         ui.window().take_snapshot().unwrap();
@@ -19946,17 +19447,13 @@ pub(crate) mod tests {
         assert!(!requests.borrow().iter().any(|id| id == "page"), "the opaque player covers the page, so its covers must not be drawn");
         requests.borrow_mut().clear();
         ui.set_full_player(false);
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         assert!(requests.borrow().iter().any(|id| id == "page"), "the page returns when the player closes");
     }
 
     #[test]
     fn album_views_release_offscreen_covers() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         for view in [View::Albums, View::Home, View::Shelf] {
             let ui = window();
             ui.window().set_size(slint::PhysicalSize::new(1280, 820));
@@ -19975,9 +19472,7 @@ pub(crate) mod tests {
                 Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16))
             });
             ui.show().unwrap();
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            settled(&ui);
             assert!(requests.borrow().iter().any(|id| id == "0"));
             let initial = requests.borrow().iter().filter(|id| id.as_str() == "0").count();
             let position = slint::LogicalPosition::new(600.0, if view == View::Home { 250.0 } else { 400.0 });
@@ -20019,11 +19514,7 @@ pub(crate) mod tests {
     /// may follow.
     #[test]
     fn show_all_asks_for_more_near_its_end() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Shelf);
         ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Newest".into(), loaded: true, ..Default::default() }])));
         ui.set_shelf_cards(cards((0..60).map(|i| Card { id: i.to_string().into(), ..Default::default() })));
@@ -20031,33 +19522,24 @@ pub(crate) mod tests {
         let count = asked.clone();
         ui.on_shelf_more_asked(move || count.set(count.get() + 1));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         let scroll = |by: f32| ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(600.0, 400.0), delta_x: 0.0, delta_y: by });
         scroll(-20000.0);
-        settle();
+        settled(&ui);
         assert_eq!(asked.get(), 0, "the last page in, nothing more is asked");
         scroll(20000.0);
-        settle();
+        settled(&ui);
         ui.set_shelf_more(true);
-        settle();
+        settled(&ui);
         assert_eq!(asked.get(), 0, "at the top of 60 cards the end is more than a screen away");
         scroll(-20000.0);
-        settle();
+        settled(&ui);
         assert!(asked.get() > 0, "near the end the next page is asked for");
     }
 
     #[test]
     fn show_all_opens_scrollable_collections() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_picks_loaded(true);
         ui.set_show_all_text(words::show_all().into());
         ui.set_mixing_label(words::mixing().into());
@@ -20084,9 +19566,7 @@ pub(crate) mod tests {
             slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left },
         ] { ui.window().dispatch_event(event); }
         assert_eq!(ui.get_view(), View::Shelf, "the shelf's Show all link opens its collection");
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         requests.borrow_mut().clear();
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(600.0, 400.0), delta_x: 0.0, delta_y: -3000.0,
@@ -20101,9 +19581,7 @@ pub(crate) mod tests {
         bar.window().take_snapshot().unwrap();
         press(bar.window(), 26.0, 24.0, slint::platform::PointerEventButton::Left);
         assert_eq!(ui.get_view(), View::Home, "the back button returns to Home");
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
     }
 
     /// Home's shelves are at most 1440 px wide, in the middle of the window, with cards from 150 px: a wide
@@ -20204,9 +19682,7 @@ pub(crate) mod tests {
     /// the album is read. `NORI_DESKTOP_SHOTS` keeps the page as it opened, before (a bare page) and after.
     #[test]
     fn an_album_opens_on_what_its_card_knew() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let album = nori_core::Album { id: "al".into(), name: "Glass Harbour".into(), artist: "Mira Vale".into(), artist_id: Some("ar".into()), year: 2019, song_count: 12, duration: 2890, cover_art: Some("glass".into()), ..Default::default() };
         let card = album_card(&album);
         for (dark, theme) in [(false, "day"), (true, "night")] {
@@ -20366,9 +19842,7 @@ pub(crate) mod tests {
     /// `NORI_DESKTOP_SHOTS` keeps it, in Day and Night.
     #[test]
     fn an_artist_page_shows_its_biography_and_similar_artists() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let bio = "Mira Vale is a songwriter and producer from the northern coast, known for slow, tidal records built from \
                    field recordings of harbours, ferries and rain. Her first album, Glass Harbour, was made over two winters in a \
                    converted net loft, with a borrowed upright piano and a tape machine. Critics called it a quiet record that \
@@ -20440,9 +19914,7 @@ pub(crate) mod tests {
     /// each card opens what it is, and a right press opens its menu.
     #[test]
     fn favorites_show_their_albums_artists_and_songs() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 1400));
         ui.set_view(View::Favorites);
@@ -20457,12 +19929,7 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_play_album(move |id, _| seen.borrow_mut().push(format!("play {id}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         let center = |label: &str| {
             let found = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap_or_else(|| panic!("{label} shown"));
             let (p, s) = (found.absolute_position(), found.size());
@@ -20476,10 +19943,10 @@ pub(crate) mod tests {
         // A card's cover, over its title.
         press(ui.window(), album.0, album.1 - 60.0, Left);
         press(ui.window(), artist.0, artist.1 - 60.0, Left);
-        settle();
+        settled(&ui);
         assert_eq!(*heard.borrow(), ["open al1", "open ar0"]);
         press(ui.window(), album.0, album.1 - 60.0, Right);
-        settle();
+        settled(&ui);
         // Play, the menu's first line: its 6 px inset, the head and its hairline, then 32 px lines.
         let (left, top) = {
             let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
@@ -20488,7 +19955,7 @@ pub(crate) mod tests {
             (at.x, at.y)
         };
         press(ui.window(), left + 40.0, top + 6.0 + 53.0 + 16.0, Left);
-        settle();
+        settled(&ui);
         assert_eq!(heard.borrow().last().map(String::as_str), Some("play al1"), "the album's menu plays it");
     }
 
@@ -20690,9 +20157,7 @@ pub(crate) mod tests {
     /// under it moves as its tiles come.
     #[test]
     fn shelves_stay_put_as_for_you_comes() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         for width in [760.0, 1280.0] {
             let (ui, _) = home_section(width, ShelfShape::Cards, Some(8));
             ui.set_greeting(crate::words::listen_now().into());
@@ -20726,9 +20191,7 @@ pub(crate) mod tests {
     #[test]
     fn a_library_waits_for_the_device_with_the_files() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let (ui, _) = home_section(760.0, ShelfShape::Cards, Some(1));
         ui.set_greeting(crate::words::listen_now().into());
         ui.set_picks_loaded(false); // The profile opens before its owner comes online.
@@ -20785,9 +20248,7 @@ pub(crate) mod tests {
     /// what Home holds only while it is on.
     #[test]
     fn offline_mode_in_profiles_and_home() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let (ui, shelves) = home_section(1200.0, ShelfShape::Cards, Some(5));
         ui.set_greeting("Listen now".into());
         ui.set_offline_offered(true);
@@ -20926,11 +20387,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shelves_drag_with_a_mouse() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf {
@@ -20955,9 +20412,7 @@ pub(crate) mod tests {
 
     #[test]
     fn home_keeps_pick_covers() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1800, 1100));
         ui.set_view(View::Home);
@@ -21054,9 +20509,7 @@ pub(crate) mod tests {
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(1780.0, 950.0), delta_x: 0.0, delta_y: -30_000.0,
         });
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         assert!(art.borrow().wanted.iter().any(|key| key.id.starts_with("album-19-")), "scrolling reveals the last shelf's covers");
     }
 
@@ -21114,9 +20567,7 @@ pub(crate) mod tests {
     #[test]
     fn the_pair_sheet_takes_a_link_and_asks_with_the_three_words() {
         use nori_core::sync::{Confirmation, PairingRefused, PairingView};
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let heard = hear_sheet(&ui);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
@@ -21168,9 +20619,7 @@ pub(crate) mod tests {
     #[test]
     fn the_new_device_shows_its_code_and_a_new_one_when_it_ran_out() {
         use nori_core::sync::{PairingRefused, PairingView};
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let heard = hear_sheet(&ui);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
         pair.fill(&ui, &PairingView::Starting, true);
@@ -21208,9 +20657,7 @@ pub(crate) mod tests {
     #[test]
     fn the_pair_sheet_asks_for_the_users_own_sync_server() {
         use i_slint_backend_testing::ElementHandle;
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let heard = hear_sheet(&ui);
         let sheet = ui.global::<crate::PairSheet>();
         let (h, weak) = (heard.clone(), ui.as_weak());
@@ -21298,9 +20745,7 @@ pub(crate) mod tests {
     /// there.
     #[test]
     fn the_ask_sheet_sends_its_second_answer() {
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         let typed = Rc::new(RefCell::new(Vec::new()));
         let h = typed.clone();
         ui.on_setting_typed(move |name, _| h.borrow_mut().push(name.to_string()));
@@ -21425,7 +20870,7 @@ pub(crate) mod tests {
         let short = fixed();
         assert!(short[0] < short[2] && short[2] < 560.0);
         // Even the longest translated question fits on one line at the minimum desktop width.
-        ui.set_first_run_words(crate::FirstRunWords { title: crate::i18n_gen::lookup_for("pl", "Where's your music?").into(), ..words::first_run() });
+        ui.set_first_run_words(crate::FirstRunWords { title: "Gdzie jest twoja muzyka?".into(), ..words::first_run() });
         settled(&ui);
         assert_eq!(fixed(), short);
         ui.invoke_back_step();
@@ -21437,9 +20882,7 @@ pub(crate) mod tests {
     /// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.
     #[test]
     fn the_welcome_offers_pairing() {
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.set_first_run_words(words::first_run());
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
         ui.set_view(View::Login);
@@ -21458,9 +20901,7 @@ pub(crate) mod tests {
     /// switch and address; Start ends the run. The look before it goes on with Continue.
     #[test]
     fn the_first_run_ends_offering_to_pair() {
-        testing_platform();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let ui = shown_window(1280.0, 820.0);
         ui.set_first_run_words(words::first_run());
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
         ui.set_view(View::Home);
@@ -21821,9 +21262,7 @@ pub(crate) mod tests {
 
     #[test]
     fn devices_open_in_the_full_player() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         for (full, panel, inspector, open) in [(false, Panel::Lyrics, Panel::Devices, true), (false, Panel::Devices, Panel::Queue, false), (true, Panel::Devices, Panel::None, true), (true, Panel::Lyrics, Panel::Devices, false)] {
             ui.set_full_player(full);
@@ -21835,9 +21274,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pick_covers_have_no_background_seams() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.set_view(View::Home);
         ui.set_inspector(Panel::Devices);
@@ -21877,11 +21314,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pick_covers_scroll_together() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         let images: Vec<Image> = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)].into_iter().map(|(r, g, b)| {
@@ -21960,11 +21393,7 @@ pub(crate) mod tests {
     #[test]
     fn an_empty_playlist_says_so_and_does_not_play() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Page);
         ui.set_page_kind(PageLayout::List);
         ui.set_page_title("Road trip".into());
@@ -21972,24 +21401,19 @@ pub(crate) mod tests {
         let plays = played.clone();
         ui.on_play_page(move |_| plays.set(plays.get() + 1));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let noted = || ElementHandle::find_by_accessible_label(&ui, "No songs yet").next().is_some();
         let play = || {
             let words = ElementHandle::find_by_accessible_label(&ui, "Play").next().expect("Play");
             let (p, size) = (words.absolute_position(), words.size());
             press(ui.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
-        settle();
+        settled(&ui);
         assert!(noted(), "the empty list says so");
         play();
         assert_eq!(played.get(), 0, "an empty list does not play");
         ui.set_page_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
-        settle();
+        settled(&ui);
         assert!(!noted(), "a list with a song says nothing of none");
         play();
         assert_eq!(played.get(), 1, "a list with a song plays");
@@ -22112,9 +21536,7 @@ pub(crate) mod tests {
     #[test]
     fn settings_stand_in_the_pills_column_with_their_words_on_one_line() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.set_settings_tabs(ModelRc::new(VecModel::from(["Profiles", "Playback", "Sound"].map(SharedString::from).to_vec())));
         ui.set_settings(ModelRc::new(VecModel::from(vec![
@@ -22133,9 +21555,7 @@ pub(crate) mod tests {
             ui.global::<crate::Chrome>().set_top_x(top_x);
             ui.global::<crate::Chrome>().set_top_w(top_w);
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            settled(&ui);
             // The words, not the rail row's pill that carries them as its label.
             let place = |label: &str| {
                 let e = ElementHandle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Tab)).expect(label);
@@ -22694,11 +22114,7 @@ pub(crate) mod tests {
     /// opened for, whatever page is shown by then, and Escape closes it.
     #[test]
     fn a_playlist_is_renamed_and_deleted_only_once_asked() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_view(View::Page);
         ui.set_page_kind(PageLayout::List);
         ui.set_page_id("road".into());
@@ -22710,20 +22126,15 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_delete_playlist(move |card| seen.borrow_mut().push(format!("delete {} {}", card.id, card.title)));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let tap = |x: f32, y: f32| {
             press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
         let escape = || {
             let key: SharedString = slint::platform::Key::Escape.into();
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
-            settle();
+            settled(&ui);
         };
         let titled = |title: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, title).next().is_some();
         tap(0.0, 0.0);
@@ -22765,7 +22176,7 @@ pub(crate) mod tests {
         // Another page under it: the dialog still names and deletes the playlist it was opened for.
         ui.set_page_id("goblins".into());
         ui.set_page_title("The Rainbow Goblins".into());
-        settle();
+        settled(&ui);
         assert!(titled("Delete “Road trip”?") && !titled("Delete “The Rainbow Goblins”?"));
         tap(confirm.0, confirm.1 + below());
         assert_eq!(*did.borrow(), ["rename road Rain", "delete road Road trip"]);
@@ -22775,11 +22186,7 @@ pub(crate) mod tests {
     /// counts, which the page keeps).
     #[test]
     fn the_artists_pane_shows_the_artist_not_the_last_page() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_page_title("The Rainbow Goblins".into());
         ui.set_page_caption("1981 · 14 songs".into());
         ui.set_view(View::Artists);
@@ -22788,9 +22195,7 @@ pub(crate) mod tests {
         ui.set_artist_name("Alpha Waves".into());
         ui.set_artist_caption("2 albums · 20 songs".into());
         ui.show().unwrap();
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        ui.window().take_snapshot().unwrap();
+        settled(&ui);
         let shown = |text: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, text).next().is_some();
         assert!(shown("Alpha Waves") && shown("2 albums · 20 songs"));
         assert!(!shown("The Rainbow Goblins") && !shown("1981 · 14 songs"));
@@ -22846,11 +22251,7 @@ pub(crate) mod tests {
     /// playlist turns into its name's field in place, made with Create.
     #[test]
     fn the_playlist_picker_adds_to_one_or_names_a_new_one() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         let choice = |title: &str, full: bool| PlaylistChoice { title: title.into(), full, ..Default::default() };
         ui.set_picker_loading(true);
         ui.set_picker_open(true);
@@ -22860,46 +22261,41 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_add_to_new_playlist(move |name| seen.borrow_mut().push(format!("new {name}")));
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
         let tap = |x: f32, y: f32| {
             press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
-            settle();
+            settled(&ui);
         };
-        settle();
+        settled(&ui);
         assert!(middle(&ui, "Loading playlists…").is_some());
         assert!(middle(&ui, "New playlist").is_none());
 
         ui.set_picker_choices(ModelRc::new(VecModel::from(vec![choice("Road trip", true), choice("Rain", false)])));
         ui.set_picker_loading(false);
-        settle();
+        settled(&ui);
         let tap_label = |label| {
             let (x, y) = middle(&ui, label).expect("picker row");
             tap(x, y);
         };
         tap_label("Road trip");
         ui.set_picker_query("AI".into());
-        settle();
+        settled(&ui);
         assert!(middle(&ui, "Road trip").is_none());
         tap_label("Rain");
         ui.set_picker_query("  Summer  ".into());
-        settle();
+        settled(&ui);
         tap_label("New playlist");
         assert_eq!(ui.get_picker_query().as_str(), "Summer");
         tap_label("Create");
         ui.set_picker_naming(false);
         ui.set_picker_query("".into());
-        settle();
+        settled(&ui);
         tap_label("New playlist");
         assert!(ui.get_picker_naming(), "New playlist turns into its name's field");
         for key in ["R", "a", "i", "n"] {
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
         }
-        settle();
+        settled(&ui);
         tap_label("Create");
         assert_eq!(*did.borrow(), ["add 1", "new Summer", "new Rain"]);
     }
@@ -22907,9 +22303,7 @@ pub(crate) mod tests {
 
     /// A testing-backend window `w` by `h` px, as the app paints it, on a mocked clock.
     fn shown_window(w: f32, h: f32) -> AppWindow {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
+        testing_platform();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(w, h));
         ui
@@ -23030,8 +22424,8 @@ pub(crate) mod tests {
         assert_eq!(places, [1, 3, 2, 0]);
         let shown = in_places(own.clone(), &places);
         assert_eq!(shown.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Alder", "Alder", "Birch", "Cedar"]);
-        let page = PlaylistShown { playlist: Default::default(), order, places: places.clone(), rows_editable: true, sorts: Vec::new() };
-        let mut detail = page.detail(&shown, true, true);
+        let page = PlaylistShown { playlist: Default::default(), order, places: places.clone(), access: PlaylistAccess::All, imported: true, sorts: Vec::new() };
+        let mut detail = page.detail(&shown, true);
         assert!(detail.imported && detail.filling);
         assert_eq!(detail.songs, own, "back in the playlist's order");
         detail.songs.remove(places[1] as usize);
@@ -23085,11 +22479,11 @@ pub(crate) mod tests {
 
     #[test]
     fn songs_are_ordered_as_picked() {
-        assert_eq!(song_order_picked("TITLE", false, 1), Some(("ARTIST".into(), false)), "another order runs its own way");
-        assert_eq!(song_order_picked("ARTIST", false, 1), Some(("ARTIST".into(), true)), "the same order turns around");
-        assert_eq!(song_order_picked("ARTIST", true, 1), Some(("ARTIST".into(), false)), "and back");
-        assert_eq!(song_order_picked("ARTIST", true, 4), Some(("ADDED".into(), false)), "the newest first, as its name says");
-        assert_eq!(song_order_picked("TITLE", false, 99), None);
+        assert_eq!(song_order_picked(SongSort::Title, false, 1), Some((SongSort::Artist, false)), "another order runs its own way");
+        assert_eq!(song_order_picked(SongSort::Artist, false, 1), Some((SongSort::Artist, true)), "the same order turns around");
+        assert_eq!(song_order_picked(SongSort::Artist, true, 1), Some((SongSort::Artist, false)), "and back");
+        assert_eq!(song_order_picked(SongSort::Artist, true, 4), Some((SongSort::Added, false)), "the newest first, as its name says");
+        assert_eq!(song_order_picked(SongSort::Title, false, 99), None);
     }
 
     /// The Songs tab's bar, as the Albums page's: the order menu sends the order chosen, the Filter opens its
@@ -24648,11 +24042,7 @@ pub(crate) mod tests {
     /// own touch area it never saw the pointer, so no hint opened (1.3.7).
     #[test]
     fn hovering_an_icon_button_shows_its_hint() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         ui.set_inspector(Panel::Queue);
         ui.show().unwrap();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -24689,11 +24079,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pill_buttons_hint_is_drawn_by_the_page() {
         use i_slint_backend_testing::ElementHandle;
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let ui = testing_window();
         let chrome = ui.global::<crate::Chrome>();
         chrome.set_top_x(100.);
         chrome.set_top_y(12.);

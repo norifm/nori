@@ -127,14 +127,12 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         // Other devices are looked for only with remote control on; a plugin's rows alone need none of it.
         if (remote) LifecycleResumeEffect(Unit) { vm.watch(true); onPauseOrDispose { vm.watch(false) } }
         LifecycleResumeEffect(Unit) { plugins.outputPicker(true); onPauseOrDispose { plugins.outputPicker(false) } }
-        val devices by vm.devices.collectAsStateWithLifecycle()
-        val names by vm.names.collectAsStateWithLifecycle()
+        val (devices, names, reached) = vm.devices.collectAsStateWithLifecycle().value
         val jam by vm.jam.collectAsStateWithLifecycle()
         val mirror by vm.mirror.collectAsStateWithLifecycle()
         val destination by vm.destination.collectAsStateWithLifecycle()
         val cast by sound.pluginCast.collectAsStateWithLifecycle()
         val targets by sound.pluginTargets.collectAsStateWithLifecycle()
-        val reached by vm.outputs.collectAsStateWithLifecycle()
         val pick = { device: String? ->
             if (device == null && cast != null) sound.endCast()
             // Keep the result in sight, including a refusal from the other device.

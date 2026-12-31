@@ -10,14 +10,14 @@
   import { itemMark } from "../state/menus";
   import { untrack } from "svelte";
   import { failure } from "../errors";
-  import { ask, readShowing } from "../rpc";
+  import { read, type Pages } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { library, reading } from "../state/library.svelte";
+  import { collectionOrder, type CollectionOrder, library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { sources } from "../state/sources.svelte";
-  import { goItem, href, itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
+  import { goItem, itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { Album, Artist, LibraryFilter } from "../state/types";
+  import type { LibraryFilter } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
@@ -29,26 +29,21 @@
   import Page from "../ui/Page.svelte";
 
   let { scope, top = "artists", lead }: { scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
-  type Sort = { name: string; reversed: boolean; way: string };
-  let sorts = $state<string[]>([]);
-  let sort = $state<Sort>();
-  void Promise.all([ask<string>("artist_sorts"), ask<string>("artist_sort")]).then(([all, kept]) => {
-    sorts = JSON.parse(all);
-    sort = JSON.parse(kept);
-  });
-  async function choose(name: string) {
-    sort = JSON.parse(await ask<string>("pick_artist_sort", name));
+  let sort = $state.raw<CollectionOrder>();
+  void choose();
+  async function choose(name?: string) {
+    sort = await collectionOrder("artists", name);
   }
 
   // The page's name for a check: it does not change while the page is shown.
   // svelte-ignore state_referenced_locally
-  const page = reading(top, () => "artists", (_, shown: (part: Artist[]) => void) => {
+  const page = reading(top, () => "artists", (_, shown: (part: Pages["artists"]) => void) => {
     const [by, locked] = [sort, scope];
-    if (!by) return new Promise<Artist[]>(() => {});
-    return readShowing<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed, scope: locked }, (p) => shown(p.artists ?? [])).then((p) => p.artists ?? []);
+    if (!by) return new Promise<never>(() => {});
+    return read({ kind: "artists", sort: by.name, reversed: by.reversed, scope: locked }, shown);
   });
   let filter = $state("");
-  const kept = found(() => page.data ?? [], (a) => [a.name], () => filter);
+  const kept = found(() => page.data?.artists ?? [], (a) => [a.name], () => filter);
   const shown = $derived(kept.rows);
 
   /** The artist picked, by `itemKey`. */
@@ -57,8 +52,8 @@
   /** The artist on the right: the one picked while it is listed, else the first listed. */
   const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
   const near = new Near(() => shown.length, "li[data-piece]", () => (chosen ? [shown.indexOf(chosen)] : []));
-  type Group = { kind: string; albums: number[] };
-  let detail = $state.raw<{ of: string; albums: Album[]; groups: Group[] } | null>(null);
+  type Detail = Pick<Pages["artist"], "albums" | "groups">;
+  let detail = $state.raw<Detail & { of: string } | null>(null);
   /** Why the artist on the right could not be read, and the tries since. */
   let failed = $state<string>();
   let triedAgain = $state(0);
@@ -70,8 +65,8 @@
     void library.rev;
     void triedAgain;
     failed = undefined;
-    const got = (d: { albums: Album[]; groups: Group[] }) => !gone && (detail = { of, albums: d.albums ?? [], groups: d.groups ?? [] });
-    void readShowing<{ albums: Album[]; groups: Group[] }>({ kind: "artist", id: a.id, source: a.source }, got).then(got, (e) => {
+    const got = (d: Detail) => !gone && (detail = { of, albums: d.albums ?? [], groups: d.groups ?? [] });
+    void read({ kind: "artist", id: a.id, source: a.source }, got).then(got, (e) => {
       if (!gone && untrack(() => detail?.of) !== of) failed = W.pageFailed(failure(e));
     });
     return () => {
@@ -153,7 +148,7 @@
 {#snippet bar()}
   {#if sort}
     <div class="bar list-bar">
-      <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
+      <SortButton name={sort.name} way={sort.way} orders={sort.all} labels={W.artistSorts} {choose} />
     </div>
   {/if}
 {/snippet}

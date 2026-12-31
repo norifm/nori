@@ -1,3 +1,4 @@
+import { same } from "../records";
 import { W } from "../words";
 import { bound, library, reading } from "./library.svelte";
 import { ui } from "./ui.svelte";
@@ -11,15 +12,15 @@ export type ListPage<T, Next> = { rows: T[]; next: Next | null };
  * `from`, the first without one. Read again for the same (a heart, a visit), the list comes back as long as it
  * was, so nothing moves under who is reading far down it. Called while a component starts. */
 export function paged<Ask, T, Next>(top: string, asks: () => Ask, page: (ask: Ask, from?: Next) => Promise<ListPage<T, Next>>) {
-  type Read = ListPage<T, Next> & { ask: Ask; of: string };
-  const name = (ask: Ask) => JSON.stringify([library.opened, ask]);
+  const name = (ask: Ask) => ({ opened: library.opened, ask });
+  type Read = ListPage<T, Next> & { ask: Ask; of: ReturnType<typeof name> };
   /** The rows listed now, and for what: not state, or reading on would read the list anew. */
-  let listed = { of: "", rows: 0 };
+  let listed: Pick<Read, "of"> & { rows: number } | undefined;
   const first = reading(top, () => top, async (): Promise<Read> => {
     const ask = asks();
     const of = name(ask);
     let { rows, next } = await page(ask);
-    while (next !== null && listed.of === of && rows.length < listed.rows) {
+    while (next !== null && listed && rows.length < listed.rows && same(listed.of, of)) {
       const more = await page(ask, next);
       [rows, next] = [rows.concat(more.rows), more.next];
     }
@@ -29,7 +30,7 @@ export function paged<Ask, T, Next>(top: string, asks: () => Ask, page: (ask: As
   let on = $state.raw<{ of?: Read; read?: Read }>({});
   const read = $derived(on.read && on.of === first.data ? on.read : first.data);
   $effect(() => {
-    listed = { of: read?.of ?? "", rows: read?.rows.length ?? 0 };
+    listed = read && { of: read.of, rows: read.rows.length };
   });
   /** The list the page on its way goes on from. */
   let asking: Read | undefined;
@@ -48,7 +49,7 @@ export function paged<Ask, T, Next>(top: string, asks: () => Ask, page: (ask: As
     },
     /** What is listed answers what is asked now, not what was before. */
     get answered() {
-      return read?.of === name(asks());
+      return same(read?.of, name(asks()));
     },
     /** Adds the page after those listed, dropped when the list was read anew meanwhile. One that fails is
      * said, and the list nearing its end again asks again. */

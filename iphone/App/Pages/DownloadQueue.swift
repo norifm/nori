@@ -244,9 +244,9 @@ struct DownloadQueuePage: View {
                         let retry = Ask.downloadsRetry(list: list, index: item.index)
                         off({ retry.send() }) { _ in page.reload() }
                     }
-                    GlyphButton(glyph: Iconoir.xmark, label: Say.remove, size: 19, side: 40, quiet: true) { act(list, item, 5) }
+                    GlyphButton(glyph: Iconoir.xmark, label: Say.remove, size: 19, side: 40, quiet: true) { act(list, item, .stopDownload) }
                 case "finished": Glyph(Iconoir.checkCircle, 15).foregroundStyle(look.soft).frame(width: 40, height: 44).accessibilityLabel(L("Downloaded"))
-                default: StopRing(fill: mark?.processing == true ? .unknown : mark?.fill ?? .waiting, stops: mark?.processing != true) { act(list, item, 5) }
+                default: StopRing(fill: mark?.processing == true ? .unknown : mark?.fill ?? .waiting, stops: mark?.processing != true) { act(list, item, .stopDownload) }
                 }
             }
             .padding(.leading, Space.gutter).padding(.trailing, 6).padding(.vertical, 9)
@@ -269,7 +269,7 @@ struct DownloadQueuePage: View {
         }
     }
 
-    private func act(_ list: UInt64, _ item: Item, _ action: Int32) {
-        off({ nori_ios_song_act(list, Int32(item.index), action, 0) }) { _ in page.reload() }
+    private func act(_ list: UInt64, _ item: Item, _ action: SongAction) {
+        off({ nori_ios_song_act(list, Int32(item.index), action.rawValue, 0) }) { _ in page.reload() }
     }
 }

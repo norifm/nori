@@ -19,7 +19,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
 use crate::stream::{Stream, StreamQuality};
-use crate::transport::{block_on, Exchange, NetError, Transport, TransportResponse};
+use crate::transport::{block_on, NetError, Transport, TransportResponse};
 use crate::{AlbumDetail, ArtistDetail, ArtistRef, Core, ItemKey, PlaylistDetail, SearchResult, Song};
 
 /// What a guest's stream addresses start with; the bit rate and song follow ([`resolved_stream`]).
@@ -189,10 +189,11 @@ fn follow_owner(core: &Core, read: &Read, page: &mut Page, marks: &mut crate::st
         }
         if !on && listed.has(kind, id) { listed.set(kind, id, false); }
     };
-    let (songs, albums, artists) = crate::cache_policy::records(page);
-    for s in songs { take(Starrable::Song, &s.id, s.starred); }
-    for a in albums { take(Starrable::Album, &a.id, a.starred); }
-    for a in artists { take(Starrable::Artist, &a.id, a.starred); }
+    for (songs, albums, artists) in crate::cache_policy::records(page) {
+        for s in songs { take(Starrable::Song, &s.id, s.starred); }
+        for a in albums { take(Starrable::Album, &a.id, a.starred); }
+        for a in artists { take(Starrable::Artist, &a.id, a.starred); }
+    }
 }
 
 /// The favorites a paired library's device sends in one page, the most a read asks for: compressed, a page
@@ -211,13 +212,7 @@ async fn selected(client: &Client, read: HostRead, selection: Option<CatalogSele
     remote.paired_page(client, read, selection).await
 }
 
-/// A paired playlist after gathering its pages or applying a confirmed row edit.
-pub(crate) fn playlist_detail(mut playlist: crate::Playlist, songs: Vec<Song>) -> PlaylistDetail {
-    playlist.cover_art = songs.iter().find_map(|s| s.cover_art.clone());
-    playlist.song_count = Some(songs.len() as u32);
-    playlist.duration = songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
-    PlaylistDetail::new(playlist, songs)
-}
+pub(crate) use super::local::reads::playlist_detail;
 
 /// An older owner ignores selections and pages only songs, with albums and artists up front.
 async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Option<u64>)> {
@@ -347,9 +342,9 @@ async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
         let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
         return remote.jam_read(asked).await;
     }
-    let body = serde_json::to_string(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-    let url = door_url(client, "noriRemote.read", &[], "POST", body.as_bytes())?;
-    answered(client.transport.send(Exchange { url, json: Some(body), ..Default::default() }).await?)
+    let body = rmp_serde::to_vec_named(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
+    let url = door_url(client, "noriRemote.read", &[], "POST", &body)?;
+    answered(client.transport.send(crate::remote::door_post(url, body, 0)).await?)
 }
 
 const MAX_COVER: usize = 128 * 1024;
@@ -425,12 +420,12 @@ fn door_url(client: &Client, endpoint: &str, params: &[(String, String)], method
     crate::remote::lan_jam_url(&client.core, endpoint, params, method, body).ok_or_else(|| nowhere("jam host"))
 }
 
-/// A door's JSON answer; its refusal as the status it came with.
+/// A door's answer or the HTTP status of its refusal.
 fn answered<T: serde::de::DeserializeOwned>(r: TransportResponse) -> NetResult<T> {
     if !(200..300).contains(&r.status) {
         return Err(NetError::Http { status: r.status });
     }
-    serde_json::from_slice(&r.body).map_err(|e| NetError::Parse { reason: e.to_string() })
+    nori_remote::lan::read_body(&r.body).map_err(|e| NetError::Parse { reason: e.to_string() })
 }
 
 /// What the host is asked for `read`; None for a read a guest has nothing for (the empty page).
@@ -882,10 +877,11 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bo
 fn host_page(client: &Client, mut page: Page, paired: bool) -> NetResult<HostPage> {
     if matches!(client.core.kind(), ServerKind::Local | ServerKind::Group) {
         use crate::db::ItemKind;
-        let (songs, albums, artists) = crate::cache_policy::records(&mut page);
-        for song in songs { remote_art(&client.core, &song.source, ItemKind::Song, &song.id, &mut song.cover_art); }
-        for album in albums { remote_art(&client.core, &album.source, ItemKind::Album, &album.id, &mut album.cover_art); }
-        for artist in artists { remote_art(&client.core, &artist.source, ItemKind::Artist, &artist.id, &mut artist.cover_art); }
+        for (songs, albums, artists) in crate::cache_policy::records(&mut page) {
+            for song in songs { remote_art(&client.core, &song.source, ItemKind::Song, &song.id, &mut song.cover_art); }
+            for album in albums { remote_art(&client.core, &album.source, ItemKind::Album, &album.id, &mut album.cover_art); }
+            for artist in artists { remote_art(&client.core, &artist.source, ItemKind::Artist, &artist.id, &mut artist.cover_art); }
+        }
         match &mut page {
             Page::PlaylistPage { v } => v.playlist.cover_art = v.songs.iter().find_map(|s| s.cover_art.clone()),
             Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.cover_art = None),
@@ -1029,7 +1025,7 @@ async fn answer_range(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<
     }
     let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
     // A server that ignores ranges is read no further than a part is long.
-    let r = client.transport.send(Exchange { url: url.clone(), headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last - from + 1), ..Default::default() }).await?;
+    let r = client.transport.send(crate::transport::Exchange { url: url.clone(), headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last - from + 1), ..Default::default() }).await?;
     let header = |name: &str| r.headers.iter().find(|h| h.name == name).map(|h| h.value.clone());
     let content_type = header("content-type").unwrap_or_else(|| "application/octet-stream".into());
     // An error said as Subsonic says one, or a proxy's page: no part of a song.
@@ -1162,13 +1158,12 @@ mod tests {
         assert!(wire.asked().is_empty());
     }
 
-    /// A guest's new releases are asked for so that a host from before them answers by year.
     #[test]
-    fn an_older_host_answers_new_releases_by_year() {
+    fn new_releases_ask_for_release_dates() {
         let asked = |kind| host_read(&Read::AlbumList { kind, size: 20, offset: 0, genre: None }, &ServerKind::Subsonic).unwrap();
         let new = asked(AlbumSort::NewReleases);
-        assert_eq!(serde_json::to_string(&new).unwrap(), r#"{"albums":{"order":"byYear","size":20,"offset":0,"genre":null,"released":true}}"#);
-        assert_eq!(serde_json::to_string(&asked(AlbumSort::ByYear)).unwrap(), r#"{"albums":{"order":"byYear","size":20,"offset":0,"genre":null}}"#, "as older hosts read it");
+        assert!(matches!(&new, HostRead::Albums { order, released: true, .. } if order == "byYear"));
+        assert!(matches!(asked(AlbumSort::ByYear), HostRead::Albums { order, released: false, .. } if order == "byYear"));
 
         let (c, _) = crate::client::tests::client(crate::client::NetProfile::default());
         let today = crate::ReleaseDate::from_number(crate::cache_policy::today_number()).unwrap();

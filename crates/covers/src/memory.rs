@@ -34,7 +34,11 @@ pub struct MemoryCache<P = Arc<Image>> {
 /// largest, the earlier of two as large; None when none is kept. Every client picks by it: those that
 /// keep their pictures in the loader through [`MemoryCache::largest`], Android over its own Bitmaps.
 pub fn stand_in(kept: &[u64]) -> Option<usize> {
-    kept.iter().enumerate().filter(|(_, a)| **a > 0).max_by(|(i, a), (j, b)| a.cmp(b).then(j.cmp(i))).map(|(i, _)| i)
+    stand_in_by_area(kept.iter().copied().enumerate())
+}
+
+fn stand_in_by_area<T>(candidates: impl Iterator<Item = (T, u64)>) -> Option<T> {
+    candidates.filter(|(_, area)| *area > 0).min_by_key(|(_, area)| std::cmp::Reverse(*area)).map(|(item, _)| item)
 }
 
 impl<P: Clone> MemoryCache<P> {
@@ -66,9 +70,11 @@ impl<P: Clone> MemoryCache<P> {
     pub fn largest(&self, keys: &[Key]) -> Option<P> {
         let mut k = self.kept.lock();
         let area = |s: &Sized| s.width as u64 * s.height as u64;
-        let best: Vec<Option<Sized>> = keys.iter().map(|key| k.sizes().filter(|(s, _)| s.key == *key).map(|(s, _)| *s).max_by_key(area)).collect();
-        let at = stand_in(&best.iter().map(|s| s.as_ref().map_or(0, area)).collect::<Vec<_>>())?;
-        k.touch(best[at]?).cloned()
+        let best = stand_in_by_area(keys.iter().filter_map(|key| {
+            let size = k.sizes().filter(|(s, _)| s.key == *key).map(|(s, _)| *s).max_by_key(area)?;
+            Some((size, area(&size)))
+        }))?;
+        k.touch(best).cloned()
     }
 
     /// Drops everything (low-memory signal).

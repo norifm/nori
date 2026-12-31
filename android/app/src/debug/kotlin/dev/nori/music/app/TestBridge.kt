@@ -191,6 +191,16 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
         "state" -> "state ${sync.state()}"
         "devices" -> "devices " + sync.devices().joinToString(",") { "${it.name}:${if (it.online) "online" else "offline"}" }
         "profiles" -> "profiles " + nori.settings.value.servers.joinToString(",") { it.name }
+        // Only the arguments "forget" needs for cleanup. Keep the fixture's account.
+        "others" -> {
+            val others = nori.settings.value.servers.mapNotNull { profile ->
+                when (val tag = dev.nori.music.app.ui.kindTag(profile.kind)) {
+                    "subsonic" -> profile.user.takeIf { it.isNotEmpty() && it != value }
+                    else -> tag
+                }
+            }.distinct()
+            org.json.JSONArray(others).toString()
+        }
         "keeps" -> "keeps ${sync.keepsCopy()}"
         "reset" -> { sync.reset(); "reset" }
         "drop" -> {

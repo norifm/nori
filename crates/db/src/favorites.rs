@@ -1,9 +1,9 @@
 //! Favorites kept on this device, for a profile whose account can't keep them: each item's record as
-//! JSON (enough to draw its row and open it), by kind and id, with when it was sealed. Not the search
+//! named MessagePack (enough to draw its row and open it), by kind and id, with when it was sealed. Not the search
 //! index: nothing here is searched or synced.
 //!
 //! The profile's own playlists are sealed here too, as no Subsonic server can star a playlist. A
-//! playlist's record is `null`: its seal marks it where its source lists it.
+//! playlist needs no record: its seal marks it where its source lists it.
 
 use nori_model::Starrable;
 use rusqlite::{params, Connection};
@@ -11,16 +11,31 @@ use rusqlite::{params, Connection};
 use crate::ItemKind;
 
 pub(crate) const TABLE: &str =
-    "CREATE TABLE IF NOT EXISTS favorites_here(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, sealed_ms INTEGER NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;";
+    "CREATE TABLE IF NOT EXISTS favorites_here(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, sealed_ms INTEGER NOT NULL, packed BLOB, unreadable BLOB, PRIMARY KEY(server, kind, id)) WITHOUT ROWID, STRICT;";
 
 /// One favorite kept here.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Favorite {
     pub kind: Starrable,
     pub id: String,
-    /// The item's record, as JSON.
-    pub record: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packed: Option<Vec<u8>>,
     pub sealed_ms: i64,
+}
+
+impl Favorite {
+    pub fn new(kind: Starrable, id: String, record: &impl serde::Serialize, sealed_ms: i64) -> rusqlite::Result<Self> {
+        let packed = crate::pack(record)?;
+        Ok(Self { kind, id, packed: Some(packed), sealed_ms })
+    }
+
+    pub fn playlist(id: String, sealed_ms: i64) -> Self {
+        Self { kind: Starrable::Playlist, id, packed: None, sealed_ms }
+    }
+
+    pub fn record<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        rmp_serde::from_slice(self.packed.as_deref()?).ok()
+    }
 }
 
 impl rusqlite::types::FromSql for ItemKind {
@@ -44,27 +59,44 @@ fn code(kind: Starrable) -> i64 {
     }
 }
 
-fn favorite(r: &rusqlite::Row, from: usize) -> rusqlite::Result<Favorite> {
-    let kind = match r.get::<_, i64>(from)? {
+fn kind_of(r: &rusqlite::Row, from: usize) -> rusqlite::Result<Starrable> {
+    Ok(match r.get::<_, i64>(from)? {
         0 => Starrable::Artist,
         1 => Starrable::Album,
         2 => Starrable::Song,
         3 => Starrable::Playlist,
         n => return Err(rusqlite::Error::FromSqlConversionFailure(from, rusqlite::types::Type::Integer, Box::new(rusqlite::types::FromSqlError::OutOfRange(n)))),
-    };
-    Ok(Favorite { kind, id: r.get(from + 1)?, record: r.get(from + 2)?, sealed_ms: r.get(from + 3)? })
+    })
+}
+
+fn favorite(r: &rusqlite::Row, from: usize) -> rusqlite::Result<Favorite> {
+    Ok(Favorite { kind: kind_of(r, from)?, id: r.get(from + 1)?, packed: r.get(from + 2)?, sealed_ms: r.get(from + 3)? })
+}
+
+/// Opening a profile only needs the keys and dates, never the records.
+pub fn seals(c: &Connection, mut visit: impl FnMut(Starrable, &str, i64)) -> rusqlite::Result<()> {
+    let mut st = c.prepare_cached("SELECT kind, id, sealed_ms FROM favorites_here WHERE server=sid() AND (packed IS NOT NULL OR kind=3)")?;
+    let mut rows = st.query([])?;
+    let mut bad = crate::Undecodable::new("favorites");
+    while let Some(row) = rows.next()? {
+        let read = || Ok((kind_of(row, 0)?, row.get_ref(1)?.as_str()?, row.get(2)?));
+        if let Some((kind, id, ms)) = bad.kept(read())? {
+            visit(kind, id, ms);
+        }
+    }
+    Ok(())
 }
 
 /// This profile's favorites kept here, the newest sealed first.
 pub fn favorites(c: &Connection) -> rusqlite::Result<Vec<Favorite>> {
-    let mut st = c.prepare_cached("SELECT kind, id, record, sealed_ms FROM favorites_here WHERE server=sid() ORDER BY sealed_ms DESC, id")?;
+    let mut st = c.prepare_cached("SELECT kind, id, packed, sealed_ms FROM favorites_here WHERE server=sid() ORDER BY sealed_ms DESC, id")?;
     let rows = st.query_map([], |r| favorite(r, 0))?;
     crate::decoded(rows, "favorites")
 }
 
 /// Keeps `f` for this profile, replacing one of its kind and id.
 pub fn keep(c: &Connection, f: &Favorite) -> rusqlite::Result<()> {
-    c.prepare_cached("INSERT OR REPLACE INTO favorites_here(server, kind, id, record, sealed_ms) VALUES(sid(), ?1, ?2, ?3, ?4)")?.execute(params![code(f.kind), f.id, f.record, f.sealed_ms])?;
+    c.prepare_cached("INSERT OR REPLACE INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES(sid(), ?1, ?2, ?3, ?4)")?.execute(params![code(f.kind), f.id, f.packed, f.sealed_ms])?;
     Ok(())
 }
 
@@ -75,7 +107,7 @@ pub fn drop(c: &Connection, kind: Starrable, id: &str) -> rusqlite::Result<bool>
 
 /// Every profile's favorites kept here, by profile id, for a backup.
 pub fn every(c: &Connection) -> rusqlite::Result<Vec<(String, Favorite)>> {
-    let mut st = c.prepare("SELECT server, kind, id, record, sealed_ms FROM favorites_here ORDER BY server, sealed_ms DESC, id")?;
+    let mut st = c.prepare("SELECT server, kind, id, packed, sealed_ms FROM favorites_here WHERE packed IS NOT NULL OR kind=3 ORDER BY server, sealed_ms DESC, id")?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, favorite(r, 1)?)))?;
     crate::decoded(rows, "favorites")
 }
@@ -90,9 +122,9 @@ pub fn restore(c: &mut Connection, favorites: &[(String, Favorite)]) -> rusqlite
 /// Keeps `favorites`, each under its profile id, in the transaction `c` is in; one kept here already
 /// stays as it is.
 pub fn kept_beside(c: &Connection, favorites: &[(String, Favorite)]) -> rusqlite::Result<()> {
-    let mut st = c.prepare("INSERT OR IGNORE INTO favorites_here(server, kind, id, record, sealed_ms) VALUES(?1, ?2, ?3, ?4, ?5)")?;
+    let mut st = c.prepare("INSERT OR IGNORE INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES(?1, ?2, ?3, ?4, ?5)")?;
     for (server, f) in favorites {
-        st.execute(params![server, code(f.kind), f.id, f.record, f.sealed_ms])?;
+        st.execute(params![server, code(f.kind), f.id, f.packed, f.sealed_ms])?;
     }
     Ok(())
 }
@@ -102,7 +134,7 @@ mod tests {
     use super::*;
 
     fn fav(kind: Starrable, id: &str, ms: i64) -> Favorite {
-        Favorite { kind, id: id.into(), record: format!("{{\"id\":\"{id}\"}}"), sealed_ms: ms }
+        Favorite::new(kind, id.into(), &std::collections::BTreeMap::from([("id", id)]), ms).unwrap()
     }
 
     /// Each profile keeps its own, the newest first; a kind and id is kept once, and the same id of
@@ -134,9 +166,12 @@ mod tests {
     #[test]
     fn a_playlist_is_kept_beside_the_items() {
         let c = crate::open("", "a").unwrap();
-        keep(&c, &Favorite { kind: Starrable::Playlist, id: "p1".into(), record: "null".into(), sealed_ms: 2 }).unwrap();
+        keep(&c, &Favorite::playlist("p1".into(), 2)).unwrap();
         keep(&c, &fav(Starrable::Song, "p1", 1)).unwrap();
-        c.execute("INSERT INTO favorites_here(server, kind, id, record, sealed_ms) VALUES('a', 9, 'later', 'null', 3)", []).unwrap();
+        c.execute("INSERT INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES('a', 9, 'later', NULL, 3)", []).unwrap();
+        c.execute("INSERT INTO favorites_here(server, kind, id, unreadable, sealed_ms) VALUES('b', 2, 'broken', x'FF', 4)", []).unwrap();
+        let backup: Vec<_> = every(&c).unwrap().into_iter().map(|(_, f)| f.kind).collect();
+        assert_eq!(backup, [Starrable::Playlist, Starrable::Song], "only playlists can be backed up without a record");
         let kept: Vec<(Starrable, String)> = favorites(&c).unwrap().into_iter().map(|f| (f.kind, f.id)).collect();
         assert_eq!(kept, [(Starrable::Playlist, "p1".into()), (Starrable::Song, "p1".into())]);
         assert!(drop(&c, Starrable::Playlist, "p1").unwrap());

@@ -13,15 +13,15 @@ use serde_json::{json, Value};
 use crate::session::{c_text, with_session};
 use crate::theme::NoriPalette;
 
-/// The shared stage (`nori_core::stage::stage`) as JSON to free. Read once.
+/// The shared stage (`nori_core::stage::stage`) as an owned result. Read once.
 #[no_mangle]
-pub extern "C" fn nori_ios_stage() -> *mut c_char {
+pub extern "C" fn nori_ios_stage() -> *mut Value {
     nori_core::door::door(|| {
         let s = nori_core::stage::stage();
         let stops = |v: &[nori_look::sleeve::Stop]| v.iter().map(|s| [s.at, s.alpha]).collect::<Vec<_>>();
         // The sleeve's fade into its page as a gradient's stops: close enough together that no step shows.
         let keep: Vec<[f32; 2]> = (0..=24).map(|i| i as f32 / 24.0).map(|t| [t, nori_look::sleeve::sleeve_keep(t)]).collect();
-        crate::pages::owned(&json!({
+        crate::value::owned(json!({
             "moveMs": s.move_ms, "moveEase": s.move_ease, "fadeMs": s.fade_ms, "fadeOutMs": s.fade_out_ms,
             "settle": s.settle_stiffness, "pageMs": s.page_ms, "pageEase": s.page_ease, "pageShift": s.page_shift,
             "zoom": { "stiffness": s.zoom.stiffness, "shrink": s.zoom.shrink, "under": s.zoom.under, "corner": s.zoom.corner, "meltFrom": s.zoom.melt_from, "meltTo": s.zoom.melt_to },
@@ -85,11 +85,11 @@ pub(crate) fn wash(c: CoverColours, light: Palette, dark: Palette, dark_theme: b
     json!({ "side": WASH_OUT, "rgba": base64::engine::general_purpose::STANDARD.encode(rgba) })
 }
 
-/// The songs a skip either way goes to, as JSON to free: `{before, after}`, each the song or null, and
+/// The songs a skip either way goes to, as an owned result: `{before, after}`, each the song or null, and
 /// `restarts`: whether Previous starts this song again instead.
 #[no_mangle]
-pub extern "C" fn nori_ios_beside() -> *mut c_char {
-    nori_core::door::door(|| with_session(|s| crate::pages::owned(&beside(s))).unwrap_or(std::ptr::null_mut()))
+pub extern "C" fn nori_ios_beside() -> *mut Value {
+    nori_core::door::door(|| with_session(|s| crate::value::owned(beside(s))).unwrap_or(std::ptr::null_mut()))
 }
 
 /// The next songs to play, `n` at most: another device's queue goes on in its own order.
@@ -115,10 +115,12 @@ fn beside(s: &nori_host::session::Session) -> Value {
         s.core.session.playlist(|p| (p.previous(), p.next()))
     };
     let song = |at: Option<usize>| at.and_then(|i| q.songs.get(i).map(|s| crate::pages::song_json(s, i)));
-    json!({
-        "before": song(before), "after": song(after),
+    let mut result = json!({
         "restarts": s.core.session.queue_previous_restarts(s.now().position_now(), before.is_some()),
-    })
+    });
+    result["before"] = song(before).unwrap_or(Value::Null);
+    result["after"] = song(after).unwrap_or(Value::Null);
+    result
 }
 
 /// A seek bar's pace (`nori_look::motion::SeekPace`) on a screen of `density` pixels to the point; free it
@@ -221,8 +223,7 @@ mod tests {
     #[test]
     fn the_stage_says_how_the_sleeve_fades() {
         let raw = nori_ios_stage();
-        let v: Value = serde_json::from_str(unsafe { std::ffi::CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
-        unsafe { crate::nori_ios_free(raw) };
+        let v = unsafe { crate::value::take(raw) };
         let keep = v["keep"].as_array().unwrap();
         assert_eq!((keep[0][1].as_f64(), keep.last().unwrap()[1].as_f64()), (Some(1.0), Some(0.0)));
         assert!(v["moveMs"].as_i64().unwrap() > 0 && v["moveEase"].as_array().unwrap().len() == 4);

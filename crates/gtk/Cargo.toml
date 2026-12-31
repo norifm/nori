@@ -13,4 +13,4 @@ path = "src/main.rs"
 nori-sign-in-window = { path = "../sign-in-window" }
 nori-sign-in-page = { path = "../sign-in-page" }
 rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
-libc = "0.2"
+libc.workspace = true

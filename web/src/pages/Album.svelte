@@ -2,15 +2,13 @@
   // An album: its head (what the list holds and what the core offers for its songs, `page_actions`), and its
   // songs by number, a disc at a time as the core laid them out. Its head shows at once from what the card that
   // opened it knew (`known`).
-  import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
-  import { reading, sealed } from "../state/library.svelte";
+  import { detailPage, sealed } from "../state/library.svelte";
   import { addToPlaylist, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { itemHref } from "../state/route.svelte";
-  import type { Album, Song } from "../state/types";
   import { W } from "../words";
   import Hero from "../ui/Hero.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -21,20 +19,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source }: { id: string; source?: string } = $props();
-  type Disc = { disc: number; headed: boolean; title: string; songs: number[]; lines: string[] };
-  type AlbumRead = { album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null };
-  type Shown = AlbumRead & { tools: string[] };
-  const page = reading(
-    "album",
-    () => ({ kind: "album", id, source }),
-    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
-      const tools = async (d: AlbumRead) => ({ ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length, null, null, !d.album.remote)) as string[] });
-      let whole = false;
-      const d = await tools(await readShowing<AlbumRead>(asked, (part) => void tools(part).then((t) => !whole && shown(t))));
-      whole = true;
-      return d;
-    },
-  );
+  const page = detailPage(() => ({ kind: "album", id, source }));
   const data = $derived(page.data);
   // Until the album is read, what the card that opened it knew.
   const a = $derived(data?.album ?? known("album", id, { source }));

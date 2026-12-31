@@ -7024,7 +7024,7 @@ fn a_song_counted_in_twos_is_finished_like_one_in_fours() {
     let a = profiled(TrackAnalysis { tail: parts(), lufs: -11.0, ..track(120.0) }, band);
     let b = profiled(TrackAnalysis { head: parts(), lufs: -11.0, ..track(122.0) }, band);
     let room = Room { out_dur: a.duration_ms, in_dur: b.duration_ms, max_len: 40_000, slows: None, loose: true, line: None, over: None };
-    let mixed = |a: &TrackAnalysis| matched_pair((a, &b), room, &dj(), "", false, (a, &b), false).expect("they share a beat").finished(a, &b, room, &dj());
+    let mixed = |a: &TrackAnalysis| matched_pair((a, &b), room, &dj(), None, false, (a, &b), false).expect("they share a beat").finished(a, &b, room, &dj());
     assert_eq!(mixed(&TrackAnalysis { beats_per_bar: 2, ..a.clone() }), mixed(&a));
 }
 

@@ -3,6 +3,7 @@
   // its accent and its name under it, the one worn ringed in that accent; picking one stops following the
   // calendar), Follow the seasons, then System, Day, Night or Midnight. The core keeps the settings and hands
   // out the colors.
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { looks, refreshTheme, worn } from "../state/theme.svelte";
@@ -17,7 +18,7 @@
   type Look = { season: string; theme: string; language: string };
   let look = $state<Look>({ season: "FOLLOW", theme: "SYSTEM", language: "SYSTEM" });
   const read = async () => {
-    const v = JSON.parse(await ask<string>("settings", "season,theme,language")) as Partial<Look>;
+    const v = unpack(await ask("settings", "season,theme,language")) as Partial<Look>;
     look = {
       season: (v.season ?? "FOLLOW").toUpperCase(),
       theme: (v.theme ?? "SYSTEM").toUpperCase(),

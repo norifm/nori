@@ -53,7 +53,7 @@ pub fn tabs(head: Rect) -> Vec<(View, Rect)> {
 
 /// A tab's name: the library's sections share one.
 pub fn tab_name(v: View) -> &'static str {
-    crate::i18n_gen::tr(match v {
+    nori_words::tr(match v {
         View::Home | View::Login => "Home",
         View::Settings | View::Equalizer | View::Support => "Settings",
         View::Search => "Search",

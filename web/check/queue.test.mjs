@@ -1,13 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pack, unpack, same } from "../src/records.ts";
 import { oneAtATime, PlaybackReads } from "../src/state/playback.ts";
+
+test("worker records retain wide integers and survive transfer without sharing the next encode", () => {
+  const song = { starredAt: 1_798_624_000_123, size: 2 ** 35 + 17, source: null };
+  const bytes = pack({ ...song, omitted: undefined });
+  const sent = structuredClone(bytes, { transfer: [bytes.buffer] });
+  assert.equal(bytes.byteLength, 0);
+  assert.deepEqual(unpack(pack([])), []);
+  assert.deepEqual(unpack(sent), song);
+  assert.equal(same({}, []), false);
+  assert.equal(same([], new Uint8Array()), false);
+  assert.ok(same([song, sent], [{ ...song }, sent.slice()]));
+});
 
 const rows = [
   { index: 2, id: "a", source: "other", title: "Another source" },
   { index: 0, id: "a", title: "Twice" },
   { index: 1, id: "a", title: "Twice" },
 ];
-const report = (queue, positionMs = 0, current = 0) => ({ value: JSON.stringify({ queue, positionMs, current }) });
+const report = (queue, positionMs = 0, current = 0) => ({ value: pack({ queue, positionMs, current }) });
 
 test("seeking a ten thousand song queue keeps the original rows", async () => {
   const reads = new PlaybackReads();
@@ -20,7 +33,7 @@ test("seeking a ten thousand song queue keeps the original rows", async () => {
   assert.equal(sought.now.queue, first.now.queue);
   assert.equal(sought.now.queue.at(-1).index, 9_999);
   assert.equal(sought.key, first.key);
-  assert.ok(sought.key.length < 100);
+  assert.ok(Number.isInteger(sought.key));
 });
 
 test("status reuses the acknowledged rows without putting them in the redraw key", async () => {
@@ -31,7 +44,7 @@ test("status reuses the acknowledged rows without putting them in the redraw key
     return report(rows);
   });
   assert.deepEqual(first.now.queue, rows);
-  assert.ok(!first.key.includes("Twice"));
+  assert.equal(typeof first.key, "number");
   const moved = await reads.read(0, async (_, held) => {
     assert.equal(held, sent);
     return report(null, 500);
@@ -62,7 +75,7 @@ test("an older reply cannot overwrite an empty queue or carry it into a new sess
   assert.equal(await late, undefined);
   assert.deepEqual(cleared.now.queue, []);
   assert.equal((await reads.read(0, async () => report(null))).now.queue, cleared.now.queue);
-  assert.equal((await reads.read(0, async () => ({ value: "null" }))).now, null);
+  assert.equal((await reads.read(0, async () => ({ value: pack(null) }))).now, null);
   await reads.read(0, async (_, held) => {
     assert.equal(held, undefined);
     return report(rows);

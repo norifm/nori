@@ -169,7 +169,7 @@ import WidgetKit
         var s = had
         s.colors = GlanceState.Colors(Theme.shared.look)
         s.words = ["mixes": L("For you"), "albums": L("Random albums"), "others": L("Other albums"), "idle": Say.nothingPlaying]
-        if GlanceStore.shown.contains("mixes"), let found = (try? await Ask(name: "glanceMixes").answer()) as? [[String: Any]] {
+        if GlanceStore.shown.contains("mixes"), let found = (try? await Ask(name: .glanceMixes).answer()) as? [[String: Any]] {
             s.mixes = []
             for d in found.prefix(6) {
                 let item = Item(d), playlist = item.kind == "playlist"
@@ -182,7 +182,7 @@ import WidgetKit
                 if Task.isCancelled { return }
             }
         }
-        if GlanceStore.shown.contains("albums"), others || had.profile != profile || had.albums.isEmpty, let found = (try? await Ask(name: "glanceAlbums", fields: ["limit": 9]).answer()) as? [[String: Any]] {
+        if GlanceStore.shown.contains("albums"), others || had.profile != profile || had.albums.isEmpty, let found = (try? await Ask(name: .glanceAlbums, fields: ["limit": .int(9)]).answer()) as? [[String: Any]] {
             s.albums = []
             for item in found.map(Item.init) {
                 s.albums.append(GlanceShelves.Tile(kind: NORI_PAGE_ALBUM, id: item.ref, name: item.title, covers: [await file(item.cover, in: folder, px: 240)]))
@@ -327,7 +327,7 @@ struct PluginCommandIntent: AppIntent {
         let parts = command.id.components(separatedBy: "\n")
         guard parts.count == 2 else { return .result() }
         for _ in 0..<60 { if await Nori.shared.stage == .open { break }; try? await Task.sleep(for: .milliseconds(100)) }
-        _ = try await Ask(name: "pluginCommand", fields: ["plugin": parts[0], "command": parts[1]]).answer()
+        _ = try await Ask(name: .pluginCommand, fields: ["plugin": .text(parts[0]), "command": .text(parts[1])]).answer()
         return .result()
     }
 }

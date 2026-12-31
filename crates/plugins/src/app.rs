@@ -66,13 +66,7 @@ struct App {
 
 /// Each setting whose value differs between `before` and `after`, as a plugin reads it.
 fn changes(before: &StoredPrefs, after: &StoredPrefs) -> Vec<(String, Value)> {
-    nori_settings::settings_model::specs()
-        .into_iter()
-        .filter_map(|s| {
-            let now = value_of(after, &s.name)?;
-            (value_of(before, &s.name).as_ref() != Some(&now)).then(|| (s.name, value(now)))
-        })
-        .collect()
+    nori_settings::settings_model::differences(before, after).map(|(name, text)| (name.to_owned(), value(text))).collect()
 }
 
 /// A setting's text as a plugin reads it.

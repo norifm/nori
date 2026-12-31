@@ -16,7 +16,7 @@ struct SettingsRoot: View {
 
     var body: some View {
         let _ = Nori.shared.changes
-        let pages = (try? Ask.settingsPages.send().get()) as? [String] ?? []
+        let pages = (try? Ask(name: .settingsPages).send().get()) as? [String] ?? []
         SettingsScroll {
             PageTitle(Say.settingsTitle)
             Field(hint: L("Search settings"), text: $query, glyph: Iconoir.search).padding(.horizontal, Space.gutter).padding(.top, 4)
@@ -37,7 +37,7 @@ struct SettingsRoot: View {
                 if found.isEmpty { if !all.isEmpty { Empty(title: LF("Nothing matches \"%@\"", query)) } } else { Group { ForEach(found) { h in GroupRow(h.title, detail: h.detail, arrow: true) { push(h.route) } } } }
             }
         }
-        .task(id: query.isEmpty) { if !query.isEmpty { all = (try? await Ask.settingsAll.answer()) as? [[String: Any]] ?? [] } }
+        .task(id: query.isEmpty) { if !query.isEmpty { all = (try? await Ask(name: .settingsAll).answer()) as? [[String: Any]] ?? [] } }
     }
 
     static func glyph(_ page: String) -> [GlyphPart] {
@@ -171,7 +171,7 @@ struct SettingsGroupPage: View {
                     else if id == "HomeRows" || id == "HomeHidden" { HomeRowsGroup(title: SettingWords.section(id), rows: rows, on: id == "HomeRows", changed: load) }
                     else if id == "AskedOrder" { LyricsServices(rows: rows, changed: load) }
                     else if page == "Sound" && id == "Output" {
-                        let output = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
+                        let output = takenValue(nori_ios_output_look()) as? [String: Any] ?? [:]
                         Group(title: Say.outputDescription(port: output["port"] as? Int ?? 0, name: output["name"] as? String)) { controls(rows) }
                     }
                     else if id == "AdvancedOutput" { advancedOutput(rows).id(id) }
@@ -271,9 +271,9 @@ struct SettingRow: View {
         let omitDetail = (name == "autoMix" && item["costs"] as? Bool != true) || (name == "headphoneSound" && row["enabled"] as? Bool == false)
         let detail = omitDetail ? "" : SettingWords.detail(name)
         switch item["type"] as? String {
-        case "Switch": SwitchRow(title: title, detail: detail, indent: indent, on: value == "true") { set($0 ? "true" : "false") }
+        case "Switch": SwitchRow(title: title, detail: detail, indent: indent, on: item["value"] as? Bool == true) { set($0 ? "true" : "false") }
         case "Level":
-            let min = (item["min"] as? NSNumber)?.doubleValue ?? 0, max = (item["max"] as? NSNumber)?.doubleValue ?? 1, now = level ?? Double(value) ?? min
+            let min = (item["min"] as? NSNumber)?.doubleValue ?? 0, max = (item["max"] as? NSNumber)?.doubleValue ?? 1, now = level ?? (item["value"] as? NSNumber)?.doubleValue ?? min
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(title): \(now <= 0 ? SettingWords.off : String(format: "+%.1f dB", now))").type(13, .medium).opacity(row["enabled"] as? Bool == false ? 0.38 : 1)
                 NoriSlider(value: now, range: min...max, step: 0.5, insetThumb: true) { if $0 != level { level = $0; Setting.set(name, String($0)) } } ended: { level = nil; changed() }.accessibilityLabel(title)
@@ -439,7 +439,7 @@ private struct Stored: View {
     let profiles: [[String: Any]], stream: Int, covers: Int, lyrics: Int
     @Environment(\.look) private var look
     var body: some View {
-        let facts = takenJSON(nori_ios_facts()) as? [String: Any] ?? [:], theme = Theme.shared.look
+        let facts = takenValue(nori_ios_facts()) as? [String: Any] ?? [:], theme = Theme.shared.look
         let parts: [(String, Int)] = [(SettingWords.streamed, stream), (LP("settings_stored_downloads", facts["downloaded"] as? Int ?? 0, "%d download", "%d downloads"), profiles.isEmpty ? facts["downloadBytes"] as? Int ?? 0 : profiles.reduce(0) { $0 + ($1["bytes"] as? Int ?? 0) }), (SettingWords.covers, covers), (SettingWords.lyricsCache, lyrics), (SettingWords.storedLibrary, facts["db"] as? Int ?? 0)]
         // The season's accent and its other color for the audio, then steps of its ink (the core's `usage_accents`).
         let total = max(1, parts.reduce(0) { $0 + $1.1 }), colors = [theme.lit, theme.switched, theme.veil(0.55), theme.veil(0.36), theme.veil(0.22)]
@@ -667,7 +667,7 @@ enum BackupWay: Equatable { case make, restore(URL) }
                 }
             } catch {
                 wrong = way
-                say((error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed)
+                say(Say.failure(error, during: Say.failed))
             }
             busy = false
         }

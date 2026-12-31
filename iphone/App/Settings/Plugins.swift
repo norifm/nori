@@ -180,7 +180,7 @@ struct PluginsPage: View {
             }
         }
         .task(id: Nori.shared.changes.plugins) { await load() }
-        .task { offers = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
+        .task { offers = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
         .sheet(item: $preview, onDismiss: { Task { await load() } }) { InstallSheet(preview: $0) }
     }
 
@@ -264,8 +264,8 @@ struct PluginReposPage: View {
     }
 
     private func read() async {
-        repos = (try? await Ask.repos.answer()) as? [[String: Any]] ?? []
-        offers = (try? await Ask.pluginOffers.answer()) as? [String: Any] ?? [:]
+        repos = (try? await Ask(name: .repos).answer()) as? [[String: Any]] ?? []
+        offers = (try? await Ask(name: .pluginOffers).answer()) as? [String: Any] ?? [:]
     }
 }
 
@@ -293,7 +293,7 @@ private struct AddRepoSheet: View {
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty, !looking else { return }
         (looking, problem) = (true, "")
         Task {
-            do { _ = try await Ask.repoAdd(typed).answer(); dismiss() } catch { problem = PluginReposPage.problem((error as? Ask.Failure)?.refused) }
+            do { _ = try await Ask.repoAdd(typed).answer(); dismiss() } catch { problem = PluginReposPage.problem(error.refusal) }
             looking = false
         }
     }
@@ -310,7 +310,7 @@ struct Preview: Identifiable {
     @MainActor static func of(_ offer: [String: Any], version: String = "") async -> Preview? {
         let repo = (offer["repo"] as? [String: Any])?["url"] as? String ?? ""
         do { return (try await Ask.pluginPreview(repo: repo, id: offer["id"] as? String ?? "", version: version).answer() as? [String: Any]).map(Preview.init) } catch {
-            Nori.shared.say((error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed)
+            Nori.shared.say(Say.failure(error, during: Say.failed))
             return nil
         }
     }
@@ -320,7 +320,7 @@ struct Preview: Identifiable {
     static func preview(_ url: URL, _ show: @escaping (Preview) -> Void) {
         Task {
             do { if let d = try await Ask.pluginPreview(file: url.path).answer() as? [String: Any] { show(Preview(d: d)) } } catch {
-                Nori.shared.say((error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed)
+                Nori.shared.say(Say.failure(error, during: Say.failed))
             }
         }
     }
@@ -364,7 +364,7 @@ struct InstallSheet: View {
             }
             .padding(.horizontal, Space.gutter)
         }
-        .task { repos = (try? await Ask.repos.answer()) as? [[String: Any]] ?? [] }
+        .task { repos = (try? await Ask(name: .repos).answer()) as? [[String: Any]] ?? [] }
         .wearing(look)
         .environment(\.look, look)
         .asksAnyHost(p.name, isPresented: $asking, allow: install)
@@ -376,7 +376,7 @@ struct InstallSheet: View {
     private func install() {
         busy = true
         Task {
-            do { _ = try await Ask.pluginInstall.answer(); Haptics.done(); dismiss(); done() } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+            do { _ = try await Ask(name: .pluginInstall).answer(); Haptics.done(); dismiss(); done() } catch { failure = Say.failure(error, during: Say.failed) }
             busy = false
         }
     }
@@ -462,8 +462,8 @@ struct GetPluginsPage: View {
     }
 
     private func load() async {
-        let d = (try? await Ask.pluginOffers.answer()) as? [String: Any] ?? [:]
-        repos = (try? await Ask.repos.answer()) as? [[String: Any]] ?? []
+        let d = (try? await Ask(name: .pluginOffers).answer()) as? [String: Any] ?? [:]
+        repos = (try? await Ask(name: .repos).answer()) as? [[String: Any]] ?? []
         (offers, categories, failed, read) = (d["offers"] as? [[String: Any]] ?? [], d["categories"] as? [String] ?? [], d["failed"] as? [[String: Any]] ?? [], true)
     }
 
@@ -506,7 +506,7 @@ struct PluginPage: View {
         .onDisappear { nori_ios_sound_page(3, 0) }
         .task {
             guard sub == nil else { return }
-            repos = (try? await Ask.repos.answer()) as? [[String: Any]] ?? []
+            repos = (try? await Ask(name: .repos).answer()) as? [[String: Any]] ?? []
             await look()
             readme = (try? await Ask.pluginReadme(id).answer()) as? [[String: Any]] ?? []
         }
@@ -542,7 +542,7 @@ struct PluginPage: View {
             if !assets.isEmpty {
                 Group {
                     ForEach(assets.indices, id: \.self) { GroupRow(asset(assets[$0])) }
-                    if assets.contains(where: { $0["state"] as? String == "waiting" }) { GroupRow(L("Download on mobile data")) { Task { _ = try? await Ask(name: "pluginMobileAssets", fields: ["id": id]).answer(); await read() } } }
+                    if assets.contains(where: { $0["state"] as? String == "waiting" }) { GroupRow(L("Download on mobile data")) { Task { _ = try? await Ask(name: .pluginMobileAssets, fields: ["id": .text(id)]).answer(); await read() } } }
                 }
                 .padding(.top, Space.section)
             }
@@ -577,7 +577,7 @@ struct PluginPage: View {
     private func read() async {
         let now = await Plugin.read().all.first { $0.id == id }
         withAnimation(plugin == nil ? nil : Theme.shared.fade) { plugin = now }
-        assets = (try? await Ask(name: "pluginAssets", fields: ["id": id]).answer()) as? [[String: Any]] ?? []
+        assets = (try? await Ask(name: .pluginAssets, fields: ["id": .text(id)]).answer()) as? [[String: Any]] ?? []
     }
 
     /// A file of its and where it stands.
@@ -593,7 +593,7 @@ struct PluginPage: View {
     }
 
     private func look() async {
-        let all = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? []
+        let all = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? []
         offer = all.first { $0["id"] as? String == id }
     }
 
@@ -689,19 +689,19 @@ private struct PluginRowView: View {
 
     @ViewBuilder private var content: some View {
         switch row["kind"] as? String {
-        case "Switch": SwitchRow(title: label, detail: hint, on: value["switch"] as? Bool ?? false) { set(["switch": $0]) }
+        case "Switch": SwitchRow(title: label, detail: hint, on: value["switch"] as? Bool ?? false) { set(["switch": .bool($0)]) }
         case "Choice":
             let now = value["choice"] as? Int
             // A long list is searched.
             if options.count >= 10 {
                 GroupRow(label, detail: now.flatMap { options[safe: $0] }, glyph: glyph, arrow: true) { picking = true }
-                    .sheet(isPresented: $picking) { PluginChoice(title: label, hint: hint, options: options, now: now) { set(["choice": $0]) }.environment(\.look, look) }
+                    .sheet(isPresented: $picking) { PluginChoice(title: label, hint: hint, options: options, now: now) { set(["choice": .int($0)]) }.environment(\.look, look) }
             } else {
-                Menu { ForEach(options.indices, id: \.self) { i in Button { set(["choice": i]) } label: { if i == now { Label(options[i], systemImage: "checkmark") } else { Text(options[i]) } } } } label: {
+                Menu { ForEach(options.indices, id: \.self) { i in Button { set(["choice": .int(i)]) } label: { if i == now { Label(options[i], systemImage: "checkmark") } else { Text(options[i]) } } } } label: {
                     GroupRow(label, detail: hint, value: now.flatMap { options[safe: $0] }, glyph: glyph, arrow: true).contentShape(Rectangle())
                 }
             }
-        case "Segments": chips(many: false) { value["choice"] as? Int == $0 } pick: { set(["choice": $0]) }
+        case "Segments": chips(many: false) { value["choice"] as? Int == $0 } pick: { set(["choice": .int($0)]) }
         case "Flags":
             let on = (value["flags"] as? NSNumber)?.uint64Value ?? 0
             chips(many: true) { on & (1 << UInt64($0)) != 0 } pick: { i in Task { _ = try? await Ask.pluginFlag(plugin, id, i).answer(); reload() } }
@@ -710,7 +710,7 @@ private struct PluginRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(label) · \(shown(now))").type(13)
                 if let hint { Text(hint).type(13).foregroundStyle(look.soft) }
-                NoriSlider(value: now, range: number("min", 0)...max(number("max", 1), number("min", 0) + 0.001), step: max(0.0001, number("step", 0.01))) { level = $0 } ended: { if let level { set(["level": level]) } }.accessibilityLabel(label)
+                NoriSlider(value: now, range: number("min", 0)...max(number("max", 1), number("min", 0) + 0.001), step: max(0.0001, number("step", 0.01))) { level = $0 } ended: { if let level { set(["level": .real(level)]) } }.accessibilityLabel(label)
             }
             .padding(.horizontal, Space.groupInset).padding(.top, 10)
         case "Meter":
@@ -720,7 +720,7 @@ private struct PluginRowView: View {
                 if let now { WorkBar(share: min(1, max(0, (now - low) / max(0.0001, high - low)))).padding(.leading, glyph != nil ? Space.groupInset * 2 + 20 : Space.groupInset).padding(.trailing, Space.groupInset).padding(.bottom, 12) }
             }
         case "Text", "Secret":
-            let kept = value["text"] as? String ?? "", text = Binding(get: { typed ?? kept }, set: { typed = $0 }), save = { if let typed, typed != kept { set(["text": typed]) } }
+            let kept = value["text"] as? String ?? "", text = Binding(get: { typed ?? kept }, set: { typed = $0 }), save = { if let typed, typed != kept { set(["text": .text(typed)]) } }
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).type(13).foregroundStyle(look.soft)
                 SwiftUI.Group {
@@ -754,7 +754,7 @@ private struct PluginRowView: View {
         .padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func set(_ v: [String: Any]) { Task { _ = try? await Ask.pluginSet(plugin, id, v).answer(); (level, typed) = (nil, nil); reload() } }
+    private func set(_ v: [String: Input]) { Task { _ = try? await Ask.pluginSet(plugin, id, v).answer(); (level, typed) = (nil, nil); reload() } }
 }
 
 /// A long list of a row's options, searched.

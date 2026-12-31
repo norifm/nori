@@ -15,7 +15,7 @@ struct Sharing {
     let title: String
     let line: String
     let cover: String
-    let make: (Int32, Int32, Int32) -> String?
+    let make: (Int32, Int32, Int32) -> Result<String, BridgeFailure>
 }
 
 /// A sheet over a page.
@@ -64,6 +64,56 @@ struct SheetView: View {
     }
 }
 
+/// The action codes from nori_ios_song_menu. A missing or unfamiliar code never sends a command.
+enum SongAction: Int32 {
+    case favorite, playNext, enqueue, playlist, removeDownload, stopDownload, download, album, artist, addToLibrary
+    case sleep, radio, exclude = 13, share, details, lyrics = 19, original
+}
+
+private struct SongMenuItem: Identifiable {
+    enum Place: Int { case title, names, glyphs, line }
+    let id: Int
+    let action: SongAction
+    let place: Place
+    let more, enabled, named: Bool
+    let ref, name: String
+    var on: Bool
+
+    init?(_ index: Int, _ row: [String: Any]) {
+        guard let code = row["a"] as? Int32, let action = SongAction(rawValue: code),
+              let slot = row["place"] as? Int, let place = Place(rawValue: slot) else { return nil }
+        (id, self.action, self.place) = (index, action, place)
+        more = row["more"] as? Bool == true
+        enabled = row["enabled"] as? Bool != false
+        named = row["named"] as? Bool == true
+        ref = row["id"] as? String ?? ""
+        name = row["name"] as? String ?? ""
+        on = row["on"] as? Bool ?? true
+    }
+
+    var label: (title: String, glyph: [GlyphPart]) {
+        switch action {
+        case .favorite: on ? (L("Add to favorites"), Iconoir.sealOutline) : (L("Remove from favorites"), Iconoir.seal)
+        case .playNext: (L("Play next"), Iconoir.playlistPlay)
+        case .enqueue: (L("Add to queue"), Iconoir.playlist)
+        case .playlist: (Say.addToPlaylist, Iconoir.plusCircle)
+        case .removeDownload: (L("Remove download"), Iconoir.trash)
+        case .stopDownload: (L("Stop download"), Iconoir.xmark)
+        case .download: (Say.download, Iconoir.download)
+        case .album: (L("Go to album"), Iconoir.compactDisc)
+        case .artist: (named ? LF("Go to %@", name) : L("Go to artist"), Iconoir.user)
+        case .addToLibrary: (L("Add to library"), Iconoir.folderPlus)
+        case .sleep: (L("Sleep timer"), Iconoir.halfMoon)
+        case .radio: (Say.instantMix, Iconoir.sparks)
+        case .exclude: (on ? L("Exclude from mixes") : L("Include in mixes"), Iconoir.prohibition)
+        case .share: (L("Share link"), Iconoir.shareIos)
+        case .details: (Say.detailsTitle, Iconoir.infoCircle)
+        case .lyrics: (L("Lyrics timing"), Iconoir.quoteMessage)
+        case .original: (L("Play original"), Iconoir.play)
+        }
+    }
+}
+
 /// The song menu the core lays out (`nori_ios_song_menu`): the song with its seal and details, its names
 /// opening their pages, its format with the bare glyphs, then the lines.
 struct SongMenu: View {
@@ -73,14 +123,14 @@ struct SongMenu: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
-    @State private var items: [[String: Any]] = []
+    @State private var items: [SongMenuItem] = []
     @State private var details: [String: Any] = [:]
     @State private var edits: Int32 = 0
     @State private var next: PageSheet?
 
     private var song: Item { pick.song }
     private var quality: String { details["quality"] as? String ?? "" }
-    private func at(_ place: Int) -> [[String: Any]] { items.filter { $0["place"] as? Int == place } }
+    private func at(_ place: SongMenuItem.Place) -> [SongMenuItem] { items.filter { $0.place == place } }
 
     var body: some View {
         SheetPage {
@@ -92,8 +142,8 @@ struct SongMenu: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 0) {
-                    ForEach(indexed(at(0)), id: \.0) { _, item in
-                        if item["a"] as? Int == 0 { Seal(item: song, size: 20, side: 40) } else { bare(item) }
+                    ForEach(at(.title)) { item in
+                        if item.action == .favorite { Seal(item: song, size: 20, side: 40) } else { bare(item) }
                     }
                 }
             }
@@ -102,12 +152,12 @@ struct SongMenu: View {
             .padding(.bottom, 8)
             Hairline().padding(.horizontal, 6)
             // A station not playing has neither.
-            if !song.station || !quality.isEmpty || !at(2).isEmpty {
+            if !song.station || !quality.isEmpty || items.contains(where: { $0.place == .glyphs }) {
                 HStack(spacing: 0) {
                     Text(quality)
                         .type(13).foregroundStyle(look.soft)
                     Spacer(minLength: 8)
-                    ForEach(indexed(at(2)), id: \.0) { _, item in bare(item, quiet: true) }
+                    ForEach(at(.glyphs)) { item in bare(item, quiet: true) }
                 }
                 .padding(.leading, Space.gutter)
                 .padding(.trailing, Space.gutter - 10)
@@ -115,43 +165,41 @@ struct SongMenu: View {
             }
             // What is done with the song, then what opens more or switches a state.
             ForEach([false, true], id: \.self) { more in
-                let lines = indexed(at(3)).filter { ($0.1["more"] as? Bool ?? false) == more }
+                let lines = items.filter { $0.place == .line && $0.more == more }
                 if !lines.isEmpty {
                     Group {
-                        ForEach(lines, id: \.0) { _, item in
-                            let a = item["a"] as? Int ?? -1
-                            SheetRow(title: Say.songAction(a, item), glyph: SongMenu.glyph(a, item)) { act(a, item) }.disabled(item["enabled"] as? Bool == false)
+                        ForEach(lines) { item in
+                            let label = item.label
+                            SheetRow(title: label.title, glyph: label.glyph) { act(item) }.disabled(!item.enabled)
                         }
                     }
                 }
             }
             if edits & NORI_EDIT_REMOVE != 0 || page?.kind == NORI_PAGE_RADIO { Group {
-                if edits & NORI_EDIT_REMOVE != 0 { SheetRow(title: Say.removeFromPlaylist, glyph: Iconoir.xmark, destructive: true, action: removeFromPlaylist) }
+                if edits & NORI_EDIT_REMOVE != 0 { SheetRow(title: L("Remove from playlist"), glyph: Iconoir.xmark, destructive: true, action: removeFromPlaylist) }
                 if page?.kind == NORI_PAGE_RADIO { SheetRow(title: Say.deleteNamed(song.title), glyph: Iconoir.trash, destructive: true) { dismiss(); Stations.delete(song, page: page) } }
             } }
             if !song.station { PluginItems(of: PluginItems.song(pick)) { dismiss() } }
         }
         .task {
             let (list, index, starred, player) = (pick.list, Int32(pick.index), Int32(Nori.shared.isFavorite(song) ? 1 : 0), Int32(pick.player ? 1 : 0))
-            let (d, e) = await offMain { (takenJSON(nori_ios_song_menu(list, index, starred, player)) as? [String: Any] ?? [:], nori_ios_playlist_edits(list, index)) }
-            items = d["items"] as? [[String: Any]] ?? []
+            let d = await offMain { takenValue(nori_ios_song_menu(list, index, starred, player)) as? [String: Any] ?? [:] }
+            items = (d["items"] as? [[String: Any]] ?? []).enumerated().compactMap { SongMenuItem($0.offset, $0.element) }
             details = d["details"] as? [String: Any] ?? [:]
-            edits = e
+            edits = d["edits"] as? Int32 ?? 0
         }
         .sheet(item: $next, onDismiss: { dismiss() }) { SheetView(sheet: $0, page: page, push: push).environment(\.look, look) }
     }
 
-    private func indexed(_ rows: [[String: Any]]) -> [(Int, [String: Any])] { Array(rows.enumerated()).map { ($0.offset, $0.element) } }
-
     @ViewBuilder private var names: some View {
-        let artists = at(1).filter { $0["a"] as? Int == 8 }
-        let album = at(1).first { $0["a"] as? Int == 7 }
+        let artists = items.filter { $0.place == .names && $0.action == .artist }
+        let album = items.first { $0.place == .names && $0.action == .album }
         if artists.count > 1 {
             HStack(spacing: 4) {
-                ForEach(indexed(artists), id: \.0) { i, item in link((item["name"] as? String ?? "") + (i < artists.count - 1 ? "," : "")) { act(8, item) } }
+                ForEach(artists) { item in link(item.name + (item.id == artists.last?.id ? "" : ",")) { act(item) } }
             }
-        } else { link(song.subtitle, artists.first.map { item in { act(8, item) } }) }
-        if !song.album.isEmpty { link(song.album, album.map { item in { act(7, item) } }) }
+        } else { link(song.subtitle, artists.first.map { item in { act(item) } }) }
+        if !song.album.isEmpty { link(song.album, album.map { item in { act(item) } }) }
     }
 
     private func link(_ words: String, _ open: (() -> Void)?) -> some View {
@@ -159,70 +207,49 @@ struct SongMenu: View {
             .buttonStyle(Pressed()).disabled(open == nil)
     }
 
-    private func bare(_ item: [String: Any], quiet: Bool = false) -> some View {
-        let a = item["a"] as? Int ?? -1
-        return GlyphButton(glyph: SongMenu.glyph(a, item), label: Say.songAction(a, item), size: 20, side: 40, quiet: quiet) { act(a, item) }.disabled(item["enabled"] as? Bool == false)
+    private func bare(_ item: SongMenuItem, quiet: Bool = false) -> some View {
+        let label = item.label
+        return GlyphButton(glyph: label.glyph, label: label.title, size: 20, side: 40, quiet: quiet) { act(item) }.disabled(!item.enabled)
     }
 
-    static func glyph(_ a: Int, _ item: [String: Any]) -> [GlyphPart] {
-        switch a {
-        case 0: return item["on"] as? Bool ?? true ? Iconoir.sealOutline : Iconoir.seal
-        case 1: return Iconoir.playlistPlay
-        case 2: return Iconoir.playlist
-        case 3: return Iconoir.plusCircle
-        case 4: return Iconoir.trash
-        case 5: return Iconoir.xmark
-        case 6: return Iconoir.download
-        case 7: return Iconoir.compactDisc
-        case 8: return Iconoir.user
-        case 9: return Iconoir.folderPlus
-        case 10: return Iconoir.halfMoon
-        case 11: return Iconoir.sparks
-        case 13: return Iconoir.prohibition
-        case 14: return Iconoir.shareIos
-        case 19: return Iconoir.quoteMessage
-        case 20: return Iconoir.play
-        default: return Iconoir.infoCircle
-        }
-    }
-
-    private func act(_ a: Int, _ item: [String: Any]) {
+    private func act(_ item: SongMenuItem) {
         let (list, i) = (pick.list, Int32(pick.index))
-        switch a {
-        case 0: Nori.shared.favorite(song, item["on"] as? Bool ?? true); dismiss()
-        case 3: next = .playlists(list: list, index: pick.index)
-        case 10: next = .sleep
-        case 19: next = .lyrics(song.key)
-        case 14: next = .share(Sharing(title: song.title, line: song.subtitle, cover: song.cover) { taken(nori_ios_song_share(list, i, $0, $1, $2)) })
-        case 15: next = .details(Say.detailRows(details), pick)
-        case 7:
+        let action = item.action.rawValue
+        switch item.action {
+        case .favorite: Nori.shared.favorite(song, item.on); dismiss()
+        case .playlist: next = .playlists(list: list, index: pick.index)
+        case .sleep: next = .sleep
+        case .lyrics: next = .lyrics(song.key)
+        case .share: next = .share(Sharing(title: song.title, line: song.subtitle, cover: song.cover) { takeAction(nori_ios_song_share(list, i, $0, $1, $2)) })
+        case .details: next = .details(Say.detailRows(details), pick)
+        case .album:
             dismiss()
-            push(.page(PageRef(kind: NORI_PAGE_ALBUM, arg: item["id"] as? String ?? "", title: song.album, cover: song.cover)))
-        case 8:
-            let name = item["name"] as? String ?? ""
+            push(.page(PageRef(kind: NORI_PAGE_ALBUM, arg: item.ref, title: song.album, cover: song.cover)))
+        case .artist:
+            let name = item.name
             dismiss()
-            push(.page(PageRef(kind: NORI_PAGE_ARTIST, arg: item["id"] as? String ?? "", title: name.isEmpty ? song.subtitle : name)))
-        case 9:
-            _ = nori_ios_song_act(list, i, 9, 1)
-            Nori.shared.say(Say.serverDownloading)
+            push(.page(PageRef(kind: NORI_PAGE_ARTIST, arg: item.ref, title: name.isEmpty ? song.subtitle : name)))
+        case .addToLibrary:
+            _ = nori_ios_song_act(list, i, action, 1)
+            Nori.shared.say(L("The server is downloading it into your library"))
             dismiss()
-        case 11:
-            off({ nori_ios_song_act(list, i, 11, 0) }) { n in if n == 0, let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Nori.shared.say(words) } }
+        case .radio:
+            off({ nori_ios_song_act(list, i, action, 0) }) { n in if n == 0, let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Nori.shared.say(words) } }
             dismiss()
-        case 13:
-            let on = item["on"] as? Bool ?? true
-            off({ nori_ios_song_act(list, i, 13, on ? 1 : 0) }) { said in
+        case .exclude:
+            let on = item.on
+            off({ nori_ios_song_act(list, i, action, on ? 1 : 0) }) { said in
                 guard said == 1 else { return Nori.shared.say(Say.failed) }
                 // The menu stays, its line turned to the other way.
-                Nori.shared.say(on ? Say.excludedFromMixes : Say.backInMixes)
-                if let at = items.firstIndex(where: { $0["a"] as? Int == 13 }) { items[at]["on"] = !on }
+                Nori.shared.say(on ? L("Excluded from mixes") : L("Back in mixes"))
+                if let at = items.firstIndex(where: { $0.action == .exclude }) { items[at].on = !on }
             }
-        case 4:
+        case .removeDownload:
             dismiss()
-            Downloading.run(2, n: 1) { _ in nori_ios_song_act(list, i, 4, 0) < 0 ? .failure(BridgeFailure(code: nil, detail: nil)) : .success(1) }
-        default:
+            Downloading.run(2, n: 1) { _ in nori_ios_song_act(list, i, action, 0) < 0 ? .failure(.unavailable) : .success(1) }
+        case .playNext, .enqueue, .stopDownload, .download, .original:
             // Play next, add to queue and the other downloads: the library says what it did in a note.
-            _ = nori_ios_song_act(list, i, Int32(a), 0)
+            _ = nori_ios_song_act(list, i, action, 0)
             dismiss()
         }
     }
@@ -277,7 +304,7 @@ struct SongMenu: View {
         let list = page.list
         Nori.shared.question = .deleting(item.title) {
             off({ takeAction(nori_ios_station_delete(list, Int32(item.index))) }) { (r: Result<Bool, BridgeFailure>) in
-                if case .failure(let e) = r { Nori.shared.say(e.code.map { Say.failure($0, e.detail) } ?? Say.failed) }
+                if case .failure(let e) = r { Nori.shared.say(Say.failure(e)) }
                 page.reload()
             }
         }
@@ -368,9 +395,26 @@ struct CollectionMenu: View {
         let ref = item.ref
         Nori.shared.question = .deleting(item.title) {
             PlaylistEdits.send({ nori_ios_playlist_delete(ref) }) { (r: Result<Bool, BridgeFailure>, _) in
-                if case .failure(let e) = r { Nori.shared.say(Say.failure(e, during: Say.couldNotDeletePlaylist)) }
+                if case .failure(let e) = r { Nori.shared.say(Say.failure(e, during: L("Could not delete the playlist"))) }
             }
         }
+    }
+}
+
+private final class PlaylistSelection {
+    private let handle: OpaquePointer?
+    let rows: Result<[[String: Any]], BridgeFailure>
+
+    init(_ list: UInt64, _ index: Int32) {
+        var selection: OpaquePointer?
+        rows = takeAction(nori_ios_playlist_choices(list, index, &selection))
+        handle = selection
+    }
+
+    deinit { nori_ios_playlist_selection_free(handle) }
+
+    func add(_ row: Int) -> OpaquePointer? {
+        withExtendedLifetime(self) { nori_ios_playlist_add(handle, row) }
     }
 }
 
@@ -381,7 +425,7 @@ struct PlaylistPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
     @State private var rows: [[String: Any]] = []
-    @State private var read = false
+    @State private var selection: PlaylistSelection?
     @State private var query = ""
     @State private var failure = ""
     @State private var naming = false
@@ -400,21 +444,21 @@ struct PlaylistPicker: View {
                 .frame(minHeight: 52)
             }
             if !failure.isEmpty { Text(failure).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 12) }
-            if !read, failure.isEmpty { LoadingDots().frame(maxWidth: .infinity).padding(.vertical, 16) }
+            if selection == nil, failure.isEmpty { LoadingDots().frame(maxWidth: .infinity).padding(.vertical, 16) }
             if !shown.isEmpty { Group {
                 ForEach(shown, id: \.self) { i in
                     let p = Item(rows[i])
-                    PlaylistChoice(playlist: p, holds: rows[i]["holds"] as? Int ?? 0, asked: rows[i]["asked"] as? Int ?? 0, refused: rows[i]["refused"] as? Bool ?? false) { add(rows[i]["choice"] as? String ?? "", p) }
+                    PlaylistChoice(playlist: p, holds: rows[i]["holds"] as? Int ?? 0, asked: rows[i]["asked"] as? Int ?? 0, refused: rows[i]["refused"] as? Bool ?? false) { add(i, p) }
                 }
             } }
             if shown.isEmpty, !rows.isEmpty { Text(Say.nothingMatches).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter) }
         }
         .task {
             let (list, i) = (list, Int32(index))
-            let r: Result<[[String: Any]], BridgeFailure> = await offMain { takeAction(nori_ios_playlist_choices(list, i)) }
-            switch r {
-            case .success(let found): (rows, read) = (found, true)
-            case .failure(let e): failure = e.code.map { Say.failure($0, e.detail) } ?? Say.failed
+            let picker = await offMain { PlaylistSelection(list, i) }
+            switch picker.rows {
+            case .success(let found): (rows, selection) = (found, picker)
+            case .failure(let e): failure = Say.failure(e)
             }
         }
         .alert(Say.newPlaylist, isPresented: $naming) {
@@ -425,17 +469,16 @@ struct PlaylistPicker: View {
     }
 
     private func matches(_ names: [String]) -> [Int] {
-        guard let data = try? JSONSerialization.data(withJSONObject: names) else { return [] }
-        return takenJSON(nori_ios_playlist_matches(String(decoding: data, as: UTF8.self), query)) as? [Int] ?? []
+        takenValue(nori_ios_playlist_matches(Input.array(names.map(Input.text)).owned(), query)) as? [Int] ?? []
     }
 
-    private func add(_ choice: String, _ p: Item) {
-        let (list, i) = (list, Int32(index))
+    private func add(_ row: Int, _ p: Item) {
+        guard let selection else { return }
         dismiss()
-        PlaylistEdits.send({ nori_ios_playlist_add(list, i, choice) }) { (r: Result<Bool, BridgeFailure>, _) in
+        PlaylistEdits.send({ selection.add(row) }) { (r: Result<Bool, BridgeFailure>, _) in
             switch r {
             case .success(let took): Nori.shared.say(took ? Say.addedToPlaylist(p.title) : Say.takesOnlyItsSongs(p.title, on: p.on))
-            case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotAddToPlaylist))
+            case .failure(let e): Nori.shared.say(Say.failure(e, during: L("Could not add to the playlist")))
             }
         }
     }
@@ -510,13 +553,13 @@ struct ShareSheet: View {
             }
             .padding(.horizontal, Space.gutter).padding(.bottom, 8)
             Hairline().padding(.horizontal, 6)
-            GroupLabel(text: Say.shareLasts)
+            GroupLabel(text: L("Link works for"))
             Choices(all: Array(0..<4), words: { Say.shareLastsChoices[$0] }, on: { lasts == $0 }) { lasts = $0 }.padding(.horizontal, Space.gutter)
             Group {
-                SwitchRow(title: Say.shareDownloads, on: downloads) { downloads = $0 }
-                SwitchRow(title: Say.openInNori, on: inNori) { inNori = $0 }
+                SwitchRow(title: L("Allow downloads"), on: downloads) { downloads = $0 }
+                SwitchRow(title: L("Open in nori"), on: inNori) { inNori = $0 }
             }
-            Pill(title: making ? Say.connecting : Say.shareLink, glyph: Iconoir.shareIos, wide: true, action: share).disabled(making).padding(.horizontal, Space.gutter).padding(.top, 14)
+            Pill(title: making ? Say.connecting : L("Share link"), glyph: Iconoir.shareIos, wide: true, action: share).disabled(making).padding(.horizontal, Space.gutter).padding(.top, 14)
         }
         // The link made, the sheet has done its work: it goes with the system's own.
         .sheet(item: $link, onDismiss: { dismiss() }) { ActivityView(items: [$0]).presentationDetents([.medium, .large]) }
@@ -525,13 +568,14 @@ struct ShareSheet: View {
     private func share() {
         making = true
         let make = what.make, (l, d, n) = (Int32(lasts), Int32(downloads ? 1 : 0), Int32(inNori ? 1 : 0))
-        off({ () -> (String?, [String: Any]?) in
-            let made = make(l, d, n)
-            return (made, made == nil ? takenJSON(nori_ios_unshared()) as? [String: Any] : nil)
-        }) { made, why in
+        off({ make(l, d, n) }) { result in
             making = false
-            link = made.flatMap(URL.init(string:))
-            if link == nil { Nori.shared.say((why?["error"] as? Int).map { Say.failure(Int32($0), why?["detail"] as? String) } ?? Say.failed) }
+            switch result {
+            case .success(let url):
+                link = URL(string: url)
+                if link == nil { Nori.shared.say(Say.failed) }
+            case .failure(let error): Nori.shared.say(Say.failure(error))
+            }
         }
     }
 }
@@ -570,8 +614,8 @@ struct DetailsSheet: View {
 struct SleepSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        let choices = takenJSON(nori_ios_sleep_choices()) as? [[String: Any]] ?? []
-        SheetPage(title: Say.sleepTimer) {
+        let choices = takenValue(nori_ios_sleep_choices()) as? [[String: Any]] ?? []
+        SheetPage(title: L("Sleep timer")) {
             Group {
                 ForEach(Array(choices.enumerated()), id: \.offset) { _, c in
                     let minutes = c["minutes"] as? Int ?? 0, end = c["end"] as? Bool ?? false, songs = c["songs"] as? Int ?? 0
@@ -649,7 +693,7 @@ struct PlaylistEditor: View {
             // The picture was not taken: the name stays typed.
             case .success(let said as [String: Any]): problem = Say.pictureError(Int32(said["picture"] as? Int ?? 2))
             case .success:
-                Nori.shared.say(Say.playlistSaved)
+                Nori.shared.say(L("Playlist saved"))
                 if !preview { dismiss() }
             case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
             }

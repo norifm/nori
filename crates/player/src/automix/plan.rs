@@ -108,7 +108,7 @@ fn low_pass(start_ms: i64, end_ms: i64, to_hz: f32) -> Sweep {
     Sweep { start_ms, end_ms, from_hz: SWEEP_FROM_HZ, to_hz }
 }
 
-fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, reason: String) -> TransitionPlan {
+pub(super) fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, reason: String) -> TransitionPlan {
     TransitionPlan {
         kind,
         out_start_ms: out_start,
@@ -669,15 +669,15 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
     if let Some(p) = a.zip(b).and_then(|(a, b)| moves::after_ring(a, b, room, s).or_else(|| bridge::over_bass(a, b, room, s))) {
         return p;
     }
-    let hushed = a.zip(b).and_then(|(a, b)| bridge::across_stop(a, b, room, s).or_else(|| bridge::quiet_coda(a, b, room, s)));
+    let hushed = || a.zip(b).and_then(|(a, b)| bridge::across_stop(a, b, room, s).or_else(|| bridge::quiet_coda(a, b, room, s)));
     // A DJ mixes; two songs meeting in a quiet moment is what is left when nothing else can be made of them.
-    if let Some(transition) = hushed.as_ref().filter(|_| s.style == MixStyle::ShortBlend) {
-        return transition.clone();
+    if s.style == MixStyle::ShortBlend {
+        if let Some(transition) = hushed() {
+            return transition;
+        }
     }
     let mut why_not = String::new();
-    let verdict = a.zip(b).map(|(a, b)| pair_gate(a, b, out_dur));
-    let short_cause = verdict.map(|v| if v.clash { v.cause } else { v.short_cause }).unwrap_or("");
-    let short = !short_cause.is_empty();
+    let short = a.zip(b).and_then(|(a, b)| pair_gate(a, b, out_dur));
     let mut locked = None;
     let mut poor: Option<Matched> = None;
     let mut line = None;
@@ -687,7 +687,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
     if let Some(((a, b), whole)) = pairs {
         if !s.beat_match {
             why_not = "beat matching off".into();
-        } else if let Some(m) = (s.style == MixStyle::ShortBlend).then(|| other_stretches((a, None), (b, &other_grids(b, false, false)), room, s, short_cause, by_beats, whole)).flatten() {
+        } else if let Some(m) = (s.style == MixStyle::ShortBlend).then(|| other_stretches((a, None), (b, &other_grids(b, false, false)), room, s, short, by_beats, whole)).flatten() {
             *matched = Some(m.found(false));
             return m.plan;
         } else if !grid_ok(a) || !grid_ok(b) {
@@ -697,7 +697,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
                 MIN_BPM_CONFIDENCE, MIN_STABILITY
             );
         } else {
-            match matched_pair((a, b), room, s, short_cause, by_beats, whole, collect) {
+            match matched_pair((a, b), room, s, short, by_beats, whole, collect) {
                 Ok(mut m) => {
                     (line, second) = (m.waits.take(), std::mem::take(&mut m.second));
                     *matched = Some(m.found(false));
@@ -718,7 +718,8 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
                         }
                     }
                 }
-                Err(e) => why_not = e,
+                Err(Miss::Rejected(why)) => why_not = why,
+                Err(Miss::Behind) => why_not = "another mix is better".into(),
             }
         }
     }
@@ -731,7 +732,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
         let incs = other_grids(b, false, true);
         let mix = |a: &TrackAnalysis, line: Option<i64>, over: Option<f64>, passed: Option<&mut second::Passed<'_>>| {
             let loose = Room { line, over, ..loose };
-            other_stretches((a, passed), (b, &incs), loose, s, short_cause, by_beats, whole).filter(|m| !m.short())
+            other_stretches((a, passed), (b, &incs), loose, s, short, by_beats, whole).filter(|m| !m.short())
         };
         let mut kept = collect.then(|| second::Passed::new(a));
         if let Some(kept) = &mut kept {
@@ -869,12 +870,11 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
             MixStyle::ShortBlend => candidates.extend([moves::melt(&pair), moves::afterglow(&pair), moves::rise(&pair)].into_iter().flatten()),
         }
     }
-    let sung_both = verdict.is_some_and(|v| v.cause == VOCALS_OVERLAP);
-    let gridded = s.beat_match && (a.is_some_and(grid_ok) || b.is_some_and(grid_ok));
-    let fade = gridded.then(|| one_grid(a, b, room, s, short, &why_not)).flatten().unwrap_or_else(|| mixramp(a, b, room, s, &why_not));
+    let sung_both = short == Some(Short::Voices);
+    let fade = s.beat_match.then(|| one_grid(a, b, room, s, short.is_some(), &why_not)).flatten().unwrap_or_else(|| mixramp(a, b, room, s, &why_not));
     let mut fade = shape_fade(fade, a, b, s, sung_both, max_len);
     // The mids dipped only where the two bodies would crowd each other: two voices, or timbres far apart.
-    if sung_both || verdict.is_some_and(|v| v.short_cause == TIMBRE_MISMATCH) {
+    if matches!(short, Some(Short::Voices | Short::Timbre | Short::Keys { timbre: true })) {
         moves::dip_mids(&mut fade, s);
     }
     candidates.push(Move { plan: fade, worth: moves::FADE_WORTH });
@@ -890,7 +890,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
         leave_sooner(&mut candidates, a, b, room);
     }
     candidates.extend(locked.map(|(plan, worth)| Move { plan, worth }));
-    candidates.extend(hushed.map(|plan| Move { plan, worth: moves::HUSHED_WORTH }));
+    if s.style == MixStyle::Dj {
+        candidates.extend(hushed().map(|plan| Move { plan, worth: moves::HUSHED_WORTH }));
+    }
     // Score each finished move once, including the time both leads would sing together.
     let entrance = hit.as_ref().and_then(|m| m.entrance);
     let hit = hit.map(|m| Move { plan: m.plan, worth: m.worth });
