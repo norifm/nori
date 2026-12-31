@@ -342,6 +342,7 @@ void nori_ios_remote_cast_on(const char *plugin, const char *id);
 #define NORI_PLAYBACK_MISSING 5
 #define NORI_PLAYBACK_OTHER 6
 #define NORI_PLAYBACK_SIGN_IN 7
+#define NORI_PLAYBACK_BLOCKED 8
 
 /// Per-song download failure kinds.
 #define NORI_DOWNLOAD_AUTHENTICATION 1

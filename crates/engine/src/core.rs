@@ -756,6 +756,7 @@ fn provider_error(e: nori_core::transport::NetError) -> OpenError {
     match e {
         nori_core::transport::NetError::Transport { .. } => OpenError::Failed(e.to_string()),
         nori_core::transport::NetError::Http { status: 401 } => OpenError::SignIn,
+        nori_core::transport::NetError::Http { status: 403 } => OpenError::Blocked,
         nori_core::transport::NetError::Http { status } => OpenError::Status(status),
         _ => OpenError::Refused(e.to_string()),
     }
@@ -1485,7 +1486,7 @@ impl Downloader {
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) | OpenError::SignIn => Failure::Authentication,
-                        OpenError::Status(403) => Failure::Forbidden,
+                        OpenError::Status(403) | OpenError::Blocked => Failure::Forbidden,
                         OpenError::Status(404 | 410) => Failure::NotFound,
                         OpenError::Status(408 | 504) | OpenError::TimedOut => Failure::Timeout,
                         OpenError::Status(status) => Failure::Http { status },

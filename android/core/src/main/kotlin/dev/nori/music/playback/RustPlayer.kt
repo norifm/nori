@@ -1115,6 +1115,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 dev.nori.music.ffi.model.PlaybackError.MISSING_FILE -> PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
                 dev.nori.music.ffi.model.PlaybackError.AUDIO -> PlaybackException.ERROR_CODE_DECODING_FAILED
                 dev.nori.music.ffi.model.PlaybackError.SIGN_IN -> PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED
+                dev.nori.music.ffi.model.PlaybackError.BLOCKED -> PlaybackException.ERROR_CODE_PERMISSION_DENIED
                 dev.nori.music.ffi.model.PlaybackError.OTHER -> PlaybackException.ERROR_CODE_UNSPECIFIED
             }
             error = PlaybackException(lastError ?: "a song would not play", null, code)

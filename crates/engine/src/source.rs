@@ -65,6 +65,8 @@ pub enum OpenError {
     Refused(String),
     /// The server refuses the profile's login: no song of it plays until it is signed in again. Not retried.
     SignIn,
+    /// The song's provider refuses to play it to a listener who is signed in already. Not retried.
+    Blocked,
     /// The server refuses the right login while the account is locked for wrong ones from another device: asked
     /// again every [`LOCKED_REST`], which is no failure.
     Locked,
@@ -135,6 +137,7 @@ impl std::fmt::Display for OpenError {
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
             OpenError::SignIn => f.write_str("The server refuses the login"),
+            OpenError::Blocked => f.write_str("The provider refuses to play it though signed in"),
             OpenError::Locked => f.write_str("The server has the account locked for a moment"),
             OpenError::TimedOut => f.write_str("The audio stream timed out"),
             OpenError::Moved => f.write_str("The song's source refused it; another is left"),
@@ -920,6 +923,8 @@ enum Failure {
     Server,
     /// The server refuses the profile's login.
     Login,
+    /// The provider refuses the signed-in listener.
+    Blocked,
     Missing,
     /// The loader itself died (panicked): the song's failure.
     Loader,
@@ -2213,6 +2218,7 @@ impl Loader {
             Failure::Network => PlaybackError::Network,
             Failure::Missing => PlaybackError::MissingFile,
             Failure::Login => PlaybackError::SignIn,
+            Failure::Blocked => PlaybackError::Blocked,
             Failure::Server | Failure::Loader | Failure::Changed => PlaybackError::Source,
         };
         Some((kind, why.clone()))
@@ -2698,7 +2704,7 @@ impl Loaded {
                 // request past the start reads on a song the server gave, from the network or the cache.
                 let fail_fast = from == 0 && self.state.lock().fail_fast;
                 let retries = match e {
-                    OpenError::TimedOut | OpenError::Refused(_) | OpenError::SignIn | OpenError::Locked => 0,
+                    OpenError::TimedOut | OpenError::Refused(_) | OpenError::SignIn | OpenError::Blocked | OpenError::Locked => 0,
                     _ if fail_fast => 0,
                     OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
                     OpenError::Status(_) => ANSWERED_RETRIES,
@@ -2709,6 +2715,7 @@ impl Loaded {
                     let by = match e {
                         OpenError::Status(404 | 410) => Failure::Missing,
                         OpenError::SignIn => Failure::Login,
+                        OpenError::Blocked => Failure::Blocked,
                         OpenError::Status(_) | OpenError::Refused(_) | OpenError::Locked => Failure::Server,
                         OpenError::TimedOut if s.timeout_is_the_songs() => Failure::Server,
                         _ => Failure::Network,
@@ -4094,7 +4101,7 @@ mod tests {
                 Err(self.1.clone())
             }
         }
-        for (refusal, kind) in [(OpenError::Refused("a preview only".into()), PlaybackError::Source), (OpenError::SignIn, PlaybackError::SignIn)] {
+        for (refusal, kind) in [(OpenError::Refused("a preview only".into()), PlaybackError::Source), (OpenError::SignIn, PlaybackError::SignIn), (OpenError::Blocked, PlaybackError::Blocked)] {
             let s = Arc::new(No(Mutex::new(0), refusal.clone()));
             let l = start(s.clone(), "addr:1", LOAD, Some(3_000));
             assert!(l.reader().read(&mut [0u8; 16]).is_err());

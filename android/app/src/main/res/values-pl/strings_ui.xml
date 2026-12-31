@@ -719,6 +719,7 @@
     <string name="playback_error_audio">Dźwięk utworu jest nieobsługiwany lub uszkodzony</string>
     <string name="playback_error_missing_file">Brak pliku utworu</string>
     <string name="playback_error_sign_in">Zaloguj się, aby odtwarzać</string>
+    <string name="playback_error_blocked">Blokada serwisu muzycznego</string>
     <string name="playback_error_other">Nie udało się odtworzyć utworu</string>
     <string name="up_next">Zagra jako następny</string>
     <string name="sleep_end_of_track">Uśpienie · koniec utworu</string>

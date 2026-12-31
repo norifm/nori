@@ -720,6 +720,7 @@
     <string name="playback_error_audio">This song\'s audio is unsupported or damaged</string>
     <string name="playback_error_missing_file">The song file is missing</string>
     <string name="playback_error_sign_in">Sign in to play</string>
+    <string name="playback_error_blocked">Blocked by the music service</string>
     <string name="playback_error_other">This song would not play</string>
     <string name="up_next">Playing next</string>
     <string name="sleep_end_of_track">Sleep · end of track</string>

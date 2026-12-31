@@ -1172,6 +1172,7 @@ class Say(private val r: Resources) {
             PlaybackError.AUDIO -> R.string.playback_error_audio
             PlaybackError.MISSING_FILE -> R.string.playback_error_missing_file
             PlaybackError.SIGN_IN -> R.string.playback_error_sign_in
+            PlaybackError.BLOCKED -> R.string.playback_error_blocked
             PlaybackError.OTHER -> R.string.playback_error_other
         },
     )

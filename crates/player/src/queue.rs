@@ -139,6 +139,8 @@ pub enum PlaybackError {
     MissingFile,
     /// The server refuses the profile's login: every song of it fails alike until it is signed in again.
     SignIn,
+    /// The music service refuses to play it to this listener, though they are signed in where that is possible.
+    Blocked,
     Other,
 }
 

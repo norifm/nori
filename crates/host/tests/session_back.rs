@@ -52,7 +52,7 @@ fn a_session_the_plugin_takes_up_again_is_signed_in_here() {
     assert_eq!(client.sign_in_due(None), Some(SignInEvent::Close), "the offer closes");
     assert!(client.core().rules().needs_account.is_empty());
 
-    assert_eq!(refused("test-vip"), Some(nori_engine::OpenError::Status(403)), "signing in would not help");
+    assert_eq!(refused("test-vip"), Some(nori_engine::OpenError::Blocked), "signing in would not help");
     assert!(client.core().rules().needs_account.is_empty());
     assert_eq!(refused("test-expiring"), Some(nori_engine::OpenError::SignIn), "the session ended as it was asked");
     assert_eq!((client.account(), client.core().rules().needs_account), (AccountState::Ended, vec!["p".to_string()]));

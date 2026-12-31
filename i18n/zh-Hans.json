@@ -2342,6 +2342,8 @@
     "The menu of what is selected, or of the song playing in the player": "所选内容或播放器中正在播放歌曲的菜单",
     "The mouse: click the tabs, rows and words; click or drag the seek bar and the volume; the wheel scrolls.": "鼠标：点击标签、行和文字；点击或拖动进度条和音量；滚轮滚动。",
     "The music on this device": "此设备上的音乐",
+    "Blocked by the music service": "被音乐服务阻止",
+    "Blocked by the music service.": "被音乐服务阻止。",
     "The network could not reach the server.": "网络无法连接服务器。",
     "The network request failed.": "网络请求失败。",
     "The new output is used from the next start": "新输出将在下次启动时使用",

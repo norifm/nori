@@ -1439,6 +1439,7 @@ fn told(s: &Said) -> Option<Value> {
                 PlaybackError::Audio => "audio",
                 PlaybackError::MissingFile => "missingFile",
                 PlaybackError::SignIn => "signIn",
+                PlaybackError::Blocked => "blocked",
                 PlaybackError::Other => "other",
             };
             json!({ "kind": "playbackError", "song": id.as_ref().map(|id| id.text()), "error": { "kind": kind, "detail": message } })

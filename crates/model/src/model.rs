@@ -1700,6 +1700,7 @@ pub enum PlaybackError {
     Audio,
     MissingFile,
     SignIn,
+    Blocked,
     Other,
 }
 

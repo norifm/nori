@@ -73,6 +73,7 @@ function playbackFailed(error: unknown): string {
     case "missingFile": return t("This track couldn’t be found.");
     case "source": return t("Couldn’t read this track.");
     case "signIn": return t("Sign in to play.");
+    case "blocked": return t("Blocked by the music service.");
     case "other": return t("Couldn’t play this track.");
     case "api":
       if (e.apiCode === 70) return t("This track couldn’t be found.");
