@@ -19,7 +19,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from affected import ALWAYS, EVERYWHERE, READ_BY, checkout_only, workspace
+from affected import ALWAYS, CHECKS, EVERYWHERE, READ_BY, checkout_only, workspace
 
 # The plugin host's tests compile these while they run. Other Rust sources only reach a test through its program.
 COMPILED_BY_TESTS = ("crates/plugins/fixture/", "crates/plugin-sdk/")
@@ -61,7 +61,14 @@ class Inputs:
             for prefix, names in READ_BY.items():
                 if path.startswith(prefix):
                     crates.update(self.sources.keys() & set(names))
-            if checkout_only(path) or not crates and not path.startswith(EVERYWHERE):
+            if path == CHECKS and os.getenv("NORI_TESTED"):
+                # Repository checks read the entire workflow. Other programs only
+                # depend on shared settings and the job running them.
+                from ci_checks import workflow_inputs
+                add_file(self.tree, path)
+                job = workflow_inputs(None, Path(path).read_bytes(), ("rust",))["rust"]
+                self.shared.update(hashlib.sha256(job).digest())
+            elif checkout_only(path) or not crates and not path.startswith(EVERYWHERE):
                 add_file(self.tree, path)
             # Every manifest can affect feature unification, including in an unrelated crate.
             elif not crates or Path(path).name == "Cargo.toml":

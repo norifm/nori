@@ -1,9 +1,14 @@
 [profile.default]
 test-threads = 4
-# A stuck test fails by name instead of holding its runner until the job's limit. None takes a minute.
+# A stuck test fails by name instead of holding its runner until the job's limit.
 slow-timeout = { period = "60s", terminate-after = 3 }
 # Which programs passed (tools/tested.py).
 junit = { path = "junit.xml" }
+
+# Start the long heap check before shorter suites so it doesn't finish alone.
+[[profile.default.overrides]]
+filter = 'test(=beat_model_heap_is_bounded)'
+priority = 100
 
 [[profile.default.overrides]]
 filter = 'test(/no_alloc|neural_memory/)'
