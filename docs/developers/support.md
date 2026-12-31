@@ -104,11 +104,18 @@ scheduled, `ends` contains the end of the paid period. Otherwise it is null.
 The response includes the end date and the number of paid months, calculated from invoices.
 Older clients omit `in` and receive a portal URL. Call `/keep` to cancel a pending stop.
 
-**Return from Stripe.** Android sends its application ID as `app`. `/done` then shows **Back to nori**, an
-`intent:` link that opens that app's Support page through `nori://support`. Other clients send none and get no
-button. The link carries no proof of payment: seals come only from `/stamps`. `/done` displays the season’s stamp after payment, an empty slot
-after an abandoned checkout or a return link after a portal visit. `on=page` sends visitors
-back to the web form.
+**Return from Stripe.** The player that started Checkout shows the thank-you animation when it
+receives a new seal from `/stamps`. The return link proves nothing about payment. Only tips started
+on the standalone Support website (`on=page`) get the animation on `/done` and a link back to the form.
+
+Android sends its application ID as `app`. After Checkout succeeds, `/done` tries to open that build's
+Support page through `nori://support`. **Back to nori** uses the same package-specific `intent:` link
+if the browser requires a tap or JavaScript is off. Cancellation offers the button without opening
+the app automatically.
+
+The web player sends `app: "web"`. **Back to nori** closes the Checkout tab. If the browser won't
+close it, the page asks the listener to switch tabs. Players without a return link get a plain
+reminder to return to nori.
 
 ### When a request fails
 

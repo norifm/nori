@@ -319,8 +319,8 @@ fn told(was: &Supporter, book: Book) -> Supporter {
 impl Client {
     /// Starts paying `amount` (minor units) in `currency`, once or monthly, on Stripe's checkout page. The
     /// first payment makes the login the service knows this app by. The season it is stamped in (on that side
-    /// of the equator, `southern`) is the one the browser's page shows once it is paid. `app`: an Android app's
-    /// own id, which that page then offers to open again; None elsewhere, where no link would open the client.
+    /// of the equator, `southern`) sets the return page's colors. `app` tells that page how to return to the
+    /// player: an Android package to reopen, "web" for a separate checkout tab, or None for a manual return.
     pub async fn support_start(&self, currency: String, amount: u64, cadence: Cadence, southern: bool, app: Option<String>) -> NetResult<SupportStart> {
         let login = self.settings().prefs(|p| p.support.login.clone());
         let body = serde_json::json!({

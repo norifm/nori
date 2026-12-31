@@ -66,7 +66,7 @@ impl Nori {
     pub async fn support_start(&self, currency: String, amount: u32, monthly: bool, zone: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let cadence = if monthly { Cadence::Monthly } else { Cadence::Once };
-        let started = client.support_start(currency, amount as u64, cadence, nori_look::theme::southern(&zone), None).await.map_err(said)?;
+        let started = client.support_start(currency, amount as u64, cadence, nori_look::theme::southern(&zone), Some("web".into())).await.map_err(said)?;
         Ok(started.url)
     }
 

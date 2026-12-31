@@ -59,17 +59,52 @@ test("the payment method configuration goes to Checkout alone, and only where it
   }
 });
 
-test("only nori's Android apps get a button back, paid or not", async () => {
-  const page = async (url) => (await worker.fetch(new Request(url), {})).text();
+const page = async (url) => (await worker.fetch(new Request(url), {})).text();
+
+test("only nori's Android apps get an intent, and only success tries to open it automatically", async () => {
   for (const [app, opens] of [["dev.nori.music", true], ["dev.nori.music.nightly", true], ["fm.nori.nori", false], [undefined, false], ["dev.nori.music.unknown", false], ["com.example.other", false], ["dev.nori.music;S.x=y", false]]) {
     const { session } = await start({ app });
     for (const url of [session.success_url, session.cancel_url]) {
       const html = await page(url);
       assert.equal(html.includes(`intent://support#Intent;scheme=nori;package=${app};end`), opens, `${app} ${url}`);
       assert.equal(html.includes("Back to nori"), opens);
+      assert.equal(html.includes("location.replace("), opens && url === session.success_url);
+      assert.ok(!html.includes("seal stamped"), "the player stamps its own seal");
+      if (url === session.success_url) assert.doesNotMatch(html, /Thank|<svg|your seal/);
+      else assert.match(html, /Nothing was paid/);
     }
   }
   assert.ok(!(await page(`${ORIGIN}/done?paid=1&app=com.example.other`)).includes("intent:"), "nor one written into the address");
+});
+
+test("the web player can close its Checkout tab without a second thank-you", async () => {
+  for (const monthly of [false, true]) {
+    const { session } = await start({ app: "web", monthly });
+    for (const url of [session.success_url, session.cancel_url]) {
+      const html = await page(url);
+      assert.match(html, /Back to nori/);
+      assert.match(html, /window\.close\(\)/);
+      assert.match(html, /Switch back to the nori tab/);
+      assert.doesNotMatch(html, /intent:|Thank|seal stamped|your seal/);
+    }
+  }
+});
+
+test("a tip from the standalone website gets its thank-you animation on the website", async () => {
+  for (const every of ["once", "month"]) {
+    asked = [];
+    const result = await worker.fetch(new Request(ORIGIN + "/give", {
+      method: "POST", headers: { Origin: ORIGIN }, body: new URLSearchParams({ currency: "USD", every }),
+    }), { STRIPE_SECRET: "sk_test_x" });
+    assert.equal(result.status, 303);
+    const session = asked.find((a) => a.path === "checkout/sessions").form;
+    assert.equal(session.cancel_url, ORIGIN + "/");
+    const html = await page(session.success_url);
+    assert.match(html, /seal stamped/);
+    assert.match(html, /<h1>Thank you<\/h1>/);
+    assert.match(html, /href="\/">Support nori/);
+    assert.doesNotMatch(html, /intent:|<script>/);
+  }
 });
 
 test("only payments that went through and stand make seals", async () => {

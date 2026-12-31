@@ -96,8 +96,8 @@ async function product(env: Env): Promise<string> {
 }
 
 /**
- * Starts a payment; `page`: from the service's own page, which Checkout comes back to. `body.app`: the id of the
- * Android app asking, which the page after Checkout then offers to open again.
+ * Starts a payment. The standalone website sets `page`. Players with a way back from the browser
+ * send `app`: an Android package name or "web" for the web player's separate tab.
  */
 async function start(env: Env, origin: string, body: any, page = false): Promise<{ login: string; url?: string; secret?: string }> {
   const { currency, amount, monthly } = body;
@@ -108,9 +108,9 @@ async function start(env: Env, origin: string, body: any, page = false): Promise
   const described = { description: TIP, "metadata[nori]": "support" };
   if (monthly) await clearMonthly(env, id, currency);
   if (body.in === "browser") {
-    // The season the payment is stamped in, as the app counts it: the page it comes back to stamps that seal.
+    // Keep the return page in the same season as the player.
     const season = SEASONS.includes(body.season) ? `&season=${body.season}` : "";
-    const back = `${season}${ANDROID.has(body.app) ? `&app=${body.app}` : ""}`;
+    const back = `${season}${ANDROID.has(body.app) || body.app === "web" ? `&app=${body.app}` : ""}`;
     const line = {
       "line_items[0][quantity]": 1,
       "line_items[0][price_data][currency]": currency,
@@ -556,10 +556,8 @@ ${signIn ? `<div class="group away"><a class="group-row" href="${escape(signIn)}
 }
 
 /**
- * Where Checkout and the customer portal send the browser back. Paid: the seal of the season it was stamped
- * in pressed onto the page, and thanks; from the support page, the way back to it. Left Checkout: the seal's
- * empty place, nothing paid. Back from the portal: the way back to nori. An Android app that started the
- * payment gets a button opening its Support page. It proves nothing: the app asks `/stamps` what was paid.
+ * Only the standalone website stamps a seal here. The players thank the listener when their own
+ * stamp books receive the payment from /stamps. Opening the Android link never grants a seal.
  */
 function done(url: URL): string {
   const paid = url.searchParams.get("paid") === "1";
@@ -567,22 +565,47 @@ function done(url: URL): string {
   const page = url.searchParams.get("on") === "page";
   const given = url.searchParams.get("season") ?? "";
   const season = (SEASONS.includes(given) ? given : "autumn") as Season;
-  const mark = paid ? seal(season, "seal stamped") : left ? blank(season) : "";
-  const app = url.searchParams.get("app") ?? "";
+  const app = page ? "" : url.searchParams.get("app") ?? "";
   // The app by its id, as several of nori's can be installed and each answers `nori://support`.
-  const reopen = ANDROID.has(app) ? `<a class="pill back" href="intent://support#Intent;scheme=nori;package=${app};end">Back to nori</a>` : "";
-  const words = paid
-    ? `<h1>Thank you</h1>${page ? `<a class="pill back" href="/">Support nori</a>` : reopen || "<p>Go back to nori.</p>"}`
-    : left ? `<p>Nothing was paid.</p>${reopen}` : "<p>Go back to nori.</p>";
+  let back = "";
+  if (ANDROID.has(app)) {
+    back = `<a class="pill back" href="intent://support#Intent;scheme=nori;package=${app};end">Back to nori</a>`;
+  } else if (app === "web") {
+    // A copied Checkout link can land in a tab the player didn't open. It can't always close itself.
+    back = `<p>Switch back to the nori tab.</p><script>
+const hint = document.currentScript.previousElementSibling;
+const button = document.createElement("button");
+button.className = "pill back";
+button.textContent = "Back to nori";
+button.onclick = () => { window.close(); button.replaceWith(hint); };
+hint.replaceWith(button);
+</script>`;
+  }
+  let content = "<p>Return to nori.</p>";
+  if (left) {
+    content = `${blank(season)}<p>Nothing was paid.</p>${back}`;
+  } else if (paid && page) {
+    content = `${seal(season, "seal stamped")}<h1>Thank you</h1><a class="pill back" href="/">Support nori</a>`;
+  } else if (paid && back) {
+    content = back;
+    // Some browsers require a tap. Leave the same link available and never send someone back
+    // into the app again when they revisit the tab through browser history or reload it.
+    if (ANDROID.has(app)) content += `<script>
+if (window.top === window && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+  location.replace(document.querySelector(".back").href);
+}
+</script>`;
+  }
   return paper(season, "nori", `
 body{display:grid;place-items:center;text-align:center;padding:16px}
 main{display:flex;flex-direction:column;align-items:center;gap:10px}
 p{color:var(--ink2)}
 .seal{width:96px;height:96px;margin-bottom:18px}
-.back{width:auto;margin-top:14px;padding:0 24px}
+.back{width:auto;padding:0 24px}
+.seal~.back{margin-top:14px}
 .stamped{animation:stamp .5s cubic-bezier(.3,1.6,.5,1)}
 @keyframes stamp{from{transform:scale(1.5)}to{transform:scale(1)}}
-@media (prefers-reduced-motion:reduce){.stamped{animation:none}}`, `<main>${mark}${words}</main>`);
+@media (prefers-reduced-motion:reduce){.stamped{animation:none}}`, `<main>${content}</main>`);
 }
 
 /** The page's forms: what they ask, answered with the page again or a way on (303). */
