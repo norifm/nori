@@ -96,14 +96,17 @@ internal suspend fun QueueDrag.land(target: Int, move: (Int, Int) -> Unit) {
     try {
         val rest = rest(at, target)
         // Back home from a list scrolled away, there is no way to show.
-        if (!AppMotion.reduce && (target != at || scrolled == 0f)) animate(offset.floatValue, rest, animationSpec = AppMotion.settle()) { v, _ -> offset.floatValue = v }
-        settling = true
+        if ((target != at || scrolled == 0f) && !AppMotion.reduce) animate(offset.floatValue, rest, animationSpec = AppMotion.settle()) { v, _ -> offset.floatValue = v }
         if (target != at && rows == list) move(at, target)
+    } finally {
+        // Another grip can start a drag during the layout frames below.
         clear()
+    }
+    settling = true
+    try {
         // Until the list was laid out in its new order: its rows must not also slide there.
         repeat(2) { withFrameNanos { } }
     } finally {
-        clear()
         settling = false
     }
 }
