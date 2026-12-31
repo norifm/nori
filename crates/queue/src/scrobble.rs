@@ -51,7 +51,7 @@ impl Current {
 
     fn pause(&mut self, now_ms: i64) {
         if let Some(since) = self.playing_since.take() {
-            self.heard_ms += now_ms - since;
+            self.heard_ms += (now_ms - since).max(0);
         }
     }
 }
@@ -147,6 +147,40 @@ fn followed(id: Option<ItemKey>, why: TrackChange) -> Option<ItemKey> {
         TrackChange::Ended => None,
         TrackChange::Looped => id,
         TrackChange::Moved => id.filter(|i| !queue::is_radio(&i.id)),
+    }
+}
+
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct AnnouncedListen {
+    pub key: ItemKey,
+    pub sequence: u64,
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Session {
+    /// Only report positions for a listen that actually started on this device.
+    pub fn announced_listen(&self) -> Option<AnnouncedListen> {
+        let s = self.scrobbler.lock();
+        let c = s.current.as_ref()?;
+        (c.announced && Weak::ptr_eq(&c.profile, &self.db.weak())).then(|| AnnouncedListen { key: c.song.key(), sequence: s.sequence })
+    }
+
+    /// Returning to the opening seconds after a counted listen starts a separate play.
+    /// A short rewind or a seek over unheard music must not earn an extra play.
+    pub fn scrobble_seek(&self, ms: i64, playing: bool, now_ms: i64, wall_ms: i64, tz_offset_ms: i32) -> Option<ScrobbleSend> {
+        if ms > 3_000 {
+            return None;
+        }
+        let key = {
+            let s = self.scrobbler.lock();
+            let c = s.current.as_ref()?;
+            let heard = c.heard_ms + c.playing_since.map_or(0, |since| now_ms - since);
+            if !c.announced || heard < needed_ms(c.song.duration as i64) || !Weak::ptr_eq(&c.profile, &self.db.weak()) {
+                return None;
+            }
+            c.song.key()
+        };
+        Some(self.scrobble_track(Some(key), TrackChange::Looped, playing, now_ms, wall_ms, tz_offset_ms))
     }
 }
 
@@ -347,6 +381,24 @@ mod tests {
         session.scrobble_to(None);
         session.scrobble_track(None, TrackChange::Ended, false, 200_000, 201_000, 0);
         assert_eq!(told.0.lock().len(), 4, "stopped");
+    }
+
+    #[test]
+    fn rewinding_a_qualified_listen_starts_a_new_one() {
+        let session = Session::default();
+        let song = Song { id: "a".into(), duration: 100, ..Default::default() };
+        session.register(vec![song.clone()]);
+        session.scrobble_track(Some(song.key()), TrackChange::Moved, true, 0, 1_000, 0);
+        assert!(session.scrobble_seek(0, true, 5_000, 6_000, 0).is_none());
+        assert!(session.scrobble_seek(40_000, true, 60_000, 61_000, 0).is_none());
+        let first = session.scrobble_seek(0, true, 90_000, 91_000, 0).unwrap();
+        assert_eq!((first.counted_at, first.heard_ms, first.playing), (1_000, 90_000, Some(song.clone())));
+        session.scrobble_playing(false, 180_000, 181_000);
+        let second = session.scrobble_seek(500, false, 210_000, 211_000, 0).unwrap();
+        assert_eq!((second.counted_at, second.heard_ms, second.playing), (91_000, 90_000, None));
+        assert!(session.announced_listen().is_none());
+        assert_eq!(session.scrobble_playing(true, 220_000, 221_000).unwrap().playing, Some(song));
+        assert!(session.scrobble_track(None, TrackChange::Ended, false, 225_000, 226_000, 0).counted.is_none());
     }
 
     #[test]

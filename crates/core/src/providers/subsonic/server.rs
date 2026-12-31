@@ -1049,6 +1049,36 @@ impl Client {
         transport::post_form(&*self.transport, url, api::form(params), timeout_ms).await
     }
 
+    pub(crate) async fn supports_playback_reports(&self) -> NetResult<bool> {
+        // Ordinary library reads and ping already identify recent Navidrome servers.
+        // A proxy can still refuse the endpoint, handled on the first report.
+        {
+            let info = self.core.server_said.lock();
+            if !info.server_type.is_empty() && !info.open_subsonic {
+                return Ok(false);
+            }
+            if info.server_type.eq_ignore_ascii_case("navidrome")
+                && super::sharing::version(&info.server_version).is_some_and(|v| v >= (0, 64, 2)) {
+                return Ok(true);
+            }
+        }
+        let body = self.fetch("getOpenSubsonicExtensions", vec![]).await?;
+        Ok(wire::playback_reports(&body)?)
+    }
+
+    pub(crate) async fn report_playback(&self, id: &str, state: &str, ms: i64, pace: f32) -> NetResult<()> {
+        // Only the queue decides when to submit a listen, including after offline playback.
+        let mut params = pairs(&[
+            ("mediaType", "song".into()), ("mediaId", id.into()), ("state", state.into()),
+            ("positionMs", ms.max(0).to_string()), ("ignoreScrobble", "true".into()),
+        ]);
+        if pace != 1.0 {
+            params.push(("playbackRate".into(), pace.to_string()));
+        }
+        wire::parse(&self.fetch("reportPlayback", params).await?)?;
+        Ok(())
+    }
+
     /// One request, retried once through the other address on an I/O failure (not a metered refusal:
     /// the other address is the same server under the same rule).
     pub(crate) async fn fetch(&self, endpoint: &str, params: Vec<(String, String)>) -> NetResult<Vec<u8>> {
@@ -1064,7 +1094,13 @@ impl Client {
     }
 
     async fn send_for(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
-        let p = self.scoped(endpoint, params);
+        let mut p = self.scoped(endpoint, params);
+        // Navidrome defaults to submission=true. Keep the explicit flag in
+        // queued writes and on other servers, including provider proxies.
+        if endpoint == "scrobble" && self.core.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
+            && !p.iter().any(|(k, v)| k == "id" && v.starts_with("ext-")) {
+            p.retain(|(k, v)| k != "submission" || v != "true");
+        }
         self.address_chosen().await;
         match self.get(endpoint, &p, timeout_ms, delete_account).await {
             Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {

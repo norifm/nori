@@ -16,6 +16,7 @@ use nori_core::profiles::{CurveNotice, DeviceCurve, DeviceEffect, OutputArrival}
 use nori_core::playlist::{Hand, QueueEdit};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::rules::{queue_keep, BridgeStep, QueueMoment};
+use nori_core::scrobblers::PlaybackPosition;
 use nori_core::search::{SearchSession, SearchView};
 pub use nori_core::sources::{PlaylistChange, PlaylistChanged};
 use nori_core::update::UpdateCheck;
@@ -512,6 +513,12 @@ impl PendingPlay {
     }
 }
 
+struct PendingPosition {
+    listen: nori_core::scrobble::AnnouncedListen,
+    at: PlaybackPosition,
+    due_us: i64,
+}
+
 pub struct Parts {
     pub core: Arc<Core>,
     pub client: Arc<Client>,
@@ -537,6 +544,8 @@ pub struct Parts {
     #[cfg(feature = "desktop")]
     pub(crate) media: Option<crate::remote::Media>,
     keeper: Arc<Keeper>,
+    playback_order: AtomicU64,
+    pending_position: parking_lot::Mutex<Option<PendingPosition>>,
     /// The database file, for its size.
     pub db: PathBuf,
     /// Remote control and jams, while switched on.
@@ -794,13 +803,23 @@ impl Session {
                     let output = name.clone();
                     out(Said::Engine(e.clone()));
                     tasks.spawn(Box::pin(async move {
-                        h.heard(&e);
+                        h.heard(&e, None);
                         h.device_curve(arrival, output).await;
                     }));
                     return;
                 }
                 let e = e.clone();
-                tasks.spawn(Box::pin(async move { h.heard(&e) }));
+                // The next command can already have replaced the status when this task runs.
+                let at = matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(State::Ended)
+                    | Event::OutputPlaying { .. } | Event::Position { seek: true, .. }).then(|| {
+                    h.engine.status_with(|s| PlaybackPosition {
+                        order: h.playback_order.fetch_add(1, Ordering::Relaxed) + 1,
+                        ms: match e { Event::Position { ms, .. } => ms, _ => s.position_ms },
+                        pace: if s.pace > 0.0 { s.pace } else { s.speed },
+                        playing: match e { Event::OutputPlaying { playing, .. } => playing, _ => s.output_playing },
+                    })
+                });
+                tasks.spawn(Box::pin(async move { h.heard(&e, at) }));
             }
             out(Said::Engine(e));
         });
@@ -857,6 +876,8 @@ impl Session {
             #[cfg(feature = "desktop")]
             media,
             keeper,
+            playback_order: AtomicU64::default(),
+            pending_position: Default::default(),
             db: PathBuf::from(db),
             remotes,
             device,
@@ -974,12 +995,12 @@ impl Handle {
     }
 
     /// An engine event, as the session takes it before the client does.
-    fn heard(&self, e: &Event) {
+    fn heard(&self, e: &Event, at: Option<PlaybackPosition>) {
         #[cfg(feature = "desktop")]
         self.mpris_heard(e);
         #[cfg(feature = "plugins")]
         self.plugins_heard(e);
-        self.followed(e);
+        self.followed(e, at);
         self.sleep_heard(e);
         if let Event::Title(announced) = e {
             self.aired(announced.clone());
@@ -2784,31 +2805,15 @@ impl Handle {
     }
 
     /// Feeds an engine event to the core: scrobbling, queue saves and refills, the offline bridge.
-    fn followed(&self, e: &Event) {
+    fn followed(&self, e: &Event, at: Option<PlaybackPosition>) {
         // The server owns arrival, refill and play history on this timeline.
         #[cfg(feature = "plugins")]
         if self.receiver.is_some() && !matches!(e, Event::Output { .. }) {
             self.report_playback(e);
             return;
         }
-        use nori_core::scrobble::TrackChange;
-        let q = &self.core.session;
-        let (now, wall) = (monotonic_ms(), nori_core::db::now_ms());
-        let tz = (nori_core::library::local_offset_s(wall / 1000) * 1000) as i32;
-        let playing = || self.engine.status_with(|s| s.output_playing);
-        let send = match e {
-            Event::Song { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Moved, playing(), now, wall, tz)),
-            Event::Looped { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Looped, playing(), now, wall, tz)),
-            Event::State(State::Ended) => Some(q.scrobble_track(None, TrackChange::Ended, false, now, wall, tz)),
-            Event::OutputPlaying { playing, credit_ms, .. } => {
-                let credit = if *playing { (*credit_ms).max(0) } else { 0 };
-                q.scrobble_playing(*playing, now - credit, wall - credit)
-            }
-            _ => None,
-        };
-        if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some() || s.skipped.is_some()) {
-            let client = self.client.clone();
-            self.run(async move { client.scrobble(send).await });
+        if let Some(at) = at {
+            self.listen(e, at);
         }
         match e {
             Event::Song { .. } => self.arrived(),
@@ -2819,6 +2824,63 @@ impl Handle {
             _ => {}
         }
         self.report_playback(e);
+    }
+
+    fn listen(&self, e: &Event, at: PlaybackPosition) {
+        use nori_core::scrobble::TrackChange;
+        let q = &self.core.session;
+        let (now, wall) = (monotonic_ms(), nori_core::db::now_ms());
+        let tz = (nori_core::library::local_offset_s(wall / 1000) * 1000) as i32;
+        let playing = at.playing;
+        let send = match e {
+            Event::Song { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Moved, playing, now, wall, tz)),
+            Event::Looped { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Looped, playing, now, wall, tz)),
+            Event::State(State::Ended) => Some(q.scrobble_track(None, TrackChange::Ended, false, now, wall, tz)),
+            Event::Position { seek: true, ms, .. } => q.scrobble_seek(*ms, playing, now, wall, tz),
+            Event::OutputPlaying { playing, credit_ms, .. } => {
+                let credit = if *playing { (*credit_ms).max(0) } else { 0 };
+                q.scrobble_playing(*playing, now - credit, wall - credit)
+            }
+            _ => None,
+        };
+        if let Some(send) = send {
+            self.pending_position.lock().take();
+            if send.counted.is_some() || send.playing.is_some() || send.skipped.is_some() {
+                let client = self.client.clone();
+                self.run(async move { client.scrobble_at(send, at).await });
+            }
+            return;
+        }
+        let Some(listen) = q.announced_listen() else { return };
+        // A drag can last for many timer intervals. Keep one sleeper and move
+        // its deadline until the last seek or output change has settled.
+        let due_us = self.tasks.now_us() + 150_000;
+        let mut pending = self.pending_position.lock();
+        if pending.as_ref().is_some_and(|p| p.at.order > at.order) {
+            return;
+        }
+        if pending.replace(PendingPosition { listen, at, due_us }).is_some() {
+            return;
+        }
+        drop(pending);
+        let me = self.clone();
+        self.run(async move {
+            let mut delay = 150_000;
+            let PendingPosition { listen, mut at, .. } = loop {
+                me.tasks.sleep(nori_time::Duration::from_micros(delay)).await;
+                let mut pending = me.pending_position.lock();
+                let Some(next) = pending.as_ref() else { return };
+                let left = next.due_us - me.tasks.now_us();
+                if left <= 0 {
+                    break pending.take().unwrap();
+                }
+                delay = left as u64;
+            };
+            if at.playing {
+                at.ms = me.engine.status_with(|s| s.position_ms);
+            }
+            me.client.playback_position(listen.key, listen.sequence, at).await;
+        });
     }
 
     fn report_playback(&self, e: &Event) {
@@ -4002,6 +4064,7 @@ mod tests {
     /// The URLs asked of it. Songs are refused unless the test serves a delayed tone.
     #[derive(Default)]
     struct Asked {
+        playback_reports: bool,
         urls: parking_lot::Mutex<Vec<String>>,
         slow_song: Option<nori_engine::testing::Virtual>,
         metered: std::sync::atomic::AtomicBool,
@@ -4020,6 +4083,10 @@ mod tests {
         async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
             if self.unreachable.load(Ordering::Relaxed) {
                 return Err(offline());
+            }
+            if self.playback_reports && url.contains("/rest/getOpenSubsonicExtensions?") {
+                self.urls.lock().push(url);
+                return Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}"#.to_vec(), headers: Vec::new() });
             }
             self.urls.lock().push(url);
             Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(), headers: Vec::new() })
@@ -4861,6 +4928,15 @@ mod tests {
 
     #[test]
     fn a_restored_queue_announces_now_playing_once_on_play() {
+        restored_playback(false);
+    }
+
+    #[test]
+    fn playback_reports_follow_pauses_and_seeks() {
+        restored_playback(true);
+    }
+
+    fn restored_playback(playback_reports: bool) {
         use nori_engine::testing::{Stepper, Virtual};
         use std::time::Duration;
 
@@ -4878,9 +4954,9 @@ mod tests {
         core.save_queue(nori_core::PlayQueue { songs: vec![song.clone()], position_ms: 500, ..Default::default() }).unwrap();
         drop(core);
 
-        let tasks = Arc::new(nori_tasks::Native::new("host-scrobble").unwrap());
+        let tasks = Arc::new(nori_tasks::Native::simulated("host-scrobble", 0).unwrap());
         let (card, clock) = (test_card::Card::new(), Virtual::default());
-        let http = Arc::new(Asked { slow_song: Some(clock.clone()), ..Default::default() });
+        let http = Arc::new(Asked { playback_reports, slow_song: Some(clock.clone()), ..Default::default() });
         let time = Stepper::new(clock.clone(), card.pull.clone());
         let open = Open { http: http.clone(), tasks: tasks.clone(), ..test_open(queue, dir.path(), profile, Box::new(card.clone())) };
         let s = Session::open_on(open, clock).unwrap();
@@ -4913,6 +4989,54 @@ mod tests {
         time.run(Duration::from_secs(3));
         tasks.settle();
         assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+        if playback_reports {
+            let reports = || http.urls.lock().iter().filter(|url| url.contains("/rest/reportPlayback?")).cloned().collect::<Vec<_>>();
+            assert_eq!(reports().len(), 1);
+            s.engine.pause_now();
+            time.run(Duration::from_millis(500));
+            tasks.pass(Duration::from_millis(150));
+            let paused = s.engine.status().position_ms;
+            assert!(reports().last().unwrap().contains("state=paused"));
+            assert!(reports().last().unwrap().contains(&format!("positionMs={paused}&")));
+            let before = reports().len();
+            for ms in (1600..=6500).step_by(100) {
+                s.seek(ms);
+                time.run(Duration::from_millis(30));
+                tasks.pass(Duration::from_millis(30));
+            }
+            assert_eq!(reports().len(), before);
+            tasks.pass(Duration::from_millis(150));
+            assert_eq!(reports().len(), before + 1);
+            let last = reports().pop().unwrap();
+            assert!(last.contains("state=paused") && last.contains("positionMs=6500&"), "{last}");
+            s.resume();
+            time.run(Duration::from_secs(1));
+            tasks.pass(Duration::from_millis(150));
+            assert!(reports().last().unwrap().contains("state=playing"));
+            // A brief pause to scrub and resume only needs the final playing position.
+            s.engine.pause_now();
+            time.run(Duration::from_millis(100));
+            tasks.pass(Duration::from_millis(40));
+            s.seek(2000);
+            time.run(Duration::from_millis(50));
+            tasks.pass(Duration::from_millis(40));
+            s.resume();
+            time.run(Duration::from_secs(1));
+            tasks.settle();
+            tasks.pass(Duration::from_millis(150));
+            let last = reports().pop().unwrap();
+            // The output may already have presented its first buffer after the seek.
+            let landed: i64 = last.split_once("positionMs=").unwrap().1.split('&').next().unwrap().parse().unwrap();
+            assert!(last.contains("state=playing") && (2000..=3000).contains(&landed), "{last}");
+            assert!(time.until(Duration::from_secs(12), || s.engine.status().state == State::Ended));
+            tasks.pass(Duration::from_millis(150));
+            assert_eq!(reports().len(), 6, "{:?}", reports());
+            assert!(reports().last().unwrap().contains("state=stopped"));
+            assert!(reports().iter().all(|url| url.contains("mediaId=a&") && url.contains("ignoreScrobble=true")));
+            assert_eq!(requests(), 0);
+            s.close();
+            return;
+        }
         assert_eq!(requests(), 1);
         let announcements = || http.urls.lock().iter().filter(|url| url.ends_with("&id=a&submission=false")).count();
         assert_eq!(announcements(), 1);

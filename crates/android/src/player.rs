@@ -1643,7 +1643,7 @@ impl Events {
             Event::Buffering(on) => (EVENT_BUFFERING, on as i32, String::new()),
             Event::OutputPlaying { playing, credit_ms, .. } => (EVENT_OUTPUT_PLAYING, if playing { credit_ms.clamp(0, i32::MAX as i64) as i32 } else { -1 }, String::new()),
             // A seek or jump landed (Android asks for no periodic positions).
-            Event::Position { index, .. } => (EVENT_LANDED, index as i32, String::new()),
+            Event::Position { seek, .. } => (EVENT_LANDED, seek as i32, String::new()),
             Event::Awake(_) => return,
             // Kotlin reads them from the status (`mix_marks`).
             Event::Mixes { .. } => (EVENT_MIXES, -1, String::new()),

@@ -306,6 +306,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     // Media3 can report isPlaying as soon as Play is requested, before the engine has started.
     internal var outputPlaying = false
         private set
+    internal var onSeekLanded: (() -> Unit)? = null
     internal var onOutputPlayingChanged: ((Boolean, Long) -> Unit)? = null
     /**
      * Said once, by the next state: the engine moved on by itself (a song ended into the next), or put the
@@ -957,6 +958,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         var longPause = false
         val wasFollowing = following
         val wasPlaying = outputPlaying
+        var seekLanded = false
         var outputPlayingChanged = false
         var outputPlayingCreditMs = 0L
         while (true) {
@@ -989,7 +991,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     EVENT_LONG_PAUSE -> { longPause = true; outputWatch.released() }
                     EVENT_FOCUS -> onFocusHold(arg)
                     // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                    EVENT_LANDED -> { onLanded(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                    EVENT_LANDED -> { seekLanded = arg != 0; onLanded(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
                     // Handed on after the batch: the bridge edits and seeks this player itself.
                     EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
                     // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
@@ -1004,6 +1006,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (outputPlayingChanged || outputPlaying != wasPlaying) {
             onOutputPlayingChanged?.invoke(outputPlaying, if (outputPlaying) outputPlayingCreditMs else 0L)
         }
+        if (seekLanded) onSeekLanded?.invoke()
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
         if (longPause) onLongPause?.invoke()

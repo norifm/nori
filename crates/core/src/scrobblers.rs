@@ -432,23 +432,45 @@ impl Client {
     pub async fn scrobble(&self, send: ScrobbleSend) {
         // A slow source must not hold up saving the listen for independent accounts.
         // The session can end while the source is still answering.
-        futures_util::future::join(self.scrobble_sources(&send), self.scrobble_accounts(&send)).await;
+        futures_util::future::join(self.scrobble_sources(&send, None), self.scrobble_accounts(&send)).await;
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Client {
+    /// Engine positions are transient. Never put them in the retry queue or send them to direct accounts.
+    pub async fn scrobble_at(&self, send: ScrobbleSend, at: PlaybackPosition) {
+        futures_util::future::join(self.scrobble_sources(&send, Some(at)), self.scrobble_accounts(&send)).await;
+    }
+
+    pub async fn playback_position(&self, key: crate::ItemKey, sequence: u64, at: PlaybackPosition) {
+        self.tell_source(self.listen_target(key.source.as_deref(), &key.id), sequence, Listen::Position(at)).await;
     }
 }
 
 impl Client {
-    async fn scrobble_sources(&self, send: &ScrobbleSend) {
-        if let Some(s) = &send.counted {
-            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: Some(send.counted_at) }).await;
-        } else if let Some(s) = &send.skipped {
-            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: None }).await;
+    async fn scrobble_sources(&self, send: &ScrobbleSend, at: Option<PlaybackPosition>) {
+        let next = send.playing.as_ref().map(|s| self.listen_target(s.source.as_deref(), &s.id));
+        let left = send.counted.as_ref().map(|s| (s.source.as_deref(), s.id.as_str(), Some(send.counted_at)))
+            .or_else(|| send.skipped.as_ref().map(|s| (s.source.as_deref(), s.id.as_str(), None)));
+        if let Some((source, id, counted_at)) = left {
+            let previous = self.listen_target(source, id);
+            // Compare the actual server after matching local copies. A disabled
+            // source cannot replace the old presence, even on the same server.
+            let stop = at.filter(|_| !next.as_ref().is_some_and(|n| n.server() == previous.server()
+                && (n.source == previous.source || self.listen_enabled(n))));
+            self.tell_source(previous, send.sequence.wrapping_sub(1), Listen::Stopped { at: stop, heard_ms: send.heard_ms, counted_at }).await;
         }
-        if let Some(s) = &send.playing {
-            self.tell_source(s.source.as_deref(), &s.id, send.sequence, Listen::Playing).await;
+        if let Some(next) = next {
+            self.tell_source(next, send.sequence, Listen::Playing(at)).await;
         }
     }
 
     async fn scrobble_accounts(&self, send: &ScrobbleSend) {
+        // An empty send retries pending accounts. Only a source-only skip can bypass them.
+        if send.skipped.is_some() && send.playing.is_none() && send.counted.is_none() {
+            return;
+        }
         let prefs = self.settings().prefs(|p| p.clone());
         // A replay can outlive a profile switch. Never trim its queue against another profile.
         if crate::settings::server_db_id(&prefs.active_server_id) != self.core.id {
@@ -624,20 +646,133 @@ impl Client {
     }
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PlaybackPosition {
+    /// Engine event order, assigned before the network tasks are scheduled.
+    pub order: u64,
+    pub ms: i64,
+    pub pace: f32,
+    pub playing: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct PlaybackReports {
+    newest: std::sync::atomic::AtomicU64,
+    state: futures_util::lock::Mutex<ReportState>,
+}
+
+#[derive(Default)]
+struct ReportState {
+    supported: Option<bool>,
+    latest: u64,
+}
+
+#[derive(PartialEq)]
+enum Live {
+    Start,
+    Update,
+    Stop,
+}
+
+struct ListenTarget<'a> {
+    source: Option<&'a str>,
+    song: &'a str,
+    matched: Option<crate::ItemKey>,
+}
+
+impl ListenTarget<'_> {
+    fn server(&self) -> Option<&str> {
+        self.matched.as_ref().and_then(|key| key.source.as_deref()).or(self.source)
+    }
+}
+
 enum Listen {
-    Playing,
-    Stopped { heard_ms: u64, counted_at: Option<i64> },
+    Playing(Option<PlaybackPosition>),
+    Position(PlaybackPosition),
+    Stopped { at: Option<PlaybackPosition>, heard_ms: u64, counted_at: Option<i64> },
 }
 
 impl Client {
-    /// Report a listen to its own source when its profile and rules allow it.
-    async fn tell_source(&self, source: Option<&str>, song: &str, sequence: u64, listen: Listen) {
+    /// Serialize changes on the server. An older task may only start running after a newer seek.
+    async fn live_playback(&self, id: &str, sequence: u64, at: PlaybackPosition, event: Live) -> NetResult<()> {
+        let queue = &self.playback_reports;
+        queue.newest.fetch_max(at.order, Ordering::Relaxed);
+        let mut reports = queue.state.lock().await;
+        if at.order < reports.latest {
+            return Ok(());
+        }
+        if reports.supported.is_none() && (event == Live::Start || reports.latest == 0 && event == Live::Update) {
+            // At zero and normal speed the original announcement conveys the
+            // entire start. Its response can identify the server for free.
+            let announced = event == Live::Start && at.playing && at.ms == 0 && at.pace == 1.0
+                && self.core.server_said.lock().server_type.is_empty();
+            if announced {
+                reports.latest = at.order;
+                use crate::cache_policy::{Page, Read};
+                // Classic Subsonic can omit the server name, so this response
+                // may be the only indication that extensions are unavailable.
+                if let Page::Status { v } = self.read_now(Read::NowPlaying { id: id.into() }).await? {
+                    if !v.open_subsonic && !v.version.is_empty() {
+                        reports.supported = Some(false);
+                        return Ok(());
+                    }
+                }
+            }
+            reports.supported = match self.supports_playback_reports().await {
+                Ok(supported) => Some(supported),
+                Err(NetError::Http { status: 404 | 405 | 501 } | NetError::Api { code: 30 | 70, .. }) => Some(false),
+                Err(_) => None,
+            };
+            if announced {
+                return Ok(());
+            }
+        }
+        if reports.supported == Some(true) {
+            // A slow request can outlast several scrub windows. Only the newest
+            // queued position matters. Starts, stops and earned plays stay intact.
+            if event == Live::Update && at.order < queue.newest.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            reports.latest = at.order;
+            let state = match event {
+                Live::Stop => "stopped",
+                _ if at.playing => "playing",
+                _ => "paused",
+            };
+            match self.report_playback(id, state, at.ms, at.pace).await {
+                Err(NetError::Http { status: 404 | 405 | 501 } | NetError::Api { code: 30, .. }) => {
+                    reports.supported = Some(false);
+                }
+                result => return result,
+            }
+        }
+        if event == Live::Start {
+            reports.latest = at.order;
+            self.core.provider().playback_started(self, id, sequence).await?;
+        }
+        Ok(())
+    }
+
+    fn listen_target<'a>(&self, source: Option<&'a str>, song: &'a str) -> ListenTarget<'a> {
         let matched = match source {
             Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, song),
             _ => None,
         };
-        let target = matched.as_ref().and_then(|key| key.source.as_deref()).or(source);
-        let id = matched.as_ref().map_or(song, |key| &key.id);
+        ListenTarget { source, song, matched }
+    }
+
+    fn listen_enabled(&self, song: &ListenTarget<'_>) -> bool {
+        self.settings().in_effect(|p| match song.server() {
+            Some(id) => !p.servers.iter().any(|s| (s.id == id || Some(s.id.as_str()) == song.source) && s.scrobble_off),
+            None => !p.active_server().is_some_and(|s| s.scrobble_off),
+        })
+    }
+
+    /// Report a listen to its own source when its profile and rules allow it.
+    async fn tell_source(&self, song: ListenTarget<'_>, sequence: u64, listen: Listen) {
+        let target = song.server();
+        let id = song.matched.as_ref().map_or(song.song, |key| &key.id);
         let other = match target {
             None => None,
             Some(id) => match self.core.source(id) {
@@ -646,22 +781,38 @@ impl Client {
             },
         };
         let client = other.as_deref().unwrap_or(self);
-        let off = self.settings().in_effect(|p| match target {
-            Some(id) => p.servers.iter().any(|s| (s.id == id || Some(s.id.as_str()) == source) && s.scrobble_off),
-            None => p.active_server().is_some_and(|s| s.scrobble_off),
-        });
-        if off || !client.core.rules().scrobbles {
+        if !self.listen_enabled(&song) || !client.core.rules().scrobbles {
             return;
         }
+        let provider = client.core.provider();
         match listen {
-            Listen::Stopped { heard_ms, counted_at } => {
-                if let Err(e) = client.core.provider().playback_stopped(client, id, sequence, heard_ms, counted_at).await {
+            Listen::Position(at) => {
+                if provider.subsonic_api() {
+                    if let Err(e) = client.live_playback(id, sequence, at, Live::Update).await {
+                        crate::alog::info(&format!("reportPlayback: {e}"));
+                    }
+                }
+            }
+            Listen::Stopped { at, heard_ms, counted_at } => {
+                // A slow presence request must not delay saving an earned play.
+                let stop = async {
+                    if let Some(at) = at.filter(|_| provider.subsonic_api()) {
+                        if let Err(e) = client.live_playback(id, sequence, at, Live::Stop).await {
+                            crate::alog::info(&format!("reportPlayback: {e}"));
+                        }
+                    }
+                };
+                let submit = provider.playback_stopped(client, id, sequence, heard_ms, counted_at);
+                if let Err(e) = futures_util::future::join(submit, stop).await.0 {
                     crate::alog::info(&format!("scrobble: {e}"));
                 }
             }
-            // Asked, not queued: replayed later it would no longer be true.
-            Listen::Playing => {
-                match client.core.provider().playback_started(client, id, sequence).await {
+            Listen::Playing(at) => {
+                let started = match at {
+                    Some(at) if provider.subsonic_api() => client.live_playback(id, sequence, at, Live::Start).await,
+                    _ => provider.playback_started(client, id, sequence).await,
+                };
+                match started {
                     Err(e) => crate::alog::info(&format!("now playing: {e}")),
                     // The server is reachable again, even if the previous track was skipped.
                     Ok(_) => {
@@ -1056,6 +1207,135 @@ mod tests {
         block(c.scrobble(played(None, 0, Some("b"))));
         assert_eq!(c.unsent().unwrap().waiting, 0);
         assert!(fake.asked().last().unwrap().ends_with("&id=a&submission=true&time=5000"));
+    }
+
+    #[test]
+    fn playback_reports_learn_from_the_first_announcement_at_zero() {
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        fake.route("/rest/scrobble", r#"{"subsonic-response":{"status":"ok","type":"navidrome","serverVersion":"0.64.2","openSubsonic":true}}"#);
+        fake.route("/rest/reportPlayback", crate::client::tests::OK);
+        block(c.scrobble_at(played(None, 0, Some("a")), PlaybackPosition { order: 1, ms: 0, pace: 1.0, playing: true }));
+        block(c.playback_position(crate::ItemKey::own("a"), 1, PlaybackPosition { order: 2, ms: 5000, pace: 1.0, playing: false }));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0].ends_with("&id=a&submission=false"));
+        assert!(asked[1].contains("state=paused&positionMs=5000&"));
+    }
+
+    #[test]
+    fn playback_reports_learn_from_an_unnamed_subsonic_server() {
+        let (c, fake) = client(NetProfile { url: "http://legacy".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        fake.route("/rest/scrobble", r#"{"subsonic-response":{"status":"ok","version":"1.15.0"}}"#);
+        for (order, song) in [(1, "a"), (2, "b")] {
+            block(c.scrobble_at(played(None, 0, Some(song)), PlaybackPosition { order, ms: 0, pace: 1.0, playing: true }));
+        }
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.iter().all(|url| url.ends_with("submission=false")));
+    }
+
+    #[test]
+    fn playback_reports_skip_discovery_on_a_known_legacy_server() {
+        let (c, fake) = client(NetProfile { url: "http://legacy".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        c.core.heard_from_server(crate::ServerInfo { server_type: "legacy".into(), ..Default::default() });
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        block(c.scrobble_at(played(None, 0, Some("a")), PlaybackPosition { order: 1, ms: 0, pace: 1.0, playing: true }));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].ends_with("&id=a&submission=false"));
+    }
+
+    #[test]
+    fn playback_reports_do_not_repeat_a_start_on_a_server_outage() {
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        c.core.heard_from_server(crate::ServerInfo {
+            server_type: "navidrome".into(), server_version: "0.64.2".into(), open_subsonic: true, ..Default::default()
+        });
+        fake.answers.lock().push_back(Ok((503, Vec::new())));
+        block(c.scrobble_at(played(None, 0, Some("a")), PlaybackPosition { order: 1, ms: 0, pace: 1.0, playing: true }));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("/rest/reportPlayback?"));
+    }
+
+    #[test]
+    fn playback_reports_use_known_navidrome_and_fall_back_once_for_a_proxy() {
+        for blocked in [false, true] {
+            let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+            profile(&c, Vec::new(), true);
+            c.core.heard_from_server(crate::ServerInfo {
+                server_type: "navidrome".into(), server_version: "0.65.0 (build)".into(), open_subsonic: true, ..Default::default()
+            });
+            fake.route("/rest/scrobble", crate::client::tests::OK);
+            if blocked {
+                fake.answers.lock().push_back(Ok((404, Vec::new())));
+            } else {
+                fake.route("/rest/reportPlayback", crate::client::tests::OK);
+            }
+            for (order, song) in [(1, "a"), (2, "b")] {
+                block(c.scrobble_at(played(None, 0, Some(song)), PlaybackPosition { order, ms: 0, pace: 1.0, playing: true }));
+            }
+            let asked = fake.asked();
+            assert!(asked[0].contains("/rest/reportPlayback?"), "{asked:?}");
+            if blocked {
+                assert_eq!(asked.len(), 3);
+                assert!(asked[1..].iter().all(|u| u.ends_with("submission=false")));
+            } else {
+                assert_eq!(asked.len(), 2);
+                assert!(asked[1].contains("mediaId=b&"));
+            }
+        }
+    }
+
+    #[test]
+    fn slow_playback_reports_only_send_the_last_waiting_position() {
+        use futures_util::FutureExt;
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        fake.route("/rest/getOpenSubsonicExtensions", r#"{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}"#);
+        fake.route("/rest/reportPlayback", crate::client::tests::OK);
+        *fake.held_route.lock() = Some("/rest/reportPlayback".into());
+        let at = |order| PlaybackPosition { order, ms: order as i64 * 100, pace: 1.0, playing: true };
+        let mut first = Box::pin(c.scrobble_at(played(None, 0, Some("a")), at(1)));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut pending = (2..=51).map(|i| Box::pin(c.playback_position(crate::ItemKey::own("a"), 1, at(i)))).collect::<Vec<_>>();
+        for update in &mut pending {
+            assert!(update.as_mut().now_or_never().is_none());
+        }
+        fake.release();
+        block(first);
+        for update in pending {
+            block(update);
+        }
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked[2].contains("positionMs=5100&"));
+    }
+
+    #[test]
+    fn late_playback_reports_cannot_undo_a_seek_or_lose_a_play() {
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let at = |order, ms| PlaybackPosition { order, ms, pace: 1.25, playing: true };
+        let update = |order, ms| c.playback_position(crate::ItemKey::own("b"), 2, at(order, ms));
+        profile(&c, Vec::new(), false);
+        block(c.scrobble_at(played(None, 0, Some("a")), at(1, 0)));
+        block(update(2, 1500));
+        assert!(fake.asked().is_empty());
+        profile(&c, Vec::new(), true);
+        fake.route("/rest/getOpenSubsonicExtensions", r#"{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}"#);
+        fake.route("/rest/reportPlayback", crate::client::tests::OK);
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        block(update(5, 8000));
+        block(update(4, 6000));
+        block(c.scrobble_at(played(Some("a"), 5000, Some("b")), at(3, 0)));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked[1].ends_with("&mediaId=b&state=playing&positionMs=8000&ignoreScrobble=true&playbackRate=1.25"));
+        assert!(asked[2].ends_with("&id=a&submission=true&time=5000"));
     }
 
     /// The server is told when the profile's switch for it is on and the rules let it count plays.

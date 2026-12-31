@@ -748,6 +748,24 @@ mod tests {
         assert_eq!(sent().len(), before + 1);
         assert!(sent().last().unwrap().ends_with("&id=s1&submission=true&time=1000"));
         assert!(g.core.source("nd").unwrap().core.pending_list().unwrap().is_empty());
+
+        // The file and its server copy replace each other on one player. Only
+        // leaving for an unmatched file should clear that server's presence.
+        g.core.source("nd").unwrap().core.heard_from_server(crate::ServerInfo {
+            server_type: "navidrome".into(), server_version: "0.64.2".into(), open_subsonic: true, ..Default::default()
+        });
+        wire.route("/rest/reportPlayback?", crate::client::tests::OK);
+        let before = sent().len();
+        for (i, song) in [&matched, &server, &matched, &extra].into_iter().enumerate() {
+            let t = i as i64 * 60_000;
+            let send = session.scrobble_track(Some(song.key()), TrackChange::Moved, true, t, 1000 + t, 0);
+            block(g.scrobble_at(send, crate::scrobblers::PlaybackPosition { order: i as u64 + 1, ms: 0, pace: 1.0, playing: true }));
+        }
+        let reports = wire.asked().into_iter().filter(|url| url.contains("/rest/reportPlayback?")).collect::<Vec<_>>();
+        assert_eq!(reports.len(), 4, "{reports:?}");
+        assert!(reports[..3].iter().all(|url| url.contains("mediaId=s1&state=playing")));
+        assert!(reports[3].contains("mediaId=s1&state=stopped"));
+        assert_eq!(sent().len(), before + 3);
     }
 
     #[test]

@@ -95,6 +95,10 @@ impl Provider for Subsonic {
         true
     }
 
+    fn reports_skips(&self) -> bool {
+        true
+    }
+
     fn subsonic_api(&self) -> bool {
         true
     }

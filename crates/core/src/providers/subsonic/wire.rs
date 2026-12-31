@@ -96,6 +96,10 @@ pub(super) fn playlist(body: &[u8]) -> Result<(String, Vec<Song>)> {
     Ok((p.playlist.id, dated_songs(p.entry)))
 }
 
+pub(super) fn playback_reports(body: &[u8]) -> Result<bool> {
+    Ok(parse(body)?.open_subsonic_extensions.iter().any(|e| e.name == "playbackReport" && e.versions.contains(&1)))
+}
+
 /// The song a `getSong` answer holds.
 pub(super) fn song(body: &[u8]) -> Result<Song> {
     parse(body)?.song.ok_or(CoreError::Parse { reason: "no song in response".into() })
@@ -376,6 +380,12 @@ struct QueueWire {
     changed_by: String,
 }
 
+#[derive(Deserialize)]
+struct Extension {
+    name: String,
+    versions: Vec<u32>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Response {
@@ -385,6 +395,7 @@ pub(crate) struct Response {
     kind: String,
     server_version: String,
     open_subsonic: bool,
+    open_subsonic_extensions: Vec<Extension>,
     error: Option<ApiError>,
     search_result3: Option<Found>,
     starred2: Option<StarredWire>,

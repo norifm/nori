@@ -117,7 +117,7 @@ impl Server {
         // Airsonic-Advanced refuses even ping and stream with error 30 above 1.15.
         // Radio edits were added in 1.16. Keep that version for OpenSubsonic extensions too.
         u.push_str(match endpoint {
-            "createInternetRadioStation" | "deleteInternetRadioStation" | "getLyricsBySongId" | "getOpenSubsonicExtensions" | "tokenInfo" => "v=1.16.1",
+            "createInternetRadioStation" | "deleteInternetRadioStation" | "getLyricsBySongId" | "getOpenSubsonicExtensions" | "reportPlayback" | "tokenInfo" => "v=1.16.1",
             _ => "v=1.15.0",
         });
         u.push_str("&c=");
@@ -155,7 +155,7 @@ mod tests {
         for endpoint in ["ping", "getMusicFolders", "search3", "getCoverArt", "stream", "getInternetRadioStations"] {
             assert!(s.url(endpoint, &[]).contains("&v=1.15.0&"), "{endpoint}");
         }
-        for endpoint in ["createInternetRadioStation", "deleteInternetRadioStation", "getLyricsBySongId", "getOpenSubsonicExtensions", "tokenInfo"] {
+        for endpoint in ["createInternetRadioStation", "deleteInternetRadioStation", "getLyricsBySongId", "getOpenSubsonicExtensions", "reportPlayback", "tokenInfo"] {
             assert!(s.url(endpoint, &[]).contains("&v=1.16.1&"), "{endpoint}");
         }
     }
