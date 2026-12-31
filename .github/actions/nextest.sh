@@ -10,11 +10,19 @@ targets=()
 case "${NORI_TEST_SHARD:-}" in
   1) targets=(--test engine) ;;
   2)
-    targets=(--bins)
-    tests=$(jq -r '[.packages[].targets[] | select(.kind == ["test"] and .name != "engine") | .name] | unique[]' "$metadata")
-    while IFS= read -r test; do
-      if [[ -n $test ]]; then targets+=(--test "$test"); fi
-    done <<< "$tests"
+    # Keep workspace feature resolution, but leave unrelated binaries unlinked.
+    # Checks passes exact package names. Release builds have no filter.
+    flags=$(jq -r --arg filter "${NORI_FOCUSED:-}" '
+      ($filter | split(" | ")) as $packages |
+      [.packages[] | select($filter == "" or (.name as $name | $packages | index("package(\($name))"))) |
+       .targets[] | if .kind == ["bin"] then (if $filter == "" then "--bins" else "--bin=" + .name end)
+       elif .kind == ["test"] and .name != "engine" then "--test=" + .name
+       else empty end] | unique[]' "$metadata")
+    while IFS= read -r flag; do
+      if [[ -n $flag ]]; then targets+=("$flag"); fi
+    done <<< "$flags"
+    # Cargo with no target flags would build every test, including the engine.
+    if [[ ${#targets[@]} == 0 ]]; then echo "Missing integration test targets" >&2; exit 1; fi
     ;;
   # --lib overrides test = false on the wasm-only library.
   3) targets=(--lib --exclude nori-web) ;;

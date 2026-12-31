@@ -128,6 +128,9 @@ When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and
 For example, editing `web/compress.sh` runs those checks and the web job. Editing
 `crates/testdir/src/lib.rs` still checks the clients that use the library.
 
+Focused runs use the library and integration caches in parallel. They keep workspace doctests,
+skip the engine integration target and limit binary and integration builds to selected targets.
+
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
@@ -192,7 +195,7 @@ password for token authentication. Supysonic uses legacy authentication. Subtida
 sign-in errors for a missing Tidal session and a wrong password, so it needs no Tidal account.
 
 Ordinary Rust test runs skip it. The [Subsonic servers workflow](../../.github/workflows/subsonic.yml)
-runs it on relevant PRs, weekly and on request.
+runs it on relevant PRs, weekly and on request. CI uses `--parallel` to check two servers at a time.
 
 ### Where the harnesses are
 
