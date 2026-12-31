@@ -38,6 +38,10 @@ jobs:
       - run: .github/actions/background.sh wait gradle
       # Let Kotlin start before the native build. Only this runner needs Cargo's target directory.
       - run: tools/with-resource.py build ./gradlew :core:uniffiBindgen -PrustTargets=x86_64
+      - name: Build the native library while uploading Kotlin bindings
+        id: native
+        background: true
+        run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild -PrustTargets=x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: android-bindings-debug
@@ -45,7 +49,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild -PrustTargets=x86_64
+      - wait: native
       - uses: actions/upload-artifact@v7
         with:
           name: android-core-debug

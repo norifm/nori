@@ -65,20 +65,24 @@ class CacheRetention(unittest.TestCase):
         def three(kind, ref="refs/heads/master"):
             return [entry(f"{kind}{age}", age, ref) for age in (1, 2, 3)]
 
-        kinds = ("gradle-transforms-v2-", "gradle-build-cache-v2-", "gradle-home-v2|Linux-X64|debug[a]-", "gradle-home-v2|Linux-X64|android[b]-")
+        kinds = ("gradle-kotlin-dsl-v2-", "gradle-home-v2|Linux-X64|debug[a]-", "gradle-home-v2|Linux-X64|android[b]-")
         groups = [three(kind) for kind in kinds] + [three(kinds[0], "refs/heads/candidate/a")]
         keep = [entry(f"{kind}{age}", age) for kind in ("gradle-wrapper-zips-v2-", "apt-tree-ubuntu26-X64-a-2026121") for age in (1, 2, 3)]
         self.assertCountEqual(stale(sum(groups, []) + keep, now), [group[2] for group in groups])
 
-    def test_gradle_keeps_dependencies_for_core_debug_and_release_per_ref(self):
+    def test_gradle_keeps_active_core_debug_and_release_archives_per_ref(self):
         now = datetime.now(timezone.utc)
-        entries = []
-        for ref in ("refs/heads/master", "refs/heads/candidate/a"):
-            for age in range(4):
-                created = (now - timedelta(minutes=age)).isoformat()
-                entries.append(dict(ref=ref, key=f"gradle-dependencies-v2-{age}",
-                                    createdAt=created, lastAccessedAt=created))
-        self.assertCountEqual(stale(entries, now), [entries[3], entries[7]])
+        for kind in ("dependencies", "transforms", "build-cache"):
+            entries = []
+            for ref in ("refs/heads/master", "refs/heads/candidate/a"):
+                for age in range(1, 5):
+                    created = (now - timedelta(minutes=age)).isoformat()
+                    entries.append(dict(ref=ref, key=f"gradle-{kind}-v2-{age}",
+                                        createdAt=created, lastAccessedAt=created))
+            self.assertCountEqual(stale(entries, now), [entries[3], entries[7]])
+            # The core still uses an older archive after several APK builds.
+            entries[3]["lastAccessedAt"] = now.isoformat()
+            self.assertCountEqual(stale(entries, now), [entries[2], entries[7]])
 
     def test_close_reclaims_only_that_pr_including_caches_managed_by_other_actions(self):
         now = datetime.now(timezone.utc)

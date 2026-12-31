@@ -15,7 +15,9 @@ PULL = re.compile(r"refs/pull/([1-9][0-9]*)/merge")
 # Gradle's action saves these under a hash of their contents on every run of master and never removes the
 # old ones. A saved home names the ones it restores, so keep the pair a run in progress may still ask for.
 GRADLE = re.compile(r"gradle-(home-v\d+\|[^|]*\|[^\[]*|(?:transforms|build-cache|kotlin-dsl|groovy-dsl|instrumented-jars|dependencies)-v\d+)")
-GRADLE_KEEP = 2
+# The core, APK and release homes refer to separate archives with only a content
+# hash in the key. An older archive can still serve every run of one job.
+GRADLE_SHARED = ("gradle-dependencies-", "gradle-transforms-", "gradle-build-cache-")
 CANDIDATE = "refs/heads/candidate/"
 CANDIDATE_UNUSED = timedelta(hours=6)
 BRANCH_UNUSED = timedelta(days=1)
@@ -66,7 +68,13 @@ def stale(caches, now, closed=frozenset()):
     newest = set()
     gradle = Counter()
     gone = []
-    for c in sorted(caches, key=lambda c: c["createdAt"], reverse=True):
+
+    def priority(cache):
+        if cache["key"].startswith(GRADLE_SHARED):
+            return max(cache["createdAt"], cache["lastAccessedAt"])
+        return cache["createdAt"]
+
+    for c in sorted(caches, key=priority, reverse=True):
         ref = c["ref"]
         if ref in closed and (PULL.fullmatch(ref) or ref.startswith(CANDIDATE)):
             gone.append(c)
@@ -87,9 +95,7 @@ def stale(caches, now, closed=frozenset()):
         if match:
             slot = (ref, match[1])
             gradle[slot] += 1
-            # The core, debug APK and release each restore a different dependency archive.
-            # Their Gradle homes include the job name, but dependency keys only contain a hash.
-            keep = 3 if match[1].startswith("dependencies-") else GRADLE_KEEP
+            keep = 3 if c["key"].startswith(GRADLE_SHARED) else 2
             if gradle[slot] > keep:
                 gone.append(c)
         if ref != MASTER and not ref.startswith(CANDIDATE) and not PULL.fullmatch(ref):
