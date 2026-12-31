@@ -2798,7 +2798,7 @@ impl Loaded {
     fn run(&self, mut fill: Filling, source: &dyn ByteSource) {
         fill.begin();
         let mut body: Option<Box<dyn Read + Send>> = None;
-        let mut chunk = vec![0u8; CHUNK];
+        let mut chunk = None;
         let mut asked_files = false;
         loop {
             let next = {
@@ -2818,6 +2818,11 @@ impl Loaded {
                         parking_lot::MutexGuard::unlocked(&mut s, || self.onto_disk(source, &fill.url));
                         continue;
                     }
+                    // A complete song can idle here for minutes. Only a refetch of a bad
+                    // cache entry needs the transfer buffer again.
+                    if s.disk.is_some() {
+                        chunk = None;
+                    }
                     asked_files &= came;
                     self.wait_idle(&mut s);
                 }
@@ -2831,7 +2836,8 @@ impl Loaded {
                     Err(e) => fill.opened(from, Err(e)),
                 },
                 Next::Read(from) => {
-                    let got = body.as_mut().expect("a body is open").read(&mut chunk);
+                    let chunk = chunk.get_or_insert_with(|| vec![0u8; CHUNK]);
+                    let got = body.as_mut().expect("a body is open").read(chunk);
                     fill.took(from, got.as_ref().map(|&n| &chunk[..n]).map_err(|e| e.to_string()))
                 }
                 Next::Wait | Next::Stop => return,
