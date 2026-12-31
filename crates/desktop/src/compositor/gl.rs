@@ -691,7 +691,9 @@ impl Draw {
         #[cfg(target_os = "linux")]
         let released = self.native.surface.release_window();
         #[cfg(not(target_os = "linux"))]
-        let released = self.native.surface.with_context(&mut |context| context.free_gpu_resources());
+        let released = self.native.surface.with_context(&mut |context| {
+            context.free_gpu_resources();
+        });
         if let Err(e) = released {
             nori_core::alog::info(&format!("the hidden window's buffers stay: {e}"));
         }
