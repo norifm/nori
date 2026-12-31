@@ -686,6 +686,7 @@
     <string name="playback_error_audio">这首歌的音频不受支持或已损坏</string>
     <string name="playback_error_missing_file">歌曲文件丢失</string>
     <string name="playback_error_sign_in">登录后即可播放</string>
+    <string name="playback_error_blocked">被音乐服务阻止</string>
     <string name="playback_error_other">这首歌无法播放</string>
     <string name="up_next">下一首播放</string>
     <string name="sleep_end_of_track">睡眠 · 本曲结束</string>

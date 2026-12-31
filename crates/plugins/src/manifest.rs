@@ -852,6 +852,7 @@ mod tests {
         assert_eq!(nori_plugin_sdk::__point_bit!(playlist_rows), 1 << 16);
         assert_eq!(nori_plugin_sdk::__point_bit!(receiver), 1 << 17);
         assert_eq!(nori_plugin_sdk::__point_bit!(provider_progress), 1 << 18);
+        assert_eq!(nori_plugin_sdk::__point_bit!(playback_range), 1 << 19);
         assert_eq!(names("current", true), POINTS.into_iter().filter(|p| *p != "onboard-eq").collect::<Vec<_>>());
         assert!(POINTS.starts_with(&names("plugin", true).iter().map(String::as_str).collect::<Vec<_>>()));
         assert_eq!(names("current", false), names("plugin", false));

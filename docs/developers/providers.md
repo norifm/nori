@@ -136,6 +136,8 @@ stream and resolves the address again if the server refuses it.
 - Use `live` for a continuous response body.
 - Use `resolve_rest` for a single URL covering the remainder of a download.
 - Use `parts` for incremental requests to a slow server (`StreamParts`).
+- Override `resolve_at` when the next byte determines the URL, range limit or time until
+  it opens. The loader waits off the provider thread and cancels that wait on a seek.
 
 The [HLS reader](../../crates/engine/src/hls.rs) presents the segments of an HLS media
 playlist as one stream.

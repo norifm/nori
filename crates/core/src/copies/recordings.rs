@@ -8,7 +8,7 @@ use nori_library::merged::{brainz_id, plain};
 
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
-use crate::providers::{nowhere, Answer, ResolveStream, StreamParts};
+use crate::providers::{nowhere, Answer, ResolvedRange, ResolveStream, StreamParts};
 use crate::{ItemKey, Keyed, Song};
 
 /// Why the player returned to the library recording after trying another source.
@@ -289,7 +289,7 @@ impl Lookup {
         Err(failure.unwrap_or_else(|| nowhere("unique recording")))
     }
 
-    fn open(&self) -> NetResult<String> {
+    fn open(&self, from: Option<u64>) -> NetResult<ResolvedRange> {
         let missing = || nowhere("unique recording");
         let group = self.group.upgrade().ok_or_else(missing)?;
         let seq = self.requested(&group).ok_or_else(missing)?;
@@ -297,7 +297,10 @@ impl Lookup {
         let resolve = |selected: &Selected| {
             let allowed = || group.lookup_allowed(&selected.member, &selected.client);
             if !allowed() { return None }
-            let result = selected.resolver.resolve(&selected.address)?;
+            let result = match from {
+                Some(offset) => selected.resolver.resolve_at(&selected.address, offset)?,
+                None => selected.resolver.resolve(&selected.address)?.map(|url| ResolvedRange { url, parts: None, wait: std::time::Duration::ZERO }),
+            };
             (self.requested(&group) == Some(seq) && allowed()).then_some(result)
         };
         let selected = self.selected.lock().clone();
@@ -338,7 +341,11 @@ impl Lookup {
 
 impl ResolveStream for Lookup {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
-        (address == self.address).then(|| self.open())
+        (address == self.address).then(|| self.open(None).map(|src| src.url))
+    }
+
+    fn resolve_at(&self, address: &str, from: u64) -> Option<NetResult<ResolvedRange>> {
+        (address == self.address).then(|| self.open(Some(from)))
     }
 
     fn parts(&self, address: &str) -> Option<StreamParts> {

@@ -272,6 +272,7 @@ original input.
 | `account` | `Account` | `id` |
 | `listening` | `Listening` | `recent-plays` for a provider's **All devices** stats |
 | `library-index` | `LibraryIndex` | [Index the account's library](#index-the-accounts-library) for offline search |
+| `playback-range` | `PlaybackRange` | `source-at` for byte offsets whose URL, range limit or opening time changes during playback or a download. Keep `provider.source` for older hosts. |
 | `receiver` | `Receiver` | Control a server queue and play its timestamped audio on this device |
 
 A provider can declare `receiver` to play a server's queue on this device. It needs `server` in

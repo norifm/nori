@@ -420,6 +420,11 @@ pub trait ResolveStream: Send + Sync {
     /// The URL to open `address` at; None when `address` is a URL already.
     fn resolve(&self, address: &str) -> Option<NetResult<String>>;
 
+    /// Playback at a byte offset. Keep each range limit with the URL that supplied it.
+    fn resolve_at(&self, address: &str, _from: u64) -> Option<NetResult<ResolvedRange>> {
+        self.resolve(address).map(|answer| answer.map(|url| ResolvedRange { url, parts: self.parts(address), wait: std::time::Duration::ZERO }))
+    }
+
     /// The URL `address` resolved to was refused: the next open resolves it anew. True when another way
     /// to the song is left to resolve at once (a jam guest's next source), so the refusal is not the
     /// song's.
@@ -448,6 +453,13 @@ pub trait ResolveStream: Send + Sync {
     fn parts(&self, _address: &str) -> Option<StreamParts> {
         None
     }
+}
+
+/// One playback request. A later part can use a different URL once it opens.
+pub struct ResolvedRange {
+    pub url: String,
+    pub parts: Option<StreamParts>,
+    pub wait: std::time::Duration,
 }
 
 /// A stream asked for in parts ([`ResolveStream::parts`]).

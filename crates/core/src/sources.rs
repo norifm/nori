@@ -1645,6 +1645,10 @@ impl ResolveStream for Resolvers {
         self.0.iter().find_map(|r| r.resolve(address))
     }
 
+    fn resolve_at(&self, address: &str, from: u64) -> Option<NetResult<crate::providers::ResolvedRange>> {
+        self.0.iter().find_map(|r| r.resolve_at(address, from))
+    }
+
     fn refused(&self, address: &str) -> bool {
         self.0.iter().fold(false, |left, r| r.refused(address) | left)
     }

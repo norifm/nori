@@ -1269,6 +1269,7 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
         E::Audio => tr("The audio is unsupported or damaged."),
         E::MissingFile => tr("The song file is missing."),
         E::SignIn => tr("Sign in to play."),
+        E::Blocked => tr("Blocked by the music service."),
         E::Other => tr("Playback failed. Try playing the song again."),
     }
 }

@@ -570,6 +570,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
         error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
         error.errorCode == PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED -> dev.nori.music.ffi.model.PlaybackError.SIGN_IN
+        error.errorCode == PlaybackException.ERROR_CODE_PERMISSION_DENIED -> dev.nori.music.ffi.model.PlaybackError.BLOCKED
         error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
         error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
         error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK

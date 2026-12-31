@@ -231,6 +231,19 @@ impl nori_plugin_sdk::PlaylistRows for Test {
     }
 }
 
+impl nori_plugin_sdk::PlaybackRange for Test {
+    fn source_at(&mut self, id: String, kbps: Option<u32>, from: u64, download: bool) -> Result<(provider::StreamSource, u32), Error> {
+        let mut src = self.source(id.clone(), kbps, provider::StreamUse::Playback)?;
+        if id == "test-prefix" && download {
+            src.url.push_str(&format!("?from={from}"));
+        } else if id == "test-prefix" && from >= 100 {
+            src.part = Some(900);
+            return Ok((src, 7000));
+        }
+        Ok((src, 0))
+    }
+}
+
 impl nori_plugin_sdk::Listening for Test {
     fn recent_plays(&mut self) -> Result<Vec<Song>, Error> {
         let play = || Song { duration: 180, artist: CHANNELS[self.channel].0.into(), ..song("Single".into()) };
@@ -507,7 +520,7 @@ const MANIFEST: Manifest = Manifest {
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
 #[cfg(not(any(feature = "headphones", feature = "usb", feature = "rows-only", feature = "library", feature = "receiver")))]
-nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows, provider_progress);
+nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows, provider_progress, playback_range);
 #[cfg(feature = "library")]
 const LIBRARY_MANIFEST: Manifest = Manifest { net: &["allowed.example"], ..Manifest::new("fm.nori.test") };
 #[cfg(feature = "library")]

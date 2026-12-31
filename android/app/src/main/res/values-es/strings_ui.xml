@@ -697,6 +697,7 @@
     <string name="playback_error_audio">El audio de esta canción no es compatible o está dañado</string>
     <string name="playback_error_missing_file">Falta el archivo de la canción</string>
     <string name="playback_error_sign_in">Inicia sesión para reproducir</string>
+    <string name="playback_error_blocked">Bloqueado por el servicio</string>
     <string name="playback_error_other">Esta canción no se pudo reproducir</string>
     <string name="up_next">A continuación</string>
     <string name="sleep_end_of_track">Dormir · al final de la canción</string>

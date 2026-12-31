@@ -22,7 +22,7 @@ use nori_player::types::TrackAnalysis;
 use nori_core::automix::store::AnalysisStream;
 use nori_core::automix::Measured;
 use nori_core::client::Client;
-use nori_core::providers::{Login, ResolveStream, StreamParts};
+use nori_core::providers::{Login, ResolvedRange, ResolveStream, StreamParts};
 use nori_core::queue::measuring::{Measures, Need};
 use nori_core::queue::Session;
 use nori_core::overrides::Layer;
@@ -691,16 +691,17 @@ impl Resolving {
         if self.moved.lock().remove(url) {
             return Err(OpenError::Moved);
         }
-        let Some(served) = self.resolver.resolve(url) else {
+        let Some(served) = self.resolver.resolve_at(url, from) else {
             // No byte of a segment's own is asked for elsewhere.
             return if from < APART { self.bytes.open_cancellable(url, key, from, cancel) } else { Err(OpenError::Moved) };
         };
-        let served = served.map_err(provider_error)?;
+        let ResolvedRange { url: served, parts, wait } = served.map_err(provider_error)?;
+        wait_for_range(wait, cancel)?;
         let opened = if let Some(song) = self.peer_song(&served) {
             PeerReader::open(song, from, cancel)
         } else if served.starts_with("nori-peer:") {
             Err(OpenError::Failed("Jam peer disconnected".into()))
-        } else if let Some(parts) = self.resolver.parts(url).filter(|p| from < p.len) {
+        } else if let Some(parts) = parts.filter(|p| from < p.len) {
             self.open_parts(url, &served, key, from, parts, cancel)
         } else {
             self.open_whole(url, &served, key, from, cancel)
@@ -756,6 +757,7 @@ fn provider_error(e: nori_core::transport::NetError) -> OpenError {
     match e {
         nori_core::transport::NetError::Transport { .. } => OpenError::Failed(e.to_string()),
         nori_core::transport::NetError::Http { status: 401 } => OpenError::SignIn,
+        nori_core::transport::NetError::Http { status: 403 } => OpenError::Blocked,
         nori_core::transport::NetError::Http { status } => OpenError::Status(status),
         _ => OpenError::Refused(e.to_string()),
     }
@@ -845,7 +847,7 @@ impl Resolving {
 
     /// `address` (served at `served`) from byte `from` as one body read a part at a time.
     fn open_parts(&self, address: &str, served: &str, key: Option<&str>, from: u64, parts: StreamParts, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        let end = parts.len.min(from + parts.most);
+        let end = parts.len.min(from.saturating_add(parts.most));
         let first = self.bytes.open_part(served, key, from, end, cancel)?;
         // A server ignoring the range may send the whole stream. Check the
         // advertised length even then: a repeated first chunk also starts at 0.
@@ -870,6 +872,19 @@ impl Resolving {
         };
         Ok(crate::source::Body { start: first.start, len: Some(parts.len), reader: Box::new(reader) })
     }
+}
+
+/// Only the loader waits. Dropping the song or seeking cancels the wait as it would an HTTP request.
+fn wait_for_range(wait: std::time::Duration, cancel: &Cancel) -> Result<(), &'static str> {
+    if wait.is_zero() {
+        return Ok(());
+    }
+    let (wake, asleep) = std::sync::mpsc::channel();
+    cancel.on_cancel(move || { let _ = wake.send(()); });
+    if asleep.recv_timeout(wait).is_ok() || cancel.cancelled() {
+        return Err("stream canceled");
+    }
+    Ok(())
 }
 
 /// A stream asked for a part at a time ([`ResolveStream::parts`]), read as one body: at each part's end
@@ -898,8 +913,18 @@ impl std::io::Read for Parts {
             if self.at >= self.parts.len {
                 return Ok(0);
             }
-            let served = self.resolver.resolve(&self.address).unwrap_or_else(|| Ok(self.address.clone())).map_err(|e| std::io::Error::other(e.to_string()))?;
-            let end = self.parts.len.min(self.at + self.parts.most);
+            let resolved = self.resolver.resolve_at(&self.address, self.at).unwrap_or_else(|| {
+                Ok(ResolvedRange { url: self.address.clone(), parts: None, wait: std::time::Duration::ZERO })
+            });
+            let ResolvedRange { url: served, parts, wait } = resolved.map_err(|e| std::io::Error::other(e.to_string()))?;
+            if let Some(parts) = parts {
+                if parts.len != self.parts.len {
+                    return Err(std::io::Error::other("stream length changed"));
+                }
+                self.parts = parts;
+            }
+            wait_for_range(wait, &self.cancel).map_err(std::io::Error::other)?;
+            let end = self.parts.len.min(self.at.saturating_add(self.parts.most));
             let next = self.bytes.open_part(&served, self.key.as_deref(), self.at, end, &self.cancel).map_err(|e| {
                 if e.refusal() {
                     refused_reading(&*self.resolver, &self.moved, &self.address);
@@ -1485,7 +1510,7 @@ impl Downloader {
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) | OpenError::SignIn => Failure::Authentication,
-                        OpenError::Status(403) => Failure::Forbidden,
+                        OpenError::Status(403) | OpenError::Blocked => Failure::Forbidden,
                         OpenError::Status(404 | 410) => Failure::NotFound,
                         OpenError::Status(408 | 504) | OpenError::TimedOut => Failure::Timeout,
                         OpenError::Status(status) => Failure::Http { status },

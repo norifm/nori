@@ -2342,6 +2342,8 @@
     "The menu of what is selected, or of the song playing in the player": "所選內容或播放器中正在播放歌曲的選單",
     "The mouse: click the tabs, rows and words; click or drag the seek bar and the volume; the wheel scrolls.": "滑鼠：點按分頁、列和文字；點按或拖曳進度列和音量；滾輪捲動。",
     "The music on this device": "此裝置上的音樂",
+    "Blocked by the music service": "被音樂服務阻擋",
+    "Blocked by the music service.": "被音樂服務阻擋。",
     "The network could not reach the server.": "網路無法連線到伺服器。",
     "The network request failed.": "網路請求失敗。",
     "The new output is used from the next start": "新輸出將在下次啟動時使用",

@@ -2504,6 +2504,8 @@
     "The menu of what is selected, or of the song playing in the player": "Menu zaznaczenia lub grającego utworu w odtwarzaczu",
     "The mouse: click the tabs, rows and words; click or drag the seek bar and the volume; the wheel scrolls.": "Mysz: klikaj karty, wiersze i słowa; klikaj lub przeciągaj pasek postępu i głośność; kółko przewija.",
     "The music on this device": "Muzyka na tym urządzeniu",
+    "Blocked by the music service": "Blokada serwisu muzycznego",
+    "Blocked by the music service.": "Blokada serwisu muzycznego.",
     "The network could not reach the server.": "Sieć nie może dotrzeć do serwera.",
     "The network request failed.": "Żądanie sieciowe nie powiodło się.",
     "The new output is used from the next start": "Nowe wyjście zadziała od następnego startu",
