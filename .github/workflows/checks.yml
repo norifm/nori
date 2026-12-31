@@ -41,11 +41,14 @@ jobs:
       - id: touched
         name: Select checks for the complete change
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # GitHub can refresh the merge while this run queues. The event's base may be older.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BASE=HEAD^1
           # A push can span several commits. If the old tip is gone, run everything.
-          if [[ "$BASE" =~ [^0] ]] && ! git cat-file -e "$BASE"; then
+          elif [[ "$BASE" =~ [^0] ]] && ! git cat-file -e "$BASE"; then
             git fetch --no-tags --depth=1 origin "$BASE" || echo "::warning::Could not fetch previous tip"
           fi
           python3 tools/ci_checks.py
