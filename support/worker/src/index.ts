@@ -20,7 +20,7 @@ const STRIPE = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2025-03-31.basil";
 /** The product every monthly payment is a price of. */
 const PRODUCT = "nori-monthly-tip";
-/** What a payment is, on Checkout, receipts and in the dashboard: a voluntary tip, never a purchase or a donation. */
+/** What a payment is, on Checkout, receipts and in the dashboard: a voluntary tip, never a purchase, charitable or tax-deductible. */
 const TIP = "Voluntary tip for nori";
 const OPTIONAL = "Tips are optional and don't unlock anything.";
 const CONTACT = "hello@nori.fm";

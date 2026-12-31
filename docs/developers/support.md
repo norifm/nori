@@ -6,7 +6,7 @@ edit the [Cloudflare Worker](../../support/worker/src/index.ts). The Worker also
 the [browser version of the Support page](https://support.nori.fm).
 
 Listeners can give a voluntary tip once or monthly. Tips are optional and unlock nothing, so never
-call one a purchase, a donation or tax-deductible. Every client opens Stripe's hosted Checkout in the
+call one a purchase, charitable or tax-deductible. Every client opens Stripe's hosted Checkout in the
 listener's own browser. Each successful payment adds a stamp to their history.
 The app and website use the same service, but they can have separate Stripe customer records.
 
