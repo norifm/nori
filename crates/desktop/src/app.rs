@@ -9030,7 +9030,7 @@ impl App {
 
     /// A button of Settings › Plugins.
     fn plugin_act(&mut self, act: crate::settings::PluginAct) {
-        use crate::settings::PluginAct;
+        use crate::settings::{Getting, PluginAct};
         if matches!(act, PluginAct::DeviceOpen(_) | PluginAct::DeviceClose | PluginAct::DialogPage(..) | PluginAct::DialogBack) {
             self.plugged.dialog_act(act);
             return self.plugins_read();
@@ -9057,6 +9057,9 @@ impl App {
                 return self.confirm(&title, &note, words::allow(), PluginAct::AllowPipes(id));
             }
             PluginAct::Install | PluginAct::InstallFolder => {
+                if !self.plugged.begin_preview(Getting::Picking) {
+                    return;
+                }
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-preview", move || {
                     let picked = if act == PluginAct::InstallFolder {
@@ -9064,14 +9067,16 @@ impl App {
                     } else {
                         crate::picker::file(Some(tr("Install from file")), Some(("nori", &["noriplugin"])))
                     };
-                    let Some(file) = tx.picked(picked) else { return };
+                    let Some(file) = tx.picked(picked) else {
+                        return tx.send(Msg::PluginPickerClosed);
+                    };
                     let preview = match file.to_str() {
                         Some(path) => host.preview_file(path.into(), crate::i18n_gen::language().into()),
                         None => Err(nori_plugins::Refusal::Unreadable("Non-UTF-8 plugin path".into())),
                     };
                     tx.send(Msg::PluginPreview(preview));
                 });
-                return;
+                return self.plugins_shown();
             }
             PluginAct::AddRepo => {
                 self.ask_sheet(words::add_repo(), words::trust_repo(), &PluginAct::AddRepo.name(), words::add(), Some(""), false);
@@ -9129,10 +9134,9 @@ impl App {
             PluginAct::Get(offer, version) => {
                 let crate::settings::Shelf::Read(offers) = &self.plugged.shelf else { return };
                 let Some((id, v)) = offers.offers.get(offer as usize).and_then(|o| Some((o.id.clone(), o.versions.get(version as usize)?.clone()))) else { return };
-                if self.plugged.getting.is_some() {
+                if !self.plugged.begin_preview(Getting::Package(id)) {
                     return;
                 }
-                self.plugged.getting = Some(id);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, crate::i18n_gen::language().into())))));
                 return self.plugins_shown();
@@ -9163,7 +9167,7 @@ impl App {
             }
             PluginAct::InstallPreview | PluginAct::InstallAnyHost => {
                 let Some(p) = self.preview.take() else { return };
-                self.plugged.getting = Some(p.card.id.clone());
+                self.plugged.getting = Some(crate::settings::Getting::Package(p.card.id.clone()));
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-install", move || tx.send(Msg::PluginInstalled(host.install_preview(p))));
                 return self.plugins_shown();
@@ -10049,6 +10053,10 @@ impl App {
                     }
                     Err(e) => self.say(&words::plugin_refused(&e), true),
                 }
+            }
+            Msg::PluginPickerClosed => {
+                self.plugged.getting = None;
+                self.plugins_shown();
             }
             // What it is and may reach, before it is installed.
             Msg::PluginPreview(Ok(p)) => {
