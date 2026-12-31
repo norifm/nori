@@ -236,15 +236,12 @@ def main():
         if built.returncode:
             return built.returncode
         keys = program_keys(json.loads(binaries.read_text()), inputs, dependencies_of(users), crates)
-        if mode := os.getenv("NORI_WORKSPACE_CHECKS"):
-            # nextest reads the listed binaries without taking Cargo's build lock.
-            # Finish both tasks before the workflow saves any artifacts.
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                checks = pool.submit(workspace_checks, mode)
-                code = run(metadata, binaries, keys, record, options)
-                checks.result()
-                return code
-        return run(metadata, binaries, keys, record, options)
+        code = run(metadata, binaries, keys, record, options)
+        # Both nextest and Cargo use the full runner. Compiling examples or
+        # doctests during integration tests also distorts their timeouts.
+        if code == 0 and (mode := os.getenv("NORI_WORKSPACE_CHECKS")):
+            workspace_checks(mode)
+        return code
 
 
 if __name__ == "__main__":

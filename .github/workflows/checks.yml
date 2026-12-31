@@ -188,7 +188,7 @@ jobs:
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           else
-            # Once the integration binaries are built, run them alongside the remaining Cargo checks.
+            # The integration runner also checks examples and docs after nextest.
             if [[ $SHARD == 2 ]]; then
               export NORI_WORKSPACE_CHECKS=docs
               if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
