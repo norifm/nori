@@ -726,6 +726,7 @@ mod tests {
                 let catalogs = super::Catalogs { offered: vec![served], ..Default::default() };
                 member.state = Some(catalogs.at_door(member.state.unwrap()));
                 i.peers.push(super::super::Peer {
+                    device: None,
                     tag: String::new(), service: member.id.clone(), member, bases: Vec::new(), failed: 0, since: Some(1),
                     received: 0, lost: false, poller: None, library_marks: true, clock: Default::default(),
                 });
