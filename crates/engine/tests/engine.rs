@@ -83,10 +83,12 @@ impl AsRef<[u8]> for Bytes {
     }
 }
 
+type ProgressLog = Arc<Mutex<Vec<(i64, nori_player::pipeline::ProgressState)>>>;
+
 /// A server with ranges that records each request and its offset.
 #[derive(Default)]
 struct Server {
-    progress: Mutex<Option<Arc<Mutex<Vec<(i64, nori_player::pipeline::ProgressState)>>>>>,
+    progress: Mutex<Option<ProgressLog>>,
     resume: Mutex<Option<u64>>,
     playback_copy: Mutex<Option<(String, String)>>,
     files: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
