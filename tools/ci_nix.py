@@ -1,8 +1,9 @@
-"""Find successful Nix checks from the same-repository PR just merged into master."""
+"""Find successful Nix checks from same-repository PRs merged into master."""
 import json
 import os
 import subprocess
 import sys
+import time
 
 
 def github(path):
@@ -41,13 +42,19 @@ def verified_checks(repository, sha, checks):
 def plan(checks, env):
     if env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_REF") != "refs/heads/master":
         return checks
+    verified = set()
+    # A pending push can be replaced by a later merge. Search the same range as
+    # the selector, but bound API time on large batches and build any misses.
+    deadline = time.monotonic() + 45
     try:
-        verified = verified_checks(env["GITHUB_REPOSITORY"], env["GITHUB_SHA"], checks)
+        for sha in [env["GITHUB_SHA"], *env.get("EARLIER_MERGES", "").split()]:
+            verified.update(verified_checks(env["GITHUB_REPOSITORY"], sha, checks))
+            if len(verified) == len(checks) or time.monotonic() >= deadline:
+                break
     except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
-        print("::warning::Could not confirm Nix checks on the merged PR. Checking packages normally.", file=sys.stderr)
-        return checks
+        print("::warning::Could not confirm Nix checks on merged PRs. Building unmatched packages.", file=sys.stderr)
     if verified:
-        print("Verified by the merged PR:", ", ".join(sorted(verified)), file=sys.stderr)
+        print("Verified by merged PRs:", ", ".join(sorted(verified)), file=sys.stderr)
     return [entry | {"verified": True} if entry["check"] in verified else entry for entry in checks]
 
 

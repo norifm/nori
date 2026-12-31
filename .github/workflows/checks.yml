@@ -29,6 +29,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      earlier-merges: ${{ steps.touched.outputs.earlier-merges }}
       jobs: ${{ steps.touched.outputs.jobs }}
       iphone: ${{ steps.touched.outputs.iphone }}
       macos-widgets: ${{ steps.touched.outputs.macos-widgets }}
@@ -467,6 +468,8 @@ jobs:
       pull-requests: read
     if: contains(fromJSON(needs.changes.outputs.jobs), 'nix')
     uses: ./.github/workflows/nix.yml
+    with:
+      earlier-merges: ${{ needs.changes.outputs.earlier-merges }}
 
   # A selected job must run and pass, even when other jobs are skipped.
   ci:
