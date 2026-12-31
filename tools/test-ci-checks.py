@@ -224,15 +224,17 @@ class Checks(unittest.TestCase):
             env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/master", BASE=before)
             runs = {"workflow_runs": [{"head_sha": sha} for sha in (head, "unrelated", first, checked)]}
             with mock.patch.object(ci_checks, "github", return_value=runs):
-                self.assertCountEqual(changed_paths(ci_checks.comparison_base(env)), ["flake.nix", "Cargo.lock"])
+                base, earlier = ci_checks.comparison_range(env)
+                self.assertEqual(earlier, [before])
+                self.assertCountEqual(changed_paths(base), ["flake.nix", "Cargo.lock"])
             for response in (None, {}, {"workflow_runs": [{"head_sha": head}]}):
                 with mock.patch.object(ci_checks, "github", return_value=response), redirect_stdout(io.StringIO()):
-                    self.assertIsNone(ci_checks.comparison_base(env))
+                    self.assertEqual(ci_checks.comparison_range(env), (None, []))
             with mock.patch.object(ci_checks, "github") as api:
                 for override in (dict(GITHUB_REF="refs/heads/candidate/a"), dict(GITHUB_EVENT_NAME="pull_request"),
                                  dict(GITHUB_EVENT_NAME="workflow_dispatch", BASE="")):
                     other = env | override
-                    self.assertEqual(ci_checks.comparison_base(other), other["BASE"])
+                    self.assertEqual(ci_checks.comparison_range(other), (other["BASE"], []))
                 api.assert_not_called()
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
