@@ -13824,6 +13824,23 @@ pub(crate) mod tests {
     fn a_line_drawn_word_by_word_keeps_its_letters_in_place() {
         use crate::Panel;
         use nori_core::{LyricLine, LyricWord, Lyrics};
+        // Most of each snapshot is identical background. Compare those blocks as slices.
+        fn differences(a: &[u8], b: &[u8], threshold: u8) -> (usize, u8) {
+            assert_eq!(a.len(), b.len());
+            let (mut count, mut most) = (0, 0);
+            for (left, right) in a.chunks(256).zip(b.chunks(256)) {
+                if left == right {
+                    continue;
+                }
+                for (x, y) in left.iter().zip(right) {
+                    let delta = x.abs_diff(*y);
+                    most = most.max(delta);
+                    count += usize::from(delta > threshold);
+                }
+            }
+            (count, most)
+        }
+
         // `|` parts the pieces, and a space both ends one and stays between them.
         let line = |marked: &str, voice| {
             let (mut text, mut words, mut from) = (String::new(), Vec::new(), 0);
@@ -13891,11 +13908,10 @@ pub(crate) mod tests {
                         ui.window().take_snapshot().unwrap()
                     };
                     let (one, words) = (shot(false), shot(true));
-                    assert!(one.as_bytes().iter().zip(empty.as_bytes()).filter(|(a, b)| a.abs_diff(**b) > 100).count() > 1000, "{marked:?} is not on screen");
-                    let off: Vec<u8> = one.as_bytes().iter().zip(words.as_bytes()).map(|(a, b)| a.abs_diff(*b)).collect();
+                    assert!(differences(one.as_bytes(), empty.as_bytes(), 100).0 > 1000, "{marked:?} is not on screen");
                     // A cut that falls on the very middle of a pixel shades it from both sides, so a few may differ;
                     // letters out of place or in another font are hundreds.
-                    let (most, count) = (off.iter().max().unwrap(), off.iter().filter(|d| **d > 40).count());
+                    let (count, most) = differences(one.as_bytes(), words.as_bytes(), 40);
                     assert!(count <= 12, "{marked:?}, voice {voice}, view {view} at {scale}x: {count} values differ, by {most} at most");
                 }
             }

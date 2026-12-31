@@ -29,6 +29,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      earlier-merges: ${{ steps.touched.outputs.earlier-merges }}
       jobs: ${{ steps.touched.outputs.jobs }}
       iphone: ${{ steps.touched.outputs.iphone }}
       macos-widgets: ${{ steps.touched.outputs.macos-widgets }}
@@ -185,14 +186,14 @@ jobs:
           # nextest package has no dependencies. Avoid compiling unrelated test binaries.
           if [[ $TESTS == 'package(nori-testdir)' ]]; then
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
-          else
-            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          fi
-          if [[ $SHARD == 2 && $SHARDS == 3 ]]; then
-            cargo build "${workspace[@]}" --profile test --examples
-          fi
-          if [[ $SHARD == 2 ]]; then
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
+          else
+            # Once the integration binaries are built, run them alongside the remaining Cargo checks.
+            if [[ $SHARD == 2 ]]; then
+              export NORI_WORKSPACE_CHECKS=docs
+              if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
+            fi
+            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
       - if: "!cancelled() && strategy.job-total > 1"
         uses: actions/cache/save@v6
@@ -374,7 +375,15 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
+      # Each module has its own target directory, leaving the default one for Clippy.
+      - name: Start Clippy for the web modules
+        id: web-clippy
+        run: .github/actions/background.sh start web-clippy tools/check.sh web
       - name: Build the web client and prepare the browser checks
+        env:
+          NORI_WEB_SIDE_BY_SIDE: '1'
+          # Limit simultaneous compiler processes on a cold four-core runner.
+          CARGO_BUILD_JOBS: '2'
         run: |
           tools/dev-server.sh &
           server=$!
@@ -383,9 +392,6 @@ jobs:
           web/build.sh --check
           wait "$browser"
           wait "$server"
-      - name: Start Clippy for both web modules
-        id: web-clippy
-        run: .github/actions/background.sh start web-clippy tools/check.sh web
       - run: node --experimental-strip-types --test web/check/*.test.mjs support/worker/test/*.test.mjs
       - name: Sign in and browse the local library in Chrome
         run: |
@@ -394,7 +400,7 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/ -o /dev/null
           node web/check/check.mjs http://127.0.0.1:8080/ browse
-      - name: Clippy, both web modules
+      - name: Wait for web Clippy
         if: ${{ !cancelled() && steps.web-clippy.outcome == 'success' }}
         run: .github/actions/background.sh wait web-clippy
       - uses: ./.github/actions/cargo-cache-save
@@ -448,8 +454,8 @@ jobs:
           persist-credentials: false
       - name: Check widget links, then build and verify the Mac widgets for arm64 and x86_64
         run: |
-          docker build -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
-          docker run --rm -v "$PWD:/workspace:ro" --workdir /workspace --env HOME=/tmp nori-macos-build macos/Widgets/Tests/check.sh
+          docker build --target widgets -f tools/host-release/Dockerfile.macos -t nori-macos-widgets tools/host-release
+          docker run --rm -v "$PWD:/workspace:ro" --workdir /workspace --env HOME=/tmp nori-macos-widgets macos/Widgets/Tests/check.sh
       # The changes job looks for this before it runs the job again (tools/ci_checks.py).
       - uses: actions/upload-artifact@v7
         continue-on-error: true
@@ -467,6 +473,8 @@ jobs:
       pull-requests: read
     if: contains(fromJSON(needs.changes.outputs.jobs), 'nix')
     uses: ./.github/workflows/nix.yml
+    with:
+      earlier-merges: ${{ needs.changes.outputs.earlier-merges }}
 
   # A selected job must run and pass, even when other jobs are skipped.
   ci:

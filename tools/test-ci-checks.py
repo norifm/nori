@@ -181,6 +181,9 @@ class Checks(unittest.TestCase):
             self.assertEqual(self.plan(path)[0], {"nix"})
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
         self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
+        for path in ("tools/host-release/app.py", "tools/host-release/availability.c",
+                     "tools/host-release/macos-entrypoint.sh", "macos/Assets.car", "docs/brand/nori-macos.png"):
+            self.assertIn("macos-widgets", self.plan(path)[0], path)
         self.assertEqual(self.plan("iphone/Shared/Iconoir.swift")[0], {"iphone", "macos-widgets"})
         for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
@@ -221,15 +224,17 @@ class Checks(unittest.TestCase):
             env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/master", BASE=before)
             runs = {"workflow_runs": [{"head_sha": sha} for sha in (head, "unrelated", first, checked)]}
             with mock.patch.object(ci_checks, "github", return_value=runs):
-                self.assertCountEqual(changed_paths(ci_checks.comparison_base(env)), ["flake.nix", "Cargo.lock"])
+                base, earlier = ci_checks.comparison_range(env)
+                self.assertEqual(earlier, [before])
+                self.assertCountEqual(changed_paths(base), ["flake.nix", "Cargo.lock"])
             for response in (None, {}, {"workflow_runs": [{"head_sha": head}]}):
                 with mock.patch.object(ci_checks, "github", return_value=response), redirect_stdout(io.StringIO()):
-                    self.assertIsNone(ci_checks.comparison_base(env))
+                    self.assertEqual(ci_checks.comparison_range(env), (None, []))
             with mock.patch.object(ci_checks, "github") as api:
                 for override in (dict(GITHUB_REF="refs/heads/candidate/a"), dict(GITHUB_EVENT_NAME="pull_request"),
                                  dict(GITHUB_EVENT_NAME="workflow_dispatch", BASE="")):
                     other = env | override
-                    self.assertEqual(ci_checks.comparison_base(other), other["BASE"])
+                    self.assertEqual(ci_checks.comparison_range(other), (other["BASE"], []))
                 api.assert_not_called()
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
@@ -289,6 +294,33 @@ class RepeatedMacJobs(unittest.TestCase):
             self.assertNotEqual(after["macos-widgets"], before["macos-widgets"])
             after, before = records(**{".github__workflows__checks.yml": "b"}), after
             self.assertTrue(all(after[job] != before[job] for job in ci_checks.MAC_JOBS))
+
+    def test_widget_passes_follow_their_own_job_and_shared_settings(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            git("init", "-q")
+            path = Path(ci_checks.CHECKS)
+            path.parent.mkdir(parents=True)
+
+            def record(web="first", widgets="build", shared="old"):
+                path.write_text(f"""env: {{TOOL: {shared}}}
+jobs:
+  changes:
+    steps: [{{id: touched}}]
+  web:
+    steps: [{{run: {web}}}]
+  macos-widgets:
+    steps: [{{run: {widgets}}}]
+  iphone:
+    steps: [{{run: ipa}}]
+""")
+                git("add", ".")
+                git("commit", "-qm", "change")
+                return ci_checks.fingerprints(self.DIRS, self.USERS)["macos-widgets"]
+
+            first = record()
+            self.assertEqual(first, record(web="second"))
+            self.assertNotEqual(first, record(widgets="rebuild"))
+            self.assertNotEqual(first, record(shared="new"))
 
     def repeated(self, artifact=None):
         run = {"head_repository_id": 1, "repository_id": 1}

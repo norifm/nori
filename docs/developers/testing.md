@@ -140,7 +140,8 @@ their own results. Manual runs start without test results. Linux jobs share Carg
 For desktop-only changes, the Rust job runs nextest on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
 Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
-After a merge, master compares each derivation with the one that passed on the merged PR.
+When pushes are batched, master looks for each derivation on the PRs merged since its last
+successful check.
 It reuses a result only when GitHub confirms the same repository, PR head, successful Checks
 run and matching package. A cache miss with no matching result builds the package from source.
 A manual run builds every package. The checks skip release optimization for both clients.

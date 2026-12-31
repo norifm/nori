@@ -69,7 +69,7 @@ class Server:
 
 
 def build():
-    # Build once before starting any containers. Cargo reports the executable even with a custom target dir.
+    # Cargo reports the executable even with a custom target dir.
     command = ["tools/with-resource.py", "build", "cargo", "test", "--locked", "-p", "nori-http",
                "--test", "http", "--no-run", "--message-format=json-render-diagnostics"]
     lines = subprocess.check_output(command, cwd=ROOT, text=True).splitlines()
@@ -85,7 +85,7 @@ def build():
     raise RuntimeError("Cargo did not build the HTTP integration tests")
 
 
-def check(name, binary):
+def check(name, build_result):
     print(f"Starting {name}", flush=True)
     with ExitStack() as resources:
         music = Path(resources.enter_context(tempfile.TemporaryDirectory())) / "music"
@@ -106,7 +106,8 @@ def check(name, binary):
         else:
             server.wait_for(scanned)
             print(f"{name} scanned the fixture", flush=True)
-        if binary:
+        if build_result is not None:
+            binary = build_result.result()
             env = dict(os.environ, NORI_TEST_SERVER=name, NORI_TEST_URL=base, NORI_TEST_USER=user,
                        NORI_TEST_PASSWORD=password, NORI_TEST_TRACK=str(track))
             subprocess.run([binary, "--ignored", "--exact", TEST, "--nocapture"],
@@ -123,17 +124,30 @@ if __name__ == "__main__":
     for name in options.servers:
         if name not in SERVERS:
             parser.error(f"unknown server {name}")
-    binary = None if options.setup_only else build()
+    servers = options.servers or SERVERS
+    if options.parallel and not options.servers:
+        # Hide the JVM and database startup behind compilation.
+        servers = sorted(servers, key=lambda name: name not in ("airsonic", "ampache"))
     failures = []
-    # Each check owns its containers, published ports and library. Keep the
-    # local default serial and bound concurrent image pulls on CI.
-    with ThreadPoolExecutor(max_workers=2 if options.parallel else 1) as pool:
-        checks = [(name, pool.submit(check, name, binary)) for name in options.servers or SERVERS]
-        for name, result in checks:
-            try:
-                result.result()
-            except Exception:
-                failures.append(name)
-                traceback.print_exc()
+    with ThreadPoolExecutor(max_workers=1) as compiler:
+        binary = None if options.setup_only else compiler.submit(build)
+        if binary and not options.parallel:
+            binary.result()
+        # At most two live fixtures, even after the compiler finishes.
+        with ThreadPoolExecutor(max_workers=2 if options.parallel else 1) as pool:
+            checks = [(name, pool.submit(check, name, binary)) for name in servers]
+            if binary:
+                try:
+                    binary.result()
+                except Exception:
+                    for _, pending in checks:
+                        pending.cancel()
+                    raise
+            for name, result in checks:
+                try:
+                    result.result()
+                except Exception:
+                    failures.append(name)
+                    traceback.print_exc()
     if failures:
         sys.exit("Failed servers: " + ", ".join(failures))

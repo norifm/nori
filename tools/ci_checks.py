@@ -28,22 +28,24 @@ CHECK_INPUTS = {
 }
 
 
-def comparison_base(env):
-    """Pending master pushes can replace each other. Include every unverified commit."""
+def comparison_range(env):
+    """Return the diff base and the intervening first-parent commits before HEAD."""
     if env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_REF") != "refs/heads/master":
-        return env.get("BASE")
+        return env.get("BASE"), []
     try:
         runs = github("workflows/checks.yml/runs?event=push&branch=master&status=success&per_page=30")
         if runs is not None:
             passed = {run["head_sha"] for run in runs["workflow_runs"]}
             history = subprocess.check_output(["git", "rev-list", "--first-parent", "--max-count=64", "HEAD"], text=True)
+            earlier = []
             for sha in history.splitlines()[1:]:
                 if sha in passed:
-                    return sha
+                    return sha, earlier
+                earlier.append(sha)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         pass
     print("::warning::No successful master ancestor found. Running all checks.")
-    return None
+    return None, []
 
 
 def changed_paths(base):
@@ -82,8 +84,10 @@ def select(paths, dirs, users):
     if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py", "tools/ci_nix.py"):
         jobs.add("nix")
     fonts = "android/app/src/main/res/font/"
-    apple_image = ("tools/host-release/Dockerfile.macos", "tools/host-release/apple")
-    if touches("macos/Widgets/", "iphone/Shared/Iconoir.swift", fonts, *apple_image):
+    apple_image = ("tools/host-release/Dockerfile.macos", "tools/host-release/apple",
+                   "tools/host-release/macos-entrypoint.sh", "tools/host-release/availability.c")
+    if touches("macos/Widgets/", "macos/Assets.car", "docs/brand/nori-macos.png", "tools/host-release/app.py",
+               "iphone/Shared/Iconoir.swift", fonts, *apple_image):
         jobs.add("macos-widgets")
 
     tests = affected(paths, dirs, users)
@@ -119,7 +123,7 @@ def select(paths, dirs, users):
     ):
         jobs.add("android")
     if "nori-ios" in builds or touches(
-        "iphone/", "tools/iphone.sh", "tools/altstore.py", "tools/host-release/availability.c",
+        "iphone/", "tools/iphone.sh", "tools/altstore.py",
         "tools/host-release/iphone", "android/app/src/main/assets/licences/", fonts, *apple_image, *build_tools,
     ):
         jobs.add("iphone")
@@ -133,13 +137,28 @@ def runner_jobs(jobs, tests):
     return jobs, False
 
 
+def workflow_inputs(revision, entry):
+    # Resolve YAML aliases before separating jobs. Fall back to the whole file
+    # if we cannot tell which settings apply to each build.
+    try:
+        settings = workflow(revision)
+        definitions = settings.pop("jobs")
+        return {job: json.dumps([settings, definitions[job]], sort_keys=True).encode() for job in MAC_JOBS}
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, StopIteration):
+        return dict.fromkeys(MAC_JOBS, entry)
+
+
 def fingerprints(dirs, users, revision="HEAD"):
     """Names each Mac job's record after every file that selects the job, and the workflow."""
     digests = {job: hashlib.sha256() for job in MAC_JOBS}
     listing = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision])
     for entry in filter(None, listing.split(b"\0")):
         path = os.fsdecode(entry.split(b"\t", 1)[1])
-        jobs = set(MAC_JOBS) if path == CHECKS else select([path], dirs, users)[0]
+        if path == CHECKS:
+            for job, inputs in workflow_inputs(revision, entry).items():
+                digests[job].update(inputs + b"\0")
+            continue
+        jobs = select([path], dirs, users)[0]
         for job in jobs.intersection(MAC_JOBS):
             digests[job].update(entry + b"\0")
     return {job: f"passed-{job}-{digest.hexdigest()}" for job, digest in digests.items()}
@@ -237,11 +256,13 @@ def plan(base, dirs, users):
 
 if __name__ == "__main__":
     crates = workspace()
-    jobs, tests, repository = plan(comparison_base(os.environ), *crates)
+    base, earlier = comparison_range(os.environ)
+    jobs, tests, repository = plan(base, *crates)
     records = fingerprints(*crates)
     jobs = to_run(jobs, records)
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("earlier-merges=" + " ".join(earlier), file=out)
         print("repository=" + json.dumps(repository), file=out)
         print("jobs=" + json.dumps(sorted(jobs)), file=out)
         for job, record in records.items():

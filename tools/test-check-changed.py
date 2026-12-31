@@ -274,6 +274,14 @@ class Programs(unittest.TestCase):
         ran = {suite.get("name") for suite in ET.parse(report).getroot().iter("testsuite")} if report.exists() else set()
         return code, ran
 
+    def prepare_ci(self):
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root, check=True)
+        for script in ("tested.py", "affected.py"):
+            self.write("tools/" + script, Path("tools", script).read_text())
+        self.write(".config/nextest.toml", Path(".config/nextest.toml").read_text())
+        self.write(".gitignore", "target/\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_focused_shards_keep_the_selected_programs_and_leave_unrelated_tests_unbuilt(self):
         self.write("user/src/main.rs", "fn main() {}\n#[test] fn args() {}")
@@ -281,18 +289,33 @@ class Programs(unittest.TestCase):
         self.write("other/tests/engine.rs", 'compile_error!("engine has its own shard");')
         self.write("other/tests/unrelated.rs", 'compile_error!("not selected");')
         self.write("other/src/main.rs", 'compile_error!("not selected");')
-        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root, check=True)
-        for script in ("tested.py", "affected.py"):
-            self.write("tools/" + script, Path("tools", script).read_text())
-        self.write(".config/nextest.toml", Path(".config/nextest.toml").read_text())
-        self.write(".gitignore", "target/\n")
-        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.prepare_ci()
         for shard, expected in [("2", {"user::start", "user::bin/user"}), ("3", {"user"})]:
             env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
                        NORI_FOCUSED="package(user)", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
             subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
                             "--offline", "-E", env["NORI_FOCUSED"]], env=env, cwd=self.root, check=True)
             self.assertEqual(set(tested.load(env["NORI_TESTED"])), expected)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
+    def test_workspace_checks_are_required_even_after_the_binary_passed(self):
+        self.write("user/tests/start.rs", "#[test] fn starts() {}")
+        self.write("user/examples/example.rs", "fn main() {}")
+        self.prepare_ci()
+
+        def check(mode):
+            env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD="2",
+                       NORI_TESTED=str(self.root / "passed.json"), NORI_WORKSPACE_CHECKS=mode)
+            return subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace", "--offline"],
+                                  env=env, cwd=self.root, capture_output=True, text=True)
+
+        passed = check("examples-and-docs")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.write("user/examples/example.rs", 'compile_error!("broken example");')
+        self.assertNotEqual(check("examples-and-docs").returncode, 0)
+        self.assertEqual(check("docs").returncode, 0)
+        self.write("other/src/lib.rs", "//! ```\n//! assert!(false);\n//! ```\n")
+        self.assertNotEqual(check("docs").returncode, 0)
 
     def test_only_programs_that_changed_or_failed_run_again(self):
         self.assertEqual(self.check(), (0, {"user", "other"}))

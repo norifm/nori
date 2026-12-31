@@ -30,6 +30,32 @@ class MergedPackages(unittest.TestCase):
         self.job["steps"].append(dict(name="Verified changed on refs/pull/123/merge", conclusion="success"))
         self.assertEqual(self.plan(), [dict(check="nori-cli", hash="abc", verified=True), self.checks[1]])
 
+    def test_replaced_push_supplies_only_its_matching_package(self):
+        # The newest merge did not run Nix. Only the earlier CLI check still matches.
+        responses = [[], [self.pull], {"workflow_runs": [self.workflow]}, {"jobs": [self.job]}]
+        env = self.env | dict(GITHUB_SHA="newest", EARLIER_MERGES="merge")
+        with patch.object(ci_nix, "github", side_effect=responses) as api:
+            self.assertEqual(ci_nix.plan(self.checks, env),
+                             [dict(check="nori-cli", hash="abc", verified=True), self.checks[1]])
+            self.assertEqual(api.call_args_list[1].args, ("commits/merge/pulls",))
+
+    def test_stop_after_every_package_matches(self):
+        with patch.object(ci_nix, "verified_checks", return_value={"nori-cli", "nori-desktop"}) as verify:
+            result = ci_nix.plan(self.checks, self.env | dict(EARLIER_MERGES="unused"))
+            verify.assert_called_once_with("norifm/nori", "merge", self.checks)
+            self.assertTrue(all(entry["verified"] for entry in result))
+
+    def test_partial_match_survives_timeout_and_unknown_packages_still_build(self):
+        env = self.env | dict(EARLIER_MERGES="earlier")
+        with patch.object(ci_nix, "verified_checks", side_effect=[{"nori-cli"}, subprocess.TimeoutExpired("gh", 10)]), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_nix.plan(self.checks, env),
+                             [dict(check="nori-cli", hash="abc", verified=True), self.checks[1]])
+        with patch.object(ci_nix, "verified_checks", return_value=set()) as verify, \
+                patch.object(ci_nix.time, "monotonic", side_effect=[0, 46]):
+            self.assertEqual(ci_nix.plan(self.checks, env), self.checks)
+            verify.assert_called_once()
+
     def test_wrong_source_or_incomplete_evidence_requires_a_build(self):
         for record, changes in [
             (self.pull, dict(merged_at=None, merge_commit_sha="older")),
