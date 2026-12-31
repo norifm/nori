@@ -732,7 +732,7 @@ def check_jam(cli, address, work, devices, remote):
     if not link:
         return
     try:
-        check("Navidrome creates the jam's share", wait_until("a new jam share", 15, lambda: jam_shares() - before))
+        check("hosting alone creates no public share", jam_shares() == before)
         check("the guest is unpaired and has no music account", gus.ask("devices") == "devices " and gus.ask("profiles") == "profiles ")
         check("a guest joins with its link", gus.ask(f"jam join {link.group(1)} {FIXTURE}") == "jam joined")
         check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
@@ -740,6 +740,7 @@ def check_jam(cli, address, work, devices, remote):
         check("the guest searches through the host", "Long Track 05" in gus.ask("jam search Long Track 05"))
         check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
         gus.ask("jam listen on")
+        check("Navidrome creates a share for the listener", wait_until("a new jam share", 15, lambda: jam_shares() - before))
         check("the guest plays Long Track 04 from the public share", gus.heard(first))
         host.ask("seek 45000")
         check("after a seek the guest plays within 15 ms of the host", gus.follows(host, first, 45000))
@@ -779,12 +780,15 @@ def check_jam(cli, address, work, devices, remote):
         host.ask("jam end")
         check("the host removes the jam share", wait_until("share removal", 15, lambda: not (jam_shares() - before)))
     check("the host's end reaches the guests", dee.until("over", 20, "jam view", r"^jam none$"))
-    for d in (gus, dee):
-        d.quit()
+    gus.quit()
 
     # Stop the host without letting it run its normal shutdown path.
     existing = jam_playlists().keys()
-    host.ask("jam host")
+    link = re.match(r"^jam link (\S+)$", host.ask("jam host"))
+    if not link or dee.ask(f"jam join {link.group(1)} {FIXTURE}") != "jam joined":
+        host.ask("jam end")
+        return check("a guest joins the next jam", False)
+    dee.ask("jam listen on")
     shared = wait_until("another shared song", 15, lambda: {p for p, count in jam_playlists().items() if p not in existing and count})
     if not shared:
         host.ask("jam end")
@@ -793,6 +797,7 @@ def check_jam(cli, address, work, devices, remote):
     abandoned = jam_shares() - before
     host.proc.kill()
     host.proc.wait(10)
+    dee.quit()
     reopened = Device(cli, work / "jam-host", "Mac Host")
     devices.append(reopened)
     reopened.ask("open")

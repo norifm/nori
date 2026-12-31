@@ -985,8 +985,8 @@ pub fn jam_strip(n: usize) -> String {
 }
 
 /// A guest's strip: "Jam · Desk · 2 joined".
-pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host), ("value", &jam_people(n))])
+pub fn jam_guest_strip(host: &str, listening: &str) -> String {
+    message(tr("Jam · {host} · {value}"), &[("host", host), ("value", listening)])
 }
 
 pub fn jam_people(n: usize) -> String {

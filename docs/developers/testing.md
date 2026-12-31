@@ -817,8 +817,8 @@ local port, with two members to a group room. It then drives headless `nori-cli 
   the other sees it, pauses it, mirrors it and moves the music to itself. The server then stops: they
   control each other and sync a profile through their LAN doors. A profile that stops syncing offers no
   device.
-- An unpaired guest joins a jam without a music account. It can fetch audio only from the fixture's
-  public Navidrome share. The check reads the guest's own output as the host changes songs and
+- Hosting alone creates no public share. An unpaired guest joins without a music account and starts
+  listening, which creates a Navidrome share. The check reads the guest's own output as the host changes songs and
   pauses. It checks the guest's displayed position after the host fades out and compares both
   outputs after a seek and after a relay restart. Each comparison starts when both outputs report
   the new audio. All 12 consecutive samples must be within 15 ms, accounting for the time between

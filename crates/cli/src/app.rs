@@ -2674,7 +2674,7 @@ impl Devices {
         }
         Some(match () {
             _ if j.hosting => crate::text::jam_strip(n),
-            _ if j.lists_people() => crate::text::jam_guest_strip(self.host(), n),
+            _ if j.lists_people() => crate::text::jam_guest_strip(self.host(), &crate::text::jam_listening(n)),
             _ => crate::text::jam_outside(j.waiting),
         })
     }
