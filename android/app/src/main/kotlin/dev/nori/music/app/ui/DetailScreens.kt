@@ -640,7 +640,7 @@ private fun PlaylistPage(
     val sealed = rememberSealed(inOrder, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
-        list = scroll,
+        savedList = scroll,
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(playlist.coverArt, CoverSize.FULL),
         item = playlist.id,

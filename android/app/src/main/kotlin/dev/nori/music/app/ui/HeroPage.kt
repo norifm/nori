@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -131,9 +132,13 @@ fun HeroPage(
     mosaic: List<String> = emptyList(),
     /** A long press on the picture or the title: the menu of what the page is of, as its card's. */
     onLongPress: (() -> Unit)? = null,
-    list: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    savedList: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
+    // Measuring a short placeholder would clamp a restored row to the top before its songs arrive.
+    val list = if (awaitingPlay) remember(savedList) {
+        if (savedList.firstVisibleItemIndex == 0 && savedList.firstVisibleItemScrollOffset == 0) savedList else LazyListState()
+    } else savedList
     val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     // Pages wear their cover's colours except in Midnight (the core's rule).

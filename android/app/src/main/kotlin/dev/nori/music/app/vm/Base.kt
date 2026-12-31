@@ -7,6 +7,7 @@ import dev.nori.music.caught
 import dev.nori.music.Nori
 import dev.nori.music.ffi.library.Pages
 import dev.nori.music.NoriLog
+import dev.nori.music.app.KeptUi
 import dev.nori.music.app.ui.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -109,7 +110,7 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
                     networkReturned()
                     retry()
                 }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
+        }.stateIn(viewModelScope, KeptUi.pages(SharingStarted.WhileSubscribed(5_000)), Load.Loading)
     }
 
     /** [again] once the network is back, as long as [failed] has a failure and [shown], what the page draws, is
