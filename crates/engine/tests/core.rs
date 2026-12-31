@@ -1479,6 +1479,17 @@ impl nori_core::providers::ResolveStream for InParts {
         address.strip_prefix("parts:").map(|name| Ok(format!("https://served/{name}")))
     }
 
+    fn resolve_at(&self, address: &str, from: u64) -> Option<nori_core::client::NetResult<nori_core::providers::ResolvedRange>> {
+        let mut parts = self.parts(address)?;
+        let mut wait = std::time::Duration::ZERO;
+        if address == "parts:opening" {
+            parts.most = if from < 250 { 250 - from } else { 2500 };
+        } else if address == "parts:closed" {
+            wait = std::time::Duration::from_secs(7);
+        }
+        Some(self.resolve(address)?.map(|url| nori_core::providers::ResolvedRange { url, parts: Some(parts), wait }))
+    }
+
     fn refused(&self, address: &str) -> bool {
         self.refused.lock().push(address.to_string());
         false
@@ -1554,6 +1565,29 @@ fn playback_only_preserves_the_end_of_each_range() {
     body.reader.read_to_end(&mut got).unwrap();
     assert_eq!(got, (0..2500u64).map(|i| (i % 251) as u8).collect::<Vec<_>>());
     assert_eq!(*bytes.asked.lock(), [(0, Some(1000)), (1000, Some(2000)), (2000, Some(2500))]);
+}
+
+#[test]
+fn the_rest_of_a_song_uses_the_new_urls_range_limit() {
+    let bytes = Arc::new(Ranged { ends: true, ..Default::default() });
+    let resolving = nori_engine::core::Resolving::new(bytes.clone(), Arc::new(InParts::default()));
+    let mut body = resolving.open("parts:opening", 0).unwrap();
+    let mut got = Vec::new();
+    body.reader.read_to_end(&mut got).unwrap();
+    assert_eq!(got, (0..2500u64).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    resolving.open("parts:opening", 200).unwrap();
+    resolving.open("parts:opening", 1200).unwrap();
+    assert_eq!(*bytes.asked.lock(), [(0, Some(250)), (250, Some(2500)), (200, Some(250)), (1200, Some(2500))]);
+}
+
+#[test]
+fn canceling_a_delayed_range_never_opens_the_url() {
+    let bytes = Arc::new(Ranged { ends: true, ..Default::default() });
+    let resolving = nori_engine::core::Resolving::new(bytes.clone(), Arc::new(InParts::default()));
+    let cancel = nori_engine::Cancel::new();
+    cancel.close();
+    assert!(resolving.open_cancellable("parts:closed", None, 1200, &cancel).is_err());
+    assert!(bytes.asked.lock().is_empty());
 }
 
 #[test]

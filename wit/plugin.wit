@@ -874,6 +874,23 @@ world playback-progress {
     export provider-progress;
 }
 
+/// A provider whose playback URL or range limit depends on the next byte needed.
+/// Older hosts still call provider.source.
+interface playback-range {
+    use types.{error};
+    use provider.{stream-source};
+
+    /// The URL for a range starting at offset, and how many milliseconds until it opens.
+    /// The loader waits off the plugin thread. part applies to this request only.
+    /// A download needs a URL for the rest of the file, as in provider.source.
+    source-at: func(id: string, max-kbps: option<u32>, offset: u64, download: bool) -> result<tuple<stream-source, u32>, error>;
+}
+
+world ranged-playback {
+    export provider;
+    export playback-range;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -922,4 +939,5 @@ world current {
     export playlist-rows;
     export receiver;
     export provider-progress;
+    export playback-range;
 }

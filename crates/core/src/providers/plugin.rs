@@ -837,14 +837,19 @@ impl Resolver {
         resolved_song(&address(&self.open.read().id), at)
     }
 
-    fn source(&self, address: &str, used: w::StreamUse) -> Option<NetResult<String>> {
+    fn source(&self, address: &str, used: w::StreamUse, from: Option<u64>) -> Option<NetResult<super::ResolvedRange>> {
         let (kbps, id) = self.song(address)?;
         let kbps = (kbps > 0).then_some(kbps);
         let calls = self.serves.read().through(self.transport.clone());
         // A song about to play waits for it: a long read (all the songs liked) stops meanwhile. A download can wait.
         let calls = if matches!(used, w::StreamUse::Playback) { calls.ahead() } else { calls };
-        let said = block_on(calls.call(move |s, x| x.nori_plugin_provider().call_source(s, &id, kbps, used)));
-        let src = match said.ok_or_else(stopped).and_then(|r| r.map_err(net_error)) {
+        let said = block_on(calls.call(move |s, x| {
+            if let (Some(from), Some(ranges)) = (from, x.playback_range()) {
+                return ranges.call_source_at(s, &id, kbps, from, matches!(used, w::StreamUse::Download(_)));
+            }
+            Ok(x.nori_plugin_provider().call_source(s, &id, kbps, used)?.map(|src| (src, 0)))
+        }));
+        let (src, wait_ms) = match said.ok_or_else(stopped).and_then(|r| r.map_err(net_error)) {
             Ok(src) => src,
             Err(e) => {
                 let refused = self.client.upgrade().filter(|_| matches!(e, NetError::Http { status: 401 }));
@@ -855,22 +860,38 @@ impl Resolver {
                 return Some(Err(if signed_in { NetError::Http { status: 403 } } else { e }));
             }
         };
-        let mut parts = self.parts.lock();
-        match src.length.zip(src.part) {
-            Some((len, most)) => parts.insert(address.to_string(), super::StreamParts { len, most }),
-            None => parts.remove(address),
-        };
-        Some(Ok(src.url))
+        if wait_ms > 120_000 || src.part == Some(0) {
+            return Some(Err(NetError::Parse { reason: "invalid stream range or delay".into() }));
+        }
+        let parts = src.length.zip(src.part).map(|(len, most)| super::StreamParts { len, most });
+        Some(Ok(super::ResolvedRange { url: src.url, parts, wait: Duration::from_millis(wait_ms.into()) }))
     }
 }
 
 impl ResolveStream for Resolver {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
-        self.source(address, w::StreamUse::Playback)
+        self.source(address, w::StreamUse::Playback, None).map(|result| result.map(|src| {
+            let mut parts = self.parts.lock();
+            match src.parts {
+                Some(limit) => parts.insert(address.to_string(), limit),
+                None => parts.remove(address),
+            };
+            src.url
+        }))
+    }
+
+    fn resolve_at(&self, address: &str, from: u64) -> Option<NetResult<super::ResolvedRange>> {
+        self.source(address, w::StreamUse::Playback, Some(from))
     }
 
     fn resolve_rest(&self, address: &str, from: u64) -> Option<NetResult<String>> {
-        self.source(address, w::StreamUse::Download(from))
+        // This runs on the platform's download worker, after releasing the plugin worker.
+        self.source(address, w::StreamUse::Download(from), Some(from)).map(|result| result.map(|src| {
+            if !src.wait.is_zero() {
+                std::thread::sleep(src.wait);
+            }
+            src.url
+        }))
     }
 
     fn parts(&self, address: &str) -> Option<super::StreamParts> {
@@ -997,6 +1018,27 @@ impl nori_plugins::Media for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_ranges_reach_the_provider_without_waiting_on_its_worker() {
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+        let dir = nori_testdir::TempDir::new("provider-range");
+        let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
+        let (client, _) = crate::client::tests::client(Default::default());
+        plugins.install(&fixture("")).unwrap();
+        client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
+        client.core.configure_profile(SavedServer {
+            id: "paired".into(), name: "signed in".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        }).unwrap();
+        let resolver = client.stream_resolver().unwrap();
+        let address = "plugin-song:paired|0/test-prefix";
+        let at = |from| resolver.resolve_at(address, from).unwrap().unwrap();
+        let first = at(0);
+        let rest = at(100);
+        assert_eq!((first.parts.unwrap().most, first.wait), (100, Duration::ZERO));
+        assert_eq!((rest.parts.unwrap().most, rest.wait), (900, Duration::from_secs(7)));
+        assert_eq!(resolver.resolve_rest(address, 100).unwrap().unwrap(), format!("{}?from=100", first.url));
+    }
 
     #[test]
     fn provider_progress_roundtrips_through_the_open_profile() {

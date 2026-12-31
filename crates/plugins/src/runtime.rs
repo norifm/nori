@@ -63,6 +63,14 @@ mod history {
     });
 }
 
+mod ranges {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/ranged-playback",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types, "nori:plugin/provider": super::points::provider },
+    });
+}
+
 mod progress {
     wasmtime::component::bindgen!({
         world: "nori:plugin/playback-progress",
@@ -83,6 +91,7 @@ pub struct Exports {
     library: Option<indexing::IndexedLibrary>,
     playlists: Option<playlists::PlaylistEdits>,
     progress: Option<progress::PlaybackProgress>,
+    ranges: Option<ranges::RangedPlayback>,
     account_id: Option<TypedFunc<(), (Option<String>,)>>,
 }
 
@@ -96,8 +105,9 @@ impl Exports {
         let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(&mut *store, &instance)).transpose()?;
         let playlists = store.data().manifest.extends("playlist-rows").then(|| playlists::PlaylistEdits::new(&mut *store, &instance)).transpose()?;
         let library = store.data().manifest.extends("library-index").then(|| indexing::IndexedLibrary::new(&mut *store, &instance)).transpose()?;
+        let ranges = store.data().manifest.extends("playback-range").then(|| ranges::RangedPlayback::new(&mut *store, &instance)).transpose()?;
         let progress = store.data().manifest.extends("provider-progress").then(|| progress::PlaybackProgress::new(store, &instance)).transpose()?;
-        Ok(Exports { plugin, account_id, listening, library, playlists, progress })
+        Ok(Exports { plugin, account_id, listening, library, playlists, progress, ranges })
     }
 
     pub fn playlist_rows(&self) -> Option<&playlists::exports::nori::plugin::playlist_rows::Guest> {
@@ -106,6 +116,10 @@ impl Exports {
 
     pub fn library_index(&self) -> Option<&library_index::Guest> {
         self.library.as_ref().map(|x| x.nori_plugin_library_index())
+    }
+
+    pub fn playback_range(&self) -> Option<&ranges::exports::nori::plugin::playback_range::Guest> {
+        self.ranges.as_ref().map(|x| x.nori_plugin_playback_range())
     }
 
     pub fn provider_progress(&self) -> Option<&provider_progress::Guest> {

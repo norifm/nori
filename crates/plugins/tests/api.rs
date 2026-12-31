@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "51cfc84cf29b09a873cc2d57f2238aaf22ed73d7839bb972911e40746d0aa7c7");
+const PINNED: (u32, &str) = (10, "ff65d1bfab5c26f5f96ec47db9f0fa1c089f29f6ae6d497eec73aabeae923050");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -134,6 +134,7 @@ fn provider_progress_is_optional_backwards_compatible_and_roundtrips() {
         assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), None, "{from:?}");
         let direct = nori_tasks::block_on(worker.call(|s, x| {
             assert!(x.provider_progress().is_none());
+            assert!(x.playback_range().is_none());
             let save = x.save_progress(&mut *s, &Progress { id: "s1".into(), position_ms: 42_000, state: State::Playing })?;
             let resume = x.resume_position(s, "s1")?;
             Ok((save.is_none(), resume))
