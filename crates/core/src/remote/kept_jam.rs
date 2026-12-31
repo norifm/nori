@@ -1,6 +1,6 @@
 //! The jam this device hosts, kept so its app comes back to it after it went without a word: it crashed, the
 //! system ended it, or its browser tab was loaded again. Quitting nori or opening another profile ends the jam.
-//! The same record as JSON, sealed, hands the jam to another of my devices, which may run an older nori.
+//! The same MessagePack record, sealed for another paired device, hands it the jam.
 
 use serde::{Deserialize, Serialize};
 

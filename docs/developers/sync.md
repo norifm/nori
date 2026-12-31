@@ -386,7 +386,9 @@ The initial exchange, direct LAN messages, and the encrypted copy use named Mess
 When a device reads an old copy, it replaces it only if the server still holds that version.
 An unreadable copy stays intact. The relay handles opaque frames and connection events.
 
-Upgrade paired devices together. Live sync needs version 4 of the encrypted group messages. The relay protocol
+Upgrade paired devices together before leaving a group or transferring a jam. Live sync needs version 4
+of the encrypted group messages. Older introductions get an update notice without exchanging profiles.
+Jam hosts and guests also need the same message format. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.
 Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
 merge rules to handle duplicates.

@@ -7,6 +7,8 @@
 
 mod seal;
 
+use seal::Format;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,9 +60,6 @@ impl Contents {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, BackupError> {
-        if bytes.trim_ascii_start().starts_with(b"{") {
-            return legacy(bytes);
-        }
         let mut input = rmp_serde::Deserializer::new(bytes);
         let contents = Self::deserialize(&mut input).map_err(|_| BackupError::Damaged)?;
         if !input.get_ref().is_empty() {
@@ -108,7 +107,10 @@ fn legacy(bytes: &[u8]) -> Result<Contents, BackupError> {
     let old: OldContents = serde_json::from_slice(bytes).map_err(|_| BackupError::Damaged)?;
     let mut sound_profiles = Vec::with_capacity(old.sound_profiles.len());
     for p in old.sound_profiles {
-        let sound = legacy_sound(&p.json).ok_or(BackupError::Damaged)?;
+        let Some(sound) = legacy_sound(&p.json) else {
+            alog::info("backup: skipped an unreadable sound profile");
+            continue;
+        };
         sound_profiles.push(SoundProfile { name: p.name, sound, outputs: p.outputs });
     }
     let mut favorites = Vec::with_capacity(old.favorites.len());
@@ -180,7 +182,7 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     let certificates = dir.as_ref().map(|dir| nori_cert::client_cert_files(dir, &servers)).unwrap_or_default();
     let pictures = dir.as_ref().map(|dir| pictures::picture_files(dir, &servers)).unwrap_or_default();
     let contents = Contents { settings: backed, sound_profiles, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures, paired: nori_sync::paired(settings) };
-    seal::seal(&contents.encode()?, password, cost)
+    seal::seal(Format::MessagePack, &contents.encode()?, password, cost)
 }
 
 /// Restores the settings and sound profiles together, then the favorites kept on this device and
@@ -190,7 +192,12 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
 }
 
 async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str, restore_plugins: bool) -> Result<Restored, BackupError> {
-    let mut contents = Contents::decode(&seal::open(file, password)?)?;
+    let (format, bytes) = seal::open(file, password)?;
+    let mut contents = match format {
+        Format::Json => legacy(&bytes)?,
+        Format::MessagePack => Contents::decode(&bytes)?,
+    };
+    drop(bytes);
     // Before the profiles that use them open.
     let dir = settings.data_dir();
     if let Some(dir) = &dir {

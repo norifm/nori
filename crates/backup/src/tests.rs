@@ -216,7 +216,7 @@ fn a_restore_puts_back_what_it_finds() {
     kept.plugins.last_mut().unwrap().id = "fm.nori.sideloaded".into();
     kept.plugins.push(KeptPlugin { id: "fm.nori.dropped".into(), ..kept.plugins[1].clone() });
     let contents = Contents { settings: a.settings.backed_up_profiles().unwrap().values, sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new(), paired: false };
-    let file = seal::seal(&contents.encode().unwrap(), "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::MessagePack, &contents.encode().unwrap(), "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-found");
     b.serve(&[(FIXTURE, "", &["0.1.0"]), (SECOND, "second", &["0.1.0"])]);
@@ -236,7 +236,7 @@ fn a_restore_keeps_the_repo_failure() {
         repos: device.plugins.kept().repos,
     };
     let contents = Contents { settings: device.settings.backed_up_profiles().unwrap().values, sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new(), paired: false };
-    let file = seal::seal(&contents.encode().unwrap(), "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::MessagePack, &contents.encode().unwrap(), "pw", CHEAP).unwrap();
     use nori_plugins::RepoProblem;
     for (status, problem) in [
         (401, RepoProblem::Authentication),
@@ -348,7 +348,7 @@ fn an_older_backups_pins_are_sealed_here() {
         "activeServerId":{"s":"s1"},
         "pinnedPlaylists":{"s":"p2\u001fs1\np1\u001fs1"}
     }}"#;
-    let file = seal::seal(old, "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::Json, old, "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-pins");
     b.serve(&[]);
@@ -431,16 +431,13 @@ fn a_backup_that_cant_be_opened_changes_nothing() {
     let mut tampered = file.clone();
     let at = tampered.len() / 2;
     tampered[at] ^= 4;
-    let mut extra = seal::open(&file, "pw").unwrap();
+    let (_, mut extra) = seal::open(&file, "pw").unwrap();
     extra.push(0);
-    let sealed = |contents: &[u8]| seal::seal(contents, "pw", CHEAP).unwrap();
-    let broken = br#"{"settings":{"crossfadeSec":{"i":4}},"sound_profiles":[{"name":"Desk","json":"{","outputs":[]}]}"#;
     for (bytes, password, error) in [
         (file.as_slice(), "Pw", BackupError::WrongPassword),
         (&tampered, "pw", BackupError::Damaged),
-        (&sealed(br#"{"settings":null}"#), "pw", BackupError::Damaged),
-        (&sealed(&extra), "pw", BackupError::Damaged),
-        (&sealed(broken), "pw", BackupError::Damaged),
+        (&seal::seal(Format::Json, br#"{"settings":null}"#, "pw", CHEAP).unwrap(), "pw", BackupError::Damaged),
+        (&seal::seal(Format::MessagePack, &extra, "pw", CHEAP).unwrap(), "pw", BackupError::Damaged),
         (br#"{"settings": {}}"#, "pw", BackupError::NotABackup),
     ] {
         assert_eq!(b.restore(bytes, password), Err(error));
@@ -480,7 +477,8 @@ fn favorites_kept_here_come_back() {
 fn old_records_survive_restore_and_a_new_backup() {
     let old = br#"{
         "settings":{"servers":{"s":"[{\"id\":\"s1\",\"password\":\"password\"}]"},"activeServerId":{"s":"s1"}},
-        "sound_profiles":[{"name":"Desk","json":"{\"mono\":true,\"eqPreampDb\":-2.5}","outputs":["usb:dac"]}],
+        "sound_profiles":[{"name":"Broken","json":"{","outputs":[]},
+                          {"name":"Desk","json":"{\"mono\":true,\"eqPreampDb\":-2.5}","outputs":["usb:dac"]}],
         "favorites":[
             {"profile":"s1","kind":"song","id":"song","record":{"title":"Song","size":18446744073709551615},"sealed_ms":7},
             {"profile":"s1","kind":"playlist","id":"list","record":null,"sealed_ms":6}
@@ -488,7 +486,7 @@ fn old_records_survive_restore_and_a_new_backup() {
         "plugins":{"plugins":[{"id":"fm.nori.test","version":"1","enabled":false,"store":{"bytes":"AP+A"}}]},
         "certificates":[["s1-0a.p12",[0,255,128]]]
     }"#;
-    let imported = Contents::decode(old).unwrap();
+    let imported = legacy(old).unwrap();
     let packed = imported.encode().unwrap();
     let contents = Contents::decode(&packed).unwrap();
     assert_eq!(contents.plugins.plugins[0].store["bytes"], [0, 255, 128]);
@@ -496,13 +494,15 @@ fn old_records_survive_restore_and_a_new_backup() {
     assert_eq!(packed.windows(5).filter(|w| *w == [0xc4, 3, 0, 255, 128]).count(), 2, "both values use MessagePack binary");
 
     let device = Device::new("backup-old-records");
-    let file = seal::seal(old, "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::Json, old, "pw", CHEAP).unwrap();
     device.restore(&file, "pw").unwrap();
     let file = make_at(&device.settings, &device.plugins, "pw", CHEAP).unwrap();
-    let data = seal::open(&file, "pw").unwrap();
+    let (format, data) = seal::open(&file, "pw").unwrap();
+    assert_eq!(format, Format::MessagePack);
     let saved: Contents = rmp_serde::from_slice(&data).unwrap();
     assert!(matches!(saved.settings["servers"], PrefValue::Record { .. }));
     assert_eq!(load(&saved.settings).servers[0].password, "password");
+    assert_eq!(saved.sound_profiles.len(), 1, "only the unreadable preset was skipped");
     let profile = &saved.sound_profiles[0];
     assert_eq!((profile.name.as_str(), profile.sound.mono, profile.sound.eq_preamp_db), ("Desk", true, Some(-2.5)));
     assert_eq!(profile.outputs, ["usb:dac"]);
@@ -524,7 +524,7 @@ fn a_backup_without_favorites_restores() {
         "sound_profiles": [],
         "plugins": {"plugins":[], "repos":[]}
     }"#;
-    let file = seal::seal(contents, "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::Json, contents, "pw", CHEAP).unwrap();
     let b = Device::new("backup-before-favorites");
     b.serve(&[]);
     let r = b.restore(&file, "pw").unwrap();
@@ -580,7 +580,7 @@ fn a_backup_never_holds_the_pairing_and_a_restore_says_so() {
     let bytes = a.settings.app_blob("syncGroup").expect("kept beside the profiles");
     let key = rmp_serde::from_slice::<Kept>(&bytes).unwrap().group.key;
     let paired = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
-    let contents = seal::open(&paired, "pw").unwrap();
+    let (_, contents) = seal::open(&paired, "pw").unwrap();
     for secret in [key.as_bytes(), b"syncGroup", b"syncAuth", b"34567-89ABC"] {
         assert!(!contents.windows(secret.len()).any(|bytes| bytes == secret), "no key, group or server auth");
     }
@@ -594,7 +594,7 @@ fn a_backup_never_holds_the_pairing_and_a_restore_says_so() {
     let own = b.settings.app_blob("syncGroup").unwrap();
     let mut legacy = Contents::decode(&contents).unwrap();
     legacy.settings.insert("syncServer".into(), PrefValue::Text { v: "https://sync.norifm.com/".into() });
-    let file = seal::seal(&legacy.encode().unwrap(), "pw", CHEAP).unwrap();
+    let file = seal::seal(Format::MessagePack, &legacy.encode().unwrap(), "pw", CHEAP).unwrap();
     let restored = b.restore(&file, "pw").unwrap();
     assert!(!restored.pairing_not_restored, "this device's own pairing stays");
     assert_eq!(b.settings.app_blob("syncGroup").unwrap(), own);

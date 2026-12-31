@@ -939,16 +939,44 @@ fn legacy_copy_import_preserves_unknown_profile_data_on_the_next_save() {
 }
 
 #[test]
-fn introductions_are_binary_and_only_stored_records_import_json() {
+fn an_old_introduction_only_gets_an_update_notice() {
     let (phone, mut desk) = two(&Hub::new(NOW));
+    let s = phone.session();
+    let mut card = s.card(&phone.here);
+    card.version = 3;
+    let hello = Said::Hello { card, answer: false, new: false };
+    let old = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: hello }).unwrap();
+    let store = desk.store.clone();
+    let mut exchange = |payload| desk.act(|d, link| d.direct(link, vec![payload], &store, &phone.here, NOW));
+    let (out, answer) = exchange(s.key().seal(Sealed::Message, &old));
+    assert_eq!(out.events, [SyncEvent::UpdateOther { name: "Pixel".into() }]);
+    assert!(!out.profiles_changed());
+    let check_notice = |answer: Vec<Vec<u8>>| {
+        assert_eq!(answer.len(), 1);
+        let bytes = s.key().open(Sealed::Message, &answer[0]).unwrap();
+        let notice: Envelope<Value> = serde_json::from_slice(&bytes).unwrap();
+        assert!(notice.read_by > 3 && notice.said.is_null());
+    };
+    check_notice(answer);
+    assert_eq!(exchange(s.direct_hello(&phone.here)).1.len(), 1);
+
+    // The first relay message has no name. Only the older peer knows which device to update.
+    let challenge = br#"{"v":3,"readBy":3,"live":{"sender":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"target":null,"sequence":1},"said":{"t":"challenge","nonce":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}}"#;
+    let payload = s.key().seal(Sealed::Message, challenge);
+    let relay = Direct::new(None);
+    desk.act(|d, _| {
+        let peer = *d.peers.keys().next().unwrap();
+        d.message(&relay, peer, &payload, Profiles::Stored(&store), &phone.here, NOW);
+    });
+    check_notice(relay.answer());
+}
+
+#[test]
+fn introductions_are_binary() {
+    let (phone, _) = two(&Hub::new(NOW));
     let s = phone.session();
     let card = s.card(&phone.here);
     let hello = Said::Hello { card: card.clone(), answer: false, new: false };
-    let old = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: &hello }).unwrap();
-    let store = desk.store.clone();
-    let mut exchange = |payload| desk.act(|d, link| d.direct(link, vec![payload], &store, &phone.here, NOW)).1;
-    assert!(exchange(s.key().seal(Sealed::Message, &old)).is_empty());
-    assert_eq!(exchange(s.direct_hello(&phone.here)).len(), 1);
     let challenge = Said::Challenge { nonce: [157; 16] };
     let proof = Said::Proof { echo: [173; 16], card, new: false };
     for (name, said) in [("challenge", challenge), ("proof", proof), ("LAN hello", hello)] {

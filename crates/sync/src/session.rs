@@ -228,8 +228,7 @@ pub(crate) fn legacy(plain: &[u8]) -> bool {
     plain.trim_ascii_start().starts_with(b"{")
 }
 
-/// Only the relay's durable records can predate MessagePack. The next save replaces the old object
-/// using the same compare-and-swap as any other update.
+/// The next save replaces the relay's old records using the usual compare-and-swap.
 pub(crate) fn stored<T: serde::de::DeserializeOwned>(plain: &[u8]) -> Option<T> {
     if legacy(plain) {
         serde_json::from_slice(plain).ok()
@@ -1373,6 +1372,19 @@ impl Session {
         let (live, said) = if plain.first() == Some(&compact::TAG) {
             let Some((live, said)) = self.unpack(from, &plain) else { return Outcome::default() };
             (Some(live), said)
+        } else if legacy(&plain) {
+            // Version 3 checks readBy before reading the message. Give it an update notice
+            // without accepting any old profile changes or starting a second protocol.
+            let mut out = Outcome::default();
+            if let Ok(Envelope { v: 1..=3, said, .. }) = serde_json::from_slice::<Envelope<Said>>(&plain) {
+                if said.introduces() {
+                    self.send_encoded(relay, To::Member(from), br#"{"v":4,"readBy":4,"said":null}"#);
+                }
+                if let Said::Hello { card, .. } | Said::Proof { card, .. } = said {
+                    out.events.push(SyncEvent::UpdateOther { name: card.name });
+                }
+            }
+            return out;
         } else {
             let Envelope { live, said, .. } = match crate::packed::decode::<Envelope<Said>>(&plain) {
                 Some(envelope) if envelope.read_by <= VERSION => envelope,

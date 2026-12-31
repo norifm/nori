@@ -6395,9 +6395,13 @@ fn a_new_host_is_known_by_its_word_in_the_jams_room() {
     phone.playing(&["s1"], 0);
 
     let (id, sealed) = offer(1);
-    let text = tab.syncing.handoff_key(&tab.profile).unwrap().open("tab", id, &sealed).unwrap();
-    let handed: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let seal = nori_sync::JamSeal::resuming(handed["jam"]["seal"].as_str().unwrap(), handed["jam"]["generation"].as_u64().unwrap() << 48).unwrap();
+    #[derive(serde::Deserialize)]
+    struct Offer { jam: Jam }
+    #[derive(serde::Deserialize)]
+    struct Jam { seal: String, generation: u64 }
+    let bytes = tab.syncing.handoff_key(&tab.profile).unwrap().open("tab", id, &sealed).unwrap();
+    let Offer { jam } = rmp_serde::from_slice(&bytes).unwrap();
+    let seal = nori_sync::JamSeal::resuming(&jam.seal, jam.generation << 48).unwrap();
     let ears = Arc::new(Ears::default());
     let Some(nori_core::remote::Invite::Sync { server, .. }) = nori_core::remote::parse_invite(&link) else { panic!("{link}") };
     tab.syncing.jam_open(server, seal.room(), true, ears.clone());
