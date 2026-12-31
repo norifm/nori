@@ -236,17 +236,24 @@
         }
       );
 
-      checks = forAllSystems (system: {
-        inherit (self.packages.${system}) nori-cli;
-        # The desktop package without the compiler's optimizations, which take half of its build. The sources,
-        # dependencies, sandbox and install checks are the package's own.
-        nori-desktop = self.packages.${system}.nori-desktop.overrideAttrs (old: {
-          env = (old.env or { }) // {
-            CARGO_PROFILE_RELEASE_OPT_LEVEL = "0";
-            # Slint's compiler runs during the build.
-            CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL = "2";
-          };
-        });
+      checks = forAllSystems (system:
+        let
+          withDeps = nixpkgs.legacyPackages.${system}.callPackage ./packaging/nix/check-deps.nix { };
+        in
+        {
+          # Check the package and its installed commands without optimizing the binaries.
+          nori-cli = withDeps (self.packages.${system}.nori-cli.overrideAttrs (old: {
+            env = old.env // { CARGO_PROFILE_RELEASE_OPT_LEVEL = "0"; };
+          }));
+          nori-desktop = withDeps (self.packages.${system}.nori-desktop.overrideAttrs (old: {
+            env = old.env // { CARGO_PROFILE_RELEASE_OPT_LEVEL = "0"; };
+            # Slint compiles the interface during the build. Optimize its compiler
+            # without also optimizing every build script and procedural macro.
+            cargoBuildFlags = old.cargoBuildFlags ++ [
+              "--config=profile.release.package.i-slint-compiler.opt-level=2"
+              "--config=profile.release.package.slint-build.opt-level=2"
+            ];
+          }));
       });
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
