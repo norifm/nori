@@ -3,8 +3,10 @@
 //! payment.
 
 use nori_core::client::{Client, NetResult};
-use nori_core::support::{PayIn, Payment, SupportChoice, SupportCurrency};
-use nori_core::transport::{block_on, NetError};
+use nori_core::support::{support_look_again_ms, SupportChoice, SupportCurrency};
+use nori_core::transport::block_on;
+use std::sync::Mutex;
+use std::time::Duration;
 
 /// `minor` units of `c` as English writes money: "€10", "$12.50", "40 zł", "CHF 5", "1,000 Kč"; whole
 /// amounts without decimals.
@@ -82,10 +84,65 @@ pub fn day(s: i64) -> String {
 /// None while nothing payable is chosen. `southern`: this side of the equator is, for the season stamped.
 pub fn checkout(client: &Client, choice: &SupportChoice, southern: bool) -> NetResult<Option<String>> {
     let Some(amount) = choice.amount else { return Ok(None) };
-    let started = block_on(client.support_start(choice.currency.code.clone(), amount, choice.cadence, PayIn::Browser, southern))?;
-    match started.payment {
-        Payment::InBrowser { url } => Ok(Some(url)),
-        Payment::InApp { .. } => Err(NetError::Parse { reason: "support start: a payment for the app, not the browser".into() }),
+    let started = block_on(client.support_start(choice.currency.code.clone(), amount, choice.cadence, southern, None))?;
+    looking().given = Some(client.support_seals());
+    Ok(Some(started.url))
+}
+
+/// The payment given last whose seal has not come, and which [`refresh`] is the newest.
+struct Looking {
+    /// How many seals there were as the checkout page opened.
+    given: Option<usize>,
+    refresh: u64,
+}
+
+static LOOKING: Mutex<Looking> = Mutex::new(Looking { given: None, refresh: 0 });
+
+/// Asks what this app has paid, on this thread, telling `changed` after each answer. While a payment given in
+/// the browser has no seal yet it asks again for a minute at most (`support_look_again_ms`), as a bank can
+/// confirm one a little late; a newer call takes over from this one, and [`left`] ends it.
+pub fn refresh(client: &Client, changed: impl Fn()) {
+    refresh_with(|| block_on(client.support_refresh()).is_ok(), || client.support_seals(), std::thread::sleep, changed);
+}
+
+/// The Support page is off the screen: a [`refresh`] still asking stops. The payment it waits for is looked
+/// for again as the page comes back.
+pub fn left() {
+    looking().refresh += 1;
+}
+
+fn looking() -> std::sync::MutexGuard<'static, Looking> {
+    LOOKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn refresh_with(ask: impl Fn() -> bool, seals: impl Fn() -> usize, sleep: impl Fn(Duration), changed: impl Fn()) {
+    let mine = {
+        let mut l = looking();
+        l.refresh += 1;
+        l.refresh
+    };
+    for again in 0.. {
+        if ask() {
+            changed();
+        }
+        {
+            let mut l = looking();
+            if l.given.is_some_and(|had| seals() > had) {
+                l.given = None;
+            }
+            if l.given.is_none() || l.refresh != mine {
+                return;
+            }
+        }
+        let Some(ms) = support_look_again_ms(again) else {
+            // Not paid, or not for a while: coming back to the page asks once more from then on.
+            looking().given = None;
+            return;
+        };
+        sleep(Duration::from_millis(ms as u64));
+        if looking().refresh != mine {
+            return;
+        }
     }
 }
 
@@ -101,6 +158,31 @@ mod tests {
         for (code, minor, want) in cases {
             assert_eq!(money(minor, &of(code)), want, "{code} {minor}");
         }
+    }
+
+    #[test]
+    fn a_payment_confirmed_late_still_gets_its_seal() {
+        use std::cell::Cell;
+        // (Answers until the seal comes, whether a payment was given, how often it asks.)
+        let most = 1 + (0..).map_while(support_look_again_ms).count();
+        for (comes_at, given, asks) in [(3, true, 3), (1, true, 1), (usize::MAX, true, most), (3, false, 1)] {
+            let (asked, slept) = (Cell::new(0), Cell::new(Duration::ZERO));
+            LOOKING.lock().unwrap().given = given.then_some(4);
+            refresh_with(
+                || { asked.set(asked.get() + 1); true },
+                || if asked.get() >= comes_at { 5 } else { 4 },
+                |d| slept.set(slept.get() + d),
+                || {},
+            );
+            assert_eq!(asked.get(), asks, "comes at {comes_at}, given {given}");
+            assert!(slept.get() <= Duration::from_secs(60) && LOOKING.lock().unwrap().given.is_none());
+        }
+        // The page left, it stops, and the payment is still looked for once the page is back.
+        LOOKING.lock().unwrap().given = Some(4);
+        let asked = Cell::new(0);
+        refresh_with(|| { asked.set(asked.get() + 1); true }, || 4, |_| left(), || {});
+        assert_eq!((asked.get(), LOOKING.lock().unwrap().given), (1, Some(4)));
+        LOOKING.lock().unwrap().given = None;
     }
 
     #[test]

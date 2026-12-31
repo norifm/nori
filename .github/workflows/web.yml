@@ -42,7 +42,6 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/nori-web
   # The Support page's service, compiled into the client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
-  NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
   # Cargo's jobs on the runner; a developer's machine uses all its cores.
   CARGO_BUILD_JOBS: '4'
 jobs:
@@ -56,8 +55,8 @@ jobs:
     steps:
       - name: The Support page's service is set
         run: |
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
       # Holds the workspace's crates too, so a merge compiles only what it changed and what depends on that.
       - uses: ./.github/actions/cargo-cache

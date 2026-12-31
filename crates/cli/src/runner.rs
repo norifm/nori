@@ -225,6 +225,8 @@ struct Runner {
     repaint: bool,
     /// A cover arrived while unfocused: repaint when focus returns.
     unseen_cover: bool,
+    /// The Support page is shown.
+    supporting: bool,
     /// Whose playback the player shows, as last read: this computer's, the device playing while it is
     /// another one (its controls go there), or a guest's jam.
     playback: Playback,
@@ -350,7 +352,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, supporting: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -1414,6 +1416,12 @@ impl Runner {
             self.sync.jam_look(joining);
             self.jams_looked = joining;
         }
+        // A payment not confirmed yet is asked for only while the Support page is shown.
+        let supporting = app.view == View::Support;
+        if self.supporting && !supporting {
+            nori_host::support::left();
+        }
+        self.supporting = supporting;
         // The core warms the songs ahead's lyrics only while the panel is shown.
         let viewed = app.lyrics_shown();
         if let (Some(s), true) = (&self.session, viewed != self.lyrics_viewed) {
@@ -2283,9 +2291,9 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let (client, tx) = (s.account().client().clone(), self.tx.clone());
         nori_host::spawn("nori-support-refresh", move || {
-            if block_on(client.support_refresh()).is_ok() {
+            nori_host::support::refresh(&client, || {
                 let _ = tx.send(Msg::SupportRefreshed);
-            }
+            });
         });
     }
 }
@@ -2379,7 +2387,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, supporting: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

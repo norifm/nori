@@ -1062,6 +1062,15 @@ fun <I> androidx.activity.result.ActivityResultLauncher<I>.launchPicker(input: I
 /** Opens the screen [intent] asks for; a device with none for it (some TVs have no share sheet) logs it, and nothing opens. */
 internal fun android.content.Context.openScreen(intent: android.content.Intent): Boolean = dev.nori.music.logged("no screen for it") { startActivity(intent) } != null
 
+/**
+ * Opens [url] in the user's own browser, as a window of its own beside nori rather than on top of it in its
+ * task; false where the device has none.
+ */
+internal fun android.content.Context.openBrowser(url: String): Boolean = openScreen(
+    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        .addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+)
+
 /** A mouse's secondary button opens the same menu as holding the item. */
 internal fun Modifier.secondaryClick(menu: (() -> Unit)?): Modifier = if (menu == null) this else pointerInput(menu) {
     awaitPointerEventScope {

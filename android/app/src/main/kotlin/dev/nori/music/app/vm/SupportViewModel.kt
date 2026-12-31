@@ -2,14 +2,14 @@ package dev.nori.music.app.vm
 
 import android.app.Application
 import dev.nori.music.ffi.Cadence
-import dev.nori.music.ffi.Payment
 import dev.nori.music.ffi.Stamp
 import dev.nori.music.ffi.SupportChoice
 import dev.nori.music.ffi.SupportCurrency
 import dev.nori.music.ffi.SupportPick
-import dev.nori.music.ffi.SupportService
 import dev.nori.music.net.lifted
 import dev.nori.music.net.said
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,20 +17,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.nori.music.logged
 
-/** What paying is doing: nothing, asking the service, or a payment for the screen to take. */
+/** What paying is doing: nothing, asking the service, or a checkout page for the screen to open in the browser. */
 sealed interface Paying {
     data object Idle : Paying
     data object Starting : Paying
-    data class Take(val payment: Payment, val currency: String) : Paying
+    data class Take(val url: String) : Paying
     data class Failed(val message: String, val otherCurrency: Boolean) : Paying
 }
 
 /** The Support page: the stamp book (the core's `support_stamps`) and paying (the core's support service calls). */
 class SupportViewModel(app: Application) : NoriViewModel(app) {
-    /** The build's support service; none, and there is no page. */
-    val service: SupportService? = dev.nori.music.ffi.supportService()
+    /** This build has a support service; without one there is no page. */
+    val offered: Boolean = dev.nori.music.ffi.supportOffered()
 
     private val currencies: List<SupportCurrency> = dev.nori.music.ffi.supportCurrencies()
     private val southern = dev.nori.music.ffi.look.southern(java.util.TimeZone.getDefault().id)
@@ -77,32 +78,44 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     fun pickOther() { pick.value = SupportPick.Other }
     fun type(text: String) { other.value = text }
 
-    /** Asks the service what this app has paid: when the page opens and after a payment. */
-    fun refresh() {
-        viewModelScope.launch {
-            runCatching { lifted { client().supportRefresh() } }.onSuccess { c -> logged("support paid") { c?.let(nori.settings::took) } }
+    /** How many payments the app knows of. */
+    val paid: Int get() = nori.settings.prefs.value.support.paid.size
+
+    /**
+     * Asks the service what this app has paid. With a payment given in the browser when there were [given]
+     * seals, or after the browser's button back here, it asks again until its seal comes, a minute at most
+     * (the core's `support_look_again_ms`): a bank can confirm one a little late. Cancelled off the screen.
+     */
+    suspend fun look(given: Int?) {
+        val had = given ?: if (returned) paid else null
+        returned = false
+        var again = 0u
+        while (true) {
+            // Whole once begun: an answer the core kept and this never took would not be told of again.
+            withContext(NonCancellable) {
+                runCatching { lifted { client().supportRefresh() } }.onSuccess { c -> logged("support paid") { c?.let(nori.settings::took) } }
+            }
+            if (had == null || paid > had) return
+            delay((dev.nori.music.ffi.supportLookAgainMs(again++) ?: return).toLong())
         }
     }
 
-    /** Starts paying what is chosen, where this build pays ([dev.nori.music.app.SUPPORT_PAY_IN]). */
+    /** Starts paying what is chosen, on Stripe's checkout page in the browser. */
     fun pay() {
         val c = choice.value
         val amount = c.amount ?: return
         if (_paying.value == Paying.Starting) return
         _paying.value = Paying.Starting
         viewModelScope.launch {
-            _paying.value = runCatching { lifted { client().supportStart(c.currency.code, amount, c.cadence, dev.nori.music.app.SUPPORT_PAY_IN, southern) } }.fold(
-                { s -> logged("support paid") { s.change?.let(nori.settings::took) }; Paying.Take(s.payment, c.currency.code) },
+            _paying.value = runCatching { lifted { client().supportStart(c.currency.code, amount, c.cadence, southern, getApplication<Application>().packageName) } }.fold(
+                { s -> logged("support paid") { s.change?.let(nori.settings::took) }; Paying.Take(s.url) },
                 { e -> Paying.Failed(e.said ?: e.javaClass.simpleName, (e as? dev.nori.music.net.HttpStatusException)?.status == 409) },
             )
         }
     }
 
-    /** The sheet closed: paid (a new seal), closed unpaid, or failed saying [failure]. */
-    fun taken(paid: Boolean, failure: String? = null) {
-        _paying.value = if (failure != null) Paying.Failed(failure, false) else Paying.Idle
-        if (paid) refresh()
-    }
+    /** The checkout page went to the browser, or no browser would open it. */
+    fun taken() { _paying.value = Paying.Idle }
 
     /** Stripe's page for the monthly payment's card and receipts, for [open]. */
     fun manage(open: (String) -> Unit) {
@@ -135,6 +148,11 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
 
     private fun failed(e: Throwable) {
         _paying.value = Paying.Failed(e.said ?: e.javaClass.simpleName, false)
+    }
+
+    companion object {
+        /** The browser's button back to nori was tapped, and the page has yet to look. Main thread. */
+        var returned = false
     }
 }
 

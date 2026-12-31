@@ -89,14 +89,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.Monthly
 import dev.nori.music.app.vm.Paying
 import dev.nori.music.app.vm.SupportViewModel
 import dev.nori.music.ffi.Cadence
-import dev.nori.music.ffi.Payment
 import dev.nori.music.ffi.Stamp
 import dev.nori.music.ffi.SupportChoice
 import dev.nori.music.ffi.SupportPick
@@ -109,12 +110,13 @@ import kotlinx.coroutines.launch
 /**
  * Supporting nori: the stamp book, a seal for every payment in the accent of the season it was paid in, then
  * a card of rows saying what to give (an offered amount or one typed for Other, every month or once, the
- * currency) and Stripe's payment sheet, dressed in the season's paper and ink.
+ * currency). Paying opens Stripe's checkout page in the user's own browser; back here, the payment's seal is
+ * looked for and thanked for.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SupportScreen(vm: SupportViewModel) {
-    val service = vm.service ?: return
+    if (!vm.offered) return
     val context = LocalContext.current
     val tell = LocalMessages.current
     val stamps by vm.stamps.collectAsStateWithLifecycle()
@@ -124,18 +126,34 @@ fun SupportScreen(vm: SupportViewModel) {
     val choice by vm.choice.collectAsStateWithLifecycle()
     val paying by vm.paying.collectAsStateWithLifecycle()
     HoldsUi(paying is Paying.Starting || paying is Paying.Take)
-    // Each time the page comes back (from the sheet, the browser, another app), it asks what was paid.
-    LifecycleResumeEffect(Unit) { vm.refresh(); onPauseOrDispose {} }
+    // How many seals there were as the checkout page opened, until its payment's comes or is no longer looked for.
+    var given by rememberKept<Int?> { null }
+    var opened by remember { mutableIntStateOf(0) }
+    val owner = LocalLifecycleOwner.current
+    // Each time the page comes back (from the browser, another app) it asks what was paid, and only while it is
+    // in front. Beside the browser in a split screen it never leaves, so opening the browser asks too.
+    LaunchedEffect(owner, opened) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val looked = given
+            vm.look(looked)
+            // Not one given while an earlier look was still being answered.
+            if (given == looked) given = null
+        }
+    }
 
-    val sheet = rememberPaySheet(service) { paid, failure -> vm.taken(paid = paid, failure = failure) }
+    // A page no browser would open: its link, to copy.
+    var unopened by rememberKept<String?> { null }
+    val browse: (String) -> Boolean = { url ->
+        val sent = context.openBrowser(url)
+        unopened = url.takeIf { !sent }
+        if (!sent) tell(say.word(R.string.sign_in_browser_failed))
+        sent
+    }
     LaunchedEffect(paying) {
         when (val p = paying) {
-            is Paying.Take -> when (val m = p.payment) {
-                is Payment.InApp -> sheet(m.clientSecret, p.currency)
-                is Payment.InBrowser -> {
-                    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(m.url))) }
-                    vm.taken(paid = false)
-                }
+            is Paying.Take -> {
+                if (browse(p.url)) { given = vm.paid; opened++ }
+                vm.taken()
             }
             is Paying.Failed -> tell(if (p.otherCurrency) say.supportOtherCurrency else p.message)
             else -> {}
@@ -226,12 +244,14 @@ fun SupportScreen(vm: SupportViewModel) {
                 null, { focus.clearFocus(); vm.pay() }, Modifier.fillMaxWidth().padding(start = GROUP_MARGIN, end = GROUP_MARGIN, top = Space.row),
                 prominent = true, enabled = amount != null && paying != Paying.Starting,
             )
+            unopened?.let { url -> TextAction(say.word(R.string.jam_copy_link), { context.copyPrivateLink(url, say.word(R.string.jam_link_copied)) }, Modifier.align(Alignment.CenterHorizontally)) }
         }
     }
     CurrencySheet(pickingCurrency, choice.currency, vm.allCurrencies, { pickingCurrency = false }) { c -> vm.pickCurrency(c); pickingCurrency = false }
     MonthlySheet(
         seeingMonthly, monthly, thankedMonths, asking, close = { seeingMonthly = false },
-        card = { vm.manage { url -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } } },
+        // The sheet goes first where no browser opens: the message and the link to copy are on the page under it.
+        card = { vm.manage { url -> if (!browse(url)) seeingMonthly = false } },
         stop = vm::stop, keep = vm::keep,
     )
     thanking?.let { i ->

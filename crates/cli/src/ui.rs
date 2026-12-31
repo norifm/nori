@@ -2069,7 +2069,12 @@ fn eq_row_line(row: &EqRow, p: &nori_core::settings::StoredPrefs, w: usize, t: &
 /// waits on its checkout page, the page's link and QR code are under Give.
 fn support(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     use crate::support::Line as L;
-    let area = heading(f, area, crate::text::support_title(), crate::text::support_line(), t);
+    text(f, area, crate::text::support_title(), bold().fg(t.ink));
+    let caption = wrap(crate::text::support_line(), area.width as usize);
+    for (i, line) in caption.iter().take(area.height.saturating_sub(1) as usize).enumerate() {
+        text(f, row_of(area, 1 + i as u16), line, t.dim());
+    }
+    let area = below(area, 2 + caption.len() as u16);
     if area.height < 8 || area.width < 24 {
         return;
     }

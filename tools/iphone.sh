@@ -23,7 +23,7 @@ if [ "${1:-}" = ipa ] && { [ "$(uname)" != Darwin ] || [ -n "${NORI_IPHONE_DOCKE
   docker build --build-arg "NORI_UID=$(id -u)" --build-arg "NORI_GID=$(id -g)" \
     -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
   exec docker run --rm --init -v "$PWD:/workspace:ro" -v "$PWD/$out:/output" -v nori-macos-cache:/cache \
-    --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target --env NORI_SUPPORT_URL --env NORI_STRIPE_KEY \
+    --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target --env NORI_SUPPORT_URL \
     --workdir /workspace nori-macos-build python3 tools/host-release/iphone.py --workspace /workspace --output /output \
     --version "$NORI_VERSION" --build "$NORI_BUILD" --profile "${NORI_IPHONE_PROFILE:-dist}"
 fi

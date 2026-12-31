@@ -32,6 +32,8 @@ sealed interface LaunchRoute {
     /** The playlist import under way, from its notification. */
     data object Import : LaunchRoute
     data object Search : LaunchRoute
+    /** Back from the browser after a Support payment. */
+    data object Support : LaunchRoute
     data object Player : LaunchRoute
     data object Lyrics : LaunchRoute
     data object ShuffleSongs : LaunchRoute
@@ -259,6 +261,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         val uri = intent.data
+        // The page after a Support payment. It only opens Support, which asks the service what was paid: the link
+        // itself proves nothing.
+        if (uri?.scheme == "nori" && uri.host == "support") {
+            val offered = !BuildConfig.STORE && dev.nori.music.ffi.supportOffered() && Nori.get(this).settings.value.loggedIn
+            if (offered) launchRoute.value = LaunchRoute.Support
+            return
+        }
         val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
         if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
         remote.join(link) { it?.let(actions::tell) }

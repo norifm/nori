@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-/** The builds with Stripe's payment sheet and plugins' USB devices: all but F-Droid's. */
+/** The builds with plugins' USB devices: all but F-Droid's. */
 val DIRECT_BUILDS = listOf("debug", "release", "perf", "nightly")
 
 // nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
@@ -116,8 +116,7 @@ android {
             isDebuggable = false
             matchingFallbacks += "release"
         }
-        // F-Droid's: the release under an id of its own (below), with nothing non-free in it (no Stripe: Support
-        // pays on its web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to
+        // F-Droid's: the release under an id of its own (below), with no updater (F-Droid installs updates; src/fdroid drops the right to
         // install). F-Droid builds it from a tag and signs it with its own key. Plugin updates wait for the user.
         create("fdroid") {
             initWith(getByName("release"))
@@ -138,11 +137,8 @@ android {
         getByName("perf").kotlin.directories += "src/noTest/kotlin"
         getByName("nightly").kotlin.directories += "src/noTest/kotlin"
         getByName("fdroid").kotlin.directories += "src/noTest/kotlin"
-        // Stripe's payment sheet and plugins' USB, in every build but F-Droid's (src/fdroid has their stand-ins).
-        for (type in DIRECT_BUILDS) {
-            getByName(type).kotlin.directories += "src/stripe/kotlin"
-            getByName(type).kotlin.directories += "src/usb/kotlin"
-        }
+        // Plugins' USB, in every build but F-Droid's (src/fdroid has its stand-in).
+        for (type in DIRECT_BUILDS) getByName(type).kotlin.directories += "src/usb/kotlin"
         // The self test's plain logic (no Android in it): built into the perf build, and tested on the JVM
         // with the unit tests, which AGP runs for the debug build only.
         getByName("perf").kotlin.directories += "src/perf/logic"
@@ -159,7 +155,7 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
     buildFeatures { compose = true; buildConfig = true }
 
-    // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries (Stripe's sheet ships some 160) would only add weight.
+    // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries' other ones would only add weight.
     androidResources { localeFilters += listOf("en", "es", "pl", "b+zh+Hans", "b+zh+Hant", "zh-rCN", "zh-rTW", "zh-rHK") }
 
     packaging {
@@ -219,9 +215,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
-    // The Support page's payment sheet (cards, Google Pay, BLIK, Przelewy24, Revolut Pay, PayPal); not in
-    // F-Droid's build.
-    for (type in DIRECT_BUILDS) add("${type}Implementation", libs.stripe.paymentsheet)
     // The sign-in page through the profile's proxy (ProxyController).
     implementation(libs.androidx.webkit)
     // The perf build's self test: its plain logic is tested on the JVM (src/testPerf).

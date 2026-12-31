@@ -375,7 +375,7 @@ jobs:
       - name: Start Clippy for both web modules
         id: web-clippy
         run: .github/actions/background.sh start web-clippy tools/check.sh web
-      - run: node --experimental-strip-types --test web/check/*.test.mjs
+      - run: node --experimental-strip-types --test web/check/*.test.mjs support/worker/test/*.test.mjs
       - name: Sign in and browse the local library in Chrome
         run: |
           python3 web/serve.py &

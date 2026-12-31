@@ -101,7 +101,8 @@ struct SupportPage: View {
         .background(look.paper.ignoresSafeArea().onTapGesture { typing = false })
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { read(); nori_ios_support_refresh() }
-        .onChange(of: phase) { if phase == .active { nori_ios_support_refresh() } }
+        .onDisappear { nori_ios_support_left() }
+        .onChange(of: phase) { if phase == .active { nori_ios_support_refresh() } else if phase == .background { nori_ios_support_left() } }
         .onChange(of: other) { choose() }
         .onChange(of: nori.support.count) {
             (starting, asking) = (false, false)

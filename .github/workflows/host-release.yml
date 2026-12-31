@@ -30,7 +30,6 @@ env:
   NORI_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.NORI_DESKTOP_UPDATE_PUBLIC_KEY }}
   # The Support page's service, compiled into every client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
-  NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
 jobs:
   # Compiles the macOS WidgetKit helper and reload bridge for both architectures in parallel with Rust.
   macos-widgets:
@@ -119,8 +118,8 @@ jobs:
       - name: The Support page's service is set
         run: |
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
@@ -229,8 +228,8 @@ jobs:
       - name: The Support page's service is set
         run: |
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         id: source
         with:
@@ -365,8 +364,8 @@ jobs:
       - name: The Support page's service is set
         run: |
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
@@ -493,8 +492,8 @@ jobs:
       - name: The Support page's service is set
         run: |
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
@@ -617,7 +616,7 @@ jobs:
         run: |
           if [[ "$USE_DESKTOP_CACHE" == true ]]; then
             # Match checks.yml's desktop-test cache fingerprint (tests only, never shipped).
-            unset NORI_SUPPORT_URL NORI_STRIPE_KEY
+            unset NORI_SUPPORT_URL
             export NORI_CARGO_CONFIG='target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
             export NORI_SPLIT_DESKTOP_TEST=1
           else

@@ -4574,6 +4574,9 @@ impl App {
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
+        if self.ui().get_view() == View::Support {
+            nori_host::support::left();
+        }
         self.tidy_memory();
         // The Folders tree's arrows are read only while it shows.
         if let Some(s) = &self.session {
@@ -11882,9 +11885,7 @@ impl App {
         let Some(s) = &self.session else { return };
         let (client, tx) = (s.account().client().clone(), self.tx.clone());
         nori_host::spawn("nori-support-refresh", move || {
-            if nori_core::transport::block_on(client.support_refresh()).is_ok() {
-                tx.send(Msg::SupportRefreshed);
-            }
+            nori_host::support::refresh(&client, || tx.send(Msg::SupportRefreshed));
         });
     }
 

@@ -8,18 +8,31 @@ import offered from "./offered.json";
 
 export interface Env {
   STRIPE_SECRET: string;
+  /**
+   * The payment method configuration (`pmc_…`) hosted Checkout offers its methods from; empty or missing, the
+   * account's default. Checkout alone uses it: released Android apps ask their own payment sheet for Google Pay,
+   * so the default configuration keeps it off.
+   */
+  PAYMENT_METHOD_CONFIGURATION?: string;
 }
 
 const STRIPE = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2025-03-31.basil";
 /** The product every monthly payment is a price of. */
-const PRODUCT = "nori-support";
+const PRODUCT = "nori-monthly-tip";
+/** What a payment is, on Checkout, receipts and in the dashboard: a voluntary tip, never a purchase or a donation. */
+const TIP = "Voluntary tip for nori";
+const OPTIONAL = "Tips are optional and don't unlock anything.";
+/** The Android apps' ids, the only ones the page after Checkout links back to (their `nori://support`). */
+const ANDROID = new Set(["dev.nori.music", "dev.nori.music.nightly", "dev.nori.music.perf", "dev.nori.music.synctest"]);
 
 type Params = Record<string, string | number | boolean | undefined>;
 
 class Failed extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -78,38 +91,48 @@ async function product(env: Env): Promise<string> {
     return (await stripe(env, "GET", `products/${PRODUCT}`)).id;
   } catch (e) {
     if (!(e instanceof Failed && e.status === 404)) throw e;
-    return (await stripe(env, "POST", "products", { id: PRODUCT, name: "Support nori", "metadata[nori]": "support" })).id;
+    return (await stripe(env, "POST", "products", { id: PRODUCT, name: "Voluntary monthly tip for nori", "metadata[nori]": "support" })).id;
   }
 }
 
-/** Starts a payment; `page`: from the service's own page, which Checkout comes back to. */
+/**
+ * Starts a payment; `page`: from the service's own page, which Checkout comes back to. `body.app`: the id of the
+ * Android app asking, which the page after Checkout then offers to open again.
+ */
 async function start(env: Env, origin: string, body: any, page = false): Promise<{ login: string; url?: string; secret?: string }> {
   const { currency, amount, monthly } = body;
   if (typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) throw new Failed(400, "currency");
   if (!Number.isInteger(amount) || amount <= 0) throw new Failed(400, "amount");
   if (typeof monthly !== "boolean" || (body.in !== "app" && body.in !== "browser")) throw new Failed(400, "cadence or in");
   const { id, login } = body.login == null ? await newLogin(env) : { id: (await customerOf(env, body.login)).id, login: body.login };
-  const described = { description: "Support nori", "metadata[nori]": "support" };
+  const described = { description: TIP, "metadata[nori]": "support" };
   if (monthly) await clearMonthly(env, id, currency);
   if (body.in === "browser") {
     // The season the payment is stamped in, as the app counts it: the page it comes back to stamps that seal.
     const season = SEASONS.includes(body.season) ? `&season=${body.season}` : "";
+    const back = `${season}${ANDROID.has(body.app) ? `&app=${body.app}` : ""}`;
     const line = {
       "line_items[0][quantity]": 1,
       "line_items[0][price_data][currency]": currency,
       "line_items[0][price_data][unit_amount]": amount,
       ...(monthly
         ? { "line_items[0][price_data][product]": await product(env), "line_items[0][price_data][recurring][interval]": "month" }
-        : { "line_items[0][price_data][product_data][name]": "Support nori" }),
+        : { "line_items[0][price_data][product_data][name]": TIP }),
     };
     const session = await stripe(env, "POST", "checkout/sessions", {
       mode: monthly ? "subscription" : "payment",
       // As a payment in the app: nori is the seller (Managed Payments, on by default, would make Stripe it).
       "managed_payments[enabled]": false,
+      // The amount and currency were chosen in nori: Checkout would offer the visitor's own currency instead, at a
+      // rate with a conversion fee in it.
+      "adaptive_pricing[enabled]": false,
       customer: id,
-      success_url: `${origin}/done?paid=1${season}${page ? "&on=page" : ""}`,
-      cancel_url: page ? `${origin}/` : `${origin}/done?left=1`,
-      ...(monthly ? {} : { submit_type: "donate", "payment_intent_data[description]": "Support nori", "payment_intent_data[metadata][nori]": "support" }),
+      payment_method_configuration: env.PAYMENT_METHOD_CONFIGURATION || undefined,
+      success_url: `${origin}/done?paid=1${back}${page ? "&on=page" : ""}`,
+      cancel_url: page ? `${origin}/` : `${origin}/done?left=1${back}`,
+      "custom_text[submit][message]": OPTIONAL,
+      // A monthly payment's button says Pay and subscribe: Stripe takes no `pay` there, only `donate`, which this isn't.
+      ...(monthly ? {} : { submit_type: "pay", "payment_intent_data[description]": TIP, "payment_intent_data[metadata][nori]": "support" }),
       ...line,
     });
     return { login, url: session.url };
@@ -514,7 +537,7 @@ ${shows}{display:inline}
 @media (min-width:720px){h1,.line{text-align:center}}
 @media (prefers-reduced-motion:reduce){.switch,.switch::after{transition:none}}`, `<main>
 <h1>Support nori</h1>
-<p class="line">nori is and always will be free.</p>
+<p class="line">nori is and always will be free. ${OPTIONAL}</p>
 <div class="book">${book}</div>
 ${monthlyRow ? `<div class="foot">${monthlyRow}</div>` : ""}
 <form class="give" method="post" action="/give">
@@ -535,7 +558,8 @@ ${signIn ? `<div class="group away"><a class="group-row" href="${escape(signIn)}
 /**
  * Where Checkout and the customer portal send the browser back. Paid: the seal of the season it was stamped
  * in pressed onto the page, and thanks; from the support page, the way back to it. Left Checkout: the seal's
- * empty place, nothing paid. Back from the portal: the way back to nori.
+ * empty place, nothing paid. Back from the portal: the way back to nori. An Android app that started the
+ * payment gets a button opening its Support page. It proves nothing: the app asks `/stamps` what was paid.
  */
 function done(url: URL): string {
   const paid = url.searchParams.get("paid") === "1";
@@ -544,9 +568,12 @@ function done(url: URL): string {
   const given = url.searchParams.get("season") ?? "";
   const season = (SEASONS.includes(given) ? given : "autumn") as Season;
   const mark = paid ? seal(season, "seal stamped") : left ? blank(season) : "";
+  const app = url.searchParams.get("app") ?? "";
+  // The app by its id, as several of nori's can be installed and each answers `nori://support`.
+  const reopen = ANDROID.has(app) ? `<a class="pill back" href="intent://support#Intent;scheme=nori;package=${app};end">Back to nori</a>` : "";
   const words = paid
-    ? `<h1>Thank you</h1>${page ? `<a class="pill back" href="/">Support nori</a>` : "<p>Go back to nori.</p>"}`
-    : left ? "<p>Nothing was paid.</p>" : "<p>Go back to nori.</p>";
+    ? `<h1>Thank you</h1>${page ? `<a class="pill back" href="/">Support nori</a>` : reopen || "<p>Go back to nori.</p>"}`
+    : left ? `<p>Nothing was paid.</p>${reopen}` : "<p>Go back to nori.</p>";
   return paper(season, "nori", `
 body{display:grid;place-items:center;text-align:center;padding:16px}
 main{display:flex;flex-direction:column;align-items:center;gap:10px}

@@ -5,9 +5,9 @@ stripe: Stripe
 
 app -> worker: POST /start (currency, amount, monthly, login)
 worker -> stripe: create or reuse customer
-stripe -> worker: client secret or Checkout URL {style.stroke-dash: 4}
-worker -> app: login and secret or URL {style.stroke-dash: 4}
-app -> stripe: confirm payment
+stripe -> worker: Checkout URL {style.stroke-dash: 4}
+worker -> app: login and Checkout URL {style.stroke-dash: 4}
+app -> stripe: pay on Checkout in the browser
 app -> worker: POST /stamps (login)
 worker -> stripe: list payments and subscriptions
 worker -> app: payments and subscription status {style.stroke-dash: 4}

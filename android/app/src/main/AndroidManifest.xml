@@ -31,7 +31,8 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- A jam invite or a device's pairing code (nori-remote's links), from a QR code scanned by the camera or
-              a shared link; a song, album or playlist someone shared (nori-core's share links). -->
+              a shared link; a song, album or playlist someone shared (nori-core's share links); the page after a
+              Support payment, back to the app. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -39,6 +40,7 @@
                 <data android:scheme="nori" android:host="jam" />
                 <data android:scheme="nori" android:host="pair" />
                 <data android:scheme="nori" android:host="share" />
+                <data android:scheme="nori" android:host="support" />
             </intent-filter>
             <!-- Verify the web player's invitations and older links shared through the relay. -->
             <intent-filter android:autoVerify="true">

@@ -51,7 +51,7 @@
     <string name="crash_closed">nori closed unexpectedly</string>
     <string name="crash_report">Report</string>
     <string name="support_title">Support nori</string>
-    <string name="support_line">nori is and always will be free.</string>
+    <string name="support_line">nori is and always will be free. Tips are optional and don\'t unlock anything.</string>
     <string name="support_amount">Amount</string>
     <string name="support_other">Other</string>
     <string name="support_every_month">Every month</string>

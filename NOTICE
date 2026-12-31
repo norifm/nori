@@ -113,7 +113,6 @@ The web client (crates/web, crates/web-codecs and web/; not part of the Android 
 Android libraries
   AndroidX (Media3, Compose, Material 3, Navigation, Lifecycle, Activity, Core, WebKit), OkHttp,
   kotlinx.coroutines, Guava — Apache License 2.0
-  Stripe Android (the Support page's payment sheet) — Copyright (c) 2011- Stripe, Inc., MIT
 
 Fetched only when asked for, not bundled
   AutoEQ headphone curves — Copyright (c) 2018 Jaakko Pasanen, MIT

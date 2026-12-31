@@ -778,6 +778,8 @@ char *nori_ios_support_choice(const char *currency, int32_t monthly, int32_t pic
 void nori_ios_support_give(const char *currency, int32_t monthly, int32_t pick, const char *other, int64_t unix_s, int32_t offset_min, const char *zone);
 /// Asks what this app has paid; NORI_REPORT_SUPPORT (NORI_SUPPORT_REFRESHED) once the settings keep it.
 void nori_ios_support_refresh(void);
+/// The Support page is off the screen: a payment not confirmed yet is not asked for until the next refresh.
+void nori_ios_support_left(void);
 /// Stripe's page for the monthly payment's card and receipts; NORI_REPORT_SUPPORT answers with it.
 void nori_ios_support_manage(void);
 /// Stops the monthly payment (`stop` 1) or keeps one set to stop going; NORI_REPORT_SUPPORT

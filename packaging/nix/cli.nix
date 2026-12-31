@@ -19,13 +19,11 @@
   withSignInWindow ? true,
   withSupport ? true,
   supportUrl ? null,
-  stripeKey ? null,
 }:
 let
   client = "nori-cli";
   common = import ./common.nix { inherit lib client; };
   effectiveSupportUrl = if supportUrl != null then supportUrl else common.defaultSupportUrl;
-  effectiveStripeKey = if stripeKey != null then stripeKey else common.defaultStripeKey;
 in
 rustPlatform.buildRustPackage {
   pname = client;
@@ -75,7 +73,6 @@ rustPlatform.buildRustPackage {
   }
   // lib.optionalAttrs withSupport {
     NORI_SUPPORT_URL = effectiveSupportUrl;
-    NORI_STRIPE_KEY = effectiveStripeKey;
   };
 
   # Workspace tests build crates/plugins/fixture for wasm32-wasip2.

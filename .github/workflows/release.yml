@@ -19,7 +19,6 @@ permissions:
 env:
   # The Support page's service, compiled into every client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
-  NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
 jobs:
   # The source as one commit, so every job builds, and the tag lands on, the same one while a branch moves.
   resolve:
@@ -30,8 +29,8 @@ jobs:
     steps:
       - name: The Support page's service is set
         run: |
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+          test -n "$NORI_SUPPORT_URL" ||
+            { echo "::error::Set the repository variable NORI_SUPPORT_URL: without it the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
@@ -378,7 +377,6 @@ jobs:
       FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
       # Match checks.yml's cache fingerprint (these jobs only run tests, never produce release binaries).
       NORI_SUPPORT_URL: ''
-      NORI_STRIPE_KEY: ''
     steps:
       - uses: actions/checkout@v7
         with:
@@ -445,7 +443,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           # Unset empty strings so option_env!("NORI_SUPPORT_URL") matches checks.yml (None, not Some("")).
-          unset NORI_SUPPORT_URL NORI_STRIPE_KEY
+          unset NORI_SUPPORT_URL
           if [[ $SHARD == 4 ]]; then
             TMPDIR=/dev/shm cargo nextest run --locked --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
             exit 0

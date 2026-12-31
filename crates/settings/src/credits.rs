@@ -221,7 +221,6 @@ const CLIENT: &[Entry] = &[
         APACHE,
     ),
     entry(&[A], &[], "Guava", "Futures between the media session and the app", "Copyright The Guava Authors", "Apache-2.0", APACHE),
-    entry(&[A], &[], "Stripe Android", "The Support page's payment sheet", "Copyright (c) 2011- Stripe, Inc. (https://stripe.com)", "MIT", MIT),
     // What the desktop and the terminal play and find devices through.
     entry(&[D, T], &["cpal"], "cpal", "Playing through the sound card", "Copyright the CPAL contributors", "Apache-2.0", APACHE),
     entry(&[D, T], &["zbus"], "zbus", "The media controls on Linux", "Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors", "MIT", MIT),

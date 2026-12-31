@@ -5,7 +5,9 @@ To change the amounts, currency defaults or payment history, start in
 edit the [Cloudflare Worker](../../support/worker/src/index.ts). The Worker also serves
 the [browser version of the Support page](https://support.nori.fm).
 
-Listeners can give once or monthly. Each successful payment adds a stamp to their history.
+Listeners can give a voluntary tip once or monthly. Tips are optional and unlock nothing, so never
+call one a purchase, a donation or tax-deductible. Every client opens Stripe's hosted Checkout in the
+listener's own browser. Each successful payment adds a stamp to their history.
 The app and website use the same service, but they can have separate Stripe customer records.
 
 <picture>
@@ -45,7 +47,7 @@ Stripe stores the records. The Worker has no database.
 - Apps save the login in `support`. In a browser, `POST /give` sets the `nori_login` cookie
   (`HttpOnly`, `Secure`, `SameSite=Lax`, 400 days). An invalid login clears the cookie and
   returns the page to its initial state.
-- The Worker creates the `nori-support` product on demand. Monthly amounts are prices for
+- The Worker creates the `nori-monthly-tip` product on demand. Monthly amounts are prices for
   that product. It also creates three portal configurations, identified by `nori` metadata.
   Both `stop` and `login` allow cancellation at the end of the paid period. The `login`
   configuration also supports signing in with a receipt email and a code if the saved
@@ -69,20 +71,30 @@ Apps send JSON in POST requests and receive JSON responses. Browser redirects us
 
 | Request | Input | Response |
 |---|---|---|
-| `POST /start` | `currency`, `amount`, `monthly`, `login`, `in`, `season` | `login`, and `secret` or `url` |
+| `POST /start` | `currency`, `amount`, `monthly`, `login`, `in`, `season`, `app` | `login`, and `url` or `secret` |
 | `POST /stamps` | `login` | `paid`, `monthly`, `ends` |
 | `POST /manage` | `login` | `url` of Stripe's customer portal |
 | `POST /stop` | `login`, `in: "app"` | `ends`, `months` |
 | `POST /keep` | `login` | An empty object |
-| `GET /done` | `paid=1&season=…` or `left=1` in the query | An HTML page |
+| `GET /done` | `paid=1` or `left=1`, with `season` and `app`, in the query | An HTML page |
 
 Send `amount` in minor currency units. `/start` creates a customer if you omit `login`.
-Pass the app's `season` for the stamp artwork. Choose `in` according to the payment UI.
+Pass the app's `season` for the stamp artwork. Send `in: "browser"`: it creates a Checkout session
+whose `url` you open in a browser. The service sets `managed_payments[enabled]=false` because
+Managed Payments requires a product tax code. It also turns off Adaptive Pricing, which would
+ask for the currency again and add a conversion fee to the amount chosen in nori.
 
-- `app` creates a PaymentIntent for a one-time contribution or an incomplete monthly
-  subscription. Pass the returned `secret` to the Stripe sheet or form.
-- `browser` creates a Checkout session. Open its `url` in a browser. The service sets
-  `managed_payments[enabled]=false` because Managed Payments requires a product tax code.
+Releases up to 1.4.0-beta.4 on Android and earlier web players send `in: "app"`. For them the Worker still
+creates a PaymentIntent or an incomplete subscription and returns its `secret` for their built-in form.
+
+**Buttons.** A one-time session sends `submit_type: "pay"`. In subscription mode Stripe refuses `pay` and
+takes only `subscribe`, its default, or `donate`, so a monthly payment's button says **Pay and subscribe**.
+
+**Payment methods.** `PAYMENT_METHOD_CONFIGURATION` in `wrangler.jsonc` names the Stripe payment method
+configuration Checkout uses, one per Stripe mode. Without it Checkout uses the account's default. Google Pay
+is on only in this separate configuration. Released Android apps ask their built-in sheet for Google Pay, which
+Google allows only for apps from the Play Store, so keep it off in the default one and never pass this
+setting to `in: "app"`.
 
 **Payment history.** `/stamps` returns successful, unrefunded payments as Unix timestamps,
 oldest first. `monthly` is true for a renewing subscription. When a cancellation is
@@ -92,7 +104,9 @@ scheduled, `ends` contains the end of the paid period. Otherwise it is null.
 The response includes the end date and the number of paid months, calculated from invoices.
 Older clients omit `in` and receive a portal URL. Call `/keep` to cancel a pending stop.
 
-**Return from Stripe.** `/done` displays the season’s stamp after payment, an empty slot
+**Return from Stripe.** Android sends its application ID as `app`. `/done` then shows **Back to nori**, an
+`intent:` link that opens that app's Support page through `nori://support`. Other clients send none and get no
+button. The link carries no proof of payment: seals come only from `/stamps`. `/done` displays the season’s stamp after payment, an empty slot
 after an abandoned checkout or a return link after a portal visit. `on=page` sends visitors
 back to the web form.
 
@@ -141,39 +155,34 @@ header returns 403. The login cookie also uses `SameSite=Lax`.
 
 ## How each client pays
 
-The core’s `PayIn` selects the payment flow. Refresh `/stamps` only while the Support page
-is open. If new payments appeared after the page opened, animate the newest stamp once.
+Refresh `/stamps` only while the Support page is open. If new payments appeared after the page
+opened, animate the newest stamp once. A bank can confirm a payment shortly after the listener
+returns, so after opening Checkout ask again at the intervals `support_look_again_ms` gives until the
+stamp comes. They add up to a minute. Stop when the page or the app leaves the screen.
 
 | Client | Payment UI | When to refresh |
 |---|---|---|
-| Android outside F-Droid | Stripe PaymentSheet with Google Pay | When the sheet completes |
+| Android outside F-Droid | Checkout in the default browser | When the app returns to the foreground or from **Back to nori** |
 | F-Droid | Settings opens [Support nori](https://support.nori.fm/) in the browser | The browser keeps the session |
-| Web | Link Authentication Element and Payment Element | After payment or a bank redirect to `#/support/paid` |
+| Web | Checkout in a new tab, opened on the click so the browser allows it | When the tab is visible again or regains focus |
 | Desktop | Checkout in a browser | When the window regains focus |
 | Terminal | Checkout link and QR code | When the terminal regains focus |
-| iPhone | Checkout in Safari or a QR code for another device | When the app returns to the foreground |
+| iPhone | Checkout in the default browser | When the app returns to the foreground |
 
-Android’s PaymentSheet requires an email through `BillingDetailsCollectionConfiguration`. Checkout asks
-for one if the customer has none. Some Payment Element methods skip email collection, so
-the web client passes the separate email field as the billing email.
+Checkout asks for an email if the customer has none.
 
 Use `support_stop` for **Stop** and `support_keep` for **Keep going**. Persist the end
 date in `Supporter::ends` so the page can show when support expires.
 
 ## Give a build its Support page
 
-Set both variables before compiling Rust for in-app support. If either is missing,
-`support_service()` returns `None` and clients hide the page. F-Droid always links directly
-to the website and needs neither variable.
+Set `NORI_SUPPORT_URL` to the Worker's base URL before compiling Rust for in-app support. If it is missing,
+`support_offered()` returns `false` and clients hide the page. F-Droid always links directly
+to the website and doesn't need it.
 
-| Variable | Value |
-|---|---|
-| `NORI_SUPPORT_URL` | Worker base URL |
-| `NORI_STRIPE_KEY` | Stripe publishable key. A `pk_test_` key also enables the Google Pay test environment. |
-
-Nightly, release, host release and web workflows require both repository variables.
-`tools/host-release/build.py` forwards them to Docker.
-Gradle tracks both as Rust build inputs, so changing either triggers a rebuild.
+Nightly, release, host release and web workflows require the repository variable.
+`tools/host-release/build.py` forwards it to Docker.
+Gradle tracks it as a Rust build input, so changing it triggers a rebuild.
 
 ## Deploy the service
 
@@ -200,12 +209,15 @@ read access to Invoices, and no other access.
 
 ## Try it
 
-1. Build with the test deployment's address and a `pk_test_` key.
+1. Build with the test deployment's address.
 2. Pay with Stripe's test card `4242 4242 4242 4242`, with any future date and any CVC.
 
 To try the page without deploying, run it on your computer from `support/worker`. Put
 `STRIPE_SECRET=sk_test_…` in a file outside the repository and run
 `npx wrangler@4 dev --local --env="" --env-file <file>`. Then open `http://127.0.0.1:8787/`.
+To use a build with it, set `NORI_SUPPORT_URL` to that address, or `http://10.0.2.2:8787` for the Android emulator.
+
+Run the Worker's tests, which use a stand-in for Stripe, with `node --test support/worker/test/*.test.mjs`.
 
 To set the stamp book directly on an Android debug build, use the test bridge:
 
