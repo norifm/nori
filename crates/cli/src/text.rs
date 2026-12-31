@@ -487,7 +487,7 @@ pub fn support_title() -> &'static str {
     tr("Support nori")
 }
 pub fn support_line() -> &'static str {
-    tr("nori is and always will be free.")
+    tr("nori is and always will be free. Tips are optional and don't unlock anything.")
 }
 pub fn support_amount() -> &'static str {
     tr("Amount")

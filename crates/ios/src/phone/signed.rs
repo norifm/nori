@@ -60,7 +60,7 @@ pub(crate) struct Around {
 /// How things stand around `s`; `ending`: Home shows that the signature runs out.
 pub(crate) fn around(s: &Session, ending: bool) -> Around {
     Around {
-        offered: nori_core::support::support_service().is_some(),
+        offered: nori_core::support::support_offered(),
         given: s.core.session.settings.prefs(|p| p.support.monthly || !p.support.paid.is_empty()),
         offline_mode: s.client.offline_mode(),
         no_network: s.client.offline(),

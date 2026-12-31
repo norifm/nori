@@ -1,8 +1,8 @@
 //! Supporting nori: the amounts offered in each currency, the support service a build talks to (a
 //! Cloudflare Worker over Stripe, `support/worker`), and the stamp book, one seal per payment.
 //!
-//! The service's address and Stripe's publishable key come from the build's environment
-//! (`NORI_SUPPORT_URL`, `NORI_STRIPE_KEY`); a build without them has no support page.
+//! The service's address comes from the build's environment (`NORI_SUPPORT_URL`); a build without it has
+//! no support page. Every client pays on Stripe's checkout page, in the user's own browser.
 
 use serde::Deserialize;
 
@@ -12,7 +12,6 @@ use crate::transport::{Exchange, NetError};
 use nori_look::theme::Season;
 
 const SERVICE_URL: Option<&str> = option_env!("NORI_SUPPORT_URL");
-const PUBLISHABLE_KEY: Option<&str> = option_env!("NORI_STRIPE_KEY");
 const TIMEOUT_MS: u32 = 20_000;
 
 /// Older build configurations can still name the same live Worker at its previous address.
@@ -29,15 +28,6 @@ fn service_base(url: &str) -> &str {
 pub enum Cadence {
     Once,
     Monthly,
-}
-
-/// How a client takes the payment: Stripe's own sheet or form inside the app (Android, the web), or
-/// Stripe's checkout page in the browser (desktop, terminal, iPhone).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum PayIn {
-    App,
-    Browser,
 }
 
 /// A currency support is offered in: its ISO code, how many digits its minor unit has, and the amounts
@@ -217,25 +207,22 @@ pub fn support_first_choice(region: String) -> SupportChoice {
     support_choice(support_currency_for(region), Cadence::Once, SupportPick::Offered { index: 1 }, String::new())
 }
 
-/// The support service this build talks to; None for a build without one, which offers no support page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SupportService {
-    /// Stripe's publishable key, for the payment sheet or form.
-    pub publishable_key: String,
-    /// Stripe's test mode: nothing is charged, and Google Pay is its test environment.
-    pub test: bool,
-    /// The country nori is paid in (ISO 3166), as Google Pay asks.
-    pub merchant_country: String,
+/// Whether this build has a support service to talk to; one without it offers no support page.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn support_offered() -> bool {
+    SERVICE_URL.is_some_and(|url| !url.is_empty())
 }
 
-/// Where the Stripe account nori is paid through is registered.
-const MERCHANT_COUNTRY: &str = "PL";
+/// How long to wait before asking again whether a payment given in the browser went through, in ms, look by
+/// look: a bank can confirm one a little after the page came back. A minute in all, then the page stops asking
+/// until it is opened or returned to again.
+const LOOK_AGAIN_MS: &[u32] = &[2_000, 3_000, 5_000, 10_000, 20_000, 20_000];
 
+/// How long to wait before look `again` (0 the first after the one on coming back); None when to stop asking.
+/// Only while the page is on screen and a payment given has no seal yet.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn support_service() -> Option<SupportService> {
-    let (Some(url), Some(key)) = (SERVICE_URL, PUBLISHABLE_KEY) else { return None };
-    (!url.is_empty() && !key.is_empty()).then(|| SupportService { publishable_key: key.to_string(), test: key.starts_with("pk_test_"), merchant_country: MERCHANT_COUNTRY.to_string() })
+pub fn support_look_again_ms(again: u32) -> Option<u32> {
+    LOOK_AGAIN_MS.get(again as usize).copied()
 }
 
 /// One seal in the stamp book: when it was paid, the season it was paid in and how far it is turned.
@@ -266,21 +253,12 @@ pub fn support_stamps(paid: Vec<i64>, southern: bool) -> Vec<Stamp> {
         .collect()
 }
 
-/// How the payment is taken: Stripe's client secret for the sheet or form in the app, or the address of
-/// the checkout page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum Payment {
-    InApp { client_secret: String },
-    InBrowser { url: String },
-}
-
-/// A payment started: how to take it, and the settings with the login the service now knows this app
-/// by (None when it already had one).
+/// A payment started: the address of the checkout page for the browser, and the settings with the login the
+/// service now knows this app by (None when it already had one).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SupportStart {
-    pub payment: Payment,
+    pub url: String,
     pub change: Option<SettingChange>,
 }
 
@@ -297,8 +275,7 @@ fn season_word(season: Season) -> &'static str {
 #[derive(Deserialize)]
 struct Started {
     login: String,
-    secret: Option<String>,
-    url: Option<String>,
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -340,27 +317,24 @@ fn told(was: &Supporter, book: Book) -> Supporter {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Starts paying `amount` (minor units) in `currency`, once or monthly, taken `pay_in` the app or the
-    /// browser. The first payment makes the login the service knows this app by. The season it is stamped
-    /// in (on that side of the equator, `southern`) is the one the browser's page shows once it is paid.
-    pub async fn support_start(&self, currency: String, amount: u64, cadence: Cadence, pay_in: PayIn, southern: bool) -> NetResult<SupportStart> {
+    /// Starts paying `amount` (minor units) in `currency`, once or monthly, on Stripe's checkout page. The
+    /// first payment makes the login the service knows this app by. The season it is stamped in (on that side
+    /// of the equator, `southern`) sets the return page's colors. `app` tells that page how to return to the
+    /// player: an Android package to reopen, "web" for a separate checkout tab, or None for a manual return.
+    pub async fn support_start(&self, currency: String, amount: u64, cadence: Cadence, southern: bool, app: Option<String>) -> NetResult<SupportStart> {
         let login = self.settings().prefs(|p| p.support.login.clone());
         let body = serde_json::json!({
             "currency": currency.to_ascii_lowercase(),
             "amount": amount,
             "monthly": cadence == Cadence::Monthly,
             "login": (!login.is_empty()).then_some(&login),
-            "in": match pay_in { PayIn::App => "app", PayIn::Browser => "browser" },
+            "in": "browser",
+            "app": app,
             "season": season_word(support_stamps(vec![nori_time::unix_ms() / 1000], southern)[0].season),
         });
         let started: Started = self.support_call("start", body).await?;
-        let payment = match (started.secret, started.url) {
-            (Some(client_secret), _) => Payment::InApp { client_secret },
-            (None, Some(url)) => Payment::InBrowser { url },
-            (None, None) => return Err(NetError::Parse { reason: "support start: no secret or url".into() }),
-        };
         let change = (started.login != login).then(|| self.supporter(|s| Supporter { login: started.login, ..s })).flatten();
-        Ok(SupportStart { payment, change })
+        Ok(SupportStart { url: started.url, change })
     }
 
     /// Asks the service what this app has paid, and keeps it: the changed settings, None when nothing
@@ -399,6 +373,11 @@ impl Client {
 }
 
 impl Client {
+    /// How many seals the book has.
+    pub fn support_seals(&self) -> usize {
+        self.settings().prefs(|p| p.support.paid.len())
+    }
+
     /// Changes the supporter in the settings: the change, None when nothing changed.
     fn supporter(&self, to: impl FnOnce(Supporter) -> Supporter) -> Option<SettingChange> {
         self.settings().change(|p| crate::settings::StoredPrefs { support: to(p.support.clone()), ..p.clone() })
@@ -425,6 +404,13 @@ mod tests {
         for base in ["https://support.norifm.com/testing", "https://support.norifm.com.example", "http://localhost:8787"] {
             assert_eq!(service_base(base), base);
         }
+    }
+
+    #[test]
+    fn a_payment_is_looked_for_a_minute_at_most() {
+        let waits: Vec<u32> = (0..).map_while(support_look_again_ms).collect();
+        assert!(waits.len() < 10 && waits.iter().sum::<u32>() <= 60_000, "{waits:?}");
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]), "asked less often as it goes");
     }
 
     #[test]

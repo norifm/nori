@@ -1312,7 +1312,7 @@ fn settings_page() {
     dump("settings", &s);
     let pages = a.settings.pages(&a.prefs.clone()).to_vec();
     // Only builds configured with a support service have the final group.
-    let support = nori_core::support::support_service().is_some();
+    let support = nori_core::support::support_offered();
     assert_eq!(pages.len(), GROUPS.len() - usize::from(!support));
     for (g, page) in GROUPS.iter().zip(&pages) {
         assert!(s.contains(g.title), "{}: group missing", g.title);

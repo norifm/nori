@@ -57,7 +57,6 @@ in
   };
 
   defaultSupportUrl = "https://support.nori.fm";
-  defaultStripeKey = "pk_live_51Uc5rd6Q64PVftNhhxLm37Rylox6756hhft9w1VGJhBYssnlVSHDM98TRRUvfOB8mAqxVwROsiEawIMdsjIXjBwL003adg13ph";
 
   meta = {
     homepage = "https://nori.fm";

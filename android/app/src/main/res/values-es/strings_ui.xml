@@ -45,7 +45,7 @@
     <string name="crash_closed">nori se cerró inesperadamente</string>
     <string name="crash_report">Informar</string>
     <string name="support_title">Apoya a nori</string>
-    <string name="support_line">nori es y siempre será gratis.</string>
+    <string name="support_line">nori es y siempre será gratis. Las propinas son opcionales y no desbloquean nada.</string>
     <string name="support_amount">Importe</string>
     <string name="support_other">Otro</string>
     <string name="support_every_month">Cada mes</string>

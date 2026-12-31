@@ -2,33 +2,25 @@
   // Supporting nori, as Android's page: the stamp book, a seal per payment in the accent of the season it was
   // paid in, five to a row; then what to give, which stays at the foot of the window whole while the book
   // scrolls under it: the amount (the offered ones as chips, then Other, typed), every month, the currency,
-  // and Give, which opens Stripe's Payment Element in a sheet, under the email its receipt goes to. While a
+  // and Give, which opens Stripe's checkout page in a tab of its own, so the music here plays on. While a
   // monthly payment runs (or is set to stop), a row over them opens its sheet: its card and receipts on
   // Stripe's page, and stopping it, in Spring's rose, or keeping it going. What is chosen and what it comes to are the
   // core's (crates/web/src/support.rs); the words and the money as the browser writes it are here.
-  // A method that pays on its own page (a bank's) comes back to `#/support/paid`. A seal that comes while the
+  // Back in this tab, the payment's seal is looked for. A seal that comes while the
   // page is open is thanked for: the page veiled, the seal stamped in the middle with the thanks under it, then
   // carried to its place in the book and pressed there. `tabbed`: in Settings' column beside its rail, which
   // gives it its title.
   import { tick } from "svelte";
   import { ask } from "../rpc";
   import { route } from "../state/route.svelte";
-  import { looks, today, worn } from "../state/theme.svelte";
+  import { today, worn } from "../state/theme.svelte";
   import { W } from "../words";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import { underline } from "../ui/underline";
 
   type Choice = { currency: string; digits: number; monthly: boolean; offered: number[]; pick: number; other: string; typed: { least?: number; most?: number } | null; amount: number | null };
-  type Book = { key: string; test: boolean; seals: { season: number; tilt: number }[]; next: number; running: boolean; ends: number | null; currencies: string[]; first: Choice };
-  type Stripe = {
-    elements: (o: object) => {
-      create: (kind: string, o?: object) => { mount: (el: HTMLElement) => void; on: (event: "change", then: (e: { complete: boolean; value: { email?: string } }) => void) => void };
-      update: (o: object) => void;
-    };
-    confirmPayment: (o: object) => Promise<{ error?: { message?: string } }>;
-  };
-
+  type Book = { seals: { season: number; tilt: number }[]; next: number; running: boolean; ends: number | null; currencies: string[]; first: Choice };
   const SEASONS = ["spring", "summer", "autumn", "winter"];
   const region = (navigator.language.split("-")[1] ?? "").toUpperCase();
   const zone = () => today()[2];
@@ -54,21 +46,53 @@
       failed = W.pageFailed(e);
     }
   }
-  async function refresh() {
-    await ask("support_refresh").catch(() => {});
-    await read();
+  // A tab can become visible and receive focus together. Share the request across both events.
+  let refreshing: Promise<unknown> | undefined;
+  /** How many seals there were as the checkout tab opened, until its payment's comes or is no longer looked for. */
+  let given = -1;
+  /** Which look is the newest: one begun later, or the page or tab left, ends those before it. */
+  let newest = 0;
+  /**
+   * Asks what was paid. A payment given in the other tab that has no seal yet is asked for again, a minute at
+   * most (the core's `support_look_again_ms`): a bank can confirm one a little late.
+   */
+  async function look() {
+    const mine = ++newest;
+    if (document.visibilityState !== "visible") return;
+    for (let again = 0; ; again++) {
+      refreshing ??= ask("support_refresh").catch(() => {}).finally(() => { refreshing = undefined; });
+      await refreshing;
+      // If the tab was hidden mid-request, save the thanks for when the listener is back.
+      if (mine !== newest) return;
+      await read();
+      if (mine !== newest) return;
+      if (seen > given) given = -1;
+      if (given < 0) return;
+      const ms = await ask<number | undefined>("support_look_again", again);
+      if (ms == null) return void (given = -1);
+      await wait(ms);
+      if (mine !== newest) return;
+    }
   }
-  // What the settings keep first, then what the service says: a payment made away from the page (a bank's,
-  // a month's) is thanked for as it lands.
+  // What the settings keep first, then what the service says: a payment made away from the page (a month's,
+  // another device's) is thanked for as it lands.
   $effect(() => {
     void route.visit;
-    void read().then(refresh);
+    const mine = ++newest;
+    void read().then(() => { if (mine === newest) void look(); });
+    return () => void newest++;
   });
-  // Back in this tab from a bank's page or another one: what was paid there.
+  // Back in this tab from the checkout page: what was paid there. Nothing is asked while it is hidden.
   $effect(() => {
-    const seen = () => document.visibilityState === "visible" && void refresh();
-    document.addEventListener("visibilitychange", seen);
-    return () => document.removeEventListener("visibilitychange", seen);
+    const turned = () => (document.visibilityState === "visible" ? void look() : void newest++);
+    // Two windows side by side are both in sight: there, coming back is taking the focus.
+    const focused = () => void look();
+    document.addEventListener("visibilitychange", turned);
+    addEventListener("focus", focused);
+    return () => {
+      document.removeEventListener("visibilitychange", turned);
+      removeEventListener("focus", focused);
+    };
   });
 
   async function choose(currency: string, monthly: boolean, pick: number, other: string) {
@@ -86,82 +110,46 @@
   const plain = (minor: number, c: Choice) => new Intl.NumberFormat(undefined, { maximumFractionDigits: c.digits }).format(minor / 10 ** c.digits);
   const limit = $derived(choice?.typed?.least != null ? W.supportLeast(money(choice.typed.least, choice)) : choice?.typed?.most != null ? W.supportMost(money(choice.typed.most, choice)) : "");
 
-  // Paying: Stripe's script, its Payment Element in a sheet, and why it didn't go through.
-  let stripe: Stripe | null = null;
-  let paying = $state(false);
+  // Paying: whether the checkout page is being asked for, why it didn't open, and its address where the browser
+  // opened no tab for it.
   let starting = $state(false);
-  let sheet = $state<HTMLDialogElement>();
-  let mount = $state<HTMLDivElement>();
-  let contact = $state<HTMLDivElement>();
-  /** The email the payment gives, once typed whole: Stripe's receipts go to it, and it signs in on Stripe's page. */
-  let email = $state("");
-  let elements: ReturnType<Stripe["elements"]> | null = null;
-  // Stripe's form changes with the page's colors.
-  $effect(() => {
-    void looks.rev;
-    elements?.update({ appearance: appearance() });
-  });
   let said = $state("");
+  let blocked = $state("");
+  let linkNote = $state("");
 
-  function stripeJs(key: string): Promise<Stripe> {
-    const w = window as unknown as { Stripe?: (key: string) => Stripe };
-    if (w.Stripe) return Promise.resolve(w.Stripe(key));
-    return new Promise((done, fail) => {
-      const s = document.createElement("script");
-      s.src = "https://js.stripe.com/v3/";
-      s.onload = () => done(w.Stripe!(key));
-      s.onerror = () => fail(new Error(W.supportFailed));
-      document.head.append(s);
-    });
-  }
-
-  /** Stripe's form in the page's own paper, ink, accent and corners: the colors the page is changing to
-   * (theme.ts sets them on the root), not where a change has got to. */
-  function appearance() {
-    const v = (name: string) => document.documentElement.style.getPropertyValue(name).trim();
-    return {
-      theme: "flat",
-      variables: { colorPrimary: v("--accent"), colorBackground: v("--surface"), colorText: v("--ink"), colorTextSecondary: v("--ink2"), fontFamily: "Inter, system-ui, sans-serif", borderRadius: "12px" },
-      rules: { ".Input": { border: `1px solid ${v("--hair")}` }, ".Tab": { border: `1px solid ${v("--hair")}` } },
-    };
-  }
-
-  async function give() {
-    if (!book || !choice?.amount || starting) return;
-    starting = true;
-    said = "";
+  /** `page`'s address in a new tab, opened while the click still counts as the user's, or the browser blocks it. */
+  async function open(page: () => Promise<string>) {
+    said = blocked = linkNote = "";
+    const tab = window.open("", "_blank");
     try {
-      stripe ??= await stripeJs(book.key);
-      const secret = await ask<string>("support_start", choice.currency, choice.amount, choice.monthly, zone());
-      elements = stripe.elements({ clientSecret: secret, appearance: appearance() });
-      paying = true;
+      const url = await page();
+      if (tab && !tab.closed) {
+        tab.opener = null;
+        tab.location.replace(url);
+      } else blocked = url;
     } catch (e) {
+      tab?.close();
       said = String(e).includes("currency") ? W.supportOtherCurrency : W.supportFailed;
-    } finally {
-      starting = false;
     }
   }
-  // The sheet opens once it is drawn, the form in it. The Payment Element asks for an email only for some
-  // methods, so the email is asked first, for every one, and the payment carries it.
-  $effect(() => {
-    if (!paying || !sheet || !mount || !contact || !elements) return;
-    email = "";
-    const asked = elements.create("linkAuthentication");
-    asked.on("change", (e) => (email = e.complete ? (e.value.email ?? "") : ""));
-    asked.mount(contact);
-    elements.create("payment", { layout: "tabs", fields: { billingDetails: { email: "never" } } }).mount(mount);
-    sheet.showModal();
-  });
-  async function pay() {
-    if (!stripe || !elements || !email) return;
-    const back = `${location.href.split("#")[0]}#/support/paid`;
-    const { error } = await stripe.confirmPayment({ elements, confirmParams: { return_url: back, payment_method_data: { billing_details: { email } } }, redirect: "if_required" });
-    if (error) return void (said = error.message ?? W.supportFailed);
-    sheet?.close();
-    await refresh();
+  async function give() {
+    const c = choice;
+    if (!book || !c?.amount || starting) return;
+    starting = true;
+    await open(async () => {
+      const url = await ask<string>("support_start", c.currency, c.amount, c.monthly, zone());
+      given = seen;
+      return url;
+    });
+    starting = false;
+    // A tab that opened beside this one leaves it in sight.
+    if (given >= 0 && document.visibilityState === "visible") void look();
+  }
+  async function copyLink() {
+    linkNote = await navigator.clipboard.writeText(blocked).then(() => W.linkCopied, () => W.copyLinkFailed);
   }
   // The thanks: which seal, and the one in the book left empty until it is carried there.
-  let thanks = $state<{ season: number; tilt: number; index: number } | null>(null);
+  let thanks = $state<{ season: number; tilt: number; index: number; still: boolean } | null>(null);
   let veiled = $state<HTMLDialogElement>();
   let skipped = false;
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -170,14 +158,17 @@
 
   async function thank(index: number) {
     if (!book || thanks) return;
-    thanks = { season: book.seals[index].season, tilt: book.seals[index].tilt, index };
+    const still = document.documentElement.classList.contains("still") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    thanks = { season: book.seals[index].season, tilt: book.seals[index].tilt, index, still };
     skipped = false;
     await tick();
     const d = veiled;
     if (!d) return;
     d.showModal();
     const [veil, big, words] = [".veil", ".big", ".thank"].map((c) => d.querySelector(c));
-    if (document.documentElement.classList.contains("still")) {
+    const slot = document.querySelectorAll(".book .seal")[index] as SVGElement | undefined;
+    if (still) {
+      if (slot) await reveal(slot, true);
       await wait(1800);
       return land(false);
     }
@@ -187,7 +178,6 @@
     void run(big, [{ transform: "none" }, { transform: "scale(1.05, 0.95)", offset: 0.35 }, { transform: "none" }], { duration: 220, easing: "ease-out", composite: "add" });
     await run(words, [{ transform: "translateY(10px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 420, delay: 140, easing: "ease-out" });
     // Meanwhile its place in the book glides into view under the veil.
-    const slot = document.querySelectorAll(".book .seal")[index] as SVGElement | undefined;
     if (!skipped) await Promise.all([wait(1300), slot && reveal(slot)]);
     if (skipped || !slot || !big) return land(false);
     // The seal carried there: lifted a little, turned to the tilt it is printed at, set down and pressed, all
@@ -215,12 +205,16 @@
     land(!skipped);
   }
   /** Scrolls the page until `slot` stands clear of the top bar and of what to give, eased over 600 ms. */
-  function reveal(slot: Element): Promise<void> {
+  function reveal(slot: Element, instant = false): Promise<void> {
     const main = document.getElementById("main");
-    const room = document.querySelector(".foot")?.getBoundingClientRect().top ?? innerHeight;
+    const room = document.querySelector(".book + .foot")?.getBoundingClientRect().top ?? innerHeight;
     const at = slot.getBoundingClientRect();
     if (!main || (at.top >= 80 && at.bottom <= room - 16)) return Promise.resolve();
     const [from, by, start] = [main.scrollTop, at.top - (room - at.height) / 2, performance.now()];
+    if (instant) {
+      main.scrollTop = from + by;
+      return Promise.resolve();
+    }
     return new Promise((done) => {
       const step = (now: number) => {
         const t = Math.min(1, (now - start) / 600);
@@ -257,12 +251,8 @@
   const day = (s: number, short = false) => new Date(s * 1000).toLocaleDateString(navigator.language, { month: short ? "short" : "long", day: "numeric" });
   /** Stripe's page for the monthly payment's card and receipts. */
   async function card() {
-    try {
-      location.href = await ask<string>("support_manage");
-    } catch {
-      said = W.supportFailed;
-      monthlySheet?.close();
-    }
+    await open(() => ask<string>("support_manage"));
+    if (said || blocked) monthlySheet?.close();
   }
   /** Stops the monthly payment (`stop`) or keeps one set to stop going; the book then reads what changed. */
   async function monthly(stop: boolean) {
@@ -357,14 +347,21 @@
       <button class="pill give" disabled={!choice.amount || starting} onclick={() => void give()}>
         {choice.amount ? W.supportGive(money(choice.amount, choice), choice.monthly) : W.supportChoose}
       </button>
-      {#if said && !paying}<p class="said">{said}</p>{/if}
+      {#if said}<p class="said" role="status">{said}</p>{/if}
+      {#if blocked}
+        <p class="said" role="status">{W.signInBrowserFailed}</p>
+        <div class="links">
+          <a class="pill quiet" href={blocked} target="_blank" rel="noreferrer">{W.openInBrowser}</a>
+          <button class="pill quiet" onclick={() => void copyLink()}>{linkNote || W.copyLink}</button>
+        </div>
+      {/if}
     </div>
   {/if}
 {/snippet}
 
 {#if thanks}
   {@const tile = worn.tiles[thanks.season]}
-  <dialog class="thanks" bind:this={veiled} oncancel={(e) => (e.preventDefault(), skip())} onclick={skip} aria-label={W.supportThanks}>
+  <dialog class="thanks" class:still={thanks.still} bind:this={veiled} oncancel={(e) => (e.preventDefault(), skip())} onclick={skip} aria-label={W.supportThanks}>
     <div class="veil"></div>
     <div class="moment">
       <div class="stamp">
@@ -392,16 +389,6 @@
     {:else}
       <button class="pill quiet stop" style:--stop={worn.tiles[0]?.accent} disabled={asking} onclick={() => void monthly(true)}><Icon name="prohibition" />{W.supportStop}</button>
     {/if}
-  </dialog>
-{/if}
-
-{#if paying && choice?.amount}
-  <dialog class="sheet pay" bind:this={sheet} onclose={() => (paying = false)} onclick={(e) => e.target === sheet && sheet?.close()} aria-label={W.supportTitle}>
-    <span class="handle"></span>
-    <div class="form" bind:this={contact}></div>
-    <div class="form" bind:this={mount}></div>
-    {#if said}<p class="said">{said}</p>{/if}
-    <button class="pill give" disabled={!email} onclick={() => void pay()}>{W.supportPay(money(choice.amount, choice))}</button>
   </dialog>
 {/if}
 
@@ -471,10 +458,10 @@
   .stamp .seal {
     will-change: transform;
   }
-  /* Each part comes in by its own animation; under nori's Motion setting they are simply there. */
-  :global(html:not(.still)) .veil,
-  :global(html:not(.still)) .stamp .seal,
-  :global(html:not(.still)) .thank {
+  /* With reduced motion all three parts are visible from the first frame. */
+  .thanks:not(.still) .veil,
+  .thanks:not(.still) .stamp .seal,
+  .thanks:not(.still) .thank {
     opacity: 0;
   }
   .thank {
@@ -617,10 +604,9 @@
     color: var(--ink2);
     font-size: 14px;
   }
-  .pay {
+  .links {
     display: flex;
-    flex-direction: column;
-    gap: 16px;
-    padding-inline: var(--gutter);
+    justify-content: center;
+    gap: 8px;
   }
 </style>

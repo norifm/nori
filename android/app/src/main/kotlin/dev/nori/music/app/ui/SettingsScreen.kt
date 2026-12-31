@@ -510,7 +510,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
     val groups = remember(config, reported) { vm.settingsGroups(res) }
     val perf = dev.nori.music.app.PerfHooks.recorder != null
-    val supported = remember { BuildConfig.STORE || dev.nori.music.ffi.supportService() != null }
+    val supported = remember { BuildConfig.STORE || dev.nori.music.ffi.supportOffered() }
     Column {
         LargeTitle(say.settings)
         SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = Space.gutter, vertical = 6.dp))

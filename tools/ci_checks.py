@@ -87,7 +87,7 @@ def select(paths, dirs, users):
 
     build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py", "tools/sccache.sh")
     if tests & {"nori-web", "nori-web-codecs", "nori-web-letters", "nori-web-rhythm"} or touches(
-        "web/", ".github/actions/web-toolchain/", "tools/check.sh", "tools/wasm-clang.sh",
+        "web/", "support/worker/", ".github/actions/web-toolchain/", "tools/check.sh", "tools/wasm-clang.sh",
         "tools/dev-server.sh", fonts, *build_tools,
     ):
         jobs.add("web")

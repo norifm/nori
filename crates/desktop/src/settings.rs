@@ -514,7 +514,7 @@ pub fn tabs(parts: &[nori_core::settings_pages::SettingsPart]) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = settings_pages::pages(SettingsClient::Desktop, parts).into_iter().map(Tab::Page).collect();
     let about = tabs.iter().position(|t| *t == Tab::Page(SettingsPage::About)).unwrap_or(tabs.len());
     tabs.insert(about, Tab::Plugins);
-    if nori_core::support::support_service().is_some() {
+    if nori_core::support::support_offered() {
         tabs.push(Tab::Support);
     }
     tabs
@@ -3317,7 +3317,7 @@ mod tests {
         let names = |guest| tabs(&nori_core::browse::profile_rules(guest).settings).into_iter().map(tab_name).collect::<Vec<_>>();
         let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
-        if nori_core::support::support_service().is_some() {
+        if nori_core::support::support_offered() {
             expected.push(words::support_title());
         }
         assert_eq!(names(false), expected);

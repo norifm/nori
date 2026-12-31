@@ -1573,7 +1573,7 @@
 "nori closed unexpectedly" = "nori se cerró inesperadamente";
 "nori didn’t finish starting last time. Plugins are off until it starts again." = "nori no terminó de arrancar la última vez. Los plugins están desactivados hasta que vuelva a arrancar.";
 "nori found its data damaged and repaired it." = "nori encontró sus datos dañados y los reparó.";
-"nori is and always will be free." = "nori es y siempre será gratis.";
+"nori is and always will be free. Tips are optional and don't unlock anything." = "nori es y siempre será gratis. Las propinas son opcionales y no desbloquean nada.";
 "nori is free software" = "nori es software libre";
 "nori stopped while %1$@ was running. It’s off now." = "nori se detuvo mientras %1$@ funcionaba. Ahora está desactivado.";
 "nori stops opening today" = "nori dejará de abrirse hoy";

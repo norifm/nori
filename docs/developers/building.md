@@ -202,7 +202,7 @@ following Gradle task.
 ### F-Droid build
 
 F-Droid's app has its own ID, `fm.nori.nori`, on our domain. Its `src/fdroid` sources
-replace `src/stripe` and `src/usb` (plugins' USB devices) and adjust the manifest. Support opens [the website](https://support.nori.fm/) in a browser.
+replace `src/usb` (plugins' USB devices) and adjust the manifest. Support opens [the website](https://support.nori.fm/) in a browser.
 The app omits update checks and the permission to install APKs.
 
 ```sh
@@ -945,7 +945,7 @@ needs its own manifest, written by a person: Flathub
   compiled too: `SKIA_SOURCE_DIR` points `skia-bindings` at the source, where it would otherwise download a
   build. After a `skia-bindings` update, take the tag from `[package.metadata]` in its `Cargo.toml` and the
   two libraries' commits from that tag's `DEPS`; `--lint` stops on the wrong milestone. The public
-  `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` variables for the Support page, and `--system-talk-name=org.bluez`
+  `NORI_SUPPORT_URL` variable for the Support page, and `--system-talk-name=org.bluez`
   for Bluetooth headphone plugins.
 - `packaging/flatpak/cargo-sources.json`: generated from `Cargo.lock` for offline Cargo builds.
 - `packaging/flatpak/flathub.json`: restricts Flathub builds to `x86_64` and `aarch64`.
@@ -1036,8 +1036,8 @@ A distribution that builds nori from source needs these beyond the
   `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
 - Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
   without sccache.
-- Set `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` to the Flatpak recipe's values. Both are public, and a build
-  without them has no Support page.
+- Set `NORI_SUPPORT_URL` to the Flatpak recipe's value. It is public, and a build
+  without it has no Support page.
 - Depend on the libraries nori loads while it runs, which a scan of the binary misses: EGL and OpenGL,
   `libwayland-client`, `libwayland-cursor`, `libwayland-egl`, `libxkbcommon`, `libxkbcommon-x11` (without it
   the desktop client can't start on X11), `libX11`, `libXcursor`, `libXi` and `libXrandr`. `libpulse` finds

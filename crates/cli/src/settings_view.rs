@@ -119,7 +119,7 @@ settings_groups! {
 
 /// The groups this build shows: Support only with a support service.
 pub fn groups() -> impl Iterator<Item = &'static Group> {
-    let supported = nori_core::support::support_service().is_some();
+    let supported = nori_core::support::support_offered();
     localized_groups().iter().filter(move |g| supported || g.id != Gid::Support)
 }
 

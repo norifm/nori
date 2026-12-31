@@ -4,7 +4,7 @@
 
 use std::ffi::c_char;
 
-use nori_core::support::{support_choice, support_currencies, support_first_choice, support_service, support_stamps, Cadence, SupportChoice, SupportPick, TypedAmount};
+use nori_core::support::{support_choice, support_currencies, support_first_choice, support_offered, support_stamps, Cadence, SupportChoice, SupportPick, TypedAmount};
 use nori_host::support::{currency_name, money, number};
 use serde_json::{json, Value};
 
@@ -48,7 +48,7 @@ fn choice_of(currency: *const c_char, monthly: i32, pick: i32, other: *const c_c
 #[no_mangle]
 pub extern "C" fn nori_ios_support_offered() -> i32 {
     nori_core::door::door(|| {
-        support_service().is_some() as i32
+        support_offered() as i32
     })
 }
 
@@ -63,7 +63,7 @@ pub extern "C" fn nori_ios_support_offered() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *const c_char, dark: i32, region: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        if support_service().is_none() {
+        if !support_offered() {
             return owned(&Value::Null);
         }
         let (month, day, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
@@ -123,11 +123,15 @@ pub extern "C" fn nori_ios_support_refresh() {
     nori_core::door::door(|| {
         let Some((client, _)) = server() else { return };
         nori_host::spawn("nori-support-refresh", move || {
-            if nori_core::transport::block_on(client.support_refresh()).is_ok() {
-                report(REPORT_SUPPORT, SUPPORT_REFRESHED, 0, "");
-            }
+            nori_host::support::refresh(&client, || report(REPORT_SUPPORT, SUPPORT_REFRESHED, 0, ""));
         });
     })
+}
+
+/// The Support page is off the screen: what a refresh still waits for is not asked for until the next one.
+#[no_mangle]
+pub extern "C" fn nori_ios_support_left() {
+    nori_core::door::door(nori_host::support::left)
 }
 
 /// Stripe's page for the monthly payment's card and receipts: a `REPORT_SUPPORT` with its address

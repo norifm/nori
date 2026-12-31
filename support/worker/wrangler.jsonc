@@ -9,10 +9,15 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": true },
+  // Which payment methods hosted Checkout offers: a payment method configuration's id, one per Stripe mode.
+  // Empty, Checkout uses the account's default configuration. Neither id is a secret.
+  "vars": { "PAYMENT_METHOD_CONFIGURATION": "" },
   "env": {
     "live": {
       "name": "nori-support-live",
       "workers_dev": false,
+      // "nori hosted checkout": the default's methods and Google Pay.
+      "vars": { "PAYMENT_METHOD_CONFIGURATION": "pmc_1Uslyf6Q64PVftNhyTTp7J4L" },
       "routes": [
         { "pattern": "support.nori.fm", "custom_domain": true },
         { "pattern": "support.norifm.com", "custom_domain": true }

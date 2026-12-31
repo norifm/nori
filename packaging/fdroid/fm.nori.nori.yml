@@ -34,9 +34,6 @@ Builds:
     output: android/app/build/outputs/apk/fdroid/*.apk
     srclibs:
       - rustup@1.29.3
-    prebuild:
-      - sed -i -e '/stripe/d' gradle/libs.versions.toml
-      - sed -i -e '/libs.stripe/d' android/app/build.gradle.kts
     build:
       - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
         --target armv7-linux-androideabi
@@ -54,9 +51,6 @@ Builds:
     output: android/app/build/outputs/apk/fdroid/*.apk
     srclibs:
       - rustup@1.29.3
-    prebuild:
-      - sed -i -e '/stripe/d' gradle/libs.versions.toml
-      - sed -i -e '/libs.stripe/d' android/app/build.gradle.kts
     build:
       - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
         --target aarch64-linux-android
@@ -74,9 +68,6 @@ Builds:
     output: android/app/build/outputs/apk/fdroid/*.apk
     srclibs:
       - rustup@1.29.3
-    prebuild:
-      - sed -i -e '/stripe/d' gradle/libs.versions.toml
-      - sed -i -e '/libs.stripe/d' android/app/build.gradle.kts
     build:
       - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
         --target x86_64-linux-android

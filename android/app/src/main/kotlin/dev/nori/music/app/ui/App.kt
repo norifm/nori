@@ -229,6 +229,11 @@ class Nav(
     fun equalizer() = go("equalizer")
     fun plugins() = go("plugins")
     fun support() = go("support")
+    /** Back from paying in the browser: the page left there stays, and looks for the payment a while. */
+    fun supportReturned() {
+        dev.nori.music.app.vm.SupportViewModel.returned = true
+        if (c.currentDestination?.route == "support") { if (sheet.isOpen) sheet.close() } else support()
+    }
     fun plugin(id: String) = go("plugins/${Uri.encode(id)}")
     fun pluginBrowser() = go("plugin-browser")
     fun pluginRepos() = go("plugin-repos")
@@ -591,6 +596,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     dev.nori.music.app.LaunchRoute.Import -> nav.importShown()
                     // A tab, as a tap on it: the keyboard comes up with it.
                     dev.nori.music.app.LaunchRoute.Search -> nav.tab("search")
+                    dev.nori.music.app.LaunchRoute.Support -> nav.supportReturned()
                     // A widget's song: the player, or the player turned to the lyrics.
                     dev.nori.music.app.LaunchRoute.Player -> nav.player()
                     dev.nori.music.app.LaunchRoute.Lyrics -> nav.player(Panel.LYRICS)

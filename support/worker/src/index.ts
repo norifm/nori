@@ -8,18 +8,33 @@ import offered from "./offered.json";
 
 export interface Env {
   STRIPE_SECRET: string;
+  /**
+   * The payment method configuration (`pmc_…`) hosted Checkout offers its methods from; empty or missing, the
+   * account's default. Checkout alone uses it: released Android apps ask their own payment sheet for Google Pay,
+   * so the default configuration keeps it off.
+   */
+  PAYMENT_METHOD_CONFIGURATION?: string;
 }
 
 const STRIPE = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2025-03-31.basil";
 /** The product every monthly payment is a price of. */
-const PRODUCT = "nori-support";
+const PRODUCT = "nori-monthly-tip";
+/** What a payment is, on Checkout, receipts and in the dashboard: a voluntary tip, never a purchase, charitable or tax-deductible. */
+const TIP = "Voluntary tip for nori";
+const OPTIONAL = "Tips are optional and don't unlock anything.";
+const CONTACT = "hello@nori.fm";
+const REFUND = "Changed your mind? Write within 14 days for a full refund.";
+/** The Android apps' ids, the only ones the page after Checkout links back to (their `nori://support`). */
+const ANDROID = new Set(["dev.nori.music", "dev.nori.music.nightly", "dev.nori.music.perf", "dev.nori.music.synctest"]);
 
 type Params = Record<string, string | number | boolean | undefined>;
 
 class Failed extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -78,38 +93,48 @@ async function product(env: Env): Promise<string> {
     return (await stripe(env, "GET", `products/${PRODUCT}`)).id;
   } catch (e) {
     if (!(e instanceof Failed && e.status === 404)) throw e;
-    return (await stripe(env, "POST", "products", { id: PRODUCT, name: "Support nori", "metadata[nori]": "support" })).id;
+    return (await stripe(env, "POST", "products", { id: PRODUCT, name: "Voluntary monthly tip for nori", "metadata[nori]": "support" })).id;
   }
 }
 
-/** Starts a payment; `page`: from the service's own page, which Checkout comes back to. */
+/**
+ * Starts a payment. The standalone website sets `page`. Players with a way back from the browser
+ * send `app`: an Android package name or "web" for the web player's separate tab.
+ */
 async function start(env: Env, origin: string, body: any, page = false): Promise<{ login: string; url?: string; secret?: string }> {
   const { currency, amount, monthly } = body;
   if (typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) throw new Failed(400, "currency");
   if (!Number.isInteger(amount) || amount <= 0) throw new Failed(400, "amount");
   if (typeof monthly !== "boolean" || (body.in !== "app" && body.in !== "browser")) throw new Failed(400, "cadence or in");
   const { id, login } = body.login == null ? await newLogin(env) : { id: (await customerOf(env, body.login)).id, login: body.login };
-  const described = { description: "Support nori", "metadata[nori]": "support" };
+  const described = { description: TIP, "metadata[nori]": "support" };
   if (monthly) await clearMonthly(env, id, currency);
   if (body.in === "browser") {
-    // The season the payment is stamped in, as the app counts it: the page it comes back to stamps that seal.
+    // Keep the return page in the same season as the player.
     const season = SEASONS.includes(body.season) ? `&season=${body.season}` : "";
+    const back = `${season}${ANDROID.has(body.app) || body.app === "web" ? `&app=${body.app}` : ""}`;
     const line = {
       "line_items[0][quantity]": 1,
       "line_items[0][price_data][currency]": currency,
       "line_items[0][price_data][unit_amount]": amount,
       ...(monthly
         ? { "line_items[0][price_data][product]": await product(env), "line_items[0][price_data][recurring][interval]": "month" }
-        : { "line_items[0][price_data][product_data][name]": "Support nori" }),
+        : { "line_items[0][price_data][product_data][name]": TIP }),
     };
     const session = await stripe(env, "POST", "checkout/sessions", {
       mode: monthly ? "subscription" : "payment",
       // As a payment in the app: nori is the seller (Managed Payments, on by default, would make Stripe it).
       "managed_payments[enabled]": false,
+      // The amount and currency were chosen in nori: Checkout would offer the visitor's own currency instead, at a
+      // rate with a conversion fee in it.
+      "adaptive_pricing[enabled]": false,
       customer: id,
-      success_url: `${origin}/done?paid=1${season}${page ? "&on=page" : ""}`,
-      cancel_url: page ? `${origin}/` : `${origin}/done?left=1`,
-      ...(monthly ? {} : { submit_type: "donate", "payment_intent_data[description]": "Support nori", "payment_intent_data[metadata][nori]": "support" }),
+      payment_method_configuration: env.PAYMENT_METHOD_CONFIGURATION || undefined,
+      success_url: `${origin}/done?paid=1${back}${page ? "&on=page" : ""}`,
+      cancel_url: page ? `${origin}/` : `${origin}/done?left=1${back}`,
+      "custom_text[submit][message]": OPTIONAL,
+      // A monthly payment's button says Pay and subscribe: Stripe takes no `pay` there, only `donate`, which this isn't.
+      ...(monthly ? {} : { submit_type: "pay", "payment_intent_data[description]": TIP, "payment_intent_data[metadata][nori]": "support" }),
       ...line,
     });
     return { login, url: session.url };
@@ -511,10 +536,13 @@ select.value{border:0;background:none;font-size:15px;text-align:right;cursor:poi
 ${shows}{display:inline}
 .said{text-align:center;color:var(--ink2);font-size:14px}
 .away{margin-top:26px}
-@media (min-width:720px){h1,.line{text-align:center}}
+footer{margin-top:26px;color:var(--ink2);font-size:13px;text-wrap:balance}
+footer a{display:inline-block;padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+footer a:hover{color:var(--ink)}
+@media (min-width:720px){h1,.line,footer{text-align:center}}
 @media (prefers-reduced-motion:reduce){.switch,.switch::after{transition:none}}`, `<main>
 <h1>Support nori</h1>
-<p class="line">nori is and always will be free.</p>
+<p class="line">nori is and always will be free. ${OPTIONAL}</p>
 <div class="book">${book}</div>
 ${monthlyRow ? `<div class="foot">${monthlyRow}</div>` : ""}
 <form class="give" method="post" action="/give">
@@ -529,13 +557,16 @@ ${monthlyRow ? `<div class="foot">${monthlyRow}</div>` : ""}
 ${said && !said.startsWith("At ") ? `<p class="said">${escape(said)}</p>` : ""}
 </form>
 ${signIn ? `<div class="group away"><a class="group-row" href="${escape(signIn)}"><span class="words"><span>Sign in with your email</span><span class="sub">Paid in the app</span></span>${icon("arrow")}</a></div>` : ""}
+<footer>
+<p>${REFUND}</p>
+<a href="mailto:${CONTACT}">${CONTACT}</a> · <a href="https://nori.fm/docs/privacy/">Privacy</a>
+</footer>
 </main>`);
 }
 
 /**
- * Where Checkout and the customer portal send the browser back. Paid: the seal of the season it was stamped
- * in pressed onto the page, and thanks; from the support page, the way back to it. Left Checkout: the seal's
- * empty place, nothing paid. Back from the portal: the way back to nori.
+ * Only the standalone website stamps a seal here. The players thank the listener when their own
+ * stamp books receive the payment from /stamps. Opening the Android link never grants a seal.
  */
 function done(url: URL): string {
   const paid = url.searchParams.get("paid") === "1";
@@ -543,19 +574,47 @@ function done(url: URL): string {
   const page = url.searchParams.get("on") === "page";
   const given = url.searchParams.get("season") ?? "";
   const season = (SEASONS.includes(given) ? given : "autumn") as Season;
-  const mark = paid ? seal(season, "seal stamped") : left ? blank(season) : "";
-  const words = paid
-    ? `<h1>Thank you</h1>${page ? `<a class="pill back" href="/">Support nori</a>` : "<p>Go back to nori.</p>"}`
-    : left ? "<p>Nothing was paid.</p>" : "<p>Go back to nori.</p>";
+  const app = page ? "" : url.searchParams.get("app") ?? "";
+  // The app by its id, as several of nori's can be installed and each answers `nori://support`.
+  let back = "";
+  if (ANDROID.has(app)) {
+    back = `<a class="pill back" href="intent://support#Intent;scheme=nori;package=${app};end">Back to nori</a>`;
+  } else if (app === "web") {
+    // A copied Checkout link can land in a tab the player didn't open. It can't always close itself.
+    back = `<p>Switch back to the nori tab.</p><script>
+const hint = document.currentScript.previousElementSibling;
+const button = document.createElement("button");
+button.className = "pill back";
+button.textContent = "Back to nori";
+button.onclick = () => { window.close(); button.replaceWith(hint); };
+hint.replaceWith(button);
+</script>`;
+  }
+  let content = "<p>Return to nori.</p>";
+  if (left) {
+    content = `${blank(season)}<p>Nothing was paid.</p>${back}`;
+  } else if (paid && page) {
+    content = `${seal(season, "seal stamped")}<h1>Thank you</h1><a class="pill back" href="/">Support nori</a>`;
+  } else if (paid && back) {
+    content = back;
+    // Some browsers require a tap. Leave the same link available and never send someone back
+    // into the app again when they revisit the tab through browser history or reload it.
+    if (ANDROID.has(app)) content += `<script>
+if (window.top === window && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+  location.replace(document.querySelector(".back").href);
+}
+</script>`;
+  }
   return paper(season, "nori", `
 body{display:grid;place-items:center;text-align:center;padding:16px}
 main{display:flex;flex-direction:column;align-items:center;gap:10px}
 p{color:var(--ink2)}
 .seal{width:96px;height:96px;margin-bottom:18px}
-.back{width:auto;margin-top:14px;padding:0 24px}
+.back{width:auto;padding:0 24px}
+.seal~.back{margin-top:14px}
 .stamped{animation:stamp .5s cubic-bezier(.3,1.6,.5,1)}
 @keyframes stamp{from{transform:scale(1.5)}to{transform:scale(1)}}
-@media (prefers-reduced-motion:reduce){.stamped{animation:none}}`, `<main>${mark}${words}</main>`);
+@media (prefers-reduced-motion:reduce){.stamped{animation:none}}`, `<main>${content}</main>`);
 }
 
 /** The page's forms: what they ask, answered with the page again or a way on (303). */

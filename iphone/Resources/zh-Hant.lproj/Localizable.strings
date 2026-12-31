@@ -1573,7 +1573,7 @@
 "nori closed unexpectedly" = "nori 意外關閉";
 "nori didn’t finish starting last time. Plugins are off until it starts again." = "nori 上次未完成啟動。外掛在下次啟動前保持關閉。";
 "nori found its data damaged and repaired it." = "nori 發現資料損毀並已修復。";
-"nori is and always will be free." = "nori 現在免費，將來也永遠免費。";
+"nori is and always will be free. Tips are optional and don't unlock anything." = "nori 現在免費，將來也永遠免費。打賞完全自願，不會解鎖任何功能。";
 "nori is free software" = "nori 是自由軟體";
 "nori stopped while %1$@ was running. It’s off now." = "nori 在 %1$@ 執行時停止。它現已關閉。";
 "nori stops opening today" = "nori 今天起將無法打開";

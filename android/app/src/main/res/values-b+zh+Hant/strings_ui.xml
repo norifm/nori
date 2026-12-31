@@ -44,7 +44,7 @@
     <string name="crash_closed">nori 意外關閉</string>
     <string name="crash_report">回報</string>
     <string name="support_title">支持 nori</string>
-    <string name="support_line">nori 現在免費，將來也永遠免費。</string>
+    <string name="support_line">nori 現在免費，將來也永遠免費。打賞完全自願，不會解鎖任何功能。</string>
     <string name="support_amount">金額</string>
     <string name="support_other">其他</string>
     <string name="support_every_month">每月</string>

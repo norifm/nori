@@ -937,7 +937,7 @@ enum Say {
     // About, from Android's strings.xml.
     static var licences: String { L("Licenses") }
     static var supportTitle: String { L("Support nori") }
-    static var supportLine: String { L("nori is and always will be free.") }
+    static var supportLine: String { L("nori is and always will be free. Tips are optional and don't unlock anything.") }
     static var supportAmount: String { L("Amount") }
     static var supportOther: String { L("Other") }
     static var supportEveryMonth: String { L("Every month") }
