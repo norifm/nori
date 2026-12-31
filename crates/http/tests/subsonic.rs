@@ -90,7 +90,7 @@ fn library(server: &str, http: &Arc<Http>, config: &ServerConfig) {
     assert_eq!(tracks[0].id, song.id);
     assert_eq!(tracks[1].title, "Lantern");
 
-    let target = client.resolve(song.key(), false, false).unwrap();
+    let target = client.resolve(song.key(), false, nori_core::transport::Network::Unmetered).unwrap();
     let original = std::fs::read(std::env::var_os("NORI_TEST_TRACK").unwrap()).unwrap();
     let mut bytes = Vec::new();
     http.open(&target.url, 0).unwrap().reader.take(original.len() as u64 + 1).read_to_end(&mut bytes).unwrap();

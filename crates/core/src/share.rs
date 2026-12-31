@@ -638,7 +638,7 @@ mod tests {
         let (c, wire) = client(NetProfile { url: "https://library.example".into(), ..Default::default() });
         let id = crate::ItemKey::own(nori_model::shared_song(PUBLIC, "s1"));
         assert!(c.resolve_now(&id).is_none());
-        assert!(c.resolve(id.clone(), true, false).is_none());
+        assert!(c.resolve(id.clone(), true, crate::transport::Network::Unmetered).is_none());
         for path in [
             "file:///tmp/song",
             "https://other.example/nd/share/s/s1",
@@ -698,7 +698,7 @@ mod tests {
 
             c.core.session.register(v.songs.clone());
             let first = crate::Keyed::key(&v.songs[0]);
-            let plays = c.resolve(first.clone(), false, false).unwrap();
+            let plays = c.resolve(first.clone(), false, crate::transport::Network::Unmetered).unwrap();
             assert_eq!(Some(&plays.url), v.songs[0].path.as_ref(), "{what}");
             assert!(plays.key.starts_with(&first.id) && !plays.key.contains(&token("s1", 5)), "{what}: kept under the song, whose address may change: {}", plays.key);
             let held: i64 = c.core.db.lock().query_row("SELECT count(*) FROM items", [], |r| r.get(0)).unwrap();

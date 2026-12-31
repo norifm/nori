@@ -153,14 +153,19 @@ impl Client {
         &self.core.session.settings
     }
 
+    /// Read once when choosing a stream or a batch of songs to prefetch.
+    pub fn network(&self) -> transport::Network {
+        self.transport.network()
+    }
+
     /// Whether the network is metered now, as the platform says.
     pub fn metered(&self) -> bool {
-        self.transport.network() == transport::Network::Metered
+        self.network() == transport::Network::Metered
     }
 
     /// Whether the device has no network now, as the platform says.
     pub fn offline(&self) -> bool {
-        self.transport.network() == transport::Network::Offline
+        self.network() == transport::Network::Offline
     }
 }
 
@@ -282,6 +287,7 @@ pub(crate) mod tests {
         pub switched: Mutex<u32>,
         /// Each request pends once before answering, as a real one would.
         pub pends: Mutex<bool>,
+        pub network_reads: Mutex<u32>,
         pub metered: Mutex<bool>,
         pub offline: Mutex<bool>,
         /// While true, every request waits, as one to a slow server would; set false through [`Fake::release`].
@@ -357,6 +363,7 @@ pub(crate) mod tests {
             *self.switched.lock() += 1;
         }
         fn network(&self) -> transport::Network {
+            *self.network_reads.lock() += 1;
             if *self.offline.lock() {
                 transport::Network::Offline
             } else if *self.metered.lock() {

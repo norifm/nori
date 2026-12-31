@@ -88,6 +88,7 @@ data class AccountUi(
  */
 data class SetupUi(
     val steps: List<dev.nori.music.ffi.settings.SetupStep>,
+    val covers: List<android.graphics.Bitmap> = emptyList(),
     val at: Int = 0,
     val answers: Map<dev.nori.music.ffi.settings.SetupStep, dev.nori.music.ffi.settings.SetupAnswer> = emptyMap(),
 )
@@ -255,15 +256,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** The covers the AutoMix question plays (the core's `setup_covers`), decoded. */
-    private val _setupCovers = MutableStateFlow<List<android.graphics.Bitmap>>(emptyList())
-    val setupCovers: StateFlow<List<android.graphics.Bitmap>> = _setupCovers
-
     private fun loadSetupCovers() = viewModelScope.launch {
-        _setupCovers.value = logged("setup covers") {
+        val covers = logged("setup covers") {
             withContext(Dispatchers.Default) {
                 dev.nori.music.ffi.settings.setupCovers().mapNotNull { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
             }
         } ?: return@launch
+        _setup.update { it?.copy(covers = covers) }
     }
 
     /** The next question; past the last, the first run is over. */

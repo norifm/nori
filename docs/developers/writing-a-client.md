@@ -450,7 +450,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | A queue is shuffled, or `SongSteps::arrange` | Call `queue::Session::arrange` off the main thread. When it returns true, take the play order again: with AutoMix on, the next songs now follow each other in a mix. | The session |
 | The sleep timer | `queue::Session::sleep_pick`, `sleep_due`, `sleep_stopped` | `Handle::sleep_pick` |
 | Where the music plays | `destination` gives one `Destination` | `Handle::destination` |
-| The songs to fetch ahead | `Client::precache_targets` | The engine |
+| The songs to fetch ahead | `Client::precache_now` | The engine |
 | A new output | `Core::device_arrive`, then `Client::device_curve` for AutoEQ | Pass the arrival from `Said::Curve` to `Session::curve_answer` |
 | Equalizer visibility changes | `tuning::SoundTuning` gives the buffer depth | `Session::sound_page` |
 | The queue to save | `rules::queue_keep(QueueMoment)` | The session |

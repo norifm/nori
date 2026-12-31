@@ -21,7 +21,7 @@ use crate::{cleared, native, Class, Handles};
 pub(crate) static CLASS: Class = Class {
     name: c"dev/nori/music/playback/MeasureJni",
     methods: &[
-        native!(c"analyses", c"(JJ)J", create_analyses),
+        native!(c"analyses", c"(JJLjava/lang/String;)J", create_analyses),
         native!(c"start", c"(Ldev/nori/music/playback/MeasureBridge;J)J", start),
         native!(c"update", c"(J)V", update),
         native!(c"arrived", c"(J)V", arrived),
@@ -62,11 +62,19 @@ pub(crate) fn measuring<'a>(h: jlong) -> Option<&'a Measuring> {
 /// AutoMix's analyses over `current`'s client (a `CurrentClient.uniffiCloneHandle()`, taken over) and the
 /// queue session `session` (`crate::kept`), for the player, the measurer and the downloads; Kotlin holds
 /// the handle for the process's life.
-extern "system" fn create_analyses(_: JNIEnv, _: JClass, current: jlong, session: jlong) -> jlong {
+extern "system" fn create_analyses(env: JNIEnv, _: JClass, current: jlong, session: jlong, cache: JString) -> jlong {
     nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
         let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
-        Box::into_raw(Box::new(Measuring { analyses: Analyses::new(move || current.get()), session: crate::kept(session) })) as jlong
+        let client = move || current.get();
+        #[cfg(feature = "neural-beats")]
+        let analyses = Analyses::in_cache(client, crate::string(&env, &cache).map(PathBuf::from));
+        #[cfg(not(feature = "neural-beats"))]
+        let analyses = {
+            let _ = (env, cache);
+            Analyses::new(client)
+        };
+        Box::into_raw(Box::new(Measuring { analyses, session: crate::kept(session) })) as jlong
     })
 }
 

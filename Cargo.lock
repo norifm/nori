@@ -5630,6 +5630,7 @@ dependencies = [
  "rusqlite",
  "sha2 0.11.3",
  "symphonia",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -5880,6 +5881,7 @@ dependencies = [
 name = "nori-player"
 version = "1.4.0-beta.5"
 dependencies = [
+ "bytemuck",
  "ebur128",
  "libc",
  "libm",

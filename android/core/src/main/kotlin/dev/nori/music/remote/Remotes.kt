@@ -20,17 +20,23 @@ import dev.nori.music.ffi.RemotePlayer
 import dev.nori.music.ffi.RemoteShown
 import dev.nori.music.ffi.jamCall
 import dev.nori.music.ffi.Sight
+import dev.nori.music.ffi.plugins.Cast
+import dev.nori.music.ffi.plugins.CastTarget
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Op
 import dev.nori.music.ffi.remote.Reach
 import dev.nori.music.ffi.remote.isGuestKey
 import dev.nori.music.playback.PlaylistJni
 import dev.nori.music.settings.server
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -56,6 +62,19 @@ internal class ForwardedFavorites(private val ready: () -> Boolean, private val 
 
 /** This without its queue's rows, for a question to the core they do not matter to: they would all cross over. */
 internal fun Mirror.bare(): Mirror = copy(rows = emptyList())
+
+/** Seed both values before serving. Cast position updates change neither the outputs nor the volume. */
+internal fun CoroutineScope.followCast(
+    targets: StateFlow<List<CastTarget>>,
+    cast: StateFlow<Cast?>,
+    outputs: (List<CastTarget>) -> Unit,
+    volume: () -> Unit,
+): Job = launch(start = CoroutineStart.UNDISPATCHED) {
+    launch(start = CoroutineStart.UNDISPATCHED) {
+        targets.collect { dev.nori.music.logged("remote outputs") { outputs(it) } }
+    }
+    cast.map { it?.volume }.distinctUntilChanged().collect { dev.nori.music.logged("remote volume", volume) }
+}
 
 /**
  * The core's remote control and jams (nori-core remote.rs) for the profile in use. A [Remote] exists only
@@ -142,7 +161,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private val main = SafeHandler()
     /** Calls into the core leave the main thread here, one at a time. */
     private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "nori-remote-calls") } }
-    internal val favoriteCalls by lazy { worker.asCoroutineDispatcher() }
+    internal val calls by lazy { worker.asCoroutineDispatcher() }
     private val discovery by lazy { NsdDiscovery(context) { remote } }
     @Volatile private var remote: Remote? = null
     private var client: Client? = null
@@ -267,13 +286,20 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private val volumeKeys = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
             if (uri != null && uri.lastPathSegment?.startsWith("volume_") != true) return
-            val r = remote ?: return
-            val now = volumePercent(context)?.toUByte()
-            // The core passes on only a volume that moved.
-            work { r.volumeChanged(now) }
+            volumeChanged()
         }
     }
     private var keysWatched = false
+
+    /** A new output can have a different volume. Read it on the worker since it takes two Binder calls. */
+    fun volumeChanged() {
+        if (remote != null) work { remote?.readVolume() }
+    }
+
+    private fun Remote.readVolume() = volumeChanged(nori.plugins.cast.value?.volume ?: audio(context)?.let { a ->
+        val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) null else (a.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).toUByte()
+    })
 
     /** Whether the screen is on, while this device serves: with it off nothing shows anything here. */
     private val screen = object : android.content.BroadcastReceiver() {
@@ -284,30 +310,18 @@ class Remotes(private val context: Context, private val nori: Nori) {
     }
     private var screenWatched = false
 
-    /** Other devices see what plugins here can cast to and the cast's volume; follows them from the first remote on. */
-    private val followsPlugins by lazy {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + dev.nori.music.caught).launch {
-            // What reaches the remote is caught in [work].
-            nori.plugins.castTargets.combine(nori.plugins.cast) { targets, _ -> targets }.collect { targets ->
-                val r = remote ?: return@collect
-                work {
-                    r.outputsChanged(targets.map(::outputOf))
-                    r.volumeChanged(volumePercent(context)?.toUByte())
-                }
-            }
-        }
-    }
+    private var pluginChanges: Job? = null
 
-    private fun outputOf(t: dev.nori.music.ffi.plugins.CastTarget) = dev.nori.music.ffi.remote.CastOutput(t.plugin, t.id, t.name, dev.nori.music.ffi.remote.OutputLook.valueOf(t.look.name))
+    private fun outputOf(t: CastTarget) = dev.nori.music.ffi.remote.CastOutput(t.plugin, t.id, t.name, dev.nori.music.ffi.remote.OutputLook.valueOf(t.look.name))
 
     private fun work(f: () -> Unit) = worker.execute { runCatching(f).onFailure { dev.nori.music.NoriLog.w("remote: ${it.message}") } }
 
-    /** The remote for the profile in use, built when asked for and switched on; null otherwise. Off the main thread. */
     /** Where the music plays (the core's `destination_of`), from [mirror] and [jam] as last shown and this phone's plugin cast [cast]. */
-    fun destination(cast: dev.nori.music.ffi.plugins.Cast?): dev.nori.music.ffi.Destination = dev.nori.music.ffi.destinationOf(
+    fun destination(cast: Cast?): dev.nori.music.ffi.Destination = dev.nori.music.ffi.destinationOf(
         isGuest(), mirror.value?.name, cast?.let { dev.nori.music.ffi.Casting(it.device, it.kind == dev.nori.music.ffi.plugins.CastKind.SINK) }, jam.value?.hosting == true,
     )
 
+    /** The remote for the profile in use, built on demand off the main thread. */
     private fun current(): Remote? = synchronized(this) {
         if (!wanted()) {
             drop()
@@ -318,17 +332,20 @@ class Remotes(private val context: Context, private val nori: Nori) {
             drop()
             val p = nori.settings.effective.value
             val kind = if (isGuest()) DeviceKind.GUEST else deviceKind(context)
-            remote = Remote(c, RemoteMe(deviceName(context), kind), playerFor(c), shown, discovery, nori.sync.syncing)
+            val r = Remote(c, RemoteMe(deviceName(context), kind), playerFor(c), shown, discovery, nori.sync.syncing)
+            remote = r
             client = c
-            if (isGuest()) remote?.let { r -> engine?.follow(r) }
-            if (serving) remote?.serve(p.remoteControl)
-            if (watching) remote?.watch(true)
-            if (sight() != Sight.SCREEN) remote?.sight(sight())
-            if (appShown && p.remoteControl && !isGuest()) remote?.discoverActive(true)
-            // Built while music plays, it hears where the player is now, not at its next change.
-            remote?.let { r -> engine?.remotePlayed(r, volumePercent(context)) }
-            remote?.outputsChanged(nori.plugins.castTargets.value.map(::outputOf))
-            followsPlugins
+            if (isGuest()) engine?.follow(r)
+            pluginChanges = CoroutineScope(calls + dev.nori.music.caught).followCast(
+                nori.plugins.castTargets, nori.plugins.cast,
+                outputs = { r.outputsChanged(it.map(::outputOf)) },
+                volume = { r.readVolume() },
+            )
+            engine?.remotePlayed(r)
+            if (serving) r.serve(p.remoteControl)
+            if (watching) r.watch(true)
+            if (sight() != Sight.SCREEN) r.sight(sight())
+            if (appShown && p.remoteControl && !isGuest()) r.discoverActive(true)
         }
         remote
     }
@@ -347,6 +364,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     private fun drop() {
         val hadRemote = remote != null
+        pluginChanges?.cancel()
+        pluginChanges = null
         remote?.stop()
         remote = null
         client = null
@@ -388,8 +407,11 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private fun watchKeys(on: Boolean) {
         if (on == keysWatched) return
         keysWatched = on
-        if (on) context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, volumeKeys)
-        else context.contentResolver.unregisterContentObserver(volumeKeys)
+        if (on) {
+            context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, volumeKeys)
+            // Catch changes while the playback service was stopped.
+            volumeChanged()
+        } else context.contentResolver.unregisterContentObserver(volumeKeys)
     }
 
     /** Whether the app is on screen; see [sight]. Main thread. */
@@ -435,14 +457,14 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     private val telling = java.util.concurrent.atomic.AtomicBoolean()
 
-    /** The player's state changed: [tell] tells the remote where it is, at the media volume; nothing happens unless a remote exists. */
-    fun played(tell: (Remote, Int?) -> Unit) {
+    /** The player's state changed. The remote already knows the volume. */
+    fun played(tell: (Remote) -> Unit) {
         if (remote == null) return
         // Read as the worker gets to it: one waiting covers what changed since it was asked.
         if (!telling.compareAndSet(false, true)) return
         work {
             telling.set(false)
-            remote?.let { tell(it, volumePercent(context)) }
+            remote?.let(tell)
         }
     }
 
@@ -534,8 +556,6 @@ class Remotes(private val context: Context, private val nori: Nori) {
         }
     }
 
-    /** Asks the host of the jam this phone is a guest in for [song]. */
-
     /** Everything else a screen asks, on the worker; [then] gets the answer back on the main thread. */
     fun <T> ask(f: (Remote) -> T, then: (T) -> Unit = {}) = work {
         val r = current() ?: return@work
@@ -548,7 +568,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Opens a jam; its invite link, or null when one is open or being opened already, or it was ended first. */
     suspend fun jamOpen(along: Boolean = true, askFirst: Boolean = false): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val r = synchronized(this@Remotes) { current() } ?: error("jams are off")
+        val r = current() ?: error("jams are off")
         dev.nori.music.net.lifted { r.jamOpenWith(along, askFirst) }
     }
 
@@ -574,12 +594,6 @@ class Remotes(private val context: Context, private val nori: Nori) {
         fun deviceKind(context: Context): DeviceKind = if (dev.nori.music.isTv(context)) DeviceKind.TV else DeviceKind.PHONE
 
         private fun audio(context: Context) = context.getSystemService(AudioManager::class.java)
-
-        /** What other devices show and set: a plugin's cast's volume while it has one, else the media stream's. */
-        fun volumePercent(context: Context): Int? = Nori.get(context).plugins.cast.value?.volume?.toInt() ?: audio(context)?.let { a ->
-            val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            if (max <= 0) null else a.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
-        }
 
         fun setVolume(context: Context, percent: Int) {
             if (Nori.get(context).plugins.cast.value?.volume != null && Nori.get(context).plugins.castVolumeTook(percent)) return

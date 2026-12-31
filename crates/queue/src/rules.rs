@@ -282,7 +282,7 @@ pub struct SongSteps {
     /// Songs ahead in a shuffled queue wait to be arranged (`Session::arrange`), off the platform's own thread.
     pub arrange: bool,
     pub bridge: BridgeStep,
-    /// Prefetch upcoming songs after this delay (`Client::precache_targets`); nori-engine clients skip it.
+    /// Prefetch upcoming songs after this delay (`Client::precache_now`); nori-engine clients skip it.
     pub precache_after_ms: i64,
     /// The sleep timer's last song: pause at its end.
     pub pause_at_end: bool,

@@ -96,11 +96,11 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun waiting(h: Long): Boolean
     @JvmStatic @CriticalNative external fun networkBack(h: Long)
     /**
-     * Tells [remote] (`Remote.uniffiCloneHandle()`, taken over) where the engine is now, at media [volume] 0 to 100
-     * (-1: none). Not `@CriticalNative`: the remote calls back into Kotlin, and a garbage collection walking
-     * this thread's stack then crashed the app.
+     * Tells [remote] where the engine is now and takes ownership of `Remote.uniffiCloneHandle()`.
+     * Keep ordinary JNI here. The remote calls back into Kotlin, and with `@CriticalNative` a garbage
+     * collection walking this thread's stack crashed the app.
      */
-    @JvmStatic external fun remotePlayed(h: Long, remote: Long, volume: Int)
+    @JvmStatic external fun remotePlayed(h: Long, remote: Long)
     @JvmStatic @CriticalNative external fun chainIn(h: Long): Boolean
     @JvmStatic @CriticalNative external fun onCpu(h: Long): Boolean
     /** Song ms per real ms: the speed times a mix's tempo. */
@@ -434,8 +434,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** The device is on a network again: a song waiting for it is tried now. */
     fun networkBack() = RustPlayerJni.networkBack(h)
     internal var onRemoteStateChanged: (() -> Unit)? = null
-    /** Tells [remote] where the engine is now, at media [volume] 0 to 100 (null: none): the core's `playing`. */
-    internal fun remotePlayed(remote: dev.nori.music.ffi.Remote, volume: Int?) = RustPlayerJni.remotePlayed(h, remote.uniffiCloneHandle(), volume ?: -1)
+    /** Tells [remote] where the engine is now. */
+    internal fun remotePlayed(remote: dev.nori.music.ffi.Remote) = RustPlayerJni.remotePlayed(h, remote.uniffiCloneHandle())
     /** How fast the place moves: the speed times a mix's tempo. */
     val pace: Float get() = RustPlayerJni.pace(h)
     /** Plays along with the jam whose guest [remote] is, while it listens along (the core says when). */

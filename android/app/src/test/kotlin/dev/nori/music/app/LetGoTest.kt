@@ -2,6 +2,13 @@ package dev.nori.music.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingCommand
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +42,27 @@ class LetGoTest {
     }
 
     private fun storeOf(vm: ViewModel) = ViewModelStore().also { it.put("vm", vm) }
+
+    @Test fun `a stopped page gives up its rows only when the activity is released`() = runBlocking {
+        withTimeout(5_000) {
+            val readers = MutableStateFlow(1)
+            val commands = KeptUi.pages(SharingStarted.WhileSubscribed()).command(readers).distinctUntilChanged().produceIn(this)
+            assertEquals(SharingCommand.START, commands.receive())
+            readers.value = 0
+            assertEquals(SharingCommand.STOP, commands.receive())
+            KeptUi.keep("a", ViewModelStore())
+            assertEquals(SharingCommand.STOP_AND_RESET_REPLAY_CACHE, commands.receive())
+            KeptUi.take("a")
+            assertEquals(SharingCommand.STOP, commands.receive())
+            readers.value = 1
+            assertEquals(SharingCommand.START, commands.receive())
+            // A reader still active during destruction keeps its value until it stops.
+            KeptUi.keep("b", ViewModelStore())
+            readers.value = 0
+            assertEquals(SharingCommand.STOP_AND_RESET_REPLAY_CACHE, commands.receive())
+            commands.cancel()
+        }
+    }
 
     @Test fun `the view models go to the screen made in its place, once`() {
         val vm = Ended()

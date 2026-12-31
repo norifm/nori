@@ -821,8 +821,8 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         }
     }
 
-    /** The key [resolve] would give a song that is not downloaded, without building its URL; null for a source not in the profile. */
-    fun streamKey(id: ItemKey): String? = settings.effective.value.let { client.streamKey(id, http.metered, it.wifi.ffi(), it.mobile.ffi()) }
+    /** The stream cache key at the current quality, or null for a source outside this profile. */
+    fun streamKey(id: ItemKey): String? = client.streamKey(id)
 
     private fun SavedQuality.ffi() = StreamQuality(bitRate.coerceAtLeast(0).toUInt(), format)
 

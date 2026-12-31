@@ -1,6 +1,11 @@
 use std::path::PathBuf;
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // Android has understood packed relocations since API 23.
+        println!("cargo:rustc-link-arg-cdylib=-Wl,--pack-dyn-relocs=android");
+    }
+
     // The uniffi scaffolding as `Java_uniffi_Scaffolding_*` JNI functions.
     uniffi_bindgen_kotlin_jni::generate_scaffolding();
 

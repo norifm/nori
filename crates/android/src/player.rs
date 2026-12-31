@@ -70,7 +70,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"waiting", c"(J)Z", waiting),
         native!(c"networkBack", c"(J)V", network_back),
         native!(c"focus", c"(JI)V", focus),
-        native!(c"remotePlayed", c"(JJI)V", remote_played),
+        native!(c"remotePlayed", c"(JJ)V", remote_played),
         native!(c"chainIn", c"(J)Z", chain_in),
         native!(c"onCpu", c"(J)Z", on_cpu),
         native!(c"pace", c"(J)F", pace),
@@ -2084,15 +2084,14 @@ extern "system" fn place_runs(h: jlong) -> jboolean {
     })
 }
 
-/// Tells `remote` (a `Remote.uniffiCloneHandle()`, taken over) where the engine is now, at the media
-/// volume `volume` (0 to 100; -1 where it cannot be set). A plain JNI call, not `@CriticalNative`: the
-/// remote calls back into Kotlin (its `RemoteShown`), which a critical native must never do.
-extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong, volume: jint) {
+/// The engine supplies playback and Android reports volume changes separately. This must be
+/// ordinary JNI because the remote can call back into Kotlin through `RemoteShown`.
+extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong) {
     nori_core::door::door(|| {
         // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
         let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
         let Some(p) = player(h) else { return };
-        remote.played_read(|| p.engine.status_with(|s| nori_engine::core::playing(s, u8::try_from(volume).ok())));
+        remote.played_read(|volume| p.engine.status_with(|s| nori_engine::core::playing(s, volume)));
     })
 }
 /// Whether the sound chain processes the samples.

@@ -69,14 +69,19 @@ fn turning_plugins_back_on_restores_song_preparation() {
     let settings = nori_settings::settings_store::Settings::new();
     settings.open(dir.join("nori.db").to_str().unwrap()).unwrap();
     let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+    let mixing = plugins.mixing();
     settings.edit_by_name("pluginsOff", "true").unwrap();
     plugins.switched();
     plugins.install(&fixture("")).unwrap();
     assert!(plugins.preparing().is_none(), "nothing prepares songs while every plugin is off");
+    assert!(!mixing.refines_analysis() && !mixing.decides_mixes());
 
     settings.edit_by_name("pluginsOff", "false").unwrap();
     plugins.switched();
     assert!(settings.layer().preparing.and_then(|p| p.0.upgrade()).is_some(), "the player can prepare songs again");
+    assert!(mixing.refines_analysis() && mixing.decides_mixes());
+    plugins.turn(FIXTURE.into(), false);
+    assert!(!mixing.refines_analysis() && !mixing.decides_mixes());
 }
 
 /// The song `id` titled `title`, as the profile knows it.

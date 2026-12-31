@@ -192,7 +192,7 @@ fn downloads_and_measuring_over_core() {
     assert!(store.peek("dl-1\u{1f}other:0").is_some());
 
     let path = store.downloaded(&core.download_name(&ItemKey::own("dl-1"))).expect("downloaded");
-    let url = client.resolve(ItemKey::own("dl-1"), true, false).unwrap().url;
+    let url = client.resolve(ItemKey::own("dl-1"), true, nori_core::transport::Network::Unmetered).unwrap().url;
     assert_eq!(std::fs::read(&path).unwrap(), bytes_of(&url), "the whole song, byte for byte");
     let asked: Vec<u64> = audio.requests.lock().iter().map(|r| r.1).collect();
     assert_eq!(asked, [0, LEN as u64 / 2], "taken up where the connection broke");
@@ -234,7 +234,7 @@ fn downloads_and_measuring_over_core() {
     assert!(core.analysis_get(ItemKey::own("m-2")).unwrap().is_none(), "not on the disk: left for later");
     assert!(audio.requests.lock().iter().all(|(u, _)| !u.contains("m-2") && !u.contains("ext-3")), "and never fetched for it");
     // Fetched by the player: measured once whole.
-    let key = client.resolve(ItemKey::own("m-2"), false, client.metered()).unwrap().key;
+    let key = client.resolve(ItemKey::own("m-2"), false, client.network()).unwrap().key;
     let beat = beat_wav();
     let mut w = store.writer(&key).unwrap();
     assert!(w.write(0, &beat));
@@ -360,6 +360,13 @@ impl Shelved {
         Shelved { core, client, analyses, measurer, ids, _dir: dir }
     }
 
+    // Clients with plugin support connect the planner even on an empty installation.
+    fn connect_plugins(&self) -> Arc<nori_plugins::Plugins> {
+        let plugins = nori_plugins::open(self._dir.join("plugins"), self.core.session.settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+        self.core.session.planner.set_mixing(Some(plugins.mixing()));
+        plugins
+    }
+
     /// Songs decoded once those reading them are as they are now.
     fn decoded(&self) -> u64 {
         self.core.session.needs_changed();
@@ -386,6 +393,7 @@ fn songs_are_measured_only_as_far_as_they_are_read() {
     let model = cfg!(feature = "neural-beats");
 
     let s = Shelved::new("read-for", songs(), off);
+    let _plugins = s.connect_plugins();
     let comes = |k: usize| {
         let listening = s.analyses.measure_as_it_comes(&s.ids[k], Some("wav"), true);
         let measured = listening.is_some();
@@ -444,6 +452,7 @@ fn beats_are_read_only_of_songs_that_mix() {
     let read = |s: &Shelved| (s.known(0).2, s.known(1).2);
 
     let s = Shelved::new("album-gapless", songs(), dj);
+    let _plugins = s.connect_plugins();
     assert_eq!((s.decoded(), read(&s)), (2, (false, false)), "an album played gapless is measured, its beats are not read");
     // The two songs measured stay, but the second one mixes now.
     s.core.session.move_range(3, 4, 2);
@@ -925,7 +934,7 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     let net = Arc::new(Flaky::default());
     let d = Downloader::new(client.clone(), net.clone(), store.clone(), analyses.clone());
     let queue = |id: &str| core.download_queue(vec![Song { id: id.into(), title: id.into(), duration: 3, suffix: "mp3".into(), ..Default::default() }]).unwrap();
-    let url = |id: &str| client.resolve(ItemKey::own(id), true, false).unwrap().url;
+    let url = |id: &str| client.resolve(ItemKey::own(id), true, nori_core::transport::Network::Unmetered).unwrap().url;
 
     // Half of it at 320 kbps MP3, then the network gone.
     download_quality(core, 320, "mp3");

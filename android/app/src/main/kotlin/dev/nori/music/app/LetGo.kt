@@ -6,14 +6,18 @@ import android.view.Display
 import androidx.lifecycle.ViewModelStore
 import dev.nori.music.SafeHandler
 import dev.nori.music.data.CoverLoader
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingCommand
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 
 /*
  * The screen let go of while the app is out of sight. The playback service keeps the process, and with it the
  * stopped activity: its pages, their covers and its GPU context, for a screen nobody sees. After
  * [HIDDEN_MS] MainActivity releases itself (Activity.releaseInstance): Android keeps its saved state and makes
- * it anew when the user comes back. The view models wait here for it ([KeptUi]), as through a change of
- * configuration, so the pages come back with what they had read. What a page remembers itself is saved with
- * `rememberKept` (ui/Kept.kt).
+ * it anew when the user comes back. [KeptUi] keeps the view models and their choices. A page with no
+ * readers gives back its rows and reads them again on return. What a page remembers itself is saved
+ * with `rememberKept` (ui/Kept.kt).
  */
 
 /** How long the app is out of sight before its screen is let go of: past a look at another app. */
@@ -61,19 +65,27 @@ private fun taskIdOf(t: ActivityManager.RecentTaskInfo) = if (android.os.Build.V
  * under the same id. Any other start finds them gone. They hold the application, never a screen. Main thread.
  */
 internal object KeptUi {
-    private var id: String? = null
+    private val id = MutableStateFlow<String?>(null)
     private var store: ViewModelStore? = null
+
+    /** Keep a page across rotations and trips back in the stack. Either the reader or the activity
+     * can stop first, so wait for both before clearing the last value. */
+    fun pages(started: SharingStarted) = SharingStarted { subscribers ->
+        started.command(subscribers).combine(id) { command, kept ->
+            if (kept != null && command == SharingCommand.STOP) SharingCommand.STOP_AND_RESET_REPLAY_CACHE else command
+        }
+    }
 
     fun keep(id: String, store: ViewModelStore) {
         if (this.store !== store) drop()
-        this.id = id
         this.store = store
+        this.id.value = id
     }
 
     /** What was kept under [id]; null for another screen's, which stays kept. */
     fun take(id: String?): ViewModelStore? {
-        val kept = store.takeIf { id != null && id == this.id } ?: return null
-        this.id = null
+        val kept = store.takeIf { id != null && id == this.id.value } ?: return null
+        this.id.value = null
         store = null
         return kept
     }
@@ -81,7 +93,7 @@ internal object KeptUi {
     /** The app was swiped away, or started afresh: nobody comes back for them. */
     fun drop() {
         val gone = store
-        id = null
+        id.value = null
         store = null
         gone?.clear()
     }

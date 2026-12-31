@@ -17,7 +17,7 @@ internal object MeasureJni {
      * the queue session [session] (`Nori.sessionHandle`): a handle for the process's life, which the
      * doors below take.
      */
-    @JvmStatic external fun analyses(current: Long, session: Long): Long
+    @JvmStatic external fun analyses(current: Long, session: Long, cache: String?): Long
     /** Makes the measurer, idle until it is asked, asking [bridge], as a handle [stop] takes back; 0 when it could not. */
     @JvmStatic external fun start(bridge: MeasureBridge, analyses: Long): Long
     /** The songs coming up may have changed: the core names them, and the same songs change nothing. */

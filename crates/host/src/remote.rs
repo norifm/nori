@@ -72,7 +72,7 @@ impl Remotes {
     /// Tells the remote (if any) where the engine is now.
     pub fn played(&self, engine: &Engine) {
         let Some(r) = self.get() else { return };
-        r.played_read(|| engine.status_with(|s| self.playing(s)));
+        r.played_read(|_| engine.status_with(|s| self.playing(s)));
     }
 
     /// The playback other devices see, from the engine's status `s`.

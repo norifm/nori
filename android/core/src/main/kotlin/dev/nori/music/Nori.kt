@@ -157,7 +157,9 @@ class Nori private constructor(private val context: Context) {
     val currentClient by lazy { CurrentClient() }
 
     /** AutoMix's analyses over [currentClient] (crates/android measure.rs), for the player, the measurer and the downloads. */
-    val analyses: Long by lazy { dev.nori.music.playback.MeasureJni.analyses(currentClient.uniffiCloneHandle(), sessionHandle) }
+    val analyses: Long by lazy {
+        dev.nori.music.playback.MeasureJni.analyses(currentClient.uniffiCloneHandle(), sessionHandle, context.cacheDir?.path)
+    }
 
     /** The plugin host, under `<filesDir>/plugins`: its kinds are every core's. Opened off the main thread ([warmUp]). */
     val plugins = dev.nori.music.plugins.PluginHost(context, File(context.filesDir, "plugins"), settings, { transport }, { c -> player.plugin(c) }) { press ->
@@ -331,7 +333,7 @@ class Nori private constructor(private val context: Context) {
         if (lazySources.isInitialized()) sources.setStreamLimitMb(settings.effective.value.cacheMb)
     }
 
-    val library = Library(::core, ::client, { coreNow }, { clientNow }, { remotes.favoriteCalls }) { owner, change ->
+    val library = Library(::core, ::client, { coreNow }, { clientNow }, { remotes.calls }) { owner, change ->
         opened?.takeIf { it.client === owner }?.let { downloads.kept(it.core, change) }
     }
     /** The playlist import under way, which goes on while the app is away. */

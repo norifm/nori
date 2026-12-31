@@ -260,9 +260,13 @@ impl Planner {
         }
     }
 
-    /// Whether plugins answer for AutoMix: which songs mix, and what their analyses say.
-    pub fn has_mixing(&self) -> bool {
-        self.mixing.lock().is_some()
+    /// The host stays connected even when every plugin is off.
+    pub fn plugins_decide_mixes(&self) -> bool {
+        self.mixing.lock().as_ref().is_some_and(|m| m.decides_mixes())
+    }
+
+    pub fn plugins_refine_analysis(&self) -> bool {
+        self.mixing.lock().as_ref().is_some_and(|m| m.refines_analysis())
     }
 
     /// Song `song`'s `track` as plugins refine nori's analysis of it; as it is when none does, or what

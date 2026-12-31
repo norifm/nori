@@ -1,5 +1,5 @@
 //! Fetches upcoming songs whole to disk (the songs after the next, which the engine's loader fetches).
-//! The core picks them (`Client::precache_targets`), asked when a song starts or the queue changes
+//! The core picks them (`Client::precache_now`), asked when a song starts or the queue changes
 //! ([`crate::Library::ahead`]), while the network is awake anyway. Kept in a [`Keeping`]: nori-engine's
 //! [`crate::Store`], or a client's cache fed through its [`ByteSource`] (media3 on Android).
 //!
