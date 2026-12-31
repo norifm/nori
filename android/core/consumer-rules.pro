@@ -1,8 +1,16 @@
-# uniffi's generated Kotlin. The native side finds package uniffi by class, method and JVM signature
-# (the Scaffolding natives by their Java_ names; callbacks, lifted results and coroutine wake-ups by
-# GetStaticMethodID), so nothing there, nor any type in those signatures, may be renamed or dropped.
--keep,includedescriptorclasses class uniffi.** { *; }
--keep class dev.nori.music.ffi.** { *; }
+# JNI calls these entry points and names the classes in their signatures. The generated
+# Kotlin records, copy methods and converters used only from Kotlin can still shrink.
+-keep,includedescriptorclasses class uniffi.UniffiKt {
+    static *** uniffi*(...);
+    static *** liftType*(...);
+    static *** callbackInterface*(...);
+}
+-keep,includedescriptorclasses class uniffi.CompleteRustFuture* {
+    void complete(...);
+}
+-keepclasseswithmembernames,includedescriptorclasses class uniffi.Scaffolding {
+    native <methods>;
+}
 
 # The Rust player reaches these by name from native code (crates/android/src/player.rs): the bridge's
 # methods, and a song body's buffer, length, read and close.
