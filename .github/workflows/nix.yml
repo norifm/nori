@@ -23,10 +23,12 @@ jobs:
         run: |
           nix flake check --no-build
           nix eval --json .#checks.x86_64-linux --apply '
-            checks: map (name: {
+            checks: map (name: let package = builtins.getAttr name checks; in {
               check = name;
-              hash = builtins.hashString "sha256" checks.${name}.drvPath;
-            }) (builtins.attrNames checks)
+              hash = builtins.hashString "sha256" package.drvPath;
+            } // (if name == "nori-desktop" then {
+              skia = builtins.substring 0 32 (builtins.baseNameOf package.skia.outPath);
+            } else {})) (builtins.attrNames checks)
           ' > "$RUNNER_TEMP/nix-checks.json"
       - id: flake
         name: Match successful package checks on the merged PR
@@ -44,9 +46,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.evaluate.outputs.checks) }}
-    timeout-minutes: ${{ matrix.verified && 5 || 120 }}
-    # A verified package just needs to seed master's lookup for future PRs.
-    runs-on: ${{ matrix.verified && 'ubuntu-slim' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ matrix.verified && !matrix.skia && 5 || 120 }}
+    runs-on: ${{ matrix.verified && !matrix.skia && 'ubuntu-slim' || 'ubuntu-24.04' }}
     env:
       CHECK: .#checks.x86_64-linux.${{ matrix.check }}
       CACHE_KEY: nix-${{ matrix.check }}-${{ matrix.hash }}
@@ -60,34 +61,40 @@ jobs:
           path: .nix-checked
           key: ${{ env.CACHE_KEY }}
           lookup-only: true
+      # A PR's Skia archive is private to that PR. Even when master accepts its package
+      # result, build a missing archive here from trusted sources for subsequent PRs.
+      - id: package
+        if: "!matrix.verified && steps.cache.outputs.cache-hit != 'true'"
+        run: echo "build=true" >> "$GITHUB_OUTPUT"
+      - id: skia
+        if: matrix.skia && (steps.package.outputs.build || github.ref == 'refs/heads/master')
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/nori-skia
+          key: nix-skia-${{ matrix.skia }}
+          lookup-only: ${{ !steps.package.outputs.build }}
       - uses: actions/checkout@v7
         id: source
-        if: "!matrix.verified && steps.cache.outputs.cache-hit != 'true'"
+        if: steps.package.outputs.build || (steps.skia.outcome == 'success' && steps.skia.outputs.cache-hit != 'true')
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32
         if: steps.source.outcome == 'success'
-      # The runner starts with an empty store. Keep Skia across Nori-only changes.
-      - id: skia
-        if: matrix.check == 'nori-desktop' && steps.source.outcome == 'success'
-        run: |
-          out=$(nix eval --raw "$CHECK.skia.outPath")
-          name=${out##*/}
-          echo "key=nix-skia-${name%%-*}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        if: steps.skia.outputs.key
-        with:
-          path: .nix-skia
-          key: ${{ steps.skia.outputs.key }}
       - name: Restore or build Skia
-        if: steps.skia.outputs.key
+        if: matrix.skia && steps.source.outcome == 'success'
         run: |
-          if ! (test -f .nix-skia && nix-store --import < .nix-skia); then
+          archive="$RUNNER_TEMP/nori-skia"
+          if ! (test -f "$archive" && nix-store --import < "$archive"); then
             out=$(nix build -L --no-link --print-out-paths "$CHECK.skia")
-            nix-store --export "$out" > .nix-skia
+            nix-store --export "$out" > "$archive"
           fi
+      - uses: actions/cache/save@v6
+        if: matrix.skia && steps.source.outcome == 'success' && steps.skia.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/nori-skia
+          key: nix-skia-${{ matrix.skia }}
       - name: Build and check the package
-        if: steps.source.outcome == 'success'
+        if: steps.package.outputs.build
         run: nix build -L --no-link "$CHECK"
       # Master checks the step name and conclusion in this PR's successful Checks run.
       - name: Verified ${{ matrix.hash }} on ${{ github.ref }}

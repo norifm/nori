@@ -137,7 +137,9 @@ Changes to the flake or Nix packaging evaluate the flake and check each Linux pa
 After a merge, master compares each derivation with the one that passed on the merged PR.
 It reuses a result only when GitHub confirms the same repository, PR head, successful Checks
 run and matching package. A cache miss with no matching result builds the package from source.
-A manual run builds every package.
+A manual run builds every package. The checks skip release optimization for both clients.
+Master builds and caches Skia separately when its archive is missing, even if the merged PR
+already verified the desktop package. Other PRs can restore master's archive.
 The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
 packages unchanged. To build both packages locally, run `nix flake check`.
 
