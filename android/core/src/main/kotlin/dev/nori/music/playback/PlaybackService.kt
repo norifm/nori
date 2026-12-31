@@ -299,7 +299,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         nori = Nori.get(this)
-        scrobbler = Scrobbler(nori, scope)
+        scrobbler = Scrobbler(nori, scope) { order, playing ->
+            dev.nori.music.ffi.PlaybackPosition(order, player.currentPosition, player.playbackParameters.speed, playing)
+        }
         meteredNow(nori.http.metered)
         nori.http.watch.follow(network)
         player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState; nori.sync.engine(it) }
@@ -313,6 +315,7 @@ class PlaybackService : MediaLibraryService() {
         // core handed a failure to the bridge.
         offlineBridge = OfflineBridge(this, player, { nori.coreNow }, { nori.client }, nori.session, scope, ::applyEdit, ::skipAfterError)
         player.onBridge = ::bridge
+        player.onSeekLanded = { if (!player.receiving) scrobbler.onSeek(player.isPlaying && player.outputPlaying) }
         player.onOutputPlayingChanged = { on, creditMs -> if (!player.receiving) scrobbler.onPlaying(on && player.isPlaying, creditMs) }
         // Paused a long while: the engine let its output go and opens it again on play. The session stays
         // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process

@@ -377,6 +377,7 @@ impl pipeline::Reading for Reading {
 #[derive(Clone, Default)]
 pub struct Tracks {
     pub list: Vec<Track>,
+    pub positions: Vec<(String, Arc<std::sync::OnceLock<i64>>)>,
     /// Ids that fail to open.
     pub broken: Vec<String>,
     /// Readings entered within a song are not in step with it ([`pipeline::Reading::in_step`]).
@@ -421,6 +422,10 @@ impl DerefMut for Tracks {
 
 impl Songs for Tracks {
     type Reading = Reading;
+
+    fn resume_position(&self, id: &ItemKey) -> Option<Arc<std::sync::OnceLock<i64>>> {
+        self.positions.iter().find(|(key, _)| key == &id.id).map(|(_, pos)| pos.clone())
+    }
 
     fn open(&mut self, key: &ItemKey, from_ms: i64, _patience: crate::pipeline::Patience) -> Result<Reading, (crate::queue::PlaybackError, String)> {
         let id = key.id.as_str();

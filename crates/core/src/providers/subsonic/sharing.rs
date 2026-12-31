@@ -69,7 +69,7 @@ fn share_path(url: &str) -> Option<&str> {
 }
 
 /// `0.64.2 (8a8c0c0)` or `0.63.0-SNAPSHOT` as (major, minor, patch); None when it says no version.
-fn version(v: &str) -> Option<(u32, u32, u32)> {
+pub(super) fn version(v: &str) -> Option<(u32, u32, u32)> {
     let mut parts = v.trim().split(|c: char| !c.is_ascii_digit()).map(str::parse::<u32>);
     Some((parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?))
 }

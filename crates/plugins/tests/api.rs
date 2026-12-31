@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "828c0b308cbf876e5abbb2778e28eb38ebe213fb1488933346b9ca939b46a462");
+const PINNED: (u32, &str) = (10, "51cfc84cf29b09a873cc2d57f2238aaf22ed73d7839bb972911e40746d0aa7c7");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -113,4 +113,63 @@ fn the_receiver_is_isolated_and_stops_with_its_provider() {
     plugins.uninstall(FIXTURE.into());
     assert!(!fifth.active());
     assert_eq!(rx.try_recv(), Ok(5));
+}
+
+#[test]
+fn provider_progress_is_optional_backwards_compatible_and_roundtrips() {
+    use nori_plugins::wit::provider_progress::{Progress, State};
+    use nori_plugins::wit::types::ErrorKind;
+
+    // Older API 10 plugin built before provider-progress, and a current-SDK plugin that omits it.
+    for from in [nori_plugins::testing::before_account_export(), nori_plugins::testing::fixture("rows-only")] {
+        let dir = nori_testdir::TempDir::new("plugins-progress-absent");
+        let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(common::Noted::default()));
+        plugins.install(&from).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        assert!(!plugins.supports_progress(FIXTURE), "{from:?}");
+        let worker = plugins.worker(FIXTURE).expect("it runs");
+        assert!(!worker.supports_progress(), "{from:?}");
+        let saved = nori_tasks::block_on(worker.save_progress(Progress { id: "s1".into(), position_ms: 42_000, state: State::Paused }));
+        assert!(matches!(saved, Some(None)), "{from:?}");
+        assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), None, "{from:?}");
+        let direct = nori_tasks::block_on(worker.call(|s, x| {
+            assert!(x.provider_progress().is_none());
+            let save = x.save_progress(&mut *s, &Progress { id: "s1".into(), position_ms: 42_000, state: State::Playing })?;
+            let resume = x.resume_position(s, "s1")?;
+            Ok((save.is_none(), resume))
+        }));
+        assert_eq!(direct, Some((true, None)), "{from:?}");
+    }
+
+    // Plugin that exports provider-progress: save Playing/Paused/Stopped, clear on Ended, propagate errors.
+    let dir = nori_testdir::TempDir::new("plugins-progress-live");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(common::Noted::default()));
+    plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+    plugins.turn(FIXTURE.into(), true);
+    assert!(plugins.supports_progress(FIXTURE));
+    let worker = plugins.worker(FIXTURE).expect("it runs");
+    assert!(worker.supports_progress());
+
+    assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), None);
+    let saved = nori_tasks::block_on(worker.save_progress(Progress { id: "s1".into(), position_ms: 15_000, state: State::Playing }));
+    assert!(matches!(saved, Some(Some(Ok(())))));
+    assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), Some(15_000));
+
+    let saved = nori_tasks::block_on(worker.save_progress(Progress { id: "s1".into(), position_ms: 30_500, state: State::Paused }));
+    assert!(matches!(saved, Some(Some(Ok(())))));
+    assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), Some(30_500));
+
+    let saved = nori_tasks::block_on(worker.save_progress(Progress { id: "s1".into(), position_ms: 45_000, state: State::Stopped }));
+    assert!(matches!(saved, Some(Some(Ok(())))));
+    assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), Some(45_000));
+
+    let saved = nori_tasks::block_on(worker.save_progress(Progress { id: "s1".into(), position_ms: 180_000, state: State::Ended }));
+    assert!(matches!(saved, Some(Some(Ok(())))));
+    assert_eq!(nori_tasks::block_on(worker.resume_position("s1".into())), None);
+
+    let refused = nori_tasks::block_on(worker.save_progress(Progress { id: "test-refused".into(), position_ms: 1_000, state: State::Paused }));
+    assert!(matches!(refused, Some(Some(Err(e))) if matches!(e.kind, ErrorKind::Refused)));
+
+    plugins.turn(FIXTURE.into(), false);
+    assert!(!plugins.supports_progress(FIXTURE));
 }

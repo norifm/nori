@@ -11,6 +11,7 @@
 //! output cannot. The decoder takes over only at a song boundary or as a paused song plays on.
 
 use nori_player::key::ItemKey;
+use nori_player::pipeline::ProgressState;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -143,9 +144,16 @@ pub enum Event {
     Song { index: usize, seq: Option<u64>, id: ItemKey, jumps: u64 },
     /// The song restarted by itself (repeat one).
     Looped { index: usize, seq: Option<u64>, id: ItemKey, jumps: u64 },
+    /// The outgoing song was left at `ms`, sent before the matching [`Event::Song`],
+    /// [`Event::Looped`], or [`Event::State`] (`State::Ended`), and on shutdown.
+    /// `ended` is true when playback left it naturally (gapless advance, mix handoff,
+    /// repeat-one loop, sleep-timer song end, or natural end) rather than a skip, jump,
+    /// failure, or shutdown.
+    Left { index: usize, seq: Option<u64>, ms: i64, ended: bool },
     /// The position: at the pace of [`Engine::position_updates`], and once when a seek or jump lands.
     /// `jumps`: as [`Event::Song`]'s, so a client knows which of its jumps landed.
-    Position { index: usize, ms: i64, jumps: u64 },
+    /// `seek` distinguishes a manual seek or restart from a periodic reading.
+    Position { index: usize, ms: i64, jumps: u64, seek: bool },
     /// A song would not play, or the output would not open (`id` None).
     Error { id: Option<ItemKey>, kind: PlaybackError, message: String },
     /// The music goes to another output device, by the core's device name.
@@ -990,6 +998,7 @@ struct Parked {
     at: usize,
     ms: i64,
     why: Parking,
+    resume: bool,
 }
 
 enum Parking {
@@ -1001,11 +1010,11 @@ enum Parking {
 
 impl Parked {
     fn chosen(at: usize, ms: i64, id: ItemKey) -> Parked {
-        Parked { at, ms, why: Parking::Chosen(id) }
+        Parked { at, ms, why: Parking::Chosen(id), resume: true }
     }
 
     fn let_go((at, ms): (usize, i64)) -> Parked {
-        Parked { at, ms, why: Parking::LetGo }
+        Parked { at, ms, why: Parking::LetGo, resume: false }
     }
 
     fn is_chosen(&self) -> bool {
@@ -1089,6 +1098,36 @@ struct OffloadRecord {
     seq: u64,
 }
 
+/// The outgoing entry's place captured before a command, failure, or handover replaces it.
+#[derive(Debug, Clone, Copy)]
+struct Leaving {
+    index: usize,
+    seq: Option<u64>,
+    ms: i64,
+    ended: bool,
+}
+
+struct Progress {
+    write: crate::library::ProgressWriter,
+    playing: Option<bool>,
+    next_ms: i64,
+}
+
+impl Progress {
+    // Use existing output wakes only. A parked entry has no progress until it actually plays.
+    fn report(&mut self, now: i64, ms: i64, playing: bool, seek: bool) {
+        if self.playing.is_none() && !playing {
+            return;
+        }
+        if self.playing == Some(playing) && !seek && (!playing || now < self.next_ms) {
+            return;
+        }
+        self.playing = Some(playing);
+        self.next_ms = now + 60_000;
+        (self.write)(ms, if playing { ProgressState::Playing } else { ProgressState::Paused });
+    }
+}
+
 /// What the client was last told, and what it is still to be told.
 #[derive(Default)]
 struct Told {
@@ -1139,6 +1178,15 @@ struct Told {
     followed: Option<Followed>,
     /// The mixes last said ([`Event::Mixes`]); a jump pressed takes them off the status before it is said.
     mixes: (Option<i64>, Option<crate::MixSpan>),
+    /// The reported song (`heard`) has not yet emitted [`Event::Left`].
+    active: bool,
+    /// Outgoing song place captured before a command, failure, or handover overwrote the player.
+    leaving: Option<Leaving>,
+    /// Exact end of the audible CPU period in ms (`position_us + until_next_song_us`) for `heard_seq`.
+    period_end_ms: Option<(Option<u64>, i64)>,
+    /// The currently reported song itself failed during this turn.
+    heard_failed: bool,
+    progress: Option<Progress>,
 }
 
 impl Told {
@@ -1515,7 +1563,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.clock.woke();
         loop {
             match self.rx.try_recv() {
-                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return None,
+                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                    self.shutdown();
+                    return None;
+                }
                 Ok(c) => {
                     if c.pressed() {
                         self.pressed.fetch_sub(1, Ordering::AcqRel);
@@ -1719,6 +1770,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// [`Worker::jump`], the song's server waited for as `patience` says.
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
+        self.open_entry(i, ms, patience, true);
+    }
+
+    fn open_entry(&mut self, i: usize, ms: i64, patience: Patience, resume: bool) {
+        if !self.same_heard(i) {
+            self.capture_leaving(self.now(), false);
+        }
         self.jumped_to = self.seqs.get(i).copied();
         self.jumping = Some((i, ms));
         self.told.title = None;
@@ -1730,7 +1788,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if beside || self.h.trailing.is_some() && !self.p.sink.track.opened() {
                 self.p.sink.track.beside(Some(Beside::Soon));
             }
-            self.p.jump_with(i, ms, patience);
+            self.p.open_entry(i, ms, patience, resume);
             if beside {
                 self.p.resume();
             }
@@ -1745,7 +1803,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.handed_over();
             let off = self.off.as_mut().expect("offload is wanted only with an offload output");
             let playing = off.playing() || going;
-            let i = off.start(i, ms, patience, &mut self.p.tracks, &self.p.queue);
+            let i = off.start(i, ms, resume, patience, &mut self.p.tracks, &self.p.queue);
             if playing {
                 off.play();
             }
@@ -1754,7 +1812,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.queue.moved_to(i);
         } else {
             self.leave_offload();
-            self.p.jump_with(i, ms, patience);
+            self.p.open_entry(i, ms, patience, resume);
         }
         self.restore_sleep_timer();
         self.jumping = None;
@@ -1856,6 +1914,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Offloaded song `i` failed for its bytes at `ms`: the CPU takes the place and the failure rules
     /// decide; nothing follows it when `last`.
     fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool, alternate: Option<String>) {
+        if self.told.active && self.told.leaving.is_none() && self.told.heard.as_ref().is_some_and(|(h, _)| *h == i) {
+            self.told.leaving = Some(Leaving { index: i, seq: self.told.heard_seq, ms: ms.max(0), ended: false });
+        }
         let playing = self.going();
         self.leave_offload();
         let retry = alternate.is_some() && !last;
@@ -1979,7 +2040,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             st.buffering = s == State::Playing && !self.told.audible;
             st.state = s;
             drop(st);
-            self.report(self.now());
+            let now = self.now();
+            self.report(now);
+            if s == State::Ended {
+                self.say_left_ended(now);
+            } else if s == State::Playing && self.told.heard.is_some() {
+                self.told.active = true;
+            }
             (self.events)(Event::State(s));
         }
     }
@@ -2021,7 +2088,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// After the output was let go, opens the song again where it was; false when it was not let go.
     fn reopen(&mut self) -> bool {
         let Some(p) = self.parked.take_if(|p| !p.is_chosen()) else { return false };
-        self.jump(p.at, p.ms);
+        self.open_entry(p.at, p.ms, Patience::Full, p.resume);
         // Releasing the output during a pause did not start a new play of the song.
         if let (Some(seq), Some(end)) = (self.told.heard_seq, self.told.mixes.0) {
             self.p.restore_mix_in(seq, end);
@@ -2316,9 +2383,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             Command::ParkAt(i, ms) => {
                 self.jumps += 1;
+                let leaving = (!self.same_heard(i)).then(|| self.make_leaving(now, false)).flatten();
                 self.pause(now, 0);
                 self.release();
                 self.set_state(State::Paused);
+                if let Some(l) = leaving {
+                    self.told.leaving.get_or_insert(l);
+                }
                 self.hold(Switched::To(i, ms));
             }
             Command::GoTo(i, ms, kind) => {
@@ -2365,6 +2436,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Replan => self.replan(),
             Command::Measured => self.replan_for_news(),
             Command::QueueChanged => {
+                if self.p.queue.read(Playlist::is_empty) {
+                    self.capture_leaving(now, false);
+                }
                 let heard = self.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
                 self.follow_parked();
@@ -2596,7 +2670,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             (self.events)(Event::State(if playing { State::Playing } else { State::Paused }));
         }
         if let Some(p) = self.parked.as_ref() {
-            (self.events)(Event::Position { index: p.at, ms: p.ms, jumps: self.jumps });
+            (self.events)(Event::Position { index: p.at, ms: p.ms, jumps: self.jumps, seek: false });
         }
         None
     }
@@ -2916,6 +2990,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Song `index` made ready from `ms` while the output waits.
     fn prime(&mut self, index: usize, now: i64, ms: f64) {
+        if !self.same_heard(index) {
+            self.capture_leaving(now, false);
+        }
         (self.dip, self.parked) = (None, None);
         self.faded();
         self.told.title = None;
@@ -3006,6 +3083,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().clone()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
+        }
+        if let Some((i, _)) = self.told.read.as_mut() {
+            *i = crate::offload::follow(&old, &self.seqs, *i);
+        }
+        if let Some(l) = self.told.leaving.as_mut() {
+            if let Some(seq) = l.seq {
+                if let Some(pos) = self.seqs.iter().position(|&n| n == seq) {
+                    l.index = pos;
+                }
+            }
         }
         // The player has already followed the stop to its new index by entry sequence.
         if self.h.at_end.is_some() {
@@ -3294,7 +3381,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if self.join(p.at, p.ms, self.now()) {
                 return;
             }
-            self.jump(p.at, p.ms);
+            self.open_entry(p.at, p.ms, Patience::Full, p.resume);
             return self.resume();
         }
         if self.state() == State::Paused && self.decodes_current() {
@@ -3407,8 +3494,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Switched::ToCpu => return,
         };
         let i = if matches!(s, Switched::Next | Switched::Previous) { self.p.queue.playable(i) } else { i };
-        self.parked = Some(Parked::chosen(i, ms, self.p.id_at(i)));
-        self.told.seek_landed |= matches!(s, Switched::Seek(_));
+        if !matches!(s, Switched::Seek(_)) && !self.same_heard(i) {
+            self.capture_leaving(self.now(), false);
+        }
+        let seek = matches!(s, Switched::Seek(_)) || (matches!(s, Switched::Previous | Switched::To(..)) && i == at && self.same_heard(i));
+        self.parked = Some(Parked { resume: !seek, ..Parked::chosen(i, ms, self.p.id_at(i)) });
+        self.told.seek_landed |= seek;
         // The queue moves now, so a queue saved while paused restores this song.
         if !matches!(s, Switched::Seek(_)) {
             self.p.queue.moved_to(i);
@@ -3489,7 +3580,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn run_switch(&mut self, s: Switched) -> Option<f32> {
         let mut from = None;
         match s {
-            Switched::To(i, ms) if i < self.p.queue.read(|q| q.len()) => self.jump(i, ms),
+            Switched::To(i, ms) if i < self.p.queue.read(|q| q.len()) => {
+                let seek = self.same_heard(i);
+                self.told.seek_landed |= seek;
+                self.open_entry(i, ms, Patience::Full, !seek);
+            }
             Switched::Next => {
                 if let Some(n) = self.p.queue.read(Playlist::next) {
                     self.jump(n, 0);
@@ -3499,6 +3594,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 let has_previous = self.p.queue.read(|q| q.previous().is_some());
                 if previous_restarts(self.position_ms(), has_previous, self.settings.previous_always_skips) {
                     self.seek(0);
+                    self.told.seek_landed = true;
                 } else if let Some(n) = self.p.queue.read(Playlist::previous) {
                     self.jump(n, 0);
                 }
@@ -3544,7 +3640,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn seek(&mut self, ms: i64) {
         self.h.takeover = None;
         match self.chip().and_then(Offload::current) {
-            Some(i) => self.jump(i, ms),
+            Some(i) => self.open_entry(i, ms, Patience::Full, false),
             None => {
                 self.told.title = None;
                 self.p.seek(ms);
@@ -3676,6 +3772,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Following, each start tries a song waited on: said when the wait began.
         let said = self.waiting() && self.following.is_some();
         for (id, kind, message) in std::mem::take(&mut self.p.failures) {
+            if self.told.heard.as_ref().is_some_and(|(_, h)| h == &id) {
+                self.told.heard_failed = true;
+            }
             if said && kind == PlaybackError::Network {
                 continue;
             }
@@ -3695,7 +3794,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.p.sink.track.hand_on();
             }
             match next {
-                Some(n) => self.jump(n, 0),
+                Some(n) => {
+                    if !self.same_heard(n) {
+                        self.capture_leaving(self.now(), true);
+                    }
+                    self.jump(n, 0);
+                }
                 None => {
                     self.p.pause();
                     self.set_state(State::Ended);
@@ -3735,6 +3839,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// (fetched on play), or ended.
     fn stopped_after(&mut self, i: usize) {
         self.p.queue.live.cancel_waiting_next();
+        self.capture_leaving(self.now(), true);
         let next = self.p.queue.read(|q| q.next_of(i, q.repeat()));
         if let Some(n) = next {
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));
@@ -3762,6 +3867,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.failed_offloaded(i, ms, kind, why, stop_after == Some(i), alternate);
             }
             Tail::Then(n, patience) => {
+                if !self.same_heard(n) {
+                    self.capture_leaving(self.now(), true);
+                }
                 self.jump_with(n, 0, patience);
                 if self.state() == State::Playing && !self.playing() {
                     self.go_on();
@@ -3902,7 +4010,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn report(&mut self, now: i64) {
         let was = self.told.output_playing;
         self.told.output_playing = false;
+        let seek = self.told.seek_landed;
         self.report_status(now);
+        if let Some(progress) = &mut self.told.progress {
+            if let Some((_, ms)) = self.told.read {
+                progress.report(now, ms, self.told.output_playing, seek);
+            }
+        }
         let jumps = self.made();
         // Say the song first, so a start belongs to the new entry even after a jump.
         if self.told.output_playing != was || (self.told.output_playing && jumps != self.told.output_playing_jumps) {
@@ -3948,13 +4062,19 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // A place chosen while paused is where the player is, to the screen; a cast's device's
             // place runs on as it plays there.
             let other = another.is_some();
+            let left = self.take_leaving_parked(other);
+            if other {
+                self.told.period_end_ms = None;
+            }
             if let Some(id) = another {
                 self.note_song(i, id);
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
+            let shown_ms = there.map_or(ms, |t| t.1);
+            self.told.read = Some((i, shown_ms));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
             let mut mixes = (None, None);
-            self.write_status(i, there.map_or(ms, |t| t.1), Moment::now(), |s| {
+            self.write_status(i, shown_ms, Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
                 // The place chosen stands: a pause's fade still heard is of the music before it.
@@ -3972,6 +4092,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 (s.mix_in_ms, s.mix_out) = mixes;
             });
             self.say_mixes(mixes);
+            if let Some(l) = left {
+                self.say_left(l);
+            }
             if other {
                 self.say_song(i, false);
             }
@@ -4010,13 +4133,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some(i) = seen.index.or(self.p.current()) else { return };
         let ms = if seen.index.is_some() { seen.ms } else { self.p.position_ms() };
         let other = self.other(i, None);
+        let looped = !other && self.p.loops != self.told.loops;
+        let left = self.take_leaving_cpu(other, looped);
+        if other || looped {
+            self.told.period_end_ms = None;
+        }
         if other {
             self.note_song(i, self.p.id_at(i));
         }
-        let looped = !other && self.p.loops != self.told.loops;
         self.told.loops = self.p.loops;
         let mixing = self.p.mixing();
-
         let mix_from = self.p.mix_from();
         let mix_position_ms = self.p.mix_position_ms().unwrap_or(0);
         // The place moves at the speed times the tempo a mix brings the song in at; a song held while it
@@ -4071,7 +4197,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         self.say_mixes(mixes);
         self.say_waits(now, stalled);
-        self.say_changes(now, i, ms, other, looped, mixing_was, mixing);
+        self.say_changes(now, i, ms, other, looped, left, mixing_was, mixing);
     }
 
     /// Logs playing with no music heard for [`SLOW_MUSIC_MS`], with what the engine holds, and how long
@@ -4100,6 +4226,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some((i, ms, seq)) = self.off.as_mut().and_then(Offload::heard) else { return };
         let other = self.other(i, None);
         let looped = !other && seq != self.record.seq && self.record.seq != 0;
+        let left = self.take_leaving_offload(now, ms, other, looped);
+        if other || looped {
+            self.told.period_end_ms = None;
+        }
         self.record.seq = seq;
         if other {
             self.note_song(i, self.p.id_at(i));
@@ -4142,7 +4272,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             s.compression_db = 0.0;
         });
         self.say_mixes((None, None));
-        self.say_changes(now, i, ms, other, looped, mixing_was, false);
+        self.say_changes(now, i, ms, other, looped, left, mixing_was, false);
     }
 
     /// Where a seek waiting out the switch's dip goes: the status shows it rather than the place the music
@@ -4222,13 +4352,264 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
+    /// Whether queue index `i` is the same entry last reported (`heard` and `heard_seq`).
+    fn same_heard(&self, i: usize) -> bool {
+        self.told.heard.as_ref().is_some_and(|(h, _)| *h == i) && self.told.heard_seq == self.seqs.get(i).copied()
+    }
+
+    /// Last position recorded for `index`, without extra clock calls or allocations.
+    fn last_read_ms(&self, index: usize) -> i64 {
+        if let Some((_, ms)) = self.told.read.filter(|&(at, _)| at == index) {
+            return ms.max(0);
+        }
+        let s = self.status.lock();
+        if s.index == Some(index) && s.seq == self.told.heard_seq {
+            return s.position_ms.max(0);
+        }
+        0
+    }
+
+    /// Best known end position in ms for an outgoing entry that finished naturally.
+    fn ended_ms(&self, index: usize, seq: Option<u64>, floor_ms: i64, mixed: bool) -> i64 {
+        if mixed {
+            if let Some(mix) = self.told.mixes.1 {
+                let end = mix.start_ms + mix.length_ms;
+                if end > 0 {
+                    return end.max(floor_ms);
+                }
+            }
+        }
+        if let Some((_, end_ms)) = self.told.period_end_ms.filter(|&(s, end)| s == seq && end > 0) {
+            return end_ms;
+        }
+        if let Some((_, id)) = self.told.heard.as_ref().filter(|(h, _)| *h == index) {
+            let dur = self.p.tracks.about(id).duration_ms;
+            if dur > 0 {
+                return dur.max(floor_ms);
+            }
+        }
+        floor_ms.max(0)
+    }
+
+    /// Current audible position of the outgoing entry `(index, seq)` before it is replaced or stopped.
+    /// `closing`: true on shutdown so offload can read its live count once as it closes.
+    fn live_outgoing_ms(&mut self, now: i64, index: usize, seq: Option<u64>, ended: bool, closing: bool) -> i64 {
+        if let Some(a) = self.away.as_ref() {
+            if let Some(p) = self.parked.as_ref().filter(|p| p.at == index) {
+                return (p.ms + if a.playing { (now - a.since).max(0) } else { 0 }).max(0);
+            }
+        }
+        if let Some(p) = self.parked.as_ref().filter(|p| p.at == index) {
+            return p.ms.max(0);
+        }
+        if self.offloading() {
+            if closing {
+                if let Some((cur, ms)) = self.off.as_mut().and_then(|o| o.leave(now)) {
+                    if cur == index {
+                        return ms.max(0);
+                    }
+                    return self.ended_ms(index, seq, self.last_read_ms(index), false);
+                }
+            }
+            let off_heard = self.off.as_mut().and_then(|o| {
+                let (cur, ms, _) = o.heard()?;
+                Some((cur, ms, o.in_track_us().max(0) / 1000))
+            });
+            if let Some((cur, ms, left_ms)) = off_heard {
+                if cur == index {
+                    if ended {
+                        return (ms + left_ms).max(0);
+                    }
+                    if self.state() == State::Playing {
+                        if let Some((_, said_ms, when, pace)) = self.told.said.filter(|s| s.0 == index) {
+                            let est = said_ms + ((now - when).max(0) as f64 * pace) as i64;
+                            return est.clamp(ms, ms + left_ms).max(0);
+                        }
+                    }
+                    return ms.max(0);
+                }
+                return self.ended_ms(index, seq, self.last_read_ms(index), false);
+            }
+            return self.last_read_ms(index);
+        }
+        if self.p.playing() {
+            self.p.clock(now);
+        }
+        if self.p.mix_from() == Some(index) {
+            if let Some(m) = self.p.mix_position_ms() {
+                return m.max(0);
+            }
+        }
+        if let Some((cur, ms)) = self.shown() {
+            if cur == index && self.p.loops == self.told.loops {
+                if ended && !self.p.ended() {
+                    return self.ended_ms(index, seq, ms.max(0), false);
+                }
+                return ms.max(0);
+            }
+            return self.ended_ms(index, seq, self.last_read_ms(index), false);
+        }
+        if let Some((_, ms)) = self.p.stopped_place().filter(|&(i, _)| i == index) {
+            return ms.max(0);
+        }
+        self.last_read_ms(index)
+    }
+
+    /// Computes [`Leaving`] for the currently reported active entry without storing it.
+    fn make_leaving(&mut self, now: i64, ended: bool) -> Option<Leaving> {
+        if !self.told.active {
+            return None;
+        }
+        let (index, _) = self.told.heard.as_ref()?;
+        let index = *index;
+        let seq = self.told.heard_seq;
+        let ms = self.live_outgoing_ms(now, index, seq, ended, false);
+        Some(Leaving { index, seq, ms, ended })
+    }
+
+    /// Saves the outgoing entry's identity and live position before it is replaced.
+    fn capture_leaving(&mut self, now: i64, ended: bool) {
+        if self.told.leaving.is_some() {
+            return;
+        }
+        self.told.leaving = self.make_leaving(now, ended);
+    }
+
+    /// Resolves the outgoing entry's [`Leaving`] before a parked song replaces `told.heard`.
+    fn take_leaving_parked(&mut self, other: bool) -> Option<Leaving> {
+        self.told.heard_failed = false;
+        if !other || !self.told.active {
+            self.told.leaving = None;
+            return None;
+        }
+        if let Some(l) = self.told.leaving.take() {
+            return Some(l);
+        }
+        let (old_i, _) = self.told.heard.as_ref()?;
+        let old_i = *old_i;
+        Some(Leaving { index: old_i, seq: self.told.heard_seq, ms: self.last_read_ms(old_i), ended: false })
+    }
+
+    /// Resolves the outgoing entry's [`Leaving`] before a CPU song change or loop replaces `told.heard`.
+    fn take_leaving_cpu(&mut self, other: bool, looped: bool) -> Option<Leaving> {
+        let failed = std::mem::take(&mut self.told.heard_failed);
+        if (!other && !looped) || !self.told.active {
+            self.told.leaving = None;
+            return None;
+        }
+        if let Some(l) = self.told.leaving.take() {
+            return Some(l);
+        }
+        let (old_i, _) = self.told.heard.as_ref()?;
+        let old_i = *old_i;
+        let seq = self.told.heard_seq;
+        if failed {
+            return Some(Leaving { index: old_i, seq, ms: self.last_read_ms(old_i), ended: false });
+        }
+        let ms = if self.p.mix_from() == Some(old_i) {
+            self.p.mix_position_ms().unwrap_or_else(|| self.ended_ms(old_i, seq, self.last_read_ms(old_i), true))
+        } else {
+            let mixed = self.status.lock().mixing;
+            self.ended_ms(old_i, seq, self.last_read_ms(old_i), mixed)
+        };
+        Some(Leaving { index: old_i, seq, ms: ms.max(0), ended: true })
+    }
+
+    /// Resolves the outgoing entry's [`Leaving`] before an offload song change or loop replaces `told.heard`.
+    fn take_leaving_offload(&mut self, now: i64, new_ms: i64, other: bool, looped: bool) -> Option<Leaving> {
+        self.told.heard_failed = false;
+        if (!other && !looped) || !self.told.active {
+            self.told.leaving = None;
+            return None;
+        }
+        if let Some(l) = self.told.leaving.take() {
+            return Some(l);
+        }
+        let (old_i, _) = self.told.heard.as_ref()?;
+        let old_i = *old_i;
+        let seq = self.told.heard_seq;
+        let mut floor = self.last_read_ms(old_i);
+        if let Some((_, said_ms, when, pace)) = self.told.said.filter(|s| s.0 == old_i) {
+            let est = said_ms + ((now - when).max(0) as f64 * pace) as i64 - new_ms.max(0);
+            floor = floor.max(est);
+        }
+        let ms = self.ended_ms(old_i, seq, floor, false);
+        Some(Leaving { index: old_i, seq, ms: ms.max(0), ended: true })
+    }
+
+    /// Emits [`Event::Left`] for the song that just finished playing at the end of the queue.
+    fn say_left_ended(&mut self, now: i64) {
+        if !self.told.active {
+            self.told.leaving = None;
+            return;
+        }
+        self.told.active = false;
+        self.told.period_end_ms = None;
+        if let Some(l) = self.told.leaving.take() {
+            self.say_left(l);
+            return;
+        }
+        let Some((index, _)) = self.told.heard.as_ref() else { return };
+        let index = *index;
+        let seq = self.told.heard_seq;
+        let ms = if self.offloading() {
+            self.live_outgoing_ms(now, index, seq, true, false)
+        } else {
+            self.last_read_ms(index)
+        };
+        self.say_left(Leaving { index, seq, ms, ended: true });
+    }
+
+    /// Emits [`Event::Left`] with the final outgoing position before the worker thread exits.
+    fn shutdown(&mut self) {
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            return;
+        }
+        if !self.told.active {
+            self.told.leaving = None;
+            return;
+        }
+        self.told.active = false;
+        self.told.period_end_ms = None;
+        let left = if let Some(l) = self.told.leaving.take() {
+            l
+        } else {
+            let Some((index, _)) = self.told.heard.as_ref() else { return };
+            let index = *index;
+            let seq = self.told.heard_seq;
+            let ms = self.live_outgoing_ms(self.now(), index, seq, false, true);
+            Leaving { index, seq, ms, ended: false }
+        };
+        {
+            let mut s = self.status.lock();
+            if self.pressed.load(Ordering::Acquire) == 0 && s.index == Some(left.index) && s.seq == left.seq {
+                s.position_ms = left.ms;
+            }
+        }
+        self.say_left(left);
+    }
+
+    fn say_left(&mut self, left: Leaving) {
+        let Leaving { index, seq, ms, ended } = left;
+        if let Some(progress) = self.told.progress.take().filter(|p| p.playing.is_some()) {
+            (progress.write)(ms, if ended { ProgressState::Ended } else { ProgressState::Stopped });
+        }
+        (self.events)(Event::Left { index, seq, ms: ms.max(0), ended });
+    }
+
     fn say_song(&mut self, i: usize, looped: bool) {
+        self.told.active = true;
         let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.told.heard_seq);
+        self.told.progress = self.p.tracks.library.progress_writer(&id).map(|write| Progress { write, playing: None, next_ms: 0 });
         (self.events)(if looped { Event::Looped { index: i, seq, id, jumps } } else { Event::Song { index: i, seq, id, jumps } });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn say_changes(&mut self, now: i64, i: usize, ms: i64, other: bool, looped: bool, mixing_was: bool, mixing: bool) {
+    fn say_changes(&mut self, now: i64, i: usize, ms: i64, other: bool, looped: bool, left: Option<Leaving>, mixing_was: bool, mixing: bool) {
+        if let Some(l) = left {
+            self.say_left(l);
+        }
         if other || looped {
             self.say_song(i, looped);
         }
@@ -4278,7 +4659,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Where the music written will move the place away from what was said, it is looked at again. A
         // held song's place is not the music written's.
         if let (Some(o), false) = (off(self.told.said), self.offloading() || self.p.heard().id.is_some()) {
-            let within = self.p.until_next_song_us().map_or(i64::MAX, |u| (u as f64 / self.p.speed().0.max(0.1) as f64) as i64);
+            let until = self.p.until_next_song_us();
+            if let Some(u) = until.filter(|_| !mixing && self.p.current() == Some(i)) {
+                self.told.period_end_ms = Some((self.told.heard_seq, (self.p.position_us() + u) / 1000));
+            }
+            let within = until.map_or(i64::MAX, |u| (u as f64 / self.p.speed().0.max(0.1) as f64) as i64);
             let said_pace = self.told.said.map_or(1.0, |s| s.3);
             let starting = self.told.said.map_or(now, |s| s.2 + PLACE_STARTING_MS);
             self.told.due = self.p.sink.track.leaves(o, said_pace, near, within).map(|us| (now + us / 1000 + 1).max(starting));
@@ -4290,14 +4675,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn say_position(&mut self, now: i64, index: usize, ms: i64) -> bool {
         let jumps = self.made();
         let landed = self.told.landing(jumps);
-        self.told.seek_landed = false;
+        let seek = std::mem::take(&mut self.told.seek_landed);
         let due = self.told.positions.is_some() && self.state() == State::Playing && now >= self.told.next_position;
         if due {
             self.told.next_position = now + self.told.positions.expect("checked");
         }
         if landed || due {
             self.told.landed_jumps = jumps;
-            (self.events)(Event::Position { index, ms, jumps });
+            (self.events)(Event::Position { index, ms, jumps, seek });
         }
         landed || due
     }

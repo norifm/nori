@@ -88,7 +88,7 @@ pub type CallResult<T> = wasmtime::Result<T>;
 /// The plugin API's generated types and calls, for the core's side of an extension point.
 pub mod wit {
     pub use crate::runtime::points::{lifecycle, provider};
-    pub use crate::runtime::{library_index, receiver, types, Exports};
+    pub use crate::runtime::{library_index, provider_progress, receiver, types, Exports};
 }
 
 use nori_player::stage::StageSpec;
@@ -739,6 +739,23 @@ impl Plugins {
     /// The running plugins exporting `point`, in their order; no instance is made for it.
     pub fn extending(&self, point: &str) -> Vec<String> {
         self.running().into_iter().filter(|i| i.manifest.extends(point)).map(|i| i.manifest.id.clone()).collect()
+    }
+
+    /// Whether running plugin `id` exports `provider-progress`, checked from its manifest without
+    /// allocating or starting a worker.
+    pub fn supports_progress(&self, id: &str) -> bool {
+        if self.side.all_off() {
+            return false;
+        }
+        let paused = self.paused.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|p| p == id);
+        if paused {
+            return false;
+        }
+        self.installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|i| i.manifest.id == id && i.enabled && i.runs_here() && i.manifest.extends("provider-progress"))
     }
 
     /// Running plugin `id`'s own instance.

@@ -83,6 +83,7 @@ pub struct Client {
     pub(crate) sync_whole: AtomicBool,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
+    pub(crate) playback_reports: crate::scrobblers::PlaybackReports,
     /// This client, for work that goes on after the call that started it ([`Client::read_soon`]).
     pub(crate) me: std::sync::Weak<Client>,
     /// Told the profile's second address, so covers are keyed alike through both.
@@ -92,7 +93,7 @@ pub struct Client {
 crosses_threads!(Client {
     core, transport, profile, second, chosen_on, choosing, login_asking, login_tried, login_known, nets, lyrics,
     recordings, prefetch, replaying, row_edits, dropped, car, autoeq_fetching, autoeq_failed_ms, labs_failed_ms,
-    kept_checked_ms, favourites_missed, syncing, folder_revision, sync_wanted, sync_asked, sync_whole, scrobbling, me, covers,
+    kept_checked_ms, favourites_missed, syncing, folder_revision, sync_wanted, sync_asked, sync_whole, scrobbling, playback_reports, me, covers,
     #[cfg(not(target_arch = "wasm32"))] guests_songs,
 });
 
@@ -167,7 +168,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        let client = Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), login_asking: Default::default(), login_tried: Default::default(), login_known: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), recordings: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), folder_revision: AtomicU32::new(0), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), sync_whole: AtomicBool::new(false), scrobbling: AtomicBool::new(false) });
+        let client = Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), login_asking: Default::default(), login_tried: Default::default(), login_known: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), recordings: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), folder_revision: AtomicU32::new(0), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), sync_whole: AtomicBool::new(false), scrobbling: AtomicBool::new(false), playback_reports: Default::default() });
         client.covers.serves(&client);
         client
     }

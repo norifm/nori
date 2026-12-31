@@ -63,6 +63,15 @@ mod history {
     });
 }
 
+mod progress {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/playback-progress",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types },
+    });
+}
+pub use progress::exports::nori::plugin::provider_progress;
+
 /// The `account` export, which a plugin built before it lacks.
 const ACCOUNT: &str = "nori:plugin/account@10.0.0";
 
@@ -73,6 +82,7 @@ pub struct Exports {
     listening: Option<history::AccountReads>,
     library: Option<indexing::IndexedLibrary>,
     playlists: Option<playlists::PlaylistEdits>,
+    progress: Option<progress::PlaybackProgress>,
     account_id: Option<TypedFunc<(), (Option<String>,)>>,
 }
 
@@ -85,8 +95,9 @@ impl Exports {
         let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
         let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(&mut *store, &instance)).transpose()?;
         let playlists = store.data().manifest.extends("playlist-rows").then(|| playlists::PlaylistEdits::new(&mut *store, &instance)).transpose()?;
-        let library = store.data().manifest.extends("library-index").then(|| indexing::IndexedLibrary::new(store, &instance)).transpose()?;
-        Ok(Exports { plugin, account_id, listening, library, playlists })
+        let library = store.data().manifest.extends("library-index").then(|| indexing::IndexedLibrary::new(&mut *store, &instance)).transpose()?;
+        let progress = store.data().manifest.extends("provider-progress").then(|| progress::PlaybackProgress::new(store, &instance)).transpose()?;
+        Ok(Exports { plugin, account_id, listening, library, playlists, progress })
     }
 
     pub fn playlist_rows(&self) -> Option<&playlists::exports::nori::plugin::playlist_rows::Guest> {
@@ -95,6 +106,23 @@ impl Exports {
 
     pub fn library_index(&self) -> Option<&library_index::Guest> {
         self.library.as_ref().map(|x| x.nori_plugin_library_index())
+    }
+
+    pub fn provider_progress(&self) -> Option<&provider_progress::Guest> {
+        self.progress.as_ref().map(|x| x.nori_plugin_provider_progress())
+    }
+
+    /// Saves playback progress on the provider's signed-in instance; None without entering
+    /// WebAssembly when the plugin does not extend `provider-progress`.
+    pub fn save_progress(&self, store: &mut Store<Host>, progress: &provider_progress::Progress) -> wasmtime::Result<Option<Result<(), types::Error>>> {
+        self.progress.as_ref().map(|x| x.nori_plugin_provider_progress().call_save_progress(store, progress)).transpose()
+    }
+
+    /// Asks the provider's signed-in instance for a saved resume position in milliseconds; None
+    /// without entering WebAssembly when the plugin does not extend `provider-progress`.
+    pub fn resume_position(&self, store: &mut Store<Host>, id: &str) -> wasmtime::Result<Option<u64>> {
+        let Some(x) = &self.progress else { return Ok(None) };
+        x.nori_plugin_provider_progress().call_resume(store, id)
     }
 
     /// The optional history export shares the provider's signed-in instance.

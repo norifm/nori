@@ -374,6 +374,36 @@ fn change(c: Write) -> Option<w::Change> {
 
 #[async_trait::async_trait]
 impl Provider for PluginProvider {
+    fn saves_progress(&self) -> bool {
+        self.worker.supports_progress()
+    }
+
+    fn resume_position(&self, client: &Client, id: &str, answer: nori_player::pipeline::Resume) {
+        let id = id.to_owned();
+        self.calls(client).while_current().post(move |s, x| {
+            answer.answer(x.resume_position(s, &id)?);
+            Ok(())
+        });
+    }
+
+    fn save_progress(&self, client: &Client, id: &str, ms: u64, state: crate::scrobblers::ProgressState) {
+        use nori_plugins::wit::provider_progress::{Progress, State};
+        use crate::scrobblers::ProgressState;
+        let state = match state {
+            ProgressState::Playing => State::Playing,
+            ProgressState::Paused => State::Paused,
+            ProgressState::Stopped => State::Stopped,
+            ProgressState::Ended => State::Ended,
+        };
+        let progress = Progress { id: id.into(), position_ms: ms, state };
+        self.calls(client).while_current().post(move |s, x| {
+            if let Some(Err(e)) = x.save_progress(s, &progress)? {
+                crate::alog::info(&format!("saving listening progress: {}", net_error(e)));
+            }
+            Ok(())
+        });
+    }
+
     /// As the plugin said when it started ([`Worker::provider_info`]), with nori's proxy field; a provider
     /// saying nothing asks nothing but the proxy, one that didn't answer (it can't start, or trapped)
     /// nothing at all.
@@ -967,6 +997,35 @@ impl nori_plugins::Media for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_progress_roundtrips_through_the_open_profile() {
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+        use crate::scrobblers::ProgressState;
+        let dir = nori_testdir::TempDir::new("provider-progress");
+        let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
+        let (client, _) = crate::client::tests::client(Default::default());
+        let key = crate::ItemKey::own("episode");
+        client.request_resume(&key, || panic!("ordinary playback needs no pending request"));
+        plugins.install(&fixture("")).unwrap();
+        client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
+        client.core.configure_profile(SavedServer {
+            id: "paired".into(), name: "signed in".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        }).unwrap();
+        let resume = |duration| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (request, answer) = nori_player::pipeline::Resume::new(duration, move || tx.send(()).unwrap());
+            client.request_resume(&key, || request);
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            *answer.get().unwrap()
+        };
+        assert!(client.saves_progress(&key));
+        client.save_progress(&key, 41_000, ProgressState::Stopped);
+        assert_eq!(resume(90_000), 41_000);
+        assert_eq!(resume(40_000), 0);
+        client.save_progress(&key, 90_000, ProgressState::Ended);
+        assert_eq!(resume(90_000), 0);
+    }
 
     #[test]
     fn a_paired_profile_opens_after_install_and_refreshes_home_and_account_in_place() {

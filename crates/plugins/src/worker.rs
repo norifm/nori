@@ -303,6 +303,8 @@ impl<R: Send + 'static, F: Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R>
 pub struct Worker {
     jobs: mpsc::Sender<Queued>,
     home: Option<Arc<HomeChoices>>,
+    /// Whether the plugin's manifest exports `provider-progress`; checked before queueing any job.
+    progress: bool,
     opening: Arc<Mutex<Openings>>,
     /// The profile this handle's calls are made for ([`Worker::serving`]).
     serves: Option<Arc<Opening>>,
@@ -331,10 +333,35 @@ impl Worker {
         std::mem::replace(i, choice) != choice
     }
 
+    /// Whether this plugin's manifest exports `provider-progress` (O(1), no locks or worker wakeup).
+    pub fn supports_progress(&self) -> bool {
+        self.progress
+    }
+
+    /// Saves playback progress on the provider's worker. Short-circuits with zero allocations and
+    /// zero worker wakeups when the plugin does not extend `provider-progress` (`Some(None)`).
+    pub async fn save_progress(&self, progress: crate::wit::provider_progress::Progress) -> Option<Option<Result<(), crate::wit::types::Error>>> {
+        if !self.progress {
+            return Some(None);
+        }
+        self.call(move |s, x| x.save_progress(s, &progress)).await
+    }
+
+    /// Asks the provider's worker for a song's saved resume position in milliseconds. Short-circuits
+    /// with zero allocations and zero worker wakeups when the plugin does not extend
+    /// `provider-progress` (`None`).
+    pub async fn resume_position(&self, id: String) -> Option<u64> {
+        if !self.progress {
+            return None;
+        }
+        self.call(move |s, x| x.resume_position(s, &id)).await.flatten()
+    }
+
     /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode. The plugin is
     /// compiled there, before its first call: a caller never waits for it.
     pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
+        let progress = manifest.extends("provider-progress");
         let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
         let (jobs, came) = mpsc::channel::<Queued>();
         let name = format!("plugin {}", manifest.id);
@@ -383,7 +410,7 @@ impl Worker {
                 }) {}
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, home, opening, serves: None, only_current: false, through: None, waiting, ahead: false, info: Arc::default() };
+        let worker = Worker { jobs, home, progress, opening, serves: None, only_current: false, through: None, waiting, ahead: false, info: Arc::default() };
         if provider {
             *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
         }
@@ -709,5 +736,33 @@ mod tests {
         starts.tried(true, now);
         starts.tried(false, now);
         assert!(starts.due(now), "one that started before is tried again at once");
+    }
+
+    #[test]
+    fn progress_calls_short_circuit_without_queueing_when_unsupported() {
+        use crate::wit::provider_progress::{Progress, State};
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let (jobs, came) = mpsc::channel();
+        let worker = Worker {
+            jobs,
+            home: None,
+            progress: false,
+            opening: Arc::default(),
+            serves: None,
+            only_current: false,
+            through: None,
+            waiting: Arc::new(AtomicUsize::new(0)),
+            ahead: false,
+            info: Arc::default(),
+        };
+        assert!(!worker.supports_progress());
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut save = std::pin::pin!(worker.save_progress(Progress { id: "s1".into(), position_ms: 12_345, state: State::Paused }));
+        assert!(matches!(save.as_mut().poll(&mut cx), Poll::Ready(Some(None))));
+        let mut resume = std::pin::pin!(worker.resume_position("s1".into()));
+        assert_eq!(resume.as_mut().poll(&mut cx), Poll::Ready(None));
+        assert!(came.try_recv().is_err(), "no job was queued to wake the worker thread");
     }
 }

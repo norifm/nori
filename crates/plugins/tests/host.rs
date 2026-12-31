@@ -1542,3 +1542,39 @@ fn waiting_for_no_requests_answers_at_once() {
     let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "waited").map(|(_, a)| a.clone());
     assert_eq!(said, Some(vec![u64::MAX.to_string()]));
 }
+
+#[test]
+fn unsupported_or_disabled_progress_does_not_allocate_or_wake_worker() {
+    use nori_plugins::wit::provider_progress::{Progress, State};
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let dir = nori_testdir::TempDir::new("plugins-progress-zero-cost");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.install(&fixture("rows-only")).unwrap();
+    let worker = plugins.worker(ID).unwrap();
+    assert!(!plugins.supports_progress(ID));
+    assert!(!worker.supports_progress());
+
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(allocations(|| {
+        for _ in 0..100 {
+            assert!(!plugins.supports_progress(ID));
+            assert!(!worker.supports_progress());
+            let mut save = std::pin::pin!(worker.save_progress(Progress { id: String::new(), position_ms: 1_000, state: State::Playing }));
+            assert!(matches!(save.as_mut().poll(&mut cx), Poll::Ready(Some(None))));
+            let mut resume = std::pin::pin!(worker.resume_position(String::new()));
+            assert_eq!(resume.as_mut().poll(&mut cx), Poll::Ready(None));
+        }
+    }), 0);
+
+    plugins.install(&fixture("")).unwrap();
+    assert!(plugins.supports_progress(ID));
+    *session.all_off.lock().unwrap() = true;
+    assert_eq!(allocations(|| {
+        for _ in 0..100 {
+            assert!(!plugins.supports_progress(ID));
+        }
+    }), 0);
+}

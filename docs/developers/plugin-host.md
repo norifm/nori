@@ -110,6 +110,19 @@ The host owns song preparation workers. Settings reference them weakly to avoid 
 Dropping `Host` releases discovery, LAN endpoints, audio and casts via `Lan::forget`.
 This happens on disable, uninstall, update or a failed call.
 
+### Saving a listener’s place
+
+A provider can export [`provider-progress`](../../wit/plugin.wit) to save and restore positions in
+milliseconds. Return `none` for a new or finished item. For a fresh start the engine waits for the
+worker’s answer before opening the stream. An explicit seek takes precedence. A failed call or a
+position outside the known duration starts at zero.
+
+The provider receives the outgoing item’s own position on a skip or shutdown. Use `ended` for
+completion and `stopped` to keep a resume point. During playback the engine saves on playback
+changes, seeks and the first existing audio wake after a minute. A sleeping offload device can
+therefore go longer between saves. Keep progress in the listener’s account on the provider’s
+server for cross-device resume. Shutdown queues the last save without waiting for the network.
+
 ### The store, cache and assets
 
 | Directory | Contents | Limit and eviction |

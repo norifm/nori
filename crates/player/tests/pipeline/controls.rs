@@ -20,6 +20,34 @@ fn heard_from(p: &Player, from: u64) -> Vec<i16> {
 }
 
 #[test]
+fn provider_position_precedes_the_first_sample_and_a_seek_overrides_it() {
+    use nori_player::pipeline::Resume;
+    let s = songs(2, 10.0);
+    let mut p = Player::new(queue(&s));
+    let (a, first) = Resume::new(10_000, || {});
+    let (b, next) = Resume::new(10_000, || {});
+    p.tracks.positions = vec![("s0".into(), first), ("s1".into(), next)];
+    p.play_from(0);
+    p.run_for(100);
+    assert_eq!(p.sink.heard_frames, 0);
+    a.answer(Some(4000));
+    p.run_for(1000);
+    assert_eq!(&heard_from(&p, 0)[..200], &s[0][frames(4.0)*2..][..200]);
+    let at = p.sink.heard_frames;
+    p.seek(0);
+    b.answer(Some(7000));
+    p.run_for(9000);
+    assert_eq!(p.current(), Some(0));
+    assert_eq!(&heard_from(&p, at)[..200], &s[0][..200]);
+    p.run_for(2000);
+    assert_eq!(p.current(), Some(1));
+    assert!((7900..8100).contains(&p.position_ms()), "{}", p.position_ms());
+    assert_eq!(&heard_from(&p, at)[frames(10.0)*2..][..200], &s[1][frames(7.0)*2..][..200]);
+    assert!(p.run_to_end(4000));
+    assert!(p.sink.gaps.is_empty() && p.sink.timestamp_jumps == 0);
+}
+
+#[test]
 fn next_previous_start_at_first_sample() {
     let s = songs(3, 10.0);
     let mut p = Player::new(queue(&s));

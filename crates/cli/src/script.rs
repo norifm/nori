@@ -479,7 +479,7 @@ pub fn main(argv: Vec<String>) {
                 Event::Mixes { out: Some(m), .. } => println!("  mixes out at {} for {} ms", clock(m.start_ms), m.length_ms),
                 Event::Mixes { .. } => {}
                 Event::Placed { index, ms } => println!("  {} at {} (another path)", shown(index), clock(ms)),
-                Event::Awake(_) | Event::Following(_) | Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. } => {}
+                Event::Awake(_) | Event::Following(_) | Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. } => {}
             }
         }
     });

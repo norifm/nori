@@ -182,7 +182,7 @@ fn deliver_one(said: Said) {
         Said::Working => return report(crate::phone::REPORT_WORKING, 0, 0, ""),
         Said::Syncing => return report(crate::phone::REPORT_SYNCING, 0, 0, ""),
         // The state events say what these do to the music; the app draws nothing of them.
-        Said::Engine(Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) => return,
+        Said::Engine(Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -348,7 +348,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
             p.jumps = *jumps;
             p.id = c(&id.text());
         }
-        Event::Position { index, ms, jumps } => {
+        Event::Position { index, ms, jumps, .. } => {
             p.kind = REPORT_POSITION;
             p.index = ix(*index);
             p.ms = *ms;
@@ -408,7 +408,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         // Listening along paused or played here, or the host did: the jam's controls are read again.
         Event::Following(_) => p.kind = REPORT_REMOTE,
         Event::Mixes { .. } => p.kind = REPORT_MIX_OUT,
-        Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. } => {}
+        Event::OutputPlaying { .. } | Event::Left { .. } | Event::LongPause | Event::Focus { .. } => {}
     }
 }
 

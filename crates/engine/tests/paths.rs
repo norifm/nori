@@ -86,6 +86,7 @@ fn ramp(frames: usize, bits: u32, seed: i64) -> Vec<i32> {
 
 #[derive(Default)]
 struct Server {
+    resume_ms: Option<u64>,
     playback_copy: Option<Located>,
     download: Mutex<Option<std::path::PathBuf>>,
     /// Switch b to this download just after its first reader selects the Wi-Fi URL.
@@ -179,6 +180,12 @@ impl Read for Breaks {
 struct Songs(Arc<Server>, Vec<(String, String, i64)>, Vec<(String, String, i32)>);
 
 impl Library for Songs {
+    fn request_resume(&self, _: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+        if let Some(ms) = self.0.resume_ms {
+            request().answer(Some(ms));
+        }
+    }
+
     fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
         self.0.playback_copy.clone()
     }
@@ -1524,6 +1531,35 @@ fn offloaded_song_boosted_moves_to_cpu() {
     assert!(s.position_ms >= 4_000 && s.position_ms < 20_000, "from where the ear was: {s:?}");
     let log = app.log();
     assert!(log.iter().any(|l| l.contains("ReplayGain turns it up")), "{log:?}");
+    rig.engine.stop();
+}
+
+#[test]
+fn offload_provider_position_applies_to_the_first_and_next_stream() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 20, 440), mp3(&d, "b", 20, 660));
+    let server = Arc::new(Server { resume_ms: Some(8_000), ..Default::default() });
+    serve(&server, &[("a", &a), ("b", &b)]);
+    let fake = Fake::new(MP3_ONLY);
+    let songs = vec![("a".into(), "mp3".into(), 20_000), ("b".into(), "mp3".into(), 20_000)];
+    let rig = Rig::new(server, songs, app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait(10, |_| fake.calls().iter().filter(|c| **c == Call::EndOfStream).count() == 2));
+    // A packet seek can land a little early. Check the duration from the actual
+    // landing and move the chip just over the first stream's audible boundary.
+    let first = rig.engine.status().position_ms;
+    assert!((7900..=8000).contains(&first), "{first}");
+    let frames: u64 = fake.calls().iter().take_while(|c| **c != Call::EndOfStream)
+        .filter_map(|c| match c { Call::Write(_, frames) => Some(*frames), _ => None }).sum();
+    assert!((frames as i64 + first * 44_100 / 1000 - 20 * 44_100).abs() <= 1152, "{frames} frames from {first} ms");
+    fake.advance(frames + 100);
+    assert!(rig.wait(5, |r| r.heard_song("b")));
+    let second = rig.engine.status().position_ms;
+    assert!((7900..=8010).contains(&second), "{second}");
+    let remaining = (fake.written() - frames) as i64;
+    assert!((remaining + second * 44_100 / 1000 - 20 * 44_100).abs() <= 1152, "{remaining} frames from {second} ms");
+    rig.engine.seek(0);
+    assert!(rig.wait(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Position { ms: 0, seek: true, .. }))));
     rig.engine.stop();
 }
 
