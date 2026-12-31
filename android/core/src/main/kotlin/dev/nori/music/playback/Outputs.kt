@@ -87,11 +87,17 @@ class Outputs(
         if (Build.VERSION.SDK_INT < 30 || !namesAllowed()) return emptyList()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return emptyList()
         val attached = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in BLUETOOTH }
+        val route = liveRoute()
         // Refused when the permission is taken back meanwhile.
         return try {
             adapter.bondedDevices.orEmpty().mapNotNull { d ->
                 val output = attached.firstOrNull { it.address.equals(d.address, ignoreCase = true) }
-                PairedDevice(output?.productName?.toString() ?: d.name.orEmpty(), d.alias ?: return@mapNotNull null, output != null)
+                PairedDevice(
+                    output?.productName?.toString() ?: d.name.orEmpty(),
+                    d.alias ?: return@mapNotNull null,
+                    attached = output != null,
+                    routed = output != null && output.id == route?.id,
+                )
             }
         } catch (e: SecurityException) {
             emptyList()
@@ -117,7 +123,12 @@ class Outputs(
 
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { tell(added, true); refresh(); if (started && added.any { it.type in BLUETOOTH }) readNames() }
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { tell(removed, false); refresh() }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            tell(removed, false)
+            refresh()
+            // Another attached headset may share the departing one's output key.
+            if (started && removed.any { it.type in BLUETOOTH }) readNames()
+        }
     }
 
     /** The plugins hear of output devices plugged in or out (not the speaker and earpiece, there all along). */
@@ -160,8 +171,9 @@ class Outputs(
     @Volatile private var routed: AudioDeviceInfo? = null
 
     fun routedTo(device: AudioDeviceInfo) {
+        val changed = routed?.id != device.id
         routed = device
-        refresh()
+        refresh(routeChanged = changed)
     }
 
     /** A new track opened: until the system says where it goes, the last one's device says nothing of it. */
@@ -175,15 +187,21 @@ class Outputs(
     }
 
     /** Hands the core every output the audio system lists (type and product name) and keeps what it says. */
-    private fun refresh() {
+    private fun refresh(routeChanged: Boolean = false) {
         val devices = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        // Only a live track is routed: Rust releases it, and the device it last had says nothing after that.
-        val routed = routed.takeIf { PlaybackService.track?.track?.state == AudioTrack.STATE_INITIALIZED }
+        val routed = liveRoute()
         val seen = outputsRefresh(settings, devices.map { it.type }, devices.map { it.productName?.toString().orEmpty() }, routed?.type, routed?.productName?.toString().orEmpty(), _known.value, override)
         _current.value = seen.current
         seen.known?.let { _known.value = it }
         _usb.value = seen.usb
+        // Switching between attached headsets can change the alias without changing the output key.
+        if (routeChanged && routed != null && routed.type in BLUETOOTH &&
+            devices.any { it.id != routed.id && it.type in BLUETOOTH && it.productName.toString().trim() == routed.productName.toString().trim() }
+        ) readNames()
     }
+
+    // Only a live track is routed: Rust releases it, and the device it last had says nothing after that.
+    private fun liveRoute() = routed.takeIf { PlaybackService.track?.track?.state == AudioTrack.STATE_INITIALIZED }
 
     companion object {
         /** The name nori_player::outputs::SPEAKER gives the phone's own speaker, read once. */
