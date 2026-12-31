@@ -155,8 +155,12 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
     buildFeatures { compose = true; buildConfig = true }
 
-    // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries' other ones would only add weight.
-    androidResources { localeFilters += listOf("en", "es", "pl", "b+zh+Hans", "b+zh+Hant", "zh-rCN", "zh-rTW", "zh-rHK") }
+    androidResources {
+        // Keep only nori's locales, including the regional names libraries use for Chinese.
+        localeFilters += listOf("en", "es", "pl", "b+zh+Hans", "b+zh+Hant", "zh-rCN", "zh-rTW", "zh-rHK")
+        // Android can map the fonts from the APK. Inflated copies outlive the activity.
+        noCompress += "ttf"
+    }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
