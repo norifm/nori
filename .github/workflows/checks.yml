@@ -79,7 +79,8 @@ jobs:
   rust:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
-    # Split long runs by target. Keep focused checks on one runner.
+    # A nextest filter selects what runs, not what Cargo compiles. Match each
+    # target to the archive built for it, even when only a few crates run.
     strategy:
       fail-fast: false
       matrix:
@@ -89,7 +90,10 @@ jobs:
               && '[{"shard": 1, "tests": "engine"},
                    {"shard": 2, "tests": "binaries, integration, doctests"},
                    {"shard": 3, "tests": "library"}]'
-              || '[{"shard": 1, "tests": "focused"}]') }}
+              || needs.changes.outputs.tests == 'package(nori-testdir)'
+              && '[{"shard": 2, "tests": "repository, doctests"}]'
+              || '[{"shard": 2, "tests": "focused binaries, integration, doctests"},
+                   {"shard": 3, "tests": "focused library"}]') }}
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
@@ -116,7 +120,7 @@ jobs:
             with:
               name: >-
                 ${{ matrix.shard == 3 && 'workspace-lib'
-                    || matrix.shard == 1 && strategy.job-total > 1 && 'workspace-engine'
+                    || matrix.shard == 1 && 'workspace-engine'
                     || 'workspace-test' }}
           - uses: taiki-e/install-action@v2
             with:
@@ -140,7 +144,7 @@ jobs:
           echo "plugins=plugin-fixture-rust-$target-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       # Only the engine integration binary reads these samples. Focused runs exclude it.
       - id: audio
-        if: matrix.shard == 1 && strategy.job-total > 1
+        if: matrix.shard == 1
         uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
@@ -173,6 +177,7 @@ jobs:
           if [[ $SHARDS -gt 1 ]]; then
             export NORI_TESTED="$HOME/tested.json" NORI_TEST_SHARD="$SHARD"
           fi
+          if [[ $SHARDS == 2 ]]; then export NORI_FOCUSED="$TESTS"; fi
           # A desktop-only edit still needs workspace doctests, but the only remaining
           # nextest package has no dependencies. Avoid compiling unrelated test binaries.
           if [[ $TESTS == 'package(nori-testdir)' ]]; then
@@ -180,10 +185,10 @@ jobs:
           else
             TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
-          if [[ $SHARD == 2 ]]; then
+          if [[ $SHARD == 2 && $SHARDS == 3 ]]; then
             cargo build "${workspace[@]}" --profile test --examples
           fi
-          if [[ $SHARDS == 1 || $SHARD == 2 ]]; then
+          if [[ $SHARD == 2 ]]; then
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           fi
       - if: "!cancelled() && strategy.job-total > 1"
@@ -194,7 +199,7 @@ jobs:
       - uses: ./.github/actions/cargo-cache-save
         with:
           # A focused run builds a part of the workspace.
-          complete: ${{ strategy.job-total > 1 }}
+          complete: ${{ strategy.job-total == 3 || matrix.shard == 3 }}
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -224,18 +229,12 @@ jobs:
           parallel: true
           packages: checks
       - wait: rust
-      - parallel:
-          - uses: ./.github/actions/cargo-cache
-            with:
-              name: desktop-test
-          - uses: taiki-e/install-action@v2
-            with:
-              tool: cargo-nextest
       - id: plugin-key
         env:
           PLUGIN_INPUTS: *plugin-inputs
         run: echo "prefix=plugin-fixture-$(rustc -vV | sha256sum | cut -c1-16)-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
+        background: true
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -243,6 +242,14 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.plugin-key.outputs.prefix }}
+      - parallel:
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: desktop-test
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
+      - wait: plugin-fixture
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - name: Start the X11 and Wayland sessions
@@ -352,12 +359,13 @@ jobs:
         with:
           path: .dev/music
           key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
-      - uses: ./.github/actions/web-toolchain
-        with:
-          compress: false
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: web
+      - parallel:
+          - uses: ./.github/actions/web-toolchain
+            with:
+              compress: false
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: web
       - wait: dev-music
       - if: steps.dev-music.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt
