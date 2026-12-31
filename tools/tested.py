@@ -200,6 +200,20 @@ def dependencies_of(users):
     return below
 
 
+def workspace_checks(mode):
+    """Use the test profile for examples and leave the mobile libraries out of rustdoc."""
+    workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui"]
+    # Only nextest uses the RAM disk. Rustdoc may need to execute binaries in its temporary directory.
+    env = os.environ.copy()
+    env.pop("TMPDIR", None)
+    if mode == "examples-and-docs":
+        subprocess.run(["cargo", "build", *workspace, "--profile", "test", "--examples"], env=env, check=True)
+    elif mode != "docs":
+        raise ValueError(f"Unknown workspace checks: {mode}")
+    subprocess.run(["cargo", "test", *workspace, "--doc", "--exclude", "nori-android", "--exclude", "nori-ios"],
+                   env=env, check=True)
+
+
 def main():
     record, metadata, *args = sys.argv[1:]
     build, options, crates = [], [], None
@@ -222,6 +236,14 @@ def main():
         if built.returncode:
             return built.returncode
         keys = program_keys(json.loads(binaries.read_text()), inputs, dependencies_of(users), crates)
+        if mode := os.getenv("NORI_WORKSPACE_CHECKS"):
+            # nextest reads the listed binaries without taking Cargo's build lock.
+            # Finish both tasks before the workflow saves any artifacts.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                checks = pool.submit(workspace_checks, mode)
+                code = run(metadata, binaries, keys, record, options)
+                checks.result()
+                return code
         return run(metadata, binaries, keys, record, options)
 
 

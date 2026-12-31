@@ -185,14 +185,14 @@ jobs:
           # nextest package has no dependencies. Avoid compiling unrelated test binaries.
           if [[ $TESTS == 'package(nori-testdir)' ]]; then
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
-          else
-            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          fi
-          if [[ $SHARD == 2 && $SHARDS == 3 ]]; then
-            cargo build "${workspace[@]}" --profile test --examples
-          fi
-          if [[ $SHARD == 2 ]]; then
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
+          else
+            # Once the integration binaries are built, run them alongside the remaining Cargo checks.
+            if [[ $SHARD == 2 ]]; then
+              export NORI_WORKSPACE_CHECKS=docs
+              if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
+            fi
+            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
       - if: "!cancelled() && strategy.job-total > 1"
         uses: actions/cache/save@v6
