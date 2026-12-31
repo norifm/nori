@@ -362,30 +362,31 @@ pub fn put_loudness(c: &Connection, song_id: &str, duration_ms: i64, lufs: f32) 
     c.prepare_cached("INSERT OR REPLACE INTO song_loudness(server, song_id, version, duration_ms, lufs) VALUES(sid(), ?1, ?2, ?3, ?4)")?.execute(params![song_id, LOUDNESS_VERSION, duration_ms, lufs]).map(|_| ())
 }
 
-/// A song's integrated loudness, by itself or with the rest of its analysis, whichever was measured last.
-pub fn loudness(c: &Connection, song_id: &str) -> rusqlite::Result<Option<f32>> {
-    let alone = c.prepare_cached("SELECT lufs FROM song_loudness WHERE server=sid() AND song_id=?1 AND version=?2")?.query_row(params![song_id, LOUDNESS_VERSION], |r| r.get(0)).optional()?;
-    match alone {
-        Some(lufs) => Ok(Some(lufs)),
-        None => c.prepare_cached("SELECT lufs FROM track_analysis WHERE server=sid() AND song_id=?1")?.query_row([song_id], |r| r.get(0)).optional(),
+const LOUDNESS: &str =
+    "SELECT duration_ms, lufs FROM song_loudness WHERE server=sid() AND song_id=?1 AND version=?2 \
+     UNION ALL SELECT duration_ms, lufs FROM track_analysis WHERE server=sid() AND song_id=?1 AND analysis_version>=?3";
+
+// The standalone measurement and full analysis can belong to different recordings under the same id.
+fn recording_loudness(st: &mut rusqlite::Statement<'_>, id: &str, ms: i64) -> rusqlite::Result<Option<f32>> {
+    let mut rows = st.query(params![id, LOUDNESS_VERSION, COMPATIBLE_FROM])?;
+    while let Some(r) = rows.next()? {
+        if matches_duration(r.get(0)?, ms) {
+            return r.get(1).map(Some);
+        }
     }
+    Ok(None)
+}
+
+/// Integrated loudness of this recording, measured alone or as part of a full analysis.
+pub fn loudness(c: &Connection, song_id: &str, expected_ms: i64) -> rusqlite::Result<Option<f32>> {
+    let mut st = c.prepare_cached(LOUDNESS)?;
+    recording_loudness(&mut st, song_id, expected_ms)
 }
 
 /// Which songs (id, expected ms or 0) lack their loudness, by itself or in a current analysis.
 pub fn loudness_missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
-    let mut st = c.prepare_cached(
-        "SELECT duration_ms FROM song_loudness WHERE server=sid() AND song_id=?1 AND version=?2 \
-         UNION ALL SELECT duration_ms FROM track_analysis WHERE server=sid() AND song_id=?1 AND analysis_version>=?3",
-    )?;
-    songs.iter().map(|&(id, ms)| {
-        let mut rows = st.query(params![id, LOUDNESS_VERSION, COMPATIBLE_FROM])?;
-        while let Some(r) = rows.next()? {
-            if matches_duration(r.get(0)?, ms) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }).collect()
+    let mut st = c.prepare_cached(LOUDNESS)?;
+    songs.iter().map(|&(id, ms)| recording_loudness(&mut st, id, ms).map(|lufs| lufs.is_none())).collect()
 }
 
 /// Stores a measured song: its analysis ([`put_measured`]) and vocal curve.
