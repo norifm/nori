@@ -46,6 +46,9 @@ jobs:
 
   # Build every check on its own runner. The desktop and CLI builds otherwise compete for four cores.
   build:
+    permissions:
+      contents: read
+      actions: read
     name: build (${{ matrix.check }})
     needs: evaluate
     strategy:
@@ -67,30 +70,43 @@ jobs:
           path: .nix-checked
           key: ${{ env.CACHE_KEY }}
           lookup-only: true
-      # A PR's archives are private to that PR. Even when master accepts its package
-      # result, build a missing archive here from trusted sources for subsequent PRs.
       - id: package
         if: "!matrix.verified && steps.cache.outputs.cache-hit != 'true'"
         run: echo "build=true" >> "$GITHUB_OUTPUT"
-      - id: deps
-        if: steps.package.outputs.build || github.ref == 'refs/heads/master'
+      # Keep the large archives out of the cache shared with Gradle and Cargo.
+      - id: download
+        if: steps.package.outputs.build && matrix.archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          artifact-ids: ${{ matrix.archive }}
+          path: ${{ runner.temp }}/nix-archive
+          merge-multiple: true
+          digest-mismatch: error
+      # Read existing archives during migration. Master can promote its own copy
+      # even when the merged PR already verified the package.
+      - id: legacy
+        if: >-
+          (steps.package.outputs.build && steps.download.outcome != 'success') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master' && !matrix.archive)
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/nori-deps
           key: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
-          lookup-only: ${{ !steps.package.outputs.build }}
       - id: skia
         if: matrix.skia && (steps.package.outputs.build || github.ref == 'refs/heads/master')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/nori-skia
           key: nix-skia-${{ matrix.skia }}
-          lookup-only: ${{ !steps.package.outputs.build && steps.deps.outputs.cache-hit == 'true' }}
+          lookup-only: ${{ !steps.package.outputs.build && matrix.archive != '' }}
       - uses: actions/checkout@v7
         id: source
         if: >-
           steps.package.outputs.build ||
-          (steps.deps.outcome == 'success' && steps.deps.outputs.cache-hit != 'true') ||
+          steps.legacy.outcome == 'success' ||
           (steps.skia.outcome == 'success' && steps.skia.outputs.cache-hit != 'true')
         with:
           persist-credentials: false
@@ -109,19 +125,32 @@ jobs:
         with:
           path: ${{ runner.temp }}/nori-skia
           key: nix-skia-${{ matrix.skia }}
-      - name: Restore or build Rust dependencies
-        if: steps.source.outcome == 'success' && (steps.package.outputs.build || steps.deps.outputs.cache-hit != 'true')
+      - name: Restore Rust dependencies or seed the master archive
+        id: dependencies
+        if: steps.source.outcome == 'success' && (steps.package.outputs.build || steps.legacy.outcome == 'success')
+        env:
+          SEED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         run: |
           archive="$RUNNER_TEMP/nori-deps"
+          if [[ '${{ steps.download.outcome }}' == success ]] && nix-store --import < "$RUNNER_TEMP/nix-archive/nori-deps"; then
+            exit 0
+          fi
+          # A cold PR builds dependencies with the package. Only master needs an export.
           if ! (test -f "$archive" && nix-store --import < "$archive"); then
+            if [[ "$SEED" != true ]]; then exit 0; fi
             out=$(nix build -L --no-link --print-out-paths "$CHECK.deps")
             nix-store --export "$out" > "$archive"
           fi
-      - uses: actions/cache/save@v6
-        if: steps.source.outcome == 'success' && steps.deps.outputs.cache-hit != 'true'
+          echo "upload=$SEED" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.dependencies.outputs.upload == 'true'
+        continue-on-error: true
         with:
+          name: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
           path: ${{ runner.temp }}/nori-deps
-          key: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
       - name: Build and check the package
         if: steps.package.outputs.build
         run: nix build -L --no-link "$CHECK"

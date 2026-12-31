@@ -8,6 +8,33 @@ from unittest.mock import patch
 import ci_nix
 
 
+class DependencyArchives(unittest.TestCase):
+    def test_only_the_requested_archive_from_checks_on_master_is_shared(self):
+        repository = "norifm/nori"
+        entry = dict(check="nori-desktop", deps="abc")
+        source = dict(id=45, head_branch="master", head_sha="sha", repository_id=1, head_repository_id=1)
+        artifact = dict(name="nix-deps-nori-desktop-abc", id=67, workflow_run=source, expired=False)
+        run = dict(event="push", head_branch="master", head_sha="sha", path=".github/workflows/checks.yml",
+                   repository={"full_name": repository}, head_repository={"full_name": repository})
+
+        def lookup():
+            with patch.object(ci_nix, "github", side_effect=[{"artifacts": [artifact]}, run]):
+                return ci_nix.dependency_archive(entry, repository)
+
+        self.assertEqual(lookup(), {"run": 45, "archive": 67})
+        for record, changes in [
+            (artifact, dict(expired=True, name="nix-deps-nori-desktop-old", workflow_run=None)),
+            (source, dict(head_branch="topic", repository_id=None, head_repository_id=2, head_sha="old")),
+            (run, dict(event="pull_request", head_branch="topic", path=".github/workflows/other.yml",
+                       head_repository={"full_name": "fork/nori"}, repository={"full_name": "other/repo"})),
+        ]:
+            for field, value in changes.items():
+                with self.subTest(field=field, value=value), patch.dict(record, {field: value}):
+                    self.assertEqual(lookup(), {})
+        with patch.object(ci_nix, "github", side_effect=subprocess.TimeoutExpired("gh", 10)), redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_nix.dependency_archive(entry, repository), {})
+
+
 class MergedPackages(unittest.TestCase):
     def setUp(self):
         repo = {"full_name": "norifm/nori"}

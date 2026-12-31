@@ -12,6 +12,28 @@ def github(path):
     return json.loads(result.stdout)
 
 
+def dependency_archive(entry, repository):
+    """Only share archives produced by the Checks workflow on a master push."""
+    name = f"nix-deps-{entry['check']}-{entry['deps']}"
+    try:
+        artifacts = github(f"actions/artifacts?name={name}&per_page=30")
+        for artifact in artifacts["artifacts"]:
+            source = artifact.get("workflow_run")
+            if (artifact["expired"] or artifact["name"] != name or not isinstance(source, dict)
+                    or source.get("head_branch") != "master" or not source.get("repository_id")
+                    or not source.get("id") or source.get("repository_id") != source.get("head_repository_id")):
+                continue
+            run = github(f"actions/runs/{source['id']}")
+            if (run["event"] == "push" and run["head_branch"] == "master"
+                    and run["path"] == ".github/workflows/checks.yml"
+                    and run["head_repository"]["full_name"] == repository
+                    and run["repository"]["full_name"] == repository and run["head_sha"] == source["head_sha"]):
+                return {"archive": artifact["id"], "run": source["id"]}
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        print(f"::warning::Cannot look up {name}. Trying the previous cache or building from source.", file=sys.stderr)
+    return {}
+
+
 def verified_checks(repository, sha, checks):
     """Use only GitHub's job metadata. No file produced by a PR enters the master build."""
     pulls = github(f"commits/{sha}/pulls")
@@ -59,4 +81,7 @@ def plan(checks, env):
 
 
 if __name__ == "__main__":
-    print(json.dumps(plan(json.load(sys.stdin), os.environ), separators=(",", ":")))
+    checks = plan(json.load(sys.stdin), os.environ)
+    for check in checks:
+        check.update(dependency_archive(check, os.environ["GITHUB_REPOSITORY"]))
+    print(json.dumps(checks, separators=(",", ":")))
