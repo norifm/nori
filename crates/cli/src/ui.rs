@@ -3210,6 +3210,14 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let separate = !signing && col.height >= 17;
     let rows = col.height.saturating_sub(if separate { 13 } else { 10 }) as usize;
     let mut sel = app.login.choice;
+    // A reply can insert offers above the cursor or remove the checking row.
+    if let Some(previous) = &app.login.welcome_rows {
+        if sel.at == previous.len() {
+            sel.at = lines.len();
+        } else if let Some(at) = previous.get(sel.at).and_then(|row| lines.iter().position(|line| line == row)) {
+            sel.at = at;
+        }
+    }
     sel.fit(rows, lines.len() + 1);
     let mut y = col.y + 2;
     let groups = if separate {
@@ -3299,6 +3307,7 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     };
     pill(f, continues, words, enabled, app.login.choice.at == lines.len(), t);
     app.hits.push((continues, Hit::Button(Button::WelcomeContinue)));
+    app.login.welcome_rows = Some(lines);
     let keys = if signing { crate::text::welcome_sign_in_keys() } else { crate::text::welcome_keys() };
     let line = add_line(app, keys, t);
     // A hint longer than the column runs on past it, as far as the screen goes.
