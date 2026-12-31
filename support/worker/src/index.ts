@@ -23,6 +23,8 @@ const PRODUCT = "nori-monthly-tip";
 /** What a payment is, on Checkout, receipts and in the dashboard: a voluntary tip, never a purchase, charitable or tax-deductible. */
 const TIP = "Voluntary tip for nori";
 const OPTIONAL = "Tips are optional and don't unlock anything.";
+const CONTACT = "hello@nori.fm";
+const REFUND = "Changed your mind? Write within 14 days for a full refund.";
 /** The Android apps' ids, the only ones the page after Checkout links back to (their `nori://support`). */
 const ANDROID = new Set(["dev.nori.music", "dev.nori.music.nightly", "dev.nori.music.perf", "dev.nori.music.synctest"]);
 
@@ -534,7 +536,10 @@ select.value{border:0;background:none;font-size:15px;text-align:right;cursor:poi
 ${shows}{display:inline}
 .said{text-align:center;color:var(--ink2);font-size:14px}
 .away{margin-top:26px}
-@media (min-width:720px){h1,.line{text-align:center}}
+footer{margin-top:26px;color:var(--ink2);font-size:13px;text-wrap:balance}
+footer a{display:inline-block;padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+footer a:hover{color:var(--ink)}
+@media (min-width:720px){h1,.line,footer{text-align:center}}
 @media (prefers-reduced-motion:reduce){.switch,.switch::after{transition:none}}`, `<main>
 <h1>Support nori</h1>
 <p class="line">nori is and always will be free. ${OPTIONAL}</p>
@@ -552,6 +557,10 @@ ${monthlyRow ? `<div class="foot">${monthlyRow}</div>` : ""}
 ${said && !said.startsWith("At ") ? `<p class="said">${escape(said)}</p>` : ""}
 </form>
 ${signIn ? `<div class="group away"><a class="group-row" href="${escape(signIn)}"><span class="words"><span>Sign in with your email</span><span class="sub">Paid in the app</span></span>${icon("arrow")}</a></div>` : ""}
+<footer>
+<p>${REFUND}</p>
+<a href="mailto:${CONTACT}">${CONTACT}</a> · <a href="https://nori.fm/docs/privacy/">Privacy</a>
+</footer>
 </main>`);
 }
 
