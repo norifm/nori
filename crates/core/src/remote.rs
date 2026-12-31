@@ -3573,16 +3573,17 @@ impl Remote {
 
     /// [`Self::played`], with the playback `read` under the remote's lock: reports from several threads
     /// apply in the order they were read, so an older one never overwrites a newer one.
-    pub fn played_read(self: Arc<Self>, read: impl FnOnce() -> Playing) {
+    /// Platforms that report volume separately can carry the last level into the new sample.
+    pub fn played_read(self: Arc<Self>, read: impl FnOnce(Option<u8>) -> Playing) {
         self.report_playback(None, read);
     }
 
-    fn report_playback(self: Arc<Self>, sampled_at: Option<i64>, read: impl FnOnce() -> Playing) {
+    fn report_playback(self: Arc<Self>, sampled_at: Option<i64>, read: impl FnOnce(Option<u8>) -> Playing) {
         let (publish, started, shown, cancelled, playing, stopped, changed) = {
             let mut i = self.inner.lock();
             // The engine projects its position after acquiring its own lock.
             // Counting that wait as playback again would put every mirror ahead.
-            let playing = read();
+            let playing = read(i.playing.volume);
             let now = sampled_at.unwrap_or_else(|| self.now());
             let started = playing.playing && !i.playing.playing;
             let stopped = !playing.playing && i.playing.playing;
@@ -3748,7 +3749,7 @@ impl Remote {
     /// starting here makes this the active device again.
     pub fn played(self: Arc<Self>, playing: Playing) {
         let now = self.now();
-        self.report_playback(Some(now), || playing);
+        self.report_playback(Some(now), |_| playing);
     }
 
     /// The device is on a network again: a poll that failed is asked again now, not after its wait.
@@ -9761,11 +9762,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_follower_gets_the_volume_reported_between_player_events() {
+        let remote = computer();
+        remote.clone().serve(true);
+        for volume in [Some(80), Some(0), None] {
+            remote.clone().volume_changed(volume);
+            remote.clone().played_read(|last| Playing { playing: true, volume: last, ..Default::default() });
+            remote.freshen();
+            assert_eq!(remote.inner.lock().published.as_ref().unwrap().0.volume, volume);
+        }
+        remote.stop();
+    }
+
+    #[test]
     fn an_engine_read_does_not_count_its_lock_wait_twice() {
         let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
         let sim = Arc::new(nori_tasks::Native::simulated("read-lock", 0).unwrap());
         let remote = Remote::with_tasks(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None, sim.clone());
-        remote.clone().played_read(|| {
+        remote.clone().played_read(|_| {
             // The engine projects the status once it has the lock.
             sim.pass(Duration::from_millis(40));
             Playing { playing: true, rate: 1.25, position_ms: 10_050, ..Default::default() }

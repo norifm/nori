@@ -267,13 +267,17 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private val volumeKeys = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
             if (uri != null && uri.lastPathSegment?.startsWith("volume_") != true) return
-            val r = remote ?: return
-            val now = volumePercent(context)?.toUByte()
-            // The core passes on only a volume that moved.
-            work { r.volumeChanged(now) }
+            volumeChanged()
         }
     }
     private var keysWatched = false
+
+    /** A new output can have a different volume. Read it on the worker since it takes two Binder calls. */
+    fun volumeChanged() {
+        if (remote != null) work { remote?.readVolume() }
+    }
+
+    private fun Remote.readVolume() = volumeChanged(volumePercent(context)?.toUByte())
 
     /** Whether the screen is on, while this device serves: with it off nothing shows anything here. */
     private val screen = object : android.content.BroadcastReceiver() {
@@ -292,7 +296,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
                 val r = remote ?: return@collect
                 work {
                     r.outputsChanged(targets.map(::outputOf))
-                    r.volumeChanged(volumePercent(context)?.toUByte())
+                    r.readVolume()
                 }
             }
         }
@@ -321,12 +325,15 @@ class Remotes(private val context: Context, private val nori: Nori) {
             remote = Remote(c, RemoteMe(deviceName(context), kind), playerFor(c), shown, discovery, nori.sync.syncing)
             client = c
             if (isGuest()) remote?.let { r -> engine?.follow(r) }
+            // Report the level and position before a peer can ask for the first time.
+            remote?.let { r ->
+                r.readVolume()
+                engine?.remotePlayed(r)
+            }
             if (serving) remote?.serve(p.remoteControl)
             if (watching) remote?.watch(true)
             if (sight() != Sight.SCREEN) remote?.sight(sight())
             if (appShown && p.remoteControl && !isGuest()) remote?.discoverActive(true)
-            // Built while music plays, it hears where the player is now, not at its next change.
-            remote?.let { r -> engine?.remotePlayed(r, volumePercent(context)) }
             remote?.outputsChanged(nori.plugins.castTargets.value.map(::outputOf))
             followsPlugins
         }
@@ -388,8 +395,11 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private fun watchKeys(on: Boolean) {
         if (on == keysWatched) return
         keysWatched = on
-        if (on) context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, volumeKeys)
-        else context.contentResolver.unregisterContentObserver(volumeKeys)
+        if (on) {
+            context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, volumeKeys)
+            // Catch changes while the playback service was stopped.
+            volumeChanged()
+        } else context.contentResolver.unregisterContentObserver(volumeKeys)
     }
 
     /** Whether the app is on screen; see [sight]. Main thread. */
@@ -435,14 +445,14 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     private val telling = java.util.concurrent.atomic.AtomicBoolean()
 
-    /** The player's state changed: [tell] tells the remote where it is, at the media volume; nothing happens unless a remote exists. */
-    fun played(tell: (Remote, Int?) -> Unit) {
+    /** The player's state changed. The remote already knows the volume. */
+    fun played(tell: (Remote) -> Unit) {
         if (remote == null) return
         // Read as the worker gets to it: one waiting covers what changed since it was asked.
         if (!telling.compareAndSet(false, true)) return
         work {
             telling.set(false)
-            remote?.let { tell(it, volumePercent(context)) }
+            remote?.let(tell)
         }
     }
 

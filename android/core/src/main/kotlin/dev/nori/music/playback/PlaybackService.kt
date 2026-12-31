@@ -343,7 +343,13 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             // The device's own sound (a bound profile or AutoEQ curve), or the sound from before it came back.
-            nori.outputs.current.collect { output -> dev.nori.music.logged("output $output") { nori.deviceSound.onOutput(output); pluginMoment() } }
+            nori.outputs.current.collect { output ->
+                dev.nori.music.logged("output $output") {
+                    nori.remotes.volumeChanged()
+                    nori.deviceSound.onOutput(output)
+                    pluginMoment()
+                }
+            }
         }
         applyAudio(nori.settings.effective.value)
         scope.launch {
