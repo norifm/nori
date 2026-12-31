@@ -462,7 +462,7 @@ impl Fetching {
     }
 
     /// Wakes the engine through its clock, which a test's clock waits on.
-    fn wake(&self, engine: &Thread) {
+    pub(crate) fn wake(&self, engine: &Thread) {
         match &self.clock {
             Some((_, c)) => c.wake(engine),
             None => engine.unpark(),

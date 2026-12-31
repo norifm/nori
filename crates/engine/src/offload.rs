@@ -20,7 +20,7 @@ use nori_player::key::ItemKey;
 use nori_player::queue::PlaybackError;
 use std::collections::VecDeque;
 
-use nori_player::pipeline::{Known, Patience, Queue, Reading, Songs};
+use nori_player::pipeline::{Entry, Known, Patience, Queue, Reading, Songs};
 use nori_player::playlist::Playlist;
 use nori_player::transitions::in_album_order;
 
@@ -385,10 +385,10 @@ enum Writer {
     #[default]
     Empty,
     /// The first song from `from_ms`, opening; placed or handed to the CPU once ready.
-    Starting { index: usize, from_ms: i64, opened: OpenResult },
+    Starting { index: usize, from_ms: i64, opened: Entry<OpenResult> },
     Writing(Writing),
     /// The song after the last written, opened once that one was read to its end.
-    Next(usize, OpenResult, Option<String>),
+    Next(usize, Entry<OpenResult>, Option<String>),
     /// Nothing more: this follows once what was written played.
     Closed(Tail),
 }
@@ -618,7 +618,7 @@ impl Offload {
 
     /// Starts queue index `i` at `from_ms`: empties the track and opens the song as packets, its server
     /// waited for as `patience` says. Whether it plays here is known once open ([`Offload::turn`]).
-    pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, patience: Patience, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
+    pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, resume: bool, patience: Patience, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
         if self.trailing() {
             self.release();
         }
@@ -629,7 +629,11 @@ impl Offload {
         // A skipped song (explicit) gives way to the next that is not.
         let i = queue.playable(i);
         let id = queue.read(|q| q.ids()[i].clone());
-        let opened = tracks.open_packets(&id, from_ms, false, patience);
+        let opened = if resume && from_ms == 0 {
+            Entry::new(tracks, &id, patience, |t| t.open_packets(&id, 0, false, patience))
+        } else {
+            Entry::Open(tracks.open_packets(&id, from_ms, false, patience))
+        };
         self.t.writer = Writer::Starting { index: i, from_ms, opened };
         i
     }
@@ -1237,13 +1241,14 @@ impl Offload {
 
     /// Places the starting song once open on a track for its format, or hands it to the CPU.
     fn begin<L: Library, Q: Queue>(&mut self, tracks: &mut Sources<L>, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Option<Step> {
-        let Writer::Starting { opened, .. } = &mut self.t.writer else { return None };
-        if opened.as_mut().is_ok_and(|r| !r.ready()) {
+        let Writer::Starting { opened, from_ms, .. } = &mut self.t.writer else { return None };
+        let ready = opened.resolve(from_ms, |id, ms, patience| tracks.open_packets(id, ms, false, patience));
+        if ready.is_none_or(|result| result.as_mut().is_ok_and(|r| !r.ready())) {
             self.t.waiting = true;
             return Some(Step::Fine);
         }
         self.t.waiting = false;
-        let Writer::Starting { index: i, from_ms: ms, opened } = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
+        let Writer::Starting { index: i, from_ms: ms, opened: Entry::Open(opened) } = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
         let Ok(mut r) = opened else {
             self.on_cpu = Some(OnCpu::Unread);
             return Some(Step::ToPcm { index: i, ms, refused: false, download: None });
@@ -1384,6 +1389,10 @@ impl Offload {
             }
             let Writer::Next(n, opened, key) = &mut self.t.writer else { return Ok(()) };
             let n = *n;
+            let Some(opened) = opened.resolve(&mut 0, |id, ms, patience| tracks.open_packets(id, ms, false, patience)) else {
+                self.t.waiting = true;
+                return Ok(());
+            };
             if let Ok(r) = opened {
                 if !r.ready() {
                     self.t.waiting = true;
@@ -1421,8 +1430,8 @@ impl Offload {
                     return Ok(());
                 }
             }
-            let Writer::Next(_, Ok(r), _) = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
-            self.out.delay_padding(song.delay, song.padding);
+            let Writer::Next(_, Entry::Open(Ok(r)), _) = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
+            self.out.delay_padding(if song.from_frame > 0 { 0 } else { song.delay }, song.padding);
             self.level_in_band = self.out.song(&song, &id, level);
             let start = self.t.written_frames;
             self.seq += 1;
@@ -1449,7 +1458,12 @@ impl Offload {
 
     fn open_next<L: Library>(&mut self, index: usize, id: &ItemKey, tracks: &mut Sources<L>) {
         let key = tracks.source_key(id);
-        self.t.writer = Writer::Next(index, tracks.open_packets(id, 0, false, Patience::Full), key);
+        let opened = if self.t.placed.back().is_some_and(|p| p.index == index) {
+            Entry::Open(tracks.open_packets(id, 0, false, Patience::Full))
+        } else {
+            Entry::new(tracks, id, Patience::Full, |t| t.open_packets(id, 0, false, Patience::Full))
+        };
+        self.t.writer = Writer::Next(index, opened, key);
     }
 
     /// Nothing more is written; `tail` follows once it played.
@@ -1604,7 +1618,7 @@ impl Offload {
         if gone {
             // If the removed song plays on until a jump, never retry its replacement.
             match &mut self.t.writer {
-                Writer::Starting { opened: Ok(r), .. } | Writer::Writing(Writing { r, .. }) => r.alternate = None,
+                Writer::Starting { opened: Entry::Open(Ok(r)), .. } | Writer::Writing(Writing { r, .. }) => r.alternate = None,
                 Writer::Closed(Tail::Cut { alternate, .. }) => *alternate = None,
                 _ => {}
             }

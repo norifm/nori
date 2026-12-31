@@ -845,6 +845,34 @@ world received-audio {
     export receiver;
 }
 
+/// Optional playback progress sync for providers that save and restore listening positions.
+/// Event-driven: called on playback state transitions and resume lookups rather than polled.
+interface provider-progress {
+    use types.{error};
+
+    enum state {
+        playing,
+        paused,
+        stopped,
+        ended,
+    }
+
+    record progress {
+        id: string,
+        position-ms: u64,
+        state: state,
+    }
+
+    /// Saves the current playback position and state for song `progress.id`.
+    save-progress: func(progress: progress) -> result<_, error>;
+    /// Returns the saved resume position in milliseconds for song `id`, if any.
+    resume: func(id: string) -> option<u64>;
+}
+
+world playback-progress {
+    export provider-progress;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -892,4 +920,5 @@ world current {
     export library-index;
     export playlist-rows;
     export receiver;
+    export provider-progress;
 }

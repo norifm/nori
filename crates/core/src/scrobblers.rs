@@ -601,6 +601,29 @@ impl Client {
     }
 }
 
+pub use nori_player::pipeline::ProgressState;
+
+impl Client {
+    pub fn request_resume(&self, key: &crate::ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+        self.in_song_source(key, |client| {
+            let provider = client.core.provider();
+            if provider.saves_progress() && !self.core.session.listened_along() {
+                provider.resume_position(client, &key.id, request());
+            }
+        });
+    }
+
+    pub fn saves_progress(&self, key: &crate::ItemKey) -> bool {
+        self.in_song_source(key, |client| client.core.provider().saves_progress() && !self.core.session.listened_along()).unwrap_or(false)
+    }
+
+    pub fn save_progress(&self, key: &crate::ItemKey, ms: i64, state: ProgressState) {
+        self.in_song_source(key, |client| {
+            client.core.provider().save_progress(client, &key.id, ms.max(0) as u64, state);
+        });
+    }
+}
+
 enum Listen {
     Playing,
     Stopped { heard_ms: u64, counted_at: Option<i64> },

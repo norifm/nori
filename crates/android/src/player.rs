@@ -1454,6 +1454,16 @@ impl AndroidLibrary {
 }
 
 impl Library for AndroidLibrary {
+    fn progress_writer(&self, id: &ItemKey) -> Option<nori_engine::library::ProgressWriter> {
+        nori_engine::core::progress_writer(&self.current.get()?, id)
+    }
+
+    fn request_resume(&self, id: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+        if let Some(client) = self.current.get() {
+            client.request_resume(id, request);
+        }
+    }
+
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         if is_radio(&id.id) {
             let bytes: Arc<dyn ByteSource> = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
@@ -1628,7 +1638,7 @@ impl Events {
             Event::Placed { index, .. } => (EVENT_PLACED, index as i32, String::new()),
             Event::Error { id, message, .. } => (EVENT_ERROR, -1, match id { None => message, Some(id) => format!("{id}: {message}") }),
             // Kotlin follows the route itself (the track's routing listener).
-            Event::Output { .. } => return,
+            Event::Left { .. } | Event::Output { .. } => return,
             Event::Stopped { .. } => (EVENT_STOPPED, -1, String::new()),
             Event::Buffering(on) => (EVENT_BUFFERING, on as i32, String::new()),
             Event::OutputPlaying { playing, credit_ms, .. } => (EVENT_OUTPUT_PLAYING, if playing { credit_ms.clamp(0, i32::MAX as i64) as i32 } else { -1 }, String::new()),

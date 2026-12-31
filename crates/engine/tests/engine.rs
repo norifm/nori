@@ -86,6 +86,8 @@ impl AsRef<[u8]> for Bytes {
 /// A server with ranges that records each request and its offset.
 #[derive(Default)]
 struct Server {
+    progress: Mutex<Option<Arc<Mutex<Vec<(i64, nori_player::pipeline::ProgressState)>>>>>,
+    resume: Mutex<Option<u64>>,
     playback_copy: Mutex<Option<(String, String)>>,
     files: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
     requests: Mutex<Vec<(String, u64)>>,
@@ -365,6 +367,17 @@ struct Songs {
 }
 
 impl Library for Songs {
+    fn request_resume(&self, _: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+        if let Some(ms) = *self.server.resume.lock() {
+            request().answer(Some(ms));
+        }
+    }
+
+    fn progress_writer(&self, _: &ItemKey) -> Option<nori_engine::library::ProgressWriter> {
+        let saved = self.server.progress.lock().clone()?;
+        Some(Box::new(move |ms, state| saved.lock().push((ms, state))))
+    }
+
     fn playback_copy(&mut self, id: &ItemKey) -> Option<Located> {
         let (original, other) = self.server.playback_copy.lock().clone()?;
         if original != id.id { return None }
@@ -5961,4 +5974,238 @@ fn start_past_the_end_is_heard() {
     let s = rig.engine.status();
     assert!(s.state == State::Playing && !s.buffering, "b is heard: {s:?}, {:?}", rig.events.lock());
     rig.engine.stop();
+}
+
+#[test]
+fn left_reports_outgoing_position_on_skip_dip_and_queue_replacement() {
+    let (a, b) = (music(12.0, 95), music(12.0, 96));
+    let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+    let seqs = rig.queue.lock().seqs().clone();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() >= RATE as usize * 2 * 3));
+
+    // A manual seek reports seek: true on Position and must not emit Event::Left.
+    rig.engine.seek(1_500);
+    assert!(rig.wait_for(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Position { index: 0, seek: true, .. }))));
+    assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Left { .. })), "seek does not leave the song: {:?}", rig.events.lock());
+
+    // Advance ~2s after the seek (to ~3.5s) and skip to b.
+    let (base_a_ms, heard_after_seek) = (rig.engine.status().position_ms, rig.heard.lock().len());
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() >= heard_after_seek + RATE as usize * 2 * 2));
+    let expected_a_ms = base_a_ms + ((rig.heard.lock().len() - heard_after_seek) / 2) as i64 * 1000 / RATE as i64;
+    let jump = rig.engine.skip_to(1, 0);
+    assert!(rig.wait_for(10, |r| r.events.lock().iter().any(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == jump))));
+    {
+        let events = rig.events.lock();
+        let pos = events.iter().position(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == jump)).expect("song b");
+        match events[pos - 1] {
+            Event::Left { index: 0, seq, ms, ended: false } => {
+                assert_eq!(seq, Some(seqs[0]));
+                assert!((ms - expected_a_ms).abs() <= 250, "outgoing a position {ms} ms vs expected {expected_a_ms} ms: {events:?}");
+            }
+            ref other => panic!("expected Event::Left for a right before Song(b), got {other:?} in {events:?}"),
+        }
+    }
+
+    // Play b for ~2s, replace the queue with fresh entries, and jump to index 0.
+    let (base_b_ms, heard_b) = (rig.engine.status().position_ms, rig.heard.lock().len());
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() >= heard_b + RATE as usize * 2 * 2));
+    let expected_b_ms = base_b_ms + ((rig.heard.lock().len() - heard_b) / 2) as i64 * 1000 / RATE as i64;
+    rig.queue.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
+    let replaced_seqs = rig.queue.lock().seqs().clone();
+    assert_ne!(replaced_seqs[0], seqs[0]);
+    rig.engine.queue_changed();
+    let jump2 = rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.events.lock().iter().any(|e| matches!(e, Event::Song { index: 0, seq, jumps, .. } if *seq == Some(replaced_seqs[0]) && *jumps == jump2))));
+    {
+        let events = rig.events.lock();
+        let pos = events.iter().position(|e| matches!(e, Event::Song { index: 0, seq, jumps, .. } if *seq == Some(replaced_seqs[0]) && *jumps == jump2)).expect("new song a");
+        match events[pos - 1] {
+            Event::Left { seq, ms, ended: false, .. } => {
+                assert_eq!(seq, Some(seqs[1]), "must preserve outgoing entry seq across queue replacement");
+                assert!((ms - expected_b_ms).abs() <= 250, "outgoing b position {ms} ms vs expected {expected_b_ms} ms: {events:?}");
+            }
+            ref other => panic!("expected Event::Left for old b right before replacement Song(a), got {other:?} in {events:?}"),
+        }
+    }
+
+    // With a fade dip on skip, Event::Left reflects the position at the bottom of the dip.
+    rig.engine.set_settings(Settings { fade_ms: 200, ..Settings::default() });
+    let (base_dip_ms, heard_dip) = (rig.engine.status().position_ms, rig.heard.lock().len());
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() >= heard_dip + RATE as usize * 2 * 2));
+    let before_dip_ms = base_dip_ms + ((rig.heard.lock().len() - heard_dip) / 2) as i64 * 1000 / RATE as i64;
+    let jump3 = rig.engine.next();
+    assert!(rig.wait_for(10, |r| r.events.lock().iter().any(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == jump3))));
+    {
+        let events = rig.events.lock();
+        let pos = events.iter().position(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == jump3)).expect("song b after dip");
+        match events[pos - 1] {
+            Event::Left { index: 0, seq, ms, ended: false } => {
+                assert_eq!(seq, Some(replaced_seqs[0]));
+                assert!(ms >= before_dip_ms - 150 && ms <= before_dip_ms + 500, "dip outgoing position {ms} ms vs before dip {before_dip_ms} ms");
+            }
+            ref other => panic!("expected Event::Left before dipped Song(b), got {other:?} in {events:?}"),
+        }
+    }
+    rig.engine.stop();
+}
+
+#[test]
+fn left_reports_natural_advance_loop_end_without_polling() {
+    let (a, b) = (music(4.0, 97), music(4.0, 98));
+    let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+    let seqs = rig.queue.lock().seqs().clone();
+    let wakes = Arc::new(AtomicU64::new(0));
+    let count = wakes.clone();
+    rig.engine.on_wake(Some(Box::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    })));
+
+    rig.queue.lock().set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.set_repeat(nori_player::playlist::REPEAT_ONE);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(15, |r| r.events.lock().iter().any(|e| matches!(e, Event::Looped { index: 0, .. }))));
+
+    rig.queue.lock().set_repeat(nori_player::playlist::REPEAT_OFF);
+    rig.engine.set_repeat(nori_player::playlist::REPEAT_OFF);
+    assert!(rig.wait_for(20, Rig::ended), "{:?}", rig.events.lock());
+
+    let before_stop = rig.events.lock().len();
+    rig.engine.stop();
+
+    let events = rig.events.lock();
+    // Loop on a: Left immediately before Looped.
+    let loop_pos = events.iter().position(|e| matches!(e, Event::Looped { index: 0, .. })).expect("looped");
+    match events[loop_pos - 1] {
+        Event::Left { index: 0, seq, ms, ended: true } => {
+            assert_eq!(seq, Some(seqs[0]));
+            assert!((3_900..=4_100).contains(&ms), "loop outgoing ms={ms}: {events:?}");
+        }
+        ref other => panic!("expected Event::Left right before Looped, got {other:?} in {events:?}"),
+    }
+
+    // Gapless a -> b: Left immediately before Song(1).
+    let song_b_pos = events.iter().position(|e| matches!(e, Event::Song { index: 1, .. })).expect("song b");
+    match events[song_b_pos - 1] {
+        Event::Left { index: 0, seq, ms, ended: true } => {
+            assert_eq!(seq, Some(seqs[0]));
+            assert!((3_900..=4_100).contains(&ms), "gapless outgoing ms={ms}: {events:?}");
+        }
+        ref other => panic!("expected Event::Left right before Song(b), got {other:?} in {events:?}"),
+    }
+
+    // Natural queue end on b: Left immediately before State(Ended).
+    let end_pos = events.iter().position(|e| *e == Event::State(State::Ended)).expect("ended");
+    match events[end_pos - 1] {
+        Event::Left { index: 1, seq, ms, ended: true } => {
+            assert_eq!(seq, Some(seqs[1]));
+            assert!((3_900..=4_100).contains(&ms), "natural end outgoing ms={ms}: {events:?}");
+        }
+        ref other => panic!("expected Event::Left right before State(Ended), got {other:?} in {events:?}"),
+    }
+
+    // Shutdown after State(Ended) must not emit a duplicate Event::Left.
+    assert!(!events[before_stop..].iter().any(|e| matches!(e, Event::Left { .. })), "no duplicate Left on shutdown after end: {:?}", &events[before_stop..]);
+    // No periodic position polling occurred (only the initial jump landing).
+    let positions = events.iter().filter(|e| matches!(e, Event::Position { .. })).count();
+    assert!(positions <= 2, "no polling positions: {positions} in {events:?}");
+    let total_wakes = wakes.load(Ordering::Relaxed);
+    assert!(total_wakes < 40, "no extra wakes for Left tracking: {total_wakes} wakes over 12s");
+}
+
+#[test]
+fn left_reports_outgoing_position_on_shutdown() {
+    let a = music(10.0, 99);
+
+    // Idle shutdown emits no Event::Left.
+    let idle = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    idle.engine.stop();
+    assert!(!idle.events.lock().iter().any(|e| matches!(e, Event::Left { .. })), "{:?}", idle.events.lock());
+
+    // Shutdown while playing reports accurate live output clock position.
+    let playing = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let seq_a = playing.queue.lock().seqs()[0];
+    playing.engine.play_at(0, 0);
+    assert!(playing.wait_for(10, |r| r.heard.lock().len() >= RATE as usize * 2 * 2 + RATE as usize));
+    let expected_ms = (playing.heard.lock().len() / 2) as i64 * 1000 / RATE as i64;
+    playing.engine.stop();
+    let left: Vec<_> = playing.events.lock().iter().filter(|e| matches!(e, Event::Left { .. })).cloned().collect();
+    assert_eq!(left.len(), 1, "one Left on playing shutdown: {left:?}");
+    match left[0] {
+        Event::Left { index: 0, seq, ms, ended: false } => {
+            assert_eq!(seq, Some(seq_a));
+            assert!((ms - expected_ms).abs() <= 200, "shutdown position {ms} ms vs heard {expected_ms} ms");
+        }
+        ref other => panic!("unexpected Left: {other:?}"),
+    }
+
+    // Shutdown while paused after a seek reports the paused seek position.
+    let paused = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let seq_p = paused.queue.lock().seqs()[0];
+    paused.engine.play_at(0, 0);
+    assert!(paused.wait_for(10, |r| r.heard.lock().len() >= RATE as usize * 2 * 2));
+    paused.engine.pause_now();
+    assert!(paused.wait_for(5, |r| r.engine.status().state == State::Paused));
+    paused.engine.seek(6_500);
+    assert!(paused.wait_for(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Position { index: 0, ms: 6_500, seek: true, .. }))));
+    paused.engine.stop();
+    let left: Vec<_> = paused.events.lock().iter().filter(|e| matches!(e, Event::Left { .. })).cloned().collect();
+    assert_eq!(left, vec![Event::Left { index: 0, seq: Some(seq_p), ms: 6_500, ended: false }]);
+}
+
+#[test]
+fn left_reports_outgoing_position_on_crossfade_handoff() {
+    let (a, b) = (music(10.0, 101), music(10.0, 102));
+    let rig = Rig::new(&[("a", &a), ("b", &b)], crossfade(4), Settings { crossfade_s: 4, ..Settings::default() });
+    let seqs = rig.queue.lock().seqs().clone();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+    rig.engine.stop();
+
+    let events = rig.events.lock();
+    let song_b_pos = events.iter().position(|e| matches!(e, Event::Song { index: 1, .. })).expect("song b");
+    match events[song_b_pos - 1] {
+        Event::Left { index: 0, seq, ms, ended: true } => {
+            assert_eq!(seq, Some(seqs[0]));
+            assert!((6_000..=10_000).contains(&ms), "crossfade outgoing ms={ms}: {events:?}");
+        }
+        ref other => panic!("expected Event::Left right before crossfaded Song(b), got {other:?} in {events:?}"),
+    }
+    let end_pos = events.iter().position(|e| *e == Event::State(State::Ended)).expect("ended");
+    match events[end_pos - 1] {
+        Event::Left { index: 1, seq, ms, ended: true } => {
+            assert_eq!(seq, Some(seqs[1]));
+            assert!((9_800..=10_200).contains(&ms), "crossfade final song end ms={ms}: {events:?}");
+        }
+        ref other => panic!("expected Event::Left right before State(Ended), got {other:?} in {events:?}"),
+    }
+}
+
+#[test]
+fn provider_progress_uses_existing_wakes_and_an_explicit_zero_seek_wins() {
+    use nori_player::pipeline::ProgressState::*;
+    let a = vec![8000i16; RATE as usize * 2 * 90];
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    *rig.server.progress.lock() = Some(saved.clone());
+    *rig.server.resume.lock() = Some(8_000);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 10));
+    assert!(matches!(saved.lock().as_slice(), [(8000..=8500, Playing)]));
+    rig.server.let_go.reach(1);
+    let sleeps = rig.time.clock.sleeps();
+    rig.run(60_000);
+    let bursts = 60_000_000 / (nori_player::burst::SHORT_BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
+    assert!(rig.time.clock.sleeps() - sleeps <= bursts, "{} wakes in a minute", rig.time.clock.sleeps() - sleeps);
+    assert_eq!(saved.lock().len(), 2);
+    rig.engine.pause_now();
+    rig.run(100);
+    assert!(matches!(saved.lock().last(), Some((77500..=79500, Paused))));
+    rig.engine.seek(0);
+    rig.run(100);
+    assert_eq!(saved.lock().last(), Some(&(0, Paused)));
+    rig.engine.play();
+    rig.run(1_000);
+    rig.engine.stop();
+    assert!(matches!(saved.lock().last(), Some((500..=1500, Stopped))));
 }

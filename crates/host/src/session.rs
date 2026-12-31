@@ -780,6 +780,10 @@ impl Session {
         let heard: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
         let (to, out, tasks) = (heard.clone(), o.out.clone(), o.tasks.clone());
         let events: Events = Box::new(move |e| {
+            // Provider progress has already been posted by the engine, including on shutdown.
+            if matches!(e, Event::Left { .. }) {
+                return;
+            }
             if let Some(parts) = to.get().and_then(std::sync::Weak::upgrade) {
                 let h = Handle(parts);
                 // Even the event task can run after a disconnect and reconnect with the same name.

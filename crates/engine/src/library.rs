@@ -68,9 +68,15 @@ pub struct FromSecond {
     pub bytes: Arc<dyn ByteSource>,
 }
 
+/// A provider's nonblocking writer, bound to the profile and entry that started playback.
+pub type ProgressWriter = Box<dyn Fn(i64, nori_player::pipeline::ProgressState) + Send>;
+
 /// The client's side of the songs.
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
+    fn progress_writer(&self, _id: &ItemKey) -> Option<ProgressWriter> { None }
+    /// Only providers with progress support construct a request. Its answer wakes the engine.
+    fn request_resume(&self, _id: &ItemKey, _request: impl FnOnce() -> nori_player::pipeline::Resume) {}
     /// An alternative recording to open while the queue continues to refer to the selected song.
     fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
         None
@@ -576,6 +582,18 @@ impl<L: Library> Sources<L> {
 
 impl<L: Library> Songs for Sources<L> {
     type Reading = Demuxed;
+
+    fn resume_position(&self, id: &ItemKey) -> Option<Arc<std::sync::OnceLock<i64>>> {
+        let mut position = None;
+        self.library.request_resume(id, || {
+            let fetching = self.fetching.clone();
+            let engine = self.engine.clone();
+            let (request, result) = nori_player::pipeline::Resume::new(self.library.about(id).duration_ms, move || fetching.wake(&engine));
+            position = Some(result);
+            request
+        });
+        position
+    }
 
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> OpenResult {
         self.open_as(id, from_ms, None, patience)

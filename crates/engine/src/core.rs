@@ -392,7 +392,23 @@ pub fn lookup_stream(bytes: Arc<dyn ByteSource>, url: String, resolver: Arc<dyn 
     Located { source, hint: None, duration_ms: None, estimated: false, from_second: None }
 }
 
+pub fn progress_writer(client: &Arc<Client>, id: &ItemKey) -> Option<crate::library::ProgressWriter> {
+    if !client.saves_progress(id) {
+        return None;
+    }
+    let (client, id) = (client.clone(), id.clone());
+    Some(Box::new(move |ms, state| client.save_progress(&id, ms, state)))
+}
+
 impl Library for CoreLibrary {
+    fn progress_writer(&self, id: &ItemKey) -> Option<crate::library::ProgressWriter> {
+        progress_writer(&self.client, id)
+    }
+
+    fn request_resume(&self, id: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+        self.client.request_resume(id, request);
+    }
+
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         self.locate_song(id, true)
     }

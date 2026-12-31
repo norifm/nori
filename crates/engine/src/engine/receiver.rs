@@ -624,7 +624,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if changed || state_changed || l.accepting && self.told.landing(self.jumps) {
                 self.told.seek_landed = false;
                 self.told.landed_jumps = self.jumps;
-                (self.events)(Event::Position { index: *index, ms: *ms, jumps: self.jumps });
+                (self.events)(Event::Position { index: *index, ms: *ms, jumps: self.jumps, seek: false });
             }
         }
         if state_changed {
@@ -743,7 +743,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let timer = self.told.positions.zip(position).map(|(every, (index, ms))| {
             if now >= self.told.next_position {
                 self.told.next_position = now + every;
-                (self.events)(Event::Position { index, ms, jumps: self.jumps });
+                (self.events)(Event::Position { index, ms, jumps: self.jumps, seek: false });
             }
             self.told.next_position - now
         });

@@ -164,6 +164,13 @@ pub trait Provider: Send + Sync {
         Err(NetError::PlaylistReadOnly)
     }
 
+    /// A provider that keeps its own listening positions, independently of scrobbling.
+    fn saves_progress(&self) -> bool { false }
+
+    fn resume_position(&self, _client: &Client, _id: &str, _answer: nori_player::pipeline::Resume) {}
+
+    fn save_progress(&self, _client: &Client, _id: &str, _ms: u64, _state: crate::scrobblers::ProgressState) {}
+
     /// Some servers need to end every announced playback session, even on a short listen.
     fn reports_skips(&self) -> bool {
         false

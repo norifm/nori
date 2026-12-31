@@ -51,6 +51,8 @@ struct Test {
     channel: usize,
     /// The id of the profile open: the song `who` is titled after it, and streams from its address.
     opened: String,
+    /// Saved playback positions by song id and last state (`provider-progress`).
+    progress: std::collections::BTreeMap<String, (u64, nori_plugin_sdk::provider_progress::State)>,
     #[cfg(feature = "library")]
     library: library::Library,
 }
@@ -233,6 +235,24 @@ impl nori_plugin_sdk::Listening for Test {
     fn recent_plays(&mut self) -> Result<Vec<Song>, Error> {
         let play = || Song { duration: 180, artist: CHANNELS[self.channel].0.into(), ..song("Single".into()) };
         Ok(vec![play(), play()])
+    }
+}
+
+impl nori_plugin_sdk::ProviderProgress for Test {
+    fn save_progress(&mut self, progress: nori_plugin_sdk::provider_progress::Progress) -> Result<(), Error> {
+        if progress.id == "test-refused" {
+            return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Refused, detail: "refused".into() });
+        }
+        if matches!(progress.state, nori_plugin_sdk::provider_progress::State::Ended) {
+            self.progress.remove(&progress.id);
+        } else {
+            self.progress.insert(progress.id, (progress.position_ms, progress.state));
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, id: String) -> Option<u64> {
+        self.progress.get(&id).map(|(ms, _)| *ms)
     }
 }
 
@@ -487,7 +507,7 @@ const MANIFEST: Manifest = Manifest {
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
 #[cfg(not(any(feature = "headphones", feature = "usb", feature = "rows-only", feature = "library", feature = "receiver")))]
-nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows);
+nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening, playlist_rows, provider_progress);
 #[cfg(feature = "library")]
 const LIBRARY_MANIFEST: Manifest = Manifest { net: &["allowed.example"], ..Manifest::new("fm.nori.test") };
 #[cfg(feature = "library")]
