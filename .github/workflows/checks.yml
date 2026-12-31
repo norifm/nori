@@ -374,7 +374,15 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
+      # Each module has its own target directory, leaving the default one for Clippy.
+      - name: Start Clippy for the web modules
+        id: web-clippy
+        run: .github/actions/background.sh start web-clippy tools/check.sh web
       - name: Build the web client and prepare the browser checks
+        env:
+          NORI_WEB_SIDE_BY_SIDE: '1'
+          # Limit simultaneous compiler processes on a cold four-core runner.
+          CARGO_BUILD_JOBS: '2'
         run: |
           tools/dev-server.sh &
           server=$!
@@ -383,9 +391,6 @@ jobs:
           web/build.sh --check
           wait "$browser"
           wait "$server"
-      - name: Start Clippy for both web modules
-        id: web-clippy
-        run: .github/actions/background.sh start web-clippy tools/check.sh web
       - run: node --experimental-strip-types --test web/check/*.test.mjs support/worker/test/*.test.mjs
       - name: Sign in and browse the local library in Chrome
         run: |
@@ -394,7 +399,7 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/ -o /dev/null
           node web/check/check.mjs http://127.0.0.1:8080/ browse
-      - name: Clippy, both web modules
+      - name: Wait for web Clippy
         if: ${{ !cancelled() && steps.web-clippy.outcome == 'success' }}
         run: .github/actions/background.sh wait web-clippy
       - uses: ./.github/actions/cargo-cache-save
