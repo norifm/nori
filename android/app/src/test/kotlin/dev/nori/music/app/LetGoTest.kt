@@ -1,5 +1,6 @@
 package dev.nori.music.app
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import dev.nori.music.app.vm.SharedLinks
@@ -98,6 +99,27 @@ class LetGoTest {
             launch(start = CoroutineStart.UNDISPATCHED) { restored.deliver { shown.add(it) } }.cancelAndJoin()
         }
         assertEquals(listOf(album), shown)
+    }
+
+    @Test fun `downloads and search supersede a pending or unfinished share on return`() = runBlocking {
+        for (destination in listOf(LaunchRoute.Downloads, LaunchRoute.Search)) {
+            for (ready in listOf(true, false)) {
+                val links = SharedLinks()
+                val route = mutableStateOf<LaunchRoute?>(null)
+                val album = SharedAt.Here(null, ShareKind.ALBUM, "album", "Name")
+                val answer = CompletableDeferred<SharedAt>()
+                if (ready) answer.complete(album)
+                val lookup = launch(start = CoroutineStart.UNDISPATCHED) { links.resolve { answer.await() } }
+                route.request(destination, links)
+                if (!ready) answer.complete(album)
+                lookup.join()
+
+                val shown = mutableListOf<SharedAt>()
+                launch(start = CoroutineStart.UNDISPATCHED) { links.deliver { shown.add(it) } }.cancelAndJoin()
+                assertSame(destination, route.value)
+                assertTrue("share delivered over $destination (ready=$ready)", shown.isEmpty())
+            }
+        }
     }
 
     @Test fun `a slower first link cannot open over a newer link`() = runBlocking {

@@ -17,10 +17,15 @@ internal class SharedLinks : ViewModel() {
         viewModelScope.launch(caught) { resolve { nori.sharedAt(link) } }
     }
 
+    fun supersede() {
+        latest++
+        pending.value = null
+    }
+
     // Main thread. Let older lookups finish their visitor profile cleanup, but only show the latest link.
     internal suspend fun resolve(lookup: suspend () -> SharedAt?) {
-        val request = ++latest
-        pending.value = null
+        supersede()
+        val request = latest
         val at = lookup()
         if (request == latest) pending.value = at
     }

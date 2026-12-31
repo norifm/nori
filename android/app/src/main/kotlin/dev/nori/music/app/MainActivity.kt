@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
 import dev.nori.music.app.ui.App
+import dev.nori.music.app.vm.SharedLinks
 import dev.nori.music.playback.PlaybackService
 import dev.nori.music.app.ui.LaunchMotion
 import dev.nori.music.app.ui.DriverSide
@@ -51,6 +53,12 @@ sealed interface LaunchRoute {
             else -> Page(route)
         }
     }
+}
+
+/** A newer destination takes precedence over a share still waiting for the screen to resume. */
+internal fun MutableState<LaunchRoute?>.request(route: LaunchRoute, shares: SharedLinks) {
+    shares.supersede()
+    value = route
 }
 
 class MainActivity : ComponentActivity() {
@@ -128,7 +136,7 @@ class MainActivity : ComponentActivity() {
 
     /** The same one App's messages come from: one per activity. */
     private val actions: dev.nori.music.app.vm.ActionsViewModel by viewModels()
-    private val sharedLinks: dev.nori.music.app.vm.SharedLinks by viewModels()
+    private val sharedLinks: SharedLinks by viewModels()
     private val remote: dev.nori.music.app.vm.RemoteViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     /** Refused, paired devices talk through the sync server (sync/LocalNetwork.kt). */
@@ -170,7 +178,7 @@ class MainActivity : ComponentActivity() {
         @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
         val recomposer = window.decorView.createLifecycleAwareWindowRecomposer(dev.nori.music.app.ui.AppMotion, lifecycle)
         // Only a fresh launch: a recreated activity (rotation) already went where its intent asked.
-        if (savedInstanceState == null) launchRoute.value = routeOf(intent)
+        if (savedInstanceState == null) routeOf(intent)?.let { launchRoute.request(it, sharedLinks) }
         if (savedInstanceState == null) linkOpened(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         val depth = dev.nori.music.app.ui.SheetDepth(requireNotNull(findViewById(android.R.id.content)))
@@ -235,7 +243,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        routeOf(intent)?.let { launchRoute.value = it }
+        routeOf(intent)?.let { launchRoute.request(it, sharedLinks) }
         linkOpened(intent)
     }
 
@@ -253,7 +261,7 @@ class MainActivity : ComponentActivity() {
         // A pairing code opened (the system camera's scan, a link): Pair a device takes it.
         if (dev.nori.music.ffi.sync.isPairingCode(link)) {
             Nori.get(this).sync.offered.value = link
-            launchRoute.value = LaunchRoute.Page("pair-device")
+            launchRoute.request(LaunchRoute.Page("pair-device"), sharedLinks)
             return
         }
         val uri = intent.data
@@ -261,11 +269,12 @@ class MainActivity : ComponentActivity() {
         // itself proves nothing.
         if (uri?.scheme == "nori" && uri.host == "support") {
             val offered = !BuildConfig.STORE && dev.nori.music.ffi.supportOffered() && Nori.get(this).settings.value.loggedIn
-            if (offered) launchRoute.value = LaunchRoute.Support
+            if (offered) launchRoute.request(LaunchRoute.Support, sharedLinks)
             return
         }
         val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
         if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
+        sharedLinks.supersede()
         remote.join(link) { it?.let(actions::tell) }
     }
 
