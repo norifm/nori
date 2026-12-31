@@ -35,6 +35,7 @@
   const people = $derived([...j.members.filter((m) => j.guest && m.role === "Host"), ...j.members.filter((m) => m.role !== "Host")]);
   const waits = $derived(j.knocking.length > 0 || j.pending.some((p) => j.hosting || p.fromId === j.you));
   const act = (f: () => Promise<unknown>) => void remote.act(f).catch((e) => ui.say(W.jamFailed(e, false)));
+  const settings = { askFirst: "jam_ask_first", along: "jam_along", remoteSongs: "jam_remote_songs", autoAccept: "jam_auto_accept" } as const;
 
   let qr = $state.raw<Qr | null>(null);
   let failed = $state(false);
@@ -110,7 +111,7 @@
           remoteSongs={j.remoteSongs}
           remoteSongsOffered={j.remoteSongsOffered}
           autoAccept={j.autoAccept}
-          set={(what, on) => act(() => ask({ askFirst: "jam_ask_first", along: "jam_along", remoteSongs: "jam_remote_songs", autoAccept: "jam_auto_accept" }[what], on))}
+          set={(what, on) => act(() => ask(settings[what], on))}
         />
       {/if}
     </div>

@@ -10,6 +10,7 @@ import dev.nori.music.ffi.library.StatsSource
 import dev.nori.music.ffi.library.SmartEdit
 import dev.nori.music.ffi.model.SmartPlaylist
 import dev.nori.music.app.ui.say
+import dev.nori.music.logged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow

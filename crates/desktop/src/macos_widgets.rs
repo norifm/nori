@@ -423,6 +423,9 @@ impl Inner {
         }
 
         if write_snapshot(&self.dir, &snap).is_ok() {
+            if bits == DIRTY_ALL {
+                let _ = std::fs::remove_file(self.dir.join("snapshot.json"));
+            }
             self.prune_covers(&snap);
             drop(snap);
             if bits & DIRTY_THEME != 0 {

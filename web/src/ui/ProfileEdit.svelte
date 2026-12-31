@@ -112,7 +112,7 @@
 
   /** Sync this profile: turned off on a profile that syncs, the other devices keep it or remove it too. */
   async function syncSwitch(on: boolean, input: HTMLInputElement) {
-    const name = page.data ? sourceLabel(page.data.profile) : "";
+    const name = page.data ? profileName(page.data.profile) : "";
     let elsewhere = false;
     if (!on && sync.view?.paired && sync.view.synced.includes(id)) {
       const answer = await ui.either(W.syncProfileOffTitle(name), W.syncProfileOffText, W.syncProfileOffRemove, W.syncProfileOffKeep);

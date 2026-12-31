@@ -4,6 +4,7 @@
 // circle shows it ([`holdPicture`]), and let go once none does.
 
 import { ask } from "../rpc";
+import { pictureBlob } from "./heldCover";
 
 const urls = $state<Record<string, string | null>>({});
 const reading = new Set<string>();
@@ -53,6 +54,6 @@ async function read(name: string): Promise<string | null> {
     return URL.createObjectURL(await (await folder.getFileHandle(name)).getFile());
   } catch {
     const png = await ask("synced_picture", name).catch(() => undefined);
-    return png ? URL.createObjectURL(new Blob([png], { type: "image/png" })) : null;
+    return png ? URL.createObjectURL(pictureBlob(png, "image/png")) : null;
   }
 }

@@ -93,8 +93,21 @@ enum GlanceStore {
     }
     static var widgets: Bool { !shown.isEmpty }
 
-    private static let glanceFile = folder?.appendingPathComponent("glance.plist")
-    private static let shelvesFile = folder?.appendingPathComponent("shelves.plist")
+    private static let glanceFile = snapshot("glance", GlanceState.self)
+    private static let shelvesFile = snapshot("shelves", GlanceShelves.self)
+
+    // The extension can run before the first launch after an update. Never replace a newer snapshot.
+    private static func snapshot<T: Codable>(_ name: String, _ type: T.Type) -> URL? {
+        guard let folder else { return nil }
+        let file = folder.appendingPathComponent(name + ".plist")
+        let old = folder.appendingPathComponent(name + ".json")
+        guard let data = try? Data(contentsOf: old) else { return file }
+        if let value = try? JSONDecoder().decode(type, from: data) {
+            write(value, to: file, options: .withoutOverwriting)
+        }
+        if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: old) }
+        return file
+    }
 
     static func read() -> GlanceState { read(glanceFile) ?? GlanceState() }
     static func write(_ state: GlanceState) { write(state, to: glanceFile) }
@@ -106,12 +119,12 @@ enum GlanceStore {
         return try? PropertyListDecoder().decode(T.self, from: data)
     }
 
-    private static func write<T: Encodable>(_ value: T, to file: URL?) {
+    private static func write<T: Encodable>(_ value: T, to file: URL?, options: Data.WritingOptions = .atomic) {
         guard let file else { return }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         guard let data = try? encoder.encode(value) else { return }
-        try? data.write(to: file, options: .atomic)
+        try? data.write(to: file, options: options)
     }
 
     static func cover(_ name: String) -> UIImage? {

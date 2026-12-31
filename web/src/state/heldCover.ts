@@ -20,6 +20,12 @@ function pump() {
   }
 }
 
+/** A transferred picture usually owns the entire buffer. Preserve the bounds of a subarray. */
+export function pictureBlob(bytes: Uint8Array, type = "") {
+  const { buffer } = bytes;
+  return new Blob([buffer instanceof ArrayBuffer && buffer.byteLength === bytes.byteLength ? buffer : bytes.slice()], { type });
+}
+
 async function picture(address: string) {
   if (sharePicture(address)) {
     const response = await fetch(address, { credentials: "omit", signal: AbortSignal.timeout(15000) });
@@ -29,7 +35,7 @@ async function picture(address: string) {
     return /^image\/(jpeg|png|webp|gif|avif)$/i.test(blob.type) && blob.size ? blob : null;
   }
   const bytes = await ask("held_cover", address);
-  return bytes?.length ? new Blob([new Uint8Array(bytes)]) : null;
+  return bytes?.length ? pictureBlob(bytes) : null;
 }
 
 // A player, its backdrop and a queue row often show the same art. Share the in-flight
