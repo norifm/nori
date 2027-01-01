@@ -2784,13 +2784,14 @@ pub fn servers_removed(list: ServerList, id: String) -> ServerList {
 /// another order. A client opens the profile in use again then.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn in_use_remade(before: ServerList, after: ServerList) -> bool {
-    let members = |list: &ServerList| {
-        let in_use = list.servers.iter().find(|s| s.id == list.active_server_id)?;
-        let members = group_members(list.servers.clone(), in_use.clone());
-        let hidden = playback_members(&members, in_use);
-        Some(members.into_iter().map(|m| (hidden.contains(&m.id), m.id)).collect::<Vec<_>>())
-    };
-    before.active_server_id != after.active_server_id || members(&before) != members(&after)
+    before.active_server_id != after.active_server_id || active_members(&before) != active_members(&after)
+}
+
+fn active_members(list: &ServerList) -> Option<Vec<(bool, String)>> {
+    let in_use = list.servers.iter().find(|s| s.id == list.active_server_id)?;
+    let members = group_members(list.servers.clone(), in_use.clone());
+    let hidden = playback_members(&members, in_use);
+    Some(members.into_iter().map(|m| (hidden.contains(&m.id), m.id)).collect())
 }
 
 /// The saved profiles group `group` plays from, in its order: each found once, never a group
@@ -2951,13 +2952,18 @@ pub enum InUseAfter {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn in_use_after(before: ServerList, after: ServerList, id: String, gone: Vec<String>) -> InUseAfter {
     if before.active_server_id != after.active_server_id || gone.contains(&before.active_server_id) {
-        InUseAfter::Went
-    } else if !in_use_remade(before.clone(), after) {
-        InUseAfter::Same
-    } else if in_use_holds(before, id) {
-        InUseAfter::Reopens
-    } else {
-        InUseAfter::Joined
+        return InUseAfter::Went;
+    }
+    let old = active_members(&before);
+    let new = active_members(&after);
+    if old == new {
+        return InUseAfter::Same;
+    }
+    // Opening one source in place appends it. Adding a library can also return
+    // the previous fallback library to playback only, which needs a full reopen.
+    match (old.as_deref(), new.as_deref()) {
+        (Some(previous), Some([rest @ .., (_, last)])) if last == &id && rest == previous => InUseAfter::Joined,
+        _ => InUseAfter::Reopens,
     }
 }
 
@@ -4133,6 +4139,21 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_library_reopens_when_the_fallback_returns_to_playback_only() {
+        let list = ServerList {
+            active_server_id: "g".into(),
+            servers: vec![group("g", &["library", "files"]), profile("library"), profile("files"), profile("new")],
+        };
+        let list = servers_playback_only(list, "g".into(), "files".into(), true).unwrap();
+        let fallback = servers_removed(list, "library".into());
+        let restored = servers_profile_placed(fallback.clone(), "new".into(), into("g", None), vec![]).unwrap();
+        let choices = |list: &ServerList| group_playback_choices(list.servers.clone(), list.servers[0].clone());
+        assert!(!choices(&fallback)[0].on);
+        assert!(choices(&restored)[0].on);
+        assert_eq!(in_use_after(fallback, restored, "new".into(), vec![]), InUseAfter::Reopens);
+    }
+
+    #[test]
     fn reorder_in_one_role_preserves_the_other_role_and_the_active_group() {
         let mut g = group("g", &["a", "provider", "b", "hidden"]);
         g.playback_only = vec!["hidden".into()];
@@ -4410,6 +4431,7 @@ mod tests {
             in_use_after(list(active), after, id.into(), gone)
         };
         assert_eq!(moved("h", "d", into("h", None), &[]), InUseAfter::Joined);
+        assert_eq!(moved("h", "d", into("h", Some("b")), &[]), InUseAfter::Reopens, "a new first source");
         assert_eq!(moved("h", "b", alone(None), &[]), InUseAfter::Reopens, "a member out");
         assert_eq!(moved("h", "c", into("h", Some("b")), &[]), InUseAfter::Reopens, "its members reordered");
         assert_eq!(moved("g", "a", into("h", None), &["g"]), InUseAfter::Went);
