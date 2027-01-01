@@ -17,13 +17,26 @@ pub(super) struct RustCryptoDtlsProvider;
 
 impl DtlsProvider for RustCryptoDtlsProvider {
     fn generate_certificate(&self) -> Option<DtlsCert> {
-        // Use dimpl's rcgen-based certificate generation (with RustCrypto backend)
-        dimpl::certificate::generate_self_signed_certificate()
-            .ok()
-            .map(|cert| DtlsCert {
-                certificate: cert.certificate,
-                private_key: cert.private_key,
-            })
+        // Match dimpl's ephemeral P-256 certificate using rcgen's ring backend.
+        // dimpl's rcgen feature also enables a second DTLS provider (NORI.md).
+        use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).ok()?;
+        let mut params = CertificateParams::new(Vec::<String>::new()).ok()?;
+        let mut name = DistinguishedName::new();
+        name.push(DnType::OrganizationName, "DTLS");
+        name.push(DnType::CommonName, "DTLS Peer");
+        params.distinguished_name = name;
+        params.not_before = time::OffsetDateTime::now_utc();
+        params.not_after = params.not_before + time::Duration::days(365);
+        // Firefox expects unique serial numbers even across restarts and machines.
+        let mut serial = [0; 16];
+        getrandom::fill(&mut serial).ok()?;
+        params.serial_number = Some(serial.to_vec().into());
+        let certificate = params.self_signed(&key).ok()?;
+        Some(DtlsCert {
+            certificate: certificate.der().to_vec(),
+            private_key: key.serialize_der(),
+        })
     }
 
     fn new_dtls(

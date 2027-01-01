@@ -1,0 +1,104 @@
+[package]
+edition = "2024"
+rust-version = "1.98.0"
+name = "wasmtime-internal-wit-bindgen"
+version = "52.0.1"
+authors = ["The Wasmtime Project Developers"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "INTERNAL: `*.wit` support for the `wasmtime` crate's macros"
+documentation = "https://docs.rs/wasmtime-wit-bindgen/"
+readme = false
+license = "Apache-2.0 WITH LLVM-exception"
+repository = "https://github.com/bytecodealliance/wasmtime"
+resolver = "2"
+
+[features]
+component-type = ["dep:wit-component"]
+async = []
+component-model-async = []
+
+[lib]
+name = "wasmtime_internal_wit_bindgen"
+path = "src/lib.rs"
+
+[dependencies.anyhow]
+version = "1.0.103"
+default-features = false
+
+[dependencies.bitflags]
+version = "2.9.4"
+features = ["std"]
+
+[dependencies.heck]
+version = "0.5"
+
+[dependencies.indexmap]
+version = "2.14.0"
+features = ["std"]
+default-features = false
+
+[dependencies.wit-component]
+optional = true
+version = "0.264.0"
+
+[dependencies.wit-parser]
+version = "0.264.0"
+
+# Match the parser compiled into the native host. See NORI.md.
+[dependencies.wasmparser]
+version = "0.264.0"
+default-features = false
+features = ["serde"]
+
+[dependencies.serde]
+features = ["derive"]
+version = "1"
+
+[dependencies.semver]
+version = "1"
+features = ["serde"]
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+clone_on_copy = "warn"
+extra_unused_type_parameters = "warn"
+from_over_into = "warn"
+manual_strip = "warn"
+map_clone = "warn"
+multiple_bound_locations = "warn"
+redundant_field_names = "warn"
+uninlined_format_args = "warn"
+unnecessary_cast = "warn"
+unnecessary_fallible_conversions = "warn"
+unnecessary_mut_passed = "warn"
+unnecessary_to_owned = "warn"
+useless_conversion = "warn"
+
+[lints.clippy.all]
+level = "allow"
+priority = -1
+
+[lints.rust]
+trivial_numeric_casts = "warn"
+unstable_features = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = [
+    "cfg(pulley_tail_calls)",
+    "cfg(pulley_assume_llvm_makes_tail_calls)",
+    "cfg(pulley_disable_interp_simd)",
+    "cfg(arc_try_new)",
+    "cfg(fuzzing)",
+    "cfg(gc_zeal)",
+]

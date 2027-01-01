@@ -216,6 +216,10 @@ pub struct TrappableError {
 
 impl Opts {
     pub fn generate(&self, resolve: &mut Resolve, world: WorldId) -> anyhow::Result<String> {
+        #[cfg(not(feature = "component-type"))]
+        if self.include_component_type {
+            bail!("include_component_type requires the component-type feature of wasmtime-internal-wit-bindgen");
+        }
         resolve.generate_nominal_type_ids(world);
         // TODO: Should we refine this test to inspect only types reachable from
         // the specified world?
@@ -1227,6 +1231,7 @@ impl<_T: Send + 'static> {camel}Pre<_T> {{
         let named_imports = mem::take(&mut self.named_import_modules);
         self.emit_modules(named_imports);
 
+        #[cfg(feature = "component-type")]
         if self.opts.include_component_type {
             let encoded = wit_component::metadata::encode(
                 resolve,
@@ -4084,4 +4089,24 @@ fn get_world_resources<'a>(
             },
             _ => None,
         })
+}
+
+#[test]
+fn the_component_section_is_never_silently_omitted() {
+    fn bindings(include_component_type: bool) -> Result<String> {
+        let mut resolve = Resolve::default();
+        let package = resolve.push_str("demo.wit", "package nori:demo; world demo {}")?;
+        let world = resolve.select_world(&[package], None)?;
+        Opts {
+            include_component_type,
+            ..Default::default()
+        }
+        .generate(&mut resolve, world)
+    }
+
+    assert!(!bindings(false).unwrap().contains("const COMPONENT_TYPE"));
+    #[cfg(feature = "component-type")]
+    assert!(bindings(true).unwrap().contains("const COMPONENT_TYPE"));
+    #[cfg(not(feature = "component-type"))]
+    assert!(bindings(true).unwrap_err().to_string().contains("component-type feature"));
 }
