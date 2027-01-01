@@ -1,6 +1,5 @@
 [package]
 name = "nori-settings-derive"
-version.workspace = true
 edition.workspace = true
 
 # `#[derive(Settings)]`: the settings table of nori-settings, read off `StoredPrefs`' fields, so each setting

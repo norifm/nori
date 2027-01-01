@@ -1,6 +1,5 @@
 [package]
 name = "nori-perf"
-version.workspace = true
 edition.workspace = true
 
 # What the perf build measures, stretch by stretch, kept and summed for its page and its report.

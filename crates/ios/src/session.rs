@@ -766,6 +766,19 @@ pub unsafe extern "C" fn nori_ios_open(
     })
 }
 
+/// The version from the app bundle, before any session opens.
+///
+/// # Safety
+/// `version` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_set_version(version: *const c_char) {
+    nori_core::door::door(|| {
+        if let Some(version) = text(version) {
+            nori_core::set_app_version(version);
+        }
+    })
+}
+
 /// Keeps the core's log in `dir/nori.log` (`alog_persist`), local times at `utc_offset_min`, and there
 /// the steps a crash makes the next run skip ([`nori_core::recovery`]).
 ///
@@ -775,7 +788,7 @@ pub unsafe extern "C" fn nori_ios_open(
 pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i32) {
     nori_core::door::door(|| {
         if let Some(dir) = text(dir).filter(|d| !d.is_empty()) {
-            nori_core::recovery::start(Path::new(&dir), env!("CARGO_PKG_VERSION"));
+            nori_core::recovery::start(Path::new(&dir), nori_core::app_version());
             nori_core::alog::alog_persist(dir, utc_offset_min);
         }
     })

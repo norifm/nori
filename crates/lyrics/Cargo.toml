@@ -1,6 +1,5 @@
 [package]
 name = "nori-lyrics"
-version.workspace = true
 edition.workspace = true
 
 # Lyrics: the server's and the lyrics services' read into one shape with every word timed, the services

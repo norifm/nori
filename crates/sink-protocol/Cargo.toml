@@ -1,6 +1,5 @@
 [package]
 name = "nori-sink-protocol"
-version.workspace = true
 edition.workspace = true
 
 # The frames between nori and a deep cast sink (a speaker that takes nori's audio in bursts): the

@@ -1,6 +1,5 @@
 [package]
 name = "nori-queue"
-version.workspace = true
 edition.workspace = true
 
 # The queue the app plays: its list and order, the songs in it, how it moves, refilling it, the offline

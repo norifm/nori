@@ -1,6 +1,5 @@
 [package]
 name = "nori-core"
-version.workspace = true
 edition.workspace = true
 # One test binary (tests/main.rs): fewer to link after an edit.
 autotests = false

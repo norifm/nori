@@ -1107,7 +1107,7 @@ impl Handle {
         let me = self.clone();
         self.run(async move {
             let targets = package.map(|p| vec![p.target()]).unwrap_or_default();
-            let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), targets).await;
+            let check = me.client.update_check(asked, nori_core::app_version().into(), targets).await;
             if let Some(found) = UpdateFound::of(check, asked, package.is_some()) {
                 (me.out)(Said::Update(found));
             }

@@ -8,6 +8,27 @@
 
 extern crate alloc;
 
+/// One version per process. Only the app embeds it, so a release can reuse the
+/// compiled libraries for logging, recovery, update checks and server requests.
+#[cfg(feature = "std")]
+static APP_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Called once at startup, before opening any profiles.
+#[cfg(feature = "std")]
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn set_app_version(version: String) {
+    // The package metadata also goes into a quoted Jellyfin header and the recovery file.
+    if !version.is_empty() && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b)) {
+        let _ = APP_VERSION.set(version);
+    }
+}
+
+/// Standalone tools and library tests run without an app.
+#[cfg(feature = "std")]
+pub fn app_version() -> &'static str {
+    APP_VERSION.get().map_or("0.0.0", String::as_str)
+}
+
 #[cfg(feature = "std")]
 pub mod alog;
 #[cfg(feature = "std")]

@@ -1,6 +1,5 @@
 [package]
 name = "nori-web-rhythm"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Nori's rhythm model for the web client: a module of its own, in a worker of its own, fetched when AutoMix first needs it"

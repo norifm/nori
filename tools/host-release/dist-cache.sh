@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pack or unpack a lean Cargo dist target cache for CI release and nightly builds.
-# Keeps compiled third-party and workspace rlibs (with mtimes via ci-mtime.py and stale-unit
-# sweeping via ci-sweep.py). Only the Flatpak source check also caches client executables.
+# Keeps compiled dependencies and mobile libraries (with mtimes via ci-mtime.py and
+# stale-unit sweeping via ci-sweep.py). Only the Flatpak source check keeps executables.
 #
 #   tools/host-release/dist-cache.sh restore
 #   tools/host-release/dist-cache.sh save
@@ -44,13 +44,13 @@ case "${1:-}" in
       echo "No target directory to cache."
       exit 0
     fi
-    # Release jobs always relink. In the Flatpak source check Cargo can reuse an unchanged client
-    # when only the GTK helper or packaging changed, saving a full round of link-time optimization.
+    # Desktop executables embed the release number. Android and iPhone pass it in
+    # at startup, so Cargo can reuse the linked libraries across version bumps.
     if [[ ${NORI_FLATPAK_CACHE:-} != 1 ]]; then
-      rm -rf target/{,*/}dist/build/nori-{desktop,cli,gtk,android,ios}
-      find target -type f \( -name 'nori-desktop' -o -name 'nori-cli' -o -name 'nori-gtk' -o -name 'nori-desktop.exe' -o -name 'nori-cli.exe' -o -name '*.pdb' -o -name 'libnorimusic.so' -o -name 'libnori_ios.a' \) -delete
+      rm -rf target/{,*/}dist/build/nori-{desktop,cli,gtk}
+      find target -type f \( -name 'nori-desktop' -o -name 'nori-cli' -o -name 'nori-gtk' -o -name 'nori-desktop.exe' -o -name 'nori-cli.exe' -o -name '*.pdb' \) -delete
     fi
-    # A link alone changes the client's fingerprint, but adds nothing to the next build's archive.
+    # A desktop relink alone adds nothing to the next build's archive.
     if [[ -z $(find target -path '*fingerprint/*' -newer "$RUNNER_TEMP/nori-dist-restored" -print -quit) ]]; then
       echo "No reusable units changed. Leaving the dist cache unchanged."
       exit 0

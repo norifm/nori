@@ -1,6 +1,5 @@
 [package]
 name = "nori-jellyfin"
-version.workspace = true
 edition.workspace = true
 description = "Jellyfin music library responses and device sessions"
 

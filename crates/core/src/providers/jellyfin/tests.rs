@@ -90,6 +90,7 @@ fn replay_refreshes_jellyfin_favorites_read_before_the_write_arrived() {
 
 #[test]
 fn password_is_exchanged_once_and_the_session_is_bound_to_the_server() {
+    crate::set_app_version("2.0.0-beta.7".into());
     let (c, fake) = client(Default::default());
     let kinds = Kinds::builtin();
     fake.answer(AUTH);
@@ -105,6 +106,7 @@ fn password_is_exchanged_once_and_the_session_is_bound_to_the_server() {
     {
         let sent = fake.sent.lock();
         assert_eq!(sent[0].url, format!("{BASE}/Users/AuthenticateByName"));
+        assert!(sent[0].headers["Authorization"].contains(r#"Version="2.0.0-beta.7""#));
         assert!(sent[0].same_origin_only);
         assert!(sent[0].json.as_ref().unwrap().contains(r#""Pw":"pass""#));
         assert!(sent[1].headers["Authorization"].contains(r#"Token="test-token""#));

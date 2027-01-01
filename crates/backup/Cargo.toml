@@ -1,6 +1,5 @@
 [package]
 name = "nori-backup"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A backup of nori's settings, sound profiles and plugins, in one file sealed with a password"

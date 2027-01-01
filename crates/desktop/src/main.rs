@@ -50,6 +50,7 @@ use nori_desktop_ui::*;
 const APP_ID: &str = "fm.nori.nori";
 
 fn main() -> Result<(), String> {
+    nori_core::set_app_version(env!("CARGO_PKG_VERSION").into());
     // The writer of the app's dump, started by the app as a process of its own (`watch::dump_now`).
     nori_host::desktop::watch::dump_if_asked();
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`); on Linux

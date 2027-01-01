@@ -1,6 +1,5 @@
 [package]
 name = "nori-android"
-version.workspace = true
 edition.workspace = true
 
 # libnorimusic.so: the core's uniffi JNI scaffolding (build.rs) plus hand-written JNI natives. The name

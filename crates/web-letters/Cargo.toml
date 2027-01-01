@@ -1,6 +1,5 @@
 [package]
 name = "nori-web-letters"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Hears where the words of a song's lyrics are sung, for the web client: a module of its own, in a worker of its own, fetched with the first lyrics whose words have no times"

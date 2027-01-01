@@ -279,7 +279,7 @@ pub fn crash(event: CrashEvent<'_>) {
     let message = match event {
         DesktopStarted | TerminalStarted => {
             let started = STARTED[usize::from(matches!(event, TerminalStarted))];
-            return journal(JournalKind::Crash, wall_ms(), &format!("{started}{} (UTC)", env!("CARGO_PKG_VERSION")));
+            return journal(JournalKind::Crash, wall_ms(), &format!("{started}{} (UTC)", crate::app_version()));
         }
         SettingsOpenFailed => "Settings could not be opened",
         RendererStartFailed => "The renderer could not start",

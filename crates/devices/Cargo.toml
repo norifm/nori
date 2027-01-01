@@ -1,6 +1,5 @@
 [package]
 name = "nori-devices"
-version.workspace = true
 edition.workspace = true
 
 # Output devices: the platform's devices as the player's, per-device sound profiles and the AutoEQ index.

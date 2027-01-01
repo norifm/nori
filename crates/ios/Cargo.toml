@@ -1,6 +1,5 @@
 [package]
 name = "nori-ios"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "nori's iOS client library: nori-host and the engine behind a C ABI for the iPhone app (docs/developers/iphone.md)"

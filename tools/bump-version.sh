@@ -52,9 +52,8 @@ edit("android/app/build.gradle.kts", [
 ])
 # The workspace version can lag behind the app's (it did at 0.3.1), so it is set outright.
 edit("Cargo.toml", [(r'(\[workspace\.package\][^\[]*?\nversion = )"[^"]+"', rf'\g<1>"{new}"')])
-# Every crate that takes the workspace version has an entry to move. Not all do: uniffi-jni-runtime is
-# upstream's crate and keeps upstream's own version, which a lock file saying otherwise only makes cargo
-# write back at the next build.
+# Move only packages that inherit the workspace version. Private libraries
+# keep Cargo's 0.0.0 across releases, and upstream crates keep their own versions.
 manifests = [(p / "Cargo.toml").read_text() for p in sorted((root / "crates").iterdir()) if (p / "Cargo.toml").exists()]
 members = [re.search(r'^name = "([^"]+)"', m, re.M).group(1) for m in manifests if re.search(r'^version\.workspace\s*=\s*true', m, re.M)]
 # The test plugin's own lock names the SDK it is built against.

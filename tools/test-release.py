@@ -242,6 +242,16 @@ class Release(unittest.TestCase):
         gtk_unit = target / "dist/build/nori-gtk/1234"
         gtk_unit.mkdir(parents=True)
         (gtk_unit / "nori-gtk").hardlink_to(gtk)
+        # A version bump changes the APK and IPA metadata, leaving these
+        # libraries reusable. Cargo needs both the output and its fingerprint.
+        mobile = [("aarch64-linux-android", "nori-android", "libnorimusic.so"),
+                  ("aarch64-apple-ios", "nori-ios", "libnori_ios.a")]
+        for arch, name, library in mobile:
+            dist = target / arch / "dist"
+            fingerprint = dist / "build" / name / "5678/fingerprint"
+            fingerprint.mkdir(parents=True)
+            (fingerprint / "lib").write_bytes(b"fresh")
+            (dist / library).write_bytes(b"mobile")
         skia = target / "dist/build/skia-bindings/1234/out/skia"
         skia.mkdir(parents=True)
         (skia / "libskia.a").write_bytes(b"Skia")
@@ -253,14 +263,18 @@ class Release(unittest.TestCase):
         self.assertFalse(binary.exists())
         self.assertFalse(gtk.exists())
         self.assertFalse(gtk_unit.exists())
+        for arch, name, library in mobile:
+            dist = target / arch / "dist"
+            self.assertEqual((dist / library).read_bytes(), b"mobile")
+            self.assertEqual((dist / "build" / name / "5678/fingerprint/lib").read_bytes(), b"fresh")
         self.assertEqual((skia / "libskia.a").read_bytes(), b"Skia")
         self.assertFalse((skia / "scratch.o").exists())
 
-        # A new final link alone shouldn't upload another copy of the same dependencies.
-        client = target / "aarch64-linux-android/dist/build/nori-android/5678/fingerprint"
+        # A new desktop link alone shouldn't upload another copy of the same dependencies.
+        client = target / "aarch64-unknown-linux-gnu/dist/build/nori-desktop/5678/fingerprint"
         client.mkdir(parents=True)
-        (client / "lib-nori_android").touch()
-        os.utime(client / "lib-nori_android", (2_000_000_000, 2_000_000_000))
+        (client / "bin-nori-desktop").touch()
+        os.utime(client / "bin-nori-desktop", (2_000_000_000, 2_000_000_000))
         cache("save")
         self.assertFalse((Path(env["RUNNER_TEMP"]) / "nori-dist/target.tar.zst").exists())
 

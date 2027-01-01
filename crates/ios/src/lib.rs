@@ -93,15 +93,6 @@ pub(crate) fn kinds() -> Arc<Kinds> {
     kinds
 }
 
-/// The workspace version, for the about page and the log. A static string: never freed.
-#[no_mangle]
-pub extern "C" fn nori_ios_version() -> *const c_char {
-    nori_core::door::door(|| {
-        static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
-        VERSION.as_ptr() as *const c_char
-    })
-}
-
 /// Frees a string this library handed out.
 ///
 /// # Safety
@@ -128,11 +119,8 @@ mod tests {
         let back = unsafe { CStr::from_ptr(s) }.to_str().unwrap().to_string();
         unsafe { nori_ios_free(s) };
         assert_eq!(back, "héllo");
-        assert_eq!(
-            unsafe { CStr::from_ptr(nori_ios_version()) }
-                .to_str()
-                .unwrap(),
-            env!("CARGO_PKG_VERSION")
-        );
+        let version = c"2.0.0-beta.7";
+        unsafe { crate::session::nori_ios_set_version(version.as_ptr()) };
+        assert_eq!(nori_core::app_version(), "2.0.0-beta.7");
     }
 }

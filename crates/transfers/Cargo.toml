@@ -1,6 +1,5 @@
 [package]
 name = "nori-transfers"
-version.workspace = true
 edition.workspace = true
 
 # What is kept on the device: downloads as they run and the facts about them, and the stream cache's order.

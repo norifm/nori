@@ -5147,7 +5147,7 @@ dependencies = [
 
 [[package]]
 name = "nori-android"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "jni 0.21.1",
@@ -5183,7 +5183,7 @@ dependencies = [
 
 [[package]]
 name = "nori-audio"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "libm",
  "serde",
@@ -5191,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "nori-automix"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-audio",
  "nori-db",
@@ -5205,7 +5205,7 @@ dependencies = [
 
 [[package]]
 name = "nori-backup"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -5235,7 +5235,7 @@ version = "0.0.0"
 
 [[package]]
 name = "nori-cert"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "aes",
  "cbc",
@@ -5280,7 +5280,7 @@ dependencies = [
 
 [[package]]
 name = "nori-core"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5332,7 +5332,7 @@ dependencies = [
 
 [[package]]
 name = "nori-covers"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "gif",
@@ -5351,7 +5351,7 @@ dependencies = [
 
 [[package]]
 name = "nori-db"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-model",
  "nori-pack",
@@ -5366,7 +5366,7 @@ dependencies = [
 
 [[package]]
 name = "nori-decode"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-decode",
  "opus-rs",
@@ -5438,7 +5438,7 @@ dependencies = [
 
 [[package]]
 name = "nori-devices"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "nori-audio",
@@ -5453,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "nori-engine"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5496,7 +5496,7 @@ dependencies = [
 
 [[package]]
 name = "nori-host"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-io",
  "async-trait",
@@ -5540,7 +5540,7 @@ dependencies = [
 
 [[package]]
 name = "nori-http"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5559,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "nori-ios"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -5582,7 +5582,7 @@ dependencies = [
 
 [[package]]
 name = "nori-jellyfin"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5591,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "nori-library"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "flate2",
  "libc",
@@ -5609,7 +5609,7 @@ dependencies = [
 
 [[package]]
 name = "nori-local"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-decode",
  "nori-local",
@@ -5623,7 +5623,7 @@ dependencies = [
 
 [[package]]
 name = "nori-look"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-testdir",
  "uniffi",
@@ -5631,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "nori-lyrics"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5655,7 +5655,7 @@ dependencies = [
 
 [[package]]
 name = "nori-mix"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "bytemuck",
  "ebur128",
@@ -5674,7 +5674,7 @@ dependencies = [
 
 [[package]]
 name = "nori-model"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-audio",
  "nori-testdir",
@@ -5688,7 +5688,7 @@ dependencies = [
 
 [[package]]
 name = "nori-mpris"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -5707,7 +5707,7 @@ dependencies = [
 
 [[package]]
 name = "nori-net"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "md-5",
@@ -5720,7 +5720,7 @@ dependencies = [
 
 [[package]]
 name = "nori-output-cpal"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "alsa-sys",
  "cpal",
@@ -5733,14 +5733,14 @@ dependencies = [
 
 [[package]]
 name = "nori-pack"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nori-peer"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -5757,7 +5757,7 @@ dependencies = [
 
 [[package]]
 name = "nori-perf"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-audio",
  "nori-devices",
@@ -5774,7 +5774,7 @@ dependencies = [
 
 [[package]]
 name = "nori-player"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "libc",
  "nori-audio",
@@ -5788,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugin-bindings"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "nori-time",
@@ -5798,7 +5798,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugin-index"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
  "pulldown-cmark",
@@ -5819,7 +5819,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugins"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5860,7 +5860,7 @@ dependencies = [
 
 [[package]]
 name = "nori-queue"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-audio",
  "nori-automix",
@@ -5880,7 +5880,7 @@ dependencies = [
 
 [[package]]
 name = "nori-remote"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -5901,7 +5901,7 @@ dependencies = [
 
 [[package]]
 name = "nori-settings"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-audio",
  "nori-db",
@@ -5921,7 +5921,7 @@ dependencies = [
 
 [[package]]
 name = "nori-settings-derive"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5930,7 +5930,7 @@ dependencies = [
 
 [[package]]
 name = "nori-sign-in-page"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "gio",
  "nori-core",
@@ -5941,7 +5941,7 @@ dependencies = [
 
 [[package]]
 name = "nori-sign-in-window"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-core",
  "nori-testdir",
@@ -5949,11 +5949,11 @@ dependencies = [
 
 [[package]]
 name = "nori-sink-protocol"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 
 [[package]]
 name = "nori-stretch"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-testdir",
  "rustfft",
@@ -5962,7 +5962,7 @@ dependencies = [
 
 [[package]]
 name = "nori-sync"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "nori-tasks"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "js-sys",
  "nori-testdir",
@@ -6005,11 +6005,11 @@ dependencies = [
 
 [[package]]
 name = "nori-testdir"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 
 [[package]]
 name = "nori-time"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "libc",
  "web-time",
@@ -6017,7 +6017,7 @@ dependencies = [
 
 [[package]]
 name = "nori-transfers"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-db",
  "nori-model",
@@ -6065,7 +6065,7 @@ dependencies = [
 
 [[package]]
 name = "nori-web-codecs"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "js-sys",
  "nori-decode",
@@ -6074,7 +6074,7 @@ dependencies = [
 
 [[package]]
 name = "nori-web-letters"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-lyrics",
  "nori-mix",
@@ -6083,7 +6083,7 @@ dependencies = [
 
 [[package]]
 name = "nori-web-rhythm"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-mix",
  "nori-pack",
@@ -6092,11 +6092,11 @@ dependencies = [
 
 [[package]]
 name = "nori-windows-res"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 
 [[package]]
 name = "nori-words"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "nori-core",
  "nori-covers",
@@ -9844,7 +9844,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "1.4.0-beta.6"
+version = "0.0.0"
 dependencies = [
  "uniffi-bindgen-kotlin-jni",
 ]

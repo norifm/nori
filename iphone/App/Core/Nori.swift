@@ -1,6 +1,8 @@
 import Observation
 import SwiftUI
 
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+
 /// The app's data directory: `Library/Application Support/nori`, out of iCloud's backups (the stream cache
 /// and downloads live under it).
 let dataDirectory: URL = {
@@ -145,6 +147,7 @@ final class Nori {
 
     /// Wires the library's callbacks and opens the profile in use. Once, as the app starts.
     func start() {
+        nori_ios_set_version(appVersion)
         let dir = dataDirectory.path
         nori_ios_on_report { report in
             guard let r = report?.pointee else { return }

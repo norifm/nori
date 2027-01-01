@@ -1,6 +1,5 @@
 [package]
 name = "nori-output-cpal"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "nori's desktop sound card output: nori-engine pulled by cpal (PipeWire/ALSA, CoreAudio, WASAPI)"

@@ -7,6 +7,7 @@ import dev.nori.music.logged
 class NoriApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        dev.nori.music.ffi.model.setAppVersion(BuildConfig.VERSION_NAME)
         dev.nori.music.data.CoverLoader.trackActivities(this)
         dev.nori.music.app.ui.Say.use(resources)
         dev.nori.music.net.Failures.use(resources)

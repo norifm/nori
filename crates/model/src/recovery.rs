@@ -311,7 +311,7 @@ impl Marks {
 /// [`start`] for the Android app: its marks under `dir`, for this build.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn recovery_start(dir: String) {
-    start(Path::new(&dir), env!("CARGO_PKG_VERSION"));
+    start(Path::new(&dir), crate::app_version());
 }
 
 /// The saved queue being restored by the Android app, which closes it once the queue is the player's.

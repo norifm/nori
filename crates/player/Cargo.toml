@@ -1,6 +1,5 @@
 [package]
 name = "nori-player"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Playback pipeline, transitions and queue order shared by every platform"

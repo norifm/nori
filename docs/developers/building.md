@@ -1147,7 +1147,13 @@ Only the workflow's own master commit can refresh them. When a new revision rebu
 it uploads a three-day artifact. This lets a release reuse the preflight build even if the nightly
 ran earlier that day. A relink alone skips the upload. The branch-scoped cache holds just the run
 and artifact IDs, leaving room for Checks. A missing or corrupt archive triggers a clean build
-and can be replaced on the same revision. Release jobs always relink the clients.
+and can be replaced on the same revision.
+
+Leave the package version out of a private library's Cargo manifest. Inheriting the
+workspace version makes Cargo rebuild that crate and its dependents on every release.
+The desktop, terminal and web clients embed the version. Android and iPhone pass the
+version from the app package to Rust at startup, so a change to the version alone
+can reuse even the linked mobile libraries. Cargo still checks their fingerprints.
 
 On master, releases reuse the compiled Mac widget helpers when their Swift sources, resources
 and build tools match. A version bump updates the extension and host plists and signs both again.

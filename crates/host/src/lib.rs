@@ -122,7 +122,7 @@ pub fn keep_log(data: &std::path::Path) -> Option<String> {
     let offset_min = nori_core::library::local_offset_s(nori_core::db::now_ms() / 1000) / 60;
     nori_core::alog::alog_persist(logs.to_string_lossy().into_owned(), offset_min as i32);
     let journaled = nori_core::alog::start_crash_journal(logs);
-    nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
+    nori_core::recovery::start(data, nori_core::app_version());
     #[cfg(all(feature = "desktop", unix))]
     desktop::watch::mark_ending_signals();
     #[cfg(feature = "desktop")]
@@ -803,6 +803,7 @@ mod tests {
         let _turn = crate::spawning();
         const DATA: &str = "NORI_KEPT_LOG";
         if let Some(data) = std::env::var_os(DATA) {
+            nori_core::set_app_version("2.0.0-beta.7".into());
             super::keep_log(std::path::Path::new(&data));
             nori_core::alog::crash(nori_core::alog::CrashEvent::DesktopStarted);
             nori_core::alog::info("private.example Authorization: Bearer secret-cookie");
@@ -823,7 +824,8 @@ mod tests {
             .unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         let log = std::fs::read_to_string(dir.join("logs/nori-crash.log")).unwrap();
-        assert!(log.contains("Desktop started, nori "), "{log}");
+        assert!(log.contains("Desktop started, nori 2.0.0-beta.7 (UTC)"), "{log}");
+        assert!(std::fs::read_to_string(dir.join("recovery")).unwrap().starts_with("version 2.0.0-beta.7\n"));
         assert!(log.lines().any(|line| line.contains("Rust panic at ") && line.contains("lib.rs:")), "{log}");
         assert!(log.contains("stack frame 0x"), "{log}");
         for private in ["private.example", "secret-cookie", "private-user", "private-file.mp3"] {
@@ -845,7 +847,7 @@ mod tests {
         }
         let dir = nori_testdir::TempDir::new("host-no-log-recovery");
         std::fs::write(dir.join("logs"), "blocking the logs directory").unwrap();
-        std::fs::write(dir.join("recovery"), format!("version {}\ncrashed \nrunning restore-queue\n", env!("CARGO_PKG_VERSION"))).unwrap();
+        std::fs::write(dir.join("recovery"), format!("version {}\ncrashed \nrunning restore-queue\n", nori_core::app_version())).unwrap();
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::recovery_starts_even_when_the_log_cannot_open", "--nocapture"])
             .env(DATA, dir.path())

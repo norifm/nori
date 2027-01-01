@@ -14,7 +14,7 @@ for how the crates work together and [where to change things](../docs/developers
 | core | Per-profile Core, providers, cached pages, search and queue persistence |
 | jellyfin | Jellyfin device sessions and API responses for sign-in, library reads and playlist edits |
 | host | Shared sessions, provider receiver sockets, queue saves and restores, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
-| model | Shared records, playlist row identity, CoreError and logging |
+| model | Shared records, playlist row identity, CoreError, app version and logging |
 | db | SQLite schema, migrations, record codecs, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |
 | library | Browsing, ranking, filters, mixes, playlist choices, menus and car tree |
