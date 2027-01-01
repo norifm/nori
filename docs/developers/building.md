@@ -80,7 +80,7 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | ThinLTO, stripped, optimized for size except in the hot crates |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Optimized for size except in the hot crates. Phones use ThinLTO. Desktop packages share compiled dependencies across the two executables. |
 | `web` | `web/build.sh` | `dist` with fat LTO, `opt-level = "z"` and `panic = "abort"` |
 
 The development profile turns off link-time optimization. Keep the same profile across
@@ -1056,7 +1056,7 @@ python3 tools/nix.py --update                    # refresh hashes after bumping 
 A distribution that builds nori from source needs these beyond the
 [Flatpak recipe](../../packaging/flatpak/fm.nori.nori.yml), which shows the build and the files to install:
 
-- Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
+- Build with `--profile dist --config tools/host-release/desktop.toml`. nori recovers from panics by unwinding, and a distribution's defaults for
   `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
 - Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
   without sccache.
@@ -1148,6 +1148,9 @@ it uploads a three-day artifact. This lets a release reuse the preflight build e
 ran earlier that day. A relink alone skips the upload. The branch-scoped cache holds just the run
 and artifact IDs, leaving room for Checks. A missing or corrupt archive triggers a clean build
 and can be replaced on the same revision. Release jobs always relink the clients.
+
+On master, releases reuse the compiled Mac widget helpers when their Swift sources, resources
+and build tools match. A version bump updates the extension and host plists and signs both again.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.

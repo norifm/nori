@@ -492,6 +492,23 @@ class EmulatedSandbox(unittest.TestCase):
             ])
 
 
+class LinuxReleaseTests(unittest.TestCase):
+    def test_desktop_runs_once_with_the_checks_features(self):
+        test_linux = runpy.run_path(str(ROOT / "tools/host-release/build.py"))["test_linux"]
+        for split in (False, True):
+            with self.subTest(split=split), patch("subprocess.run") as run:
+                env = {"NORI_CARGO_CONFIG": "fontconfig", "NORI_SPLIT_DESKTOP_TEST": str(int(split))}
+                test_linux(ROOT, 4, env)
+                commands = [call.args[0] for call in run.call_args_list]
+                packages = [[cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-p"] for cmd in commands]
+                self.assertCountEqual(sum(packages, []), ["nori-cli", "nori-desktop", "nori-mpris", "nori-output-cpal"])
+                self.assertTrue(all("fontconfig" in cmd for cmd in commands))
+                if split:
+                    self.assertEqual(commands[0][1:3], ["nextest", "run"])
+                    self.assertEqual(packages[0], ["nori-desktop"])
+                self.assertEqual(commands[-1][-1], "--test-threads=1")
+
+
 class MacCrossBuild(unittest.TestCase):
     def setUp(self):
         self.builder = runpy.run_path(str(ROOT / "tools/host-release/build.py"))
@@ -906,6 +923,26 @@ class NixPackaging(unittest.TestCase):
 
 
 class MacosWidgetPackaging(unittest.TestCase):
+    def test_cached_helpers_get_the_new_version_before_signing_inside_out(self):
+        widgets = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "NoriWidgetHost.app"
+            extension = host / "Contents/PlugIns/NoriWidgets.appex"
+            (extension / "Contents").mkdir(parents=True)
+            signed = []
+
+            def sign(bundle, entitlements):
+                info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+                signed.append((bundle, entitlements, info["CFBundleVersion"]))
+
+            with patch.dict(widgets["stamp_widgets"].__globals__, sign=sign):
+                for version in ("1.4.0-beta.6", "1.4.0-beta.7"):
+                    signed.clear()
+                    widgets["stamp_widgets"](host, version)
+                    number = widgets["bundle_versions"](version)["CFBundleVersion"]
+                    self.assertEqual(signed, [(extension, ROOT / "macos/Widgets/NoriWidgets.entitlements", number),
+                                              (host, None, number)])
+
     def test_prebuilt_widget_icon_must_match_the_packaged_app(self):
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
         with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \

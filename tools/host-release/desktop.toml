@@ -1,0 +1,25 @@
+# The desktop app and CLI share most dependencies. Compile them once to native code
+# instead of optimizing their LLVM IR again at each final link.
+[profile.dist]
+lto = "off"
+
+# On a cold Windows build a single LLVM unit for the plugin compiler can leave
+# all but one core idle for minutes, even with just line tables in the PDB.
+[profile.dist.package.cranelift-codegen]
+codegen-units = 16
+
+# Parallelize the large crates rebuilt on a version bump. Keep the playback and
+# decoder crates at the workspace's optimization level and single codegen unit.
+[profile.dist.package.nori-core]
+codegen-units = 8
+
+[profile.dist.package.nori-host]
+codegen-units = 8
+
+[profile.dist.package.nori-desktop]
+opt-level = "z"
+codegen-units = 16
+
+[profile.dist.package.nori-cli]
+opt-level = "z"
+codegen-units = 16

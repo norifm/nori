@@ -100,9 +100,10 @@ It also takes the case `stage`, a plugin's sound stage through wasmtime. The out
 ### Profile the shipping build
 
 Check a change that depends on inlining or the optimization level with `--profile dist`.
-Native packages use ThinLTO and build most code for size, with the hot crates at opt-level 3.
-Release builds have no LTO, so a non-generic `pub fn` that a hot loop calls in another crate needs
-`#[inline]`.
+The hot crates use opt-level 3. Phones use ThinLTO. For the desktop and CLI packages, add
+`--config tools/host-release/desktop.toml` to match their parallel code generation and linking.
+Those packages and `--release` builds have no cross-crate LTO, so use `#[inline]` on a non-generic
+`pub fn` that a hot loop calls in another crate.
 
 ## Benches
 

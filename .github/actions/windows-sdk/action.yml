@@ -1,0 +1,32 @@
+name: Prepare the x86-64 Windows SDK
+description: Fetch the MSVC libraries and headers ahead of the Windows cross-build.
+inputs:
+  warm:
+    description: Only populate a missing cache
+    default: 'false'
+  version:
+    description: cargo-xwin version used to prepare the SDK
+    default: '0.25.0'
+runs:
+  using: composite
+  steps:
+    - id: sdk
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/cargo-xwin
+        key: windows-sdk-${{ inputs.version }}
+        lookup-only: ${{ inputs.warm == 'true' }}
+    - if: inputs.warm != 'true' || steps.sdk.outputs.cache-hit != 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-xwin@${{ inputs.version }}
+    - if: steps.sdk.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        XWIN_ARCH: x86_64
+      run: cargo xwin cache xwin
+    - if: steps.sdk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/cargo-xwin
+        key: ${{ steps.sdk.outputs.cache-primary-key }}

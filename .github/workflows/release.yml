@@ -335,7 +335,8 @@ jobs:
             build/iphone/altstore.json
             build/iphone/SHA256SUMS-iphone
           if-no-files-found: error
-  # Use the same target sets and caches as Checks. Release tests always run, even on a hit.
+  # Use the same target sets and caches as Checks. The hosts workflow runs the desktop
+  # suite on both Linux architectures, including the same desktop-test job as Checks on x86.
   test:
     name: test (${{ matrix.tests }})
     needs: resolve
@@ -353,16 +354,12 @@ jobs:
           - shard: 3
             tests: library
             cache: workspace-lib
-          - shard: 4
-            tests: desktop
-            cache: desktop-test
     env:
       RUSTC_WRAPPER: ''
       CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       NEXTEST_STATUS_LEVEL: slow
-      FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
       # Match checks.yml's cache fingerprint (these jobs only run tests, never produce release binaries).
       NORI_SUPPORT_URL: ''
     steps:
@@ -404,9 +401,7 @@ jobs:
           PLUGIN_INPUTS: ${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**') }}
         run: |
           rust=$(rustc -vV | sha256sum | cut -c1-16)
-          if [[ $SHARD == 4 ]]; then
-            echo "plugins=plugin-fixture-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
-          elif [[ $SHARD == 3 ]]; then
+          if [[ $SHARD == 3 ]]; then
             echo "plugins=plugin-fixture-rust-lib-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
           else
             echo "plugins=plugin-fixture-rust-tests-$SHARD-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
@@ -432,10 +427,6 @@ jobs:
         run: |
           # Unset empty strings so option_env!("NORI_SUPPORT_URL") matches checks.yml (None, not Some("")).
           unset NORI_SUPPORT_URL
-          if [[ $SHARD == 4 ]]; then
-            TMPDIR=/dev/shm cargo nextest run --locked --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
-            exit 0
-          fi
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui --exclude nori-glsl)
           NORI_TEST_SHARD="$SHARD" TMPDIR=/dev/shm release-tooling/.github/actions/nextest.sh --locked "${workspace[@]}" --no-tests=pass
           if [[ $SHARD == 2 ]]; then

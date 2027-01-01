@@ -126,6 +126,19 @@ def build_icon(dest: Path) -> None:
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(dest)], check=True)
 
 
+def stamp_widgets(host: Path, version: str) -> None:
+    """The version belongs to the two plists. Sign from the nested extension outwards."""
+    extension = host / "Contents/PlugIns/NoriWidgets.appex"
+    for bundle, source, entitlements in (
+        (extension, HERE, HERE / "NoriWidgets.entitlements"),
+        (host, HOST_DIR, None),
+    ):
+        info = plistlib.loads((source / "Info.plist").read_bytes())
+        info.update(bundle_versions(version))
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        sign(bundle, entitlements)
+
+
 def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Path, icon: Path | None = None) -> Path:
     """Build NoriWidgetHost.app (LSBackgroundOnly) containing PlugIns/NoriWidgets.appex."""
     env = {**os.environ, "DEVELOPER_DIR": str(dev_dir)}
@@ -163,15 +176,8 @@ def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Pa
     else:
         build_icon(resources_dir / "nori.icns")
 
-    # Stamp Info.plist with matching version.
-    info = plistlib.loads((HOST_DIR / "Info.plist").read_bytes())
-    info.update(bundle_versions(version))
-    (host / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-
-    # Build and sign the WidgetKit extension inside PlugIns before signing the host app.
-    build_appex(dev_dir, sdk, arch, version, plugins_dir)
-
-    sign(host)
+    build_appex(dev_dir, sdk, arch, plugins_dir)
+    stamp_widgets(host, version)
     return host
 
 
@@ -200,7 +206,7 @@ def verify_extension_entrypoint(binary: Path, arch: str, env: dict[str, str]) ->
     )
 
 
-def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Path) -> Path:
+def build_appex(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
     """Compile NoriWidgets.appex with SwiftUI, WidgetKit, AppIntents metadata, and bundled fonts."""
     env = {**os.environ, "DEVELOPER_DIR": str(dev_dir)}
     appex = output_dir / "NoriWidgets.appex"
@@ -302,13 +308,6 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
         assert src_font.is_file(), f"missing widget font: {src_font}"
         shutil.copy2(src_font, fonts_dst / font_name)
 
-    # Stamp Info.plist with matching version.
-    info = plistlib.loads((HERE / "Info.plist").read_bytes())
-    info.update(bundle_versions(version))
-    (appex / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-
-    # Sign the extension with App Sandbox entitlement (works with ad-hoc or Developer ID).
-    sign(appex, HERE / "NoriWidgets.entitlements")
     return appex
 
 
@@ -318,7 +317,12 @@ def main():
     parser.add_argument("--version", default="1.3.5", help="Bundle version string")
     parser.add_argument("--arch", default=platform.machine(), choices=("arm64", "x86_64"))
     parser.add_argument("--icon", type=Path, default=None, help="Optional pre-built nori.icns to copy into NoriWidgetHost.app")
+    parser.add_argument("--restamp", action="store_true", help="Update and sign a cached widget build without Swift")
     args = parser.parse_args()
+
+    if args.restamp:
+        stamp_widgets(args.output / "NoriWidgetHost.app", args.version)
+        return
 
     dev_dir = find_developer_dir()
     sdk = macos_sdk(dev_dir)

@@ -31,6 +31,11 @@ jobs:
           packages: checks
           parallel: true
           refresh: true
+      # The Windows SDK takes over ten minutes to unpack on a cold runner.
+      # A hit only looks up the key. Releases can also recover from a miss themselves.
+      - uses: ./.github/actions/windows-sdk
+        with:
+          warm: 'true'
   prune:
     timeout-minutes: 10
     runs-on: ubuntu-slim

@@ -53,6 +53,7 @@ def macos_container(workspace, output, target_platform, jobs, package_only):
 
 # What only GitHub's packages have: plugins' USB devices. Flathub, Nix and other packagers build without.
 FEATURES = ("--features", "nori-host/usb-hid")
+DESKTOP_PROFILE = ("--profile", "dist", "--config", str(Path(__file__).with_name("desktop.toml").resolve()))
 
 
 def macos_cross_environment(target):
@@ -74,7 +75,7 @@ def cross_macos(workspace, output, target_platform, jobs, package_only, target_d
     environment["CARGO_TARGET_DIR"] = str(resolved_target)
     built = resolved_target / target / "dist"
     if not package_only:
-        run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", "--target", target,
+        run("cargo", "build", "--locked", *DESKTOP_PROFILE, f"-j{jobs}", "--target", target,
             "-p", "nori-cli", "-p", "nori-desktop", *FEATURES, cwd=workspace, env=environment)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
@@ -98,8 +99,8 @@ def test_linux(workspace, jobs, environment):
     if environment.get("NORI_SPLIT_DESKTOP_TEST") == "1":
         # Test nori-desktop on its own first so its feature set matches checks.yml's desktop-test cache
         # (unifying nori-cli features in the same invocation forces nori-desktop-ui and core crates to rebuild).
-        run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-desktop", "--", "--test-threads=1",
-            cwd=workspace, env=environment)
+        run("cargo", "nextest", "run", "--locked", *extra, "-p", "nori-desktop",
+            cwd=workspace, env=dict(environment, TMPDIR="/dev/shm", NEXTEST_STATUS_LEVEL="slow"))
         run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-cli", "-p", "nori-mpris",
             "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
     else:
@@ -176,7 +177,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
         try:
             # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
             extra_config = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
-            run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, "--profile", "dist", f"-j{jobs}", *cargo_target,
+            run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, *DESKTOP_PROFILE, f"-j{jobs}", *cargo_target,
                 *(part for client in clients(system) for part in ("-p", client)), *FEATURES, cwd=workspace, env=environment)
         except BaseException:
             if flatpak_prep is not None:
