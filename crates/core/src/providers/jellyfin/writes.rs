@@ -73,7 +73,9 @@ impl Jellyfin {
             return client.queue_behind(queue).await;
         }
         if let Err(e) = self.send_change(client, &write).await {
-            if !e.nothing_sent() && (!repeatable(&write) || e.outcome() == Outcome::Refused) {
+            // As on replay, a rate limit refused the play before it could count.
+            let throttled_play = matches!(write, Write::Scrobble { submission: true, .. }) && matches!(e, NetError::Http { status: 429 });
+            if !throttled_play && !e.nothing_sent() && (!repeatable(&write) || e.outcome() == Outcome::Refused) {
                 return Err(e);
             }
             self.same_session(&session)?;
@@ -87,7 +89,7 @@ impl Jellyfin {
             PendingParams::Row { playlist, edit } => {
                 let mut tried = edit.clone();
                 let sent = self.edit_row(client, playlist, Row::Edit(&mut tried)).await.map_err(playlist_error);
-                if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+                if matches!(&sent, Err(e) if rows::may_have_applied(&tried, e) && e.outcome() != Outcome::Refused) {
                     *edit = tried;
                 }
                 sent
@@ -187,8 +189,11 @@ impl Jellyfin {
             if all.item_ids != ids {
                 return Err(NetError::PlaylistChanged);
             }
-            if let (Row::Edit(edit), Some(to)) = (row, to) {
-                *edit = rows::with_sent_order(edit, &ids, from as u32, to);
+            if let Row::Edit(edit) = row {
+                match to {
+                    Some(to) => rows::remember_move(edit, &ids, from as u32, to),
+                    None => edit.remember_removal(&ids),
+                }
             }
             let moved = ids.remove(from);
             if let Some(to) = to {
@@ -197,10 +202,13 @@ impl Jellyfin {
             self.send(client, Post, &path, &[], Some(json!({"Ids":ids}))).await?;
         } else if let Some(to) = to {
             if let Row::Edit(edit) = row {
-                *edit = rows::with_sent_order(edit, &ids, from as u32, to);
+                rows::remember_move(edit, &ids, from as u32, to);
             }
             self.send(client, Post, &format!("{path}/Items/{}/Move/{to}", segment(entry)), &[], None).await?;
         } else {
+            if let Row::Edit(edit) = row {
+                edit.remember_removal(&ids);
+            }
             self.send(client, Delete, &format!("{path}/Items"), &[("entryIds", entry.into())], None).await?;
         }
         Ok(())
@@ -322,6 +330,44 @@ mod tests {
         assert_eq!(write.method, Some(Post));
         assert!(write.url.ends_with("/Playlists/p"));
         assert_eq!(write.json, Some(json!({"Ids":["b","a"]}).to_string()));
+    }
+
+    #[test]
+    fn a_rejected_removal_still_targets_the_original_after_an_extra_copy_goes() {
+        let (c, fake) = logged_in();
+        fake.answer(&entries(&[("a", "1"), ("b", "2"), ("a", "3")]));
+        fake.answers.lock().push_back(Ok((429, vec![])));
+        let change = PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::Remove };
+        block(c.clone().playlist_change(playlist(), change)).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+
+        fake.answer(&entries(&[("a", "1"), ("b", "2")]));
+        fake.answer("");
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.iter().filter(|r| r.method == Some(Delete) && r.url.ends_with("entryIds=1")).count(), 2);
+    }
+
+    #[test]
+    fn a_lost_removal_reply_preserves_a_copy_added_before_the_request() {
+        for last in ["1", "3"] {
+            let (c, fake) = logged_in();
+            fake.answer(&entries(&[("a", "1"), ("b", "2"), ("a", last)]));
+            if last == "1" {
+                fake.answer(r#"{"ItemIds":["a","b","a"]}"#);
+            }
+            fake.fail(FailureKind::Timeout);
+            let change = PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::Remove };
+            block(c.clone().playlist_change(playlist(), change)).unwrap();
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+
+            fake.answer(&entries(&[("b", "2"), ("a", last)]));
+            block(c.flush_pending()).unwrap();
+            assert_eq!(c.unsent().unwrap().waiting, 0);
+            let sent = fake.sent.lock();
+            assert_eq!(sent.iter().filter(|r| r.method != Some(Get)).count(), 1);
+        }
     }
 
     #[test]
@@ -461,6 +507,27 @@ mod tests {
         assert_eq!(sent[1].json, Some(json!({"ItemId":"a","PositionTicks":600_000_000}).to_string()));
         assert!(sent[2].url.ends_with("/Sessions/Playing"));
         assert!(sent[3].url.contains("/UserPlayedItems/a?"));
+    }
+
+    #[test]
+    fn a_rate_limited_play_retries_once_when_the_repeat_starts() {
+        let (c, fake) = logged_in();
+        let q = &c.core.session;
+        q.register(vec![Song { id: "a".into(), duration: 60, ..Default::default() }]);
+        // The proxy rejects both the start and the earned play at the end.
+        for _ in 0..2 { fake.answers.lock().push_back(Ok((429, vec![]))); }
+        for _ in 0..3 { fake.answer(""); }
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Moved, true, 0, 10_000, 0)));
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Looped, true, 60_000, 70_000, 0)));
+        block(c.scrobble(q.scrobble_track(None, TrackChange::Ended, false, 120_000, 130_000, 0)));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 5);
+        assert!(sent[0].url.ends_with("/Sessions/Playing"));
+        assert!(sent[1].url.ends_with("/UserPlayedItems/a?userId=uid&datePlayed=1970-01-01T00%3A00%3A10Z"));
+        assert_eq!(sent[2].url, sent[0].url);
+        assert_eq!(sent[3].url, sent[1].url);
+        assert!(sent[4].url.ends_with("/Sessions/Playing/Stopped"));
     }
 
     #[test]

@@ -134,8 +134,13 @@ skip the engine integration target and limit binary and integration builds to se
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
-The second runner also runs the doctests and builds the examples. Each runner caches the targets
-it builds. Master can skip identical test programs that passed on master. PRs can also reuse
+The second runner also runs the doctests and builds the examples. When the change selects
+specific crates, it only links their binary and integration tests. Each runner caches the targets
+it builds. Only the engine runner keeps incremental compiler data for the engine library and
+its integration tests. This lets small edits reuse parts of those targets without saving
+incremental data for the whole workspace.
+
+Master can skip identical test programs that passed on master. PRs can also reuse
 their own results. Manual runs start without test results. Linux jobs share Cargo downloads.
 For desktop-only changes, the Rust job runs nextest on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
@@ -145,9 +150,11 @@ successful check.
 It reuses a result only when GitHub confirms the same repository, PR head, successful Checks
 run and matching package. A cache miss with no matching result builds the package from source.
 A manual run builds every package. The checks skip release optimization for both clients.
-Master caches Skia and each client's compiled Cargo dependencies separately, even when the
-merged PR already verified the package. A source edit can reuse these archives. The check
-still builds the workspace crates from the real sources and tests the installed commands.
+Master keeps Skia in the Actions cache and uploads each client's compiled Cargo dependencies
+as a separate artifact. A third artifact holds the desktop interface compiled from the real
+Slint sources and fonts. Changes to other workspace code can reuse it. Only Checks pushes
+to master can seed these artifacts. The package check still builds the clients from source
+and tests the installed commands.
 The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
 packages unchanged. To build both packages locally, run `nix flake check`.
 

@@ -45,7 +45,7 @@ pub(crate) enum Seed {
 enum Similarity<'a> {
     ArtistsOnly,
     ArtistsAndSongs,
-    UpNext { count: usize, left_out: &'a HashSet<ItemKey> },
+    UpNext { count: usize, left_out: &'a HashSet<ItemKey>, allowed: &'a (dyn Fn(&Song) -> bool + Sync) },
 }
 
 /// What the sources said is like one seed.
@@ -87,7 +87,7 @@ impl Client {
     /// Up to `count` songs near `seeds`, none of `left_out`, the artists of `tail` (the queue's last
     /// songs, the latest last) not so soon again; only songs `allowed`. A source's failure
     /// only when nothing could be drawn.
-    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool) -> NetResult<Vec<Song>> {
+    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool + Sync) -> NetResult<Vec<Song>> {
         let (listenbrainz, taste) = self.settings().in_effect(|p| (p.similar_listenbrainz && p.third_party_lookups, p.taste_model));
         // Artist radio and mixed sources still need the library's artist neighborhood.
         let ordered = !seeds.is_empty() && seeds.iter().all(|seed| {
@@ -95,7 +95,7 @@ impl Client {
             let source = self.other_source(&song.key()).ok().flatten();
             source.as_deref().unwrap_or(self).core.kind().id() == "fm.nori.youtube-music"
         });
-        let scope = if ordered { Similarity::UpNext { count, left_out } } else { Similarity::ArtistsAndSongs };
+        let scope = if ordered { Similarity::UpNext { count, left_out, allowed: &allowed } } else { Similarity::ArtistsAndSongs };
         let mut said = join_all(seeds.iter().map(|s| self.like(s, scope, listenbrainz))).await;
         let mut n = Neighborhood::default();
         for seed in seeds {
@@ -115,9 +115,6 @@ impl Client {
         let now = db::now_ms();
         let mut ranked = Vec::new();
         if ordered {
-            for answer in &mut said {
-                answer.songs.retain(|s| allowed(s) && !left_out.contains(&s.key()));
-            }
             ranked = up_next::rank(&c, &mut said, count, tail, taste, now)?;
             if ranked.len() == count { return Ok(ranked); }
         }
@@ -230,14 +227,19 @@ impl Client {
                 };
                 match self.first_in_source(&key, read).await {
                     Ok(page) => rows = page.songs(),
-                    Err(NetError::Transport { .. } | NetError::Http { status: 500..=599 }) if !rows.is_empty() => break,
+                    Err(e) if asked > ASKED && (e.unserved() || matches!(e, NetError::Transport { .. })) => break,
                     Err(e) => return Err(e),
                 }
-                // A refill sees the same chosen seeds again. Only request a longer prefix
-                // when the queue has consumed the previous one.
-                let Similarity::UpNext { count, left_out } = scope else { break };
-                if rows.len() < asked as usize || asked >= 250 { break }
-                if rows.iter().filter(|s| !left_out.contains(&s.key())).take(count).count() >= count { break }
+                let Similarity::UpNext { count, left_out, allowed } = scope else { break };
+                // The raw length tells us whether there may be more. Only distinct songs
+                // that can enter the queue count toward the refill.
+                let full = rows.len() >= asked as usize;
+                let mut seen = HashSet::new();
+                rows.retain(|s| {
+                    let key = s.key();
+                    !left_out.contains(&key) && allowed(s) && seen.insert(key)
+                });
+                if !full || asked >= 250 || rows.len() >= count { break }
                 asked = (asked * 2).min(250);
             }
             Ok(rows)
@@ -439,7 +441,7 @@ mod tests {
         let mut song = c.core.indexed_song("roygbiv").unwrap();
         song.title = "Roygbiv (2004 Remaster)".into();
         let excluded = HashSet::new();
-        let got = block(c.heard_like(&song, Similarity::UpNext { count: 15, left_out: &excluded })).unwrap();
+        let got = block(c.heard_like(&song, Similarity::UpNext { count: 15, left_out: &excluded, allowed: &|_| true })).unwrap();
         assert_eq!(got.heard_songs.len(), 1);
         let asked = labs_asked(&fake);
         assert!(asked[0].contains("2004"));
@@ -453,13 +455,29 @@ mod tests {
         let dir = nori_testdir::TempDir::new("yt-radio");
         set(&c, &dir, "similarListenBrainz", "false");
         let rows = |count| {
-            let songs: Vec<_> = (0..count).map(|i| serde_json::json!({"id":format!("s{i}"),"title":format!("Track {i}"),"artistId":"same","artist":"Same"})).collect();
+            let mut songs: Vec<_> = (0..count).map(|i| serde_json::json!({"id":format!("s{i}"),"title":format!("Track {i}"),"artistId":"same","artist":"Same"})).collect();
+            songs[46]["id"] = serde_json::json!("s45");
+            songs[49]["title"] = serde_json::json!("Track 49 (Live)");
             serde_json::json!({"subsonic-response":{"status":"ok","similarSongs":{"song":songs}}}).to_string()
         };
         fake.unroute("getSimilarSongs?");
-        fake.route("count=100", &rows(100));
         fake.route("count=50", &rows(50));
         let seed = Seed::Queued(Box::new(c.core.indexed_song("roygbiv").unwrap()));
+        // Six unqueued rows, but only four distinct studio tracks.
+        let excluded = (0..44).map(|i| ItemKey::own(format!("s{i}"))).collect();
+        // If the longer request fails, keep the usable prefix.
+        let refill = || block(c.near(std::slice::from_ref(&seed), 5, &excluded, &[], |s| !s.is_live())).unwrap();
+        let partial = refill();
+        assert_eq!(partial.iter().take(4).map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48"]);
+        assert!(fake.asked().iter().any(|url| url.contains("count=100")));
+
+        fake.route("count=100", "malformed response");
+        assert_eq!(refill().iter().take(4).map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48"]);
+        fake.unroute("count=100");
+        fake.route("count=100", &rows(100));
+        let got = refill();
+        assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48", "s50"]);
+
         let excluded = (0..48).map(|i| ItemKey::own(format!("s{i}"))).collect();
         let got = block(c.near(&[seed], 5, &excluded, &[], |s| s.id != "s49")).unwrap();
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s48", "s50", "s51", "s52", "s53"]);

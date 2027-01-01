@@ -534,12 +534,12 @@ impl SettingsStore {
         if !prefs.profile_per_output {
             return Ok(prefs);
         }
-        let Some(name) = self.app_value::<String>(PLAYING_PROFILE)? else { return Ok(prefs) };
-        // Deleting the playing profile leaves its sound active until the next output change.
-        // The fallback still belongs to the speaker, even if there is no profile to update.
-        if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
-            profile.sound = prefs.sound();
+        if let Some(name) = self.app_value::<String>(PLAYING_PROFILE)? {
+            if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
+                profile.sound = prefs.sound();
+            }
         }
+        // Deleting the playing profile clears its name but leaves the speaker sound set aside.
         Ok(match self.app_value(LOOSE_SOUND)? {
             Some(SqlValue::Blob(sound)) => prefs.with_sound(unpacked(&sound)?),
             // Text is an old value the migration could not read.
@@ -1264,7 +1264,13 @@ impl Settings {
             // Release the output before notifying watchers.
             let _output = output;
             let s = store.as_mut().ok_or_else(|| nori_model::CoreError::Db { reason: "settings are not open".into() })?;
+            // Restore replaces the playing sound before the next output change can save its edits.
+            // During a pending device switch the settings still belong to the previous output.
+            let edited = (s.prefs.profile_per_output && s.loading_sound.is_none()).then(|| s.prefs.sound());
             let change = s.write_now(prefs, |tx| {
+                if let Some(sound) = edited {
+                    tx.execute("UPDATE profiles SET sound=?1 WHERE name=(SELECT value FROM app_kv WHERE key=?2)", params![db::pack(&sound)?, PLAYING_PROFILE])?;
+                }
                 for p in sound_profiles {
                     write_sound_profile(tx, p)?;
                 }

@@ -1183,6 +1183,8 @@ mod tests {
 
     #[test]
     fn reconnect_sends_offline_plays_without_another_counted_song() {
+        use futures_util::FutureExt;
+
         let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
         profile(&c, vec![listenbrainz()], true);
         let at = crate::db::now_ms() - 60_000;
@@ -1193,7 +1195,13 @@ mod tests {
         fake.sent.lock().clear();
         fake.route("/rest/scrobble", crate::client::tests::OK);
         fake.route("/submit-listens", "{}");
-        block(c.flush_pending()).unwrap();
+        // Only ListenBrainz is reachable when the network returns.
+        *fake.held_route.lock() = Some("/rest/scrobble".into());
+        let mut replay = std::pin::pin!(c.flush_pending());
+        assert!(replay.as_mut().now_or_never().is_none());
+        assert_eq!((c.unsent().unwrap().waiting, waiting(&c)), (1, 0));
+        fake.release();
+        block(replay).unwrap();
         block(c.flush_pending()).unwrap();
         assert_eq!((c.unsent().unwrap().waiting, waiting(&c)), (0, 0));
         let asked = fake.asked();

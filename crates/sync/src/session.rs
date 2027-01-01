@@ -1032,7 +1032,7 @@ impl Session {
     /// What a device of the group reached directly said, handled as from a member of the room, with
     /// what this device says back to it; what the client is to do. What the server is to hear goes to
     /// `server`.
-    pub(crate) fn direct(&mut self, server: &dyn Relay, payloads: Vec<Vec<u8>>, settings: &Settings, here: &Here, now_ms: i64) -> (Outcome, Vec<Vec<u8>>) {
+    pub(crate) fn direct(&mut self, server: &dyn Relay, payloads: Vec<Vec<u8>>, settings: &Settings, here: &Here, now_ms: i64) -> (Outcome, Option<String>, Vec<Vec<u8>>) {
         let direct = Direct::new(Some(server));
         let mut out = Outcome::default();
         for payload in payloads {
@@ -1040,11 +1040,11 @@ impl Session {
             out.applied.extend(o.applied);
             out.events.extend(o.events);
         }
-        self.members.remove(&DIRECT);
+        let device = self.members.remove(&DIRECT).map(|card| card.device);
         if out.profiles_changed() {
             self.lan_targets = Some(LanTargets::Everyone);
         }
-        (out, direct.answer())
+        (out, device, direct.answer())
     }
 
     /// When the kept copy is due again after the server refused it, Unix ms.

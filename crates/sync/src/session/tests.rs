@@ -948,7 +948,8 @@ fn an_old_introduction_only_gets_an_update_notice() {
     let old = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: hello }).unwrap();
     let store = desk.store.clone();
     let mut exchange = |payload| desk.act(|d, link| d.direct(link, vec![payload], &store, &phone.here, NOW));
-    let (out, answer) = exchange(s.key().seal(Sealed::Message, &old));
+    let (out, device, answer) = exchange(s.key().seal(Sealed::Message, &old));
+    assert!(device.is_none());
     assert_eq!(out.events, [SyncEvent::UpdateOther { name: "Pixel".into() }]);
     assert!(!out.profiles_changed());
     let check_notice = |answer: Vec<Vec<u8>>| {
@@ -958,7 +959,7 @@ fn an_old_introduction_only_gets_an_update_notice() {
         assert!(notice.read_by > 3 && notice.said.is_null());
     };
     check_notice(answer);
-    assert_eq!(exchange(s.direct_hello(&phone.here)).1.len(), 1);
+    assert_eq!(exchange(s.direct_hello(&phone.here)).2.len(), 1);
 
     // The first relay message has no name. Only the older peer knows which device to update.
     let challenge = br#"{"v":3,"readBy":3,"live":{"sender":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"target":null,"sequence":1},"said":{"t":"challenge","nonce":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}}"#;

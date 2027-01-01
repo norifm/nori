@@ -1487,8 +1487,8 @@ impl Client {
         // before playlist_move_write turns it into the requested new order.
         let (local, mut applied) = match change.row_change(&c.core) {
             Some(RowChange::Local(row)) => (Some(row), false),
-            Some(RowChange::Account(edit, _)) if c.core.provider().queues_writes() => {
-                c.playlist_row(&playlist.id, edit).await?;
+            Some(RowChange::Account(edit, shown)) if c.core.provider().queues_writes() => {
+                c.playlist_row(&playlist.id, edit, shown).await?;
                 (None, true)
             }
             Some(RowChange::Account(edit, shown)) => {

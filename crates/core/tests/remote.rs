@@ -2610,6 +2610,39 @@ fn a_device_renamed_elsewhere_is_listed_and_mirrored_by_its_new_name() {
     relay.close();
 }
 
+/// The server route is gone and the LAN announcement still carries the original name.
+#[test]
+fn a_device_renamed_over_lan_is_listed_and_mirrored_without_the_server() {
+    let relay = Relay::new();
+    let announced = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    phone.playing(&["s1"], 0);
+    phone.remote.clone().serve(true);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let door = announced.0.lock().clone().expect("the door announced");
+    relay.offline(&[&phone, &desk]);
+
+    let sync = &phone.group.as_ref().unwrap().0;
+    let own = sync.this_device().unwrap().own_name;
+    assert!(sync.rename_device(phone.group_id(), "Kitchen".into()));
+    desk.remote.clone().watch(true);
+    desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    let listed = desk.until("the name from the LAN greeting", |r| r.devices().into_iter().find(|d| d.nearby && d.name == "Kitchen"));
+    desk.remote.clone().pick(Some(listed.id));
+    desk.until("the phone mirrored by its chosen name", |r| r.active().filter(|m| m.name == "Kitchen"));
+
+    // Only Desk is polling. Phone cannot send a greeting back through a door of its own.
+    assert!(sync.rename_device(phone.group_id(), String::new()));
+    desk.until("the serving device cleared its name", |r| r.active().filter(|m| m.name == own));
+    assert!(sync.rename_device(phone.group_id(), "Studio".into()));
+    desk.until("the serving device changed its name", |r| r.active().filter(|m| m.name == "Studio"));
+
+    assert!(desk.group.as_ref().unwrap().0.rename_device(phone.group_id(), String::new()));
+    desk.until("the original name in the mirror", |r| r.active().filter(|m| m.name == own));
+    phone.until("the name cleared through the door", |_| sync.this_device().filter(|d| d.chosen_name.is_none()));
+    relay.close();
+}
+
 /// Where the music plays, one answer for every client: another device mirrored outranks a plugin's
 /// cast, which outranks this device; a jam guest's profile plays its jam; a host plays here.
 #[test]

@@ -723,6 +723,9 @@ pub struct RowEdit {
     /// Which of the song's rows, and how many it had then.
     nth: u32,
     of: u32,
+    /// Only the preview may remove from the older page the user edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_page: Option<u64>,
     /// Where a move puts it; None: taken out.
     to: Option<RowPlace>,
 }
@@ -757,7 +760,28 @@ impl RowEdit {
             });
             RowPlace { after, at, sent_order: None }
         });
-        Some(Self { song: song.to_string(), nth, of, to })
+        Some(Self { song: song.to_string(), nth, of, removal_page: None, to })
+    }
+
+    fn row_of<'a>(ids: impl Iterator<Item = &'a str>, song: &str, nth: u32) -> Option<usize> {
+        ids.enumerate().filter(|(_, id)| *id == song).map(|(at, _)| at).take(nth as usize + 1).last()
+    }
+
+    pub fn is_removal(&self) -> bool {
+        self.to.is_none()
+    }
+
+    /// After a lost reply, compare against the count at send time, including copies added elsewhere.
+    pub fn remember_removal(&mut self, ids: &[String]) {
+        self.of = ids.iter().filter(|id| **id == self.song).count() as u32;
+    }
+
+    /// The preview still shows this removal even if the server had more copies when we sent it.
+    pub fn preview_removal<'a>(&self, ids: impl Iterator<Item = &'a str>, order: impl FnOnce() -> u64) -> Option<u32> {
+        if self.is_removal() && self.removal_page? == order() {
+            return Self::row_of(ids, &self.song, self.nth).map(|from| from as u32);
+        }
+        None
     }
 
     /// The list's order before and after the move, when it was sent before.
@@ -774,10 +798,7 @@ impl RowEdit {
 
     /// Resolve against the current playlist, ignoring a move or removal already applied.
     pub fn within<'a, T>(&self, rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> Option<(u32, Option<u32>)> {
-        fn row_of<'a>(ids: impl Iterator<Item = &'a str>, song: &str, nth: u32) -> Option<usize> {
-            ids.enumerate().filter(|(_, id)| *id == song).map(|(at, _)| at).take(nth as usize + 1).last()
-        }
-        let from = row_of(rows.iter().map(&id), &self.song, self.nth)?;
+        let from = Self::row_of(rows.iter().map(&id), &self.song, self.nth)?;
         let Some(place) = &self.to else {
             let left = rows.iter().filter(|row| id(row) == self.song).count() as u32;
             return (left >= self.of).then_some((from as u32, None));
@@ -785,7 +806,7 @@ impl RowEdit {
         let others = rows[..from].iter().chain(&rows[from + 1..]).map(id);
         let to = match &place.after {
             None => 0,
-            Some((song, n)) => row_of(others, song, *n).map_or((place.at as usize).min(rows.len() - 1), |before| before + 1),
+            Some((song, n)) => Self::row_of(others, song, *n).map_or((place.at as usize).min(rows.len() - 1), |before| before + 1),
         };
         (to != from).then_some((from as u32, Some(to as u32)))
     }

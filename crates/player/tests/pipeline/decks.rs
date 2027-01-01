@@ -30,7 +30,8 @@ fn floats(secs: f64, seed: u64) -> Audio {
 }
 
 fn cases() -> Vec<Case> {
-    let pair = || vec![track("a", &music(30.0, 700)), track("b", &music(20.0, 701))];
+    let tracks = vec![track("a", &music(30.0, 700)), track("b", &music(20.0, 701))];
+    let pair = || tracks.clone();
     let at = |audio| Track::new("a", audio);
     let base = plan(18_000, 10_000);
     let w = |start_ms, end_ms| Window { start_ms, end_ms };
@@ -106,7 +107,6 @@ fn digest(heard: &[u8]) -> u64 {
 /// Mixes as the player plans them, and what can come between the ending being held and the next song.
 #[test]
 fn what_happens_around_a_mix_sounds_the_same_on_decks() {
-    let quiet = |id: &str, secs: f64| track(id, &sine(220.0, 0.2, secs));
     let songs = || vec![track("a", &music(40.0, 710)), track("b", &music(30.0, 711)), track("c", &music(20.0, 712))];
     type Story<'a> = (&'a str, bool, Box<dyn Fn(&mut Player) + Sync + 'a>, Box<dyn Fn() -> Vec<Track> + Sync + 'a>);
     let plain = |p: &mut Player| p.play_from(0);
@@ -120,7 +120,7 @@ fn what_happens_around_a_mix_sounds_the_same_on_decks() {
             p.replan();
             p.play_from(0);
             p.seek(130_000);
-        }), Box::new(move || vec![quiet("a", 180.0), quiet("b", 30.0), quiet("c", 30.0)])),
+        }), Box::new(quiet_tracks)),
         ("the next song slow to open", true, Box::new(|p: &mut Player| {
             p.tracks.slow.push("b".into());
             p.play_from(0);
@@ -152,8 +152,9 @@ fn what_happens_around_a_mix_sounds_the_same_on_decks() {
         }), Box::new(songs)),
     ];
     let wrong: Vec<String> = par_map(&stories, |(name, decked, story, songs)| {
+        let tracks = songs();
         let run = |held| {
-            let mut p = Player::with_prefs(songs(), crossfade(6));
+            let mut p = Player::with_prefs(tracks.clone(), crossfade(6));
             p.tracks.held = held;
             story(&mut p);
             let mut on_deck = false;

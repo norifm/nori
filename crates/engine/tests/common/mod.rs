@@ -77,8 +77,21 @@ pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
 
 /// Forty seconds of a 120 bpm click over a quiet tone at `hz`, stereo 16-bit at 44.1 kHz.
 pub fn beat(hz: f64) -> Vec<i16> {
-    let rate = 44_100usize;
-    (0..rate * 40).flat_map(|i| {
+    beat_at(hz, 44_100, 40)
+}
+
+// For tests of when a song is fetched or measured, use the shortest recording
+// the core stores, at the analysis and beat model's native rate.
+pub const MEASUREMENT_SECONDS: u32 = 30;
+
+pub fn measurement_wav(hz: f64) -> Vec<u8> {
+    const RATE: u32 = 22_050;
+    wav(RATE, &beat_at(hz, RATE, MEASUREMENT_SECONDS))
+}
+
+fn beat_at(hz: f64, rate: u32, seconds: u32) -> Vec<i16> {
+    let rate = rate as usize;
+    (0..rate * seconds as usize).flat_map(|i| {
         let in_beat = i % (rate / 2);
         let click = if in_beat < 2000 { (1.0 - in_beat as f64 / 2000.0) * 0.8 } else { 0.0 };
         let tone = (i as f64 * hz * std::f64::consts::TAU / rate as f64).sin() * 0.1;

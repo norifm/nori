@@ -1313,8 +1313,9 @@ impl Client {
     /// Replays the profile's queued server writes and direct scrobbles. A group's direct
     /// accounts share one queue on the group, while each member owns its server writes.
     pub async fn flush_pending(&self) -> NetResult<()> {
-        let writes = self.flush_writes().await;
-        self.retry_scrobbles().await?;
+        // A self-hosted server may still be unreachable when direct accounts are back online.
+        let (writes, scrobbles) = futures_util::future::join(self.flush_writes(), self.retry_scrobbles()).await;
+        scrobbles?;
         writes
     }
 }
@@ -2589,6 +2590,22 @@ mod tests {
         now(1, "tuesday", "al");
         later();
         assert!(block(c.sync_due()), "once a day all the same");
+    }
+
+    #[test]
+    fn a_null_scan_timestamp_still_reports_a_song_added_to_an_existing_album() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"N"}]}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":1,"lastScan":null}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":1,"lastScan":null}}}"#);
+        assert!(!block(c.sync_asked()), "the recent index still matches");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2,"lastScan":null}}}"#);
+        assert!(block(c.sync_asked()), "the song count changed");
     }
 
     #[test]

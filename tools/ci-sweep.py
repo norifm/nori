@@ -45,6 +45,20 @@ def records_reads(target):
         probe.unlink()
 
 
+def sweep_engine_sessions(target):
+    """Keep at most one rustc session directory per engine target across changes of build flags."""
+    keep = {"engine", "nori_engine"}
+    sessions = (target / "debug/incremental").glob("*")
+    for session in sorted(sessions, key=lambda path: path.stat().st_mtime_ns, reverse=True):
+        if not session.is_dir() or session.is_symlink():
+            continue
+        crate = session.name.partition("-")[0]
+        if crate in keep:
+            keep.remove(crate)
+        else:
+            shutil.rmtree(session)
+
+
 def sweep(target, *, by_profile=False):
     found = list(units(target))
     if not found:
@@ -82,4 +96,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "mark":
         mark(target)
     else:
+        if os.getenv("NORI_CARGO_CACHE_TO_SAVE") == "workspace-engine":
+            sweep_engine_sessions(target)
         sweep(target, by_profile=sys.argv[1] == "sweep-profiles")
