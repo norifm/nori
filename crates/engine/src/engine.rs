@@ -3467,7 +3467,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if len == 0 {
             return;
         }
-        let chosen = self.parked.as_ref().filter(|p| p.is_chosen()).map(|p| (p.at, p.ms));
+        // Release saved the audible entry before resetting the mix clock. The
+        // underlying stream can be on the other side of the takeover.
+        let chosen = self.parked.as_ref().filter(|p| p.is_chosen() || matches!(s, Switched::Seek(_))).map(|p| (p.at, p.ms));
         let (at, ms) = match chosen {
             Some(place) => place,
             None => match self.shown() {
@@ -4076,7 +4078,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.told.read = Some((i, shown_ms));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
             let mut mixes = (None, None);
-            self.write_status(i, shown_ms, Moment::now(), |s| {
+            let mixing_was = self.write_status(i, shown_ms, Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
                 // The place chosen stands: a pause's fade still heard is of the music before it.
@@ -4088,6 +4090,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     s.pace = 1.0;
                 }
                 // A seek while paused starts the song alone but keeps its planned ending.
+                s.mixing = false;
+                s.mix_from = None;
+                s.mix_position_ms = 0;
                 if !other && s.index == Some(i) {
                     mixes.1 = s.mix_out;
                 }
@@ -4099,6 +4104,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             if other {
                 self.say_song(i, false);
+            }
+            if mixing_was {
+                (self.events)(Event::Mixing(false));
             }
             self.say_position(now, i, ms);
             return;
