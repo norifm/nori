@@ -1307,6 +1307,21 @@ fn down_to_setting(a: &mut App, lines: &[Line<'_>], target: usize) {
 }
 
 #[test]
+fn narrow_settings_keep_the_selected_highlighting_visible() {
+    let mut a = app();
+    a.go(View::Settings);
+    for width in [100, 46, 100] {
+        let screen = draw(&mut a, width, 260);
+        dump(&format!("highlighting-{width}"), &screen);
+        let row = screen.lines().find(|line| line.contains("Prefer highlighting")).expect("highlighting row");
+        assert!(row.contains("Syllables"), "missing selection at {width} columns: {row}");
+        if width == 100 {
+            assert!(row.contains("Lines") && row.contains("Words"));
+        }
+    }
+}
+
+#[test]
 fn settings_page() {
     let mut a = app();
     a.go(View::Settings);

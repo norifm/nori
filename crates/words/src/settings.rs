@@ -140,6 +140,7 @@ pub fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
         ("lyricsSweep", "false") => tr("Lines").into(),
         ("lyricsSweep", "true") => tr("Words").into(),
+        ("lyricsSweep", "syllables") => tr("Syllables").into(),
         ("crossfadeSec", "0") | ("autoMix" | "headphoneSound" | "replayGain" | "compressor", "OFF") => tr("Off").into(),
         ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
         ("castVolumeStep", v) => format!("{v}%"),

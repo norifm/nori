@@ -2,11 +2,14 @@ package dev.nori.music.app.vm
 
 import dev.nori.music.ffi.lyrics.LyricsNow
 import dev.nori.music.ffi.lyrics.LyricsPick
+import dev.nori.music.ffi.model.Lyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -14,8 +17,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** The bound edit action changes when a profile reopens, even if StateFlow would conflate the same words. */
-internal data class LyricsDisplay(val now: LyricsNow, private val edit: (LyricsNow.Shown, Int) -> Unit) {
+/**
+ * The bound edit action changes when a profile reopens, even if StateFlow would conflate the same words.
+ * [now] keeps the words as they were found, which edits are matched against and saved for; [joined] is the
+ * copy drawn in their place when the listener wants whole words lit, else null.
+ */
+internal data class LyricsDisplay(val now: LyricsNow, private val edit: (LyricsNow.Shown, Int) -> Unit, val joined: Lyrics? = null) {
     fun nudge(dir: Int) {
         if (now is LyricsNow.Shown) edit(now, dir)
     }
@@ -42,3 +49,13 @@ internal class LyricsUpdates(private val now: () -> LyricsNow?) {
         }
     }
 }
+
+/**
+ * Each answer with the words to draw. [join] walks the whole song across the FFI, so it runs off the UI
+ * thread, once per change of the words or of [wholeWords], and never while whole words are not asked for.
+ */
+internal fun Flow<LyricsNow>.displayed(
+    wholeWords: Flow<Boolean>, edit: (LyricsNow.Shown, Int) -> Unit, join: (Lyrics) -> Lyrics?,
+): Flow<LyricsDisplay> = combine(distinctUntilChanged(), wholeWords.distinctUntilChanged()) { now, whole ->
+    LyricsDisplay(now, edit, if (whole && now is LyricsNow.Shown) join(now.pick.lyrics) else null)
+}.flowOn(Dispatchers.Default)

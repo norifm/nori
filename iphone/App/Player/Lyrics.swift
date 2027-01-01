@@ -556,11 +556,17 @@ private final class LyricsController: UITableViewController {
         tableView.setNeedsLayout()
     }
 
-    /// The same words, moved in time.
+    /// The same words, moved in time or joined differently for highlighting.
     func retime(_ words: LyricWords) {
+        let respanned = words.lines != self.words.lines
         self.words = words
         nori_ios_lyric_free(clock)
         clock = nori_ios_lyric_clock(words.song, Int64(Nori.shared.now.position))
+        // Each layout keeps the spans that lift and glow.
+        if respanned, measured != .zero {
+            places = words.lines.map(place)
+            tableView.reloadData()
+        }
     }
 
     // MARK: where the lines stand

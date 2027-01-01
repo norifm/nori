@@ -38,6 +38,8 @@ nori-look = { path = "../look" }
 nori-net = { path = "../net" }
 # The vocal activity curve timed lyrics are checked against (sync.rs), from the AutoMix analysis.
 nori-player = { path = "../player" }
+# The compact word onset model shares the letter encoder above.
+nori-beat-model = { path = "../beat-model" }
 
 [dev-dependencies]
 # The tests' fake transport implements the async Transport trait.

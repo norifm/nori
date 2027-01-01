@@ -142,6 +142,7 @@ fn sample() -> StoredPrefs {
         auto_eq_enabled: true,
         lyrics_auto_sync: false,
         lyrics_sweep: false,
+        lyrics_syllables: false,
         lyrics_keep_screen_on: false,
         lyrics_translation: false,
         lyrics_size: 2,
@@ -269,4 +270,21 @@ fn sample_round_trips_and_differs() {
     // Every value differs from its default, so the golden copy covers each codec.
     let same: Vec<&String> = raw.iter().filter(|(k, v)| defaults.get(*k) == Some(v)).map(|(k, _)| k).collect();
     assert!(same.is_empty(), "sample leaves these at their defaults: {same:?}");
+}
+
+#[test]
+fn highlighting_round_trips_and_keeps_legacy_line_only_settings() {
+    let mut raw = save(&StoredPrefs::default());
+    raw.remove("lyricsSyllables");
+    raw.insert("lyricsSweep".into(), PrefValue::Flag { v: false });
+    let mut prefs = load(&raw);
+    assert_eq!(value_of(&prefs, "lyricsSweep").as_deref(), Some("false"));
+    for input in ["SYLLABLES", "true", "false", "syllables"] {
+        let changed = nori_settings::settings::set_by_name(&prefs, "lyricsSweep", input).unwrap();
+        let mode = input.to_ascii_lowercase();
+        prefs = load(&save(&changed.prefs));
+        assert_eq!(value_of(&prefs, "lyricsSweep").as_deref(), Some(mode.as_str()));
+        assert_eq!(prefs.lyrics_sweep, mode != "false");
+        assert_eq!(prefs.lyrics_syllables, mode == "syllables");
+    }
 }

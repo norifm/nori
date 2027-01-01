@@ -115,7 +115,8 @@ private fun glow(w: LyricWord, ms: Long): Float {
 @Composable
 fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean, close: () -> Unit) {
     androidx.lifecycle.compose.LifecycleStartEffect(vm) { vm.lyricsView(true); onStopOrDispose { vm.lyricsView(false) } }
-    val loaded = vm.lyrics.collectAsStateWithLifecycle().value.now
+    val display = vm.lyrics.collectAsStateWithLifecycle().value
+    val loaded = display.now
     val playerState by vm.state.collectAsStateWithLifecycle()
     // Only the words of the song on the page: an answer for any other song (the one before, handed over
     // as the panel opens, or still on its way out as the song changes) is the loader until the right
@@ -145,7 +146,7 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
         val found = remember(loaded, current) { loaded.wordsOf(current) }
         // The perf build's watch hears which song's lyrics went up; no other build has a recorder.
         dev.nori.music.app.PerfHooks.recorder?.let { r -> LaunchedEffect(found) { if (found != null) current?.id?.let(r::lyricsShown) } }
-        val phase: Any = found?.let { Words(current, it) } ?: when {
+        val phase: Any = found?.let { Words(current, it, display.joined ?: it.lyrics) } ?: when {
             looking -> LyricsPhase.LOADING
             loaded is dev.nori.music.ffi.lyrics.LyricsNow.Failed -> LyricsPhase.FAILED
             else -> LyricsPhase.NONE
@@ -154,7 +155,8 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
         val anchor = remember(current) { LyricsAnchor() }
         FrameCrossfade(
             phase, LYRICS_FADE, Modifier.fillMaxSize().weight(1f),
-            // The same words timed anew (the listener moved them) are the same page, on a new clock.
+            // The same words timed anew (the listener moved them) or lit in other steps (by the word, by the
+            // syllable) are the same page, on a new clock.
             key = { p -> if (p is Words) Triple(p.song, p.found.source, p.found.lyrics.lines) else p },
             // The lyrics race put finer words up for the same song (timed by the word where they were
             // timed by the line): the same page, so they cross-fade in place, starting where the words
@@ -165,7 +167,7 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
                 // The words on their way out (a new song's, or its loader, took over) stay as they were
                 // left: the playhead is the next song's now, and following it jumped them back to the
                 // top in one frame while they faded.
-                is Words -> LyricsBody(vm, p.found, p.song, playing, following = p == phase, anchor, seekable = playerState.offersSeek, mirrorSeek = playerState.mirrorSeek)
+                is Words -> LyricsBody(vm, p.drawn, p.song, playing, following = p == phase, anchor, seekable = playerState.offersSeek, mirrorSeek = playerState.mirrorSeek)
                 // In the middle, where "No lyrics" would be: it is waiting, not a line of words yet.
                 // The dots only come for a wait long enough to see: lyrics already kept arrive well
                 // inside it, and a song change then goes from one song's words straight to the next's
@@ -198,8 +200,8 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
 
 private enum class LyricsPhase { LOADING, NONE, FAILED }
 
-/** Lyrics to show and the song they are for: another song's words are another page. */
-private data class Words(val song: dev.nori.music.ffi.model.ItemKey?, val found: dev.nori.music.data.FoundLyrics)
+/** Lyrics to show, as found and as [drawn], and the song they are for: another song's words are another page. */
+private data class Words(val song: dev.nori.music.ffi.model.ItemKey?, val found: dev.nori.music.data.FoundLyrics, val drawn: dev.nori.music.ffi.model.Lyrics)
 
 /**
  * The words being followed on screen: their song, lines, list and lit line, kept by the body that follows
@@ -281,8 +283,7 @@ private val HEADER_FADE = FadeTimes(inMs = 220f, outMs = 160f)
 
 /** The words of one song, in time with it. */
 @Composable
-private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyrics, song: dev.nori.music.ffi.model.ItemKey?, playing: Boolean, following: Boolean, anchor: LyricsAnchor, seekable: Boolean, mirrorSeek: Int) {
-    val lyrics = found.lyrics
+private fun LyricsBody(vm: PlayerViewModel, lyrics: dev.nori.music.ffi.model.Lyrics, song: dev.nori.music.ffi.model.ItemKey?, playing: Boolean, following: Boolean, anchor: LyricsAnchor, seekable: Boolean, mirrorSeek: Int) {
     val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val shown = LocalPlayerShown.current

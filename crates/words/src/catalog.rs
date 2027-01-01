@@ -2099,6 +2099,7 @@ pub(super) static STRINGS: &[[&str; TAGS.len()]] = &[
     ["Swiss Franc", "Franco suizo", "Frank szwajcarski", "瑞士法郎", "瑞士法郎"],
     ["Switch, add a band, reset, open presets or profiles, save as", "Cambiar, añadir una banda, restablecer, abrir presets o perfiles, guardar como", "Przełącz, dodaj pasmo, zresetuj, otwórz presety lub profile, zapisz jako", "切换、添加频段、重置、打开预设或档案、另存为", "切換、新增頻段、重設、開啟預設或設定檔、另存為"],
     ["Switch, choose or open", "Cambiar, elegir o abrir", "Przełącz, wybierz lub otwórz", "切换、选择或打开", "切換、選擇或開啟"],
+    ["Syllables", "Sílabas", "Sylaby", "音节", "音節"],
     ["Symphonia decodes, cpal plays · equalizer, crossfeed and limiter in the Rust core", "Symphonia decodifica, cpal reproduce · ecualizador, crossfeed y limitador en el núcleo de Rust", "Symphonia dekoduje, cpal odtwarza · EQ, crossfeed i limiter w rdzeniu Rust", "Symphonia 解码，cpal 播放 · 均衡器、交叉馈送和限幅器位于 Rust 核心", "Symphonia 解碼，cpal 播放 · 等化器、交叉饋送和限幅器位於 Rust 核心"],
     ["Symphonia%1$@ decodes, Audio Unit plays · equalizer, crossfeed and limiter in the Rust core", "Symphonia%1$@ decodifica, Audio Unit reproduce · ecualizador, crossfeed y limitador en el núcleo de Rust", "Symphonia%1$@ dekoduje, Audio Unit odtwarza · EQ, crossfeed i limiter w rdzeniu Rust", "Symphonia%1$@ 解码，Audio Unit 播放 · 均衡器、交叉馈送和限幅器位于 Rust 核心", "Symphonia%1$@ 解碼，Audio Unit 播放 · 等化器、交叉饋送和限幅器位於 Rust 核心"],
     ["Sync", "Sincronizar", "Synchronizuj", "同步", "同步"],

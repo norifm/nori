@@ -155,6 +155,7 @@
     <string name="settings_lyrics_sweep">醒目顯示偏好</string>
     <string name="settings_lyrics_lines">逐行</string>
     <string name="settings_lyrics_word_highlight">逐字</string>
+    <string name="settings_lyrics_syllables">音節</string>
     <string name="settings_lyrics_size">文字大小</string>
     <string name="settings_lyrics_size_small">小</string>
     <string name="settings_lyrics_size_medium">中</string>

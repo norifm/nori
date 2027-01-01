@@ -5794,6 +5794,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "miniz_oxide 0.9.1",
+ "nori-beat-model",
  "nori-look",
  "nori-model",
  "nori-net",

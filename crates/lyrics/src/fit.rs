@@ -33,7 +33,7 @@ pub(crate) fn norm(v: &str) -> String {
 }
 
 /// Scripts written without spaces between words: each of their characters counts as a word.
-fn unspaced(c: char) -> bool {
+pub(crate) fn unspaced(c: char) -> bool {
     matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{0E00}'..='\u{0E7F}')
 }
 
