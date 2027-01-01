@@ -5871,6 +5871,30 @@ fn a_cast_playing_the_songs_moves_the_queue_and_comes_back_where_it_was() {
     assert!((40_000..40_500).contains(&ms), "on from where the device was: {ms} ms");
 }
 
+#[test]
+fn a_cast_paused_at_zero_comes_back_at_zero_despite_a_provider_bookmark() {
+    let a = music(20.0, 94);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    *rig.server.resume.lock() = Some(8_000);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 4));
+    let song = Placed::new(&a);
+    assert!(heard_in(&rig, &song).unwrap() >= 8_000);
+
+    rig.engine.play_elsewhere(None, None);
+    // The listener rewinds on the device while paused.
+    rig.engine.play_elsewhere(Some(false), Some(0));
+    rig.run(100);
+    rig.engine.come_back();
+    rig.run(100);
+    assert_eq!(rig.engine.status().state, State::Paused);
+    let heard = rig.heard.lock().len();
+    rig.engine.play();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + RATE as usize * 4));
+    let ms = heard_in(&rig, &song).unwrap();
+    assert!((2_000..2_500).contains(&ms), "played from the device's zero: {ms} ms");
+}
+
 /// A song that stops a second before its file ends glows into the next one: the mix, its reverb ringing on, runs its
 /// whole length past the song's end, never made to fit; the next song takes over where the plan has it and plays on
 /// sample for sample, and the place shown runs on through the mix.
