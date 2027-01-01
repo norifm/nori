@@ -6449,6 +6449,52 @@ fn welcome_catalog_keeps_the_card_and_footer_still() {
     assert!(!closed.contains("Radio"));
 }
 
+/// A retry can add an earlier provider while More is open. The runner drains
+/// catalog replies and input together before it draws the next frame.
+#[test]
+fn welcome_catalog_keeps_the_highlighted_source() {
+    use crate::settings_view::Shelf;
+    use nori_core::providers::flow::WelcomeSource;
+    let provider = |name| nori_plugins::Offer { points: vec!["provider".into()], ..offer(name, &official(), None) };
+    let radio = provider("Radio");
+    let mut a = app();
+    a.choose_provider();
+    a.settings.own.shelf = Shelf::Asking(vec![radio.clone()]);
+    a.more_plugins = true;
+    let at = a.welcome_lines().1.len() - 1;
+    a.login.choice.at = at;
+    draw(&mut a, 90, 30);
+    let hit = hit_rect(&a, Hit::Row(ListRef::Providers, at));
+    a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![provider("Audio"), radio.clone()], failed: vec![] });
+    click(&mut a, hit.x, hit.y);
+    assert_eq!(a.welcome.picked, [WelcomeSource::Offered { plugin: radio.id }]);
+    draw(&mut a, 90, 30);
+    assert_eq!(a.login.choice.at, at + 1);
+    key(&mut a, KeyCode::Enter);
+    assert!(a.welcome.picked.is_empty());
+
+    key(&mut a, KeyCode::Down);
+    draw(&mut a, 90, 30);
+    a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![provider("Audio"), provider("Music"), provider("Radio")], failed: vec![] });
+    draw(&mut a, 90, 30);
+    assert_eq!(a.login.choice.at, a.welcome_lines().1.len(), "Continue keeps focus");
+
+    key(&mut a, KeyCode::Up);
+    draw(&mut a, 90, 30);
+    a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![provider("Audio"), provider("Music"), provider("Video")], failed: vec![] });
+    key(&mut a, KeyCode::Enter);
+    assert!(a.welcome.picked.is_empty(), "a vanished source cannot select its replacement");
+
+    // Picking a source changes More's count, not which row it is.
+    a.login.choice.at = a.welcome_lines().1.iter().position(|row| matches!(row, crate::app::WelcomeLine::More { .. })).unwrap() + 1;
+    draw(&mut a, 90, 30);
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.welcome.picked.len(), 1);
+    assert!(!a.more_plugins, "More closes before the count is redrawn");
+}
+
 /// A third provider stays behind More even when installed, and collapsing keeps the pick.
 #[test]
 fn the_welcome_picks_where_the_music_is() {

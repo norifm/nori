@@ -1928,6 +1928,9 @@ pub struct Login {
     pub flow: AddFlow,
     /// Selection among the first screen's providers ([`App::provider_lines`]).
     pub choice: Sel,
+    /// Keys and mouse hits refer to the rows last drawn, even if a catalog reply
+    /// arrived in the same batch of messages.
+    pub welcome_rows: Option<Vec<WelcomeLine>>,
     /// The saved profile the form changes, opened from its menu; None for a new one.
     pub editing: Option<String>,
 }
@@ -1960,12 +1963,20 @@ impl Setup {
 }
 
 /// Rows shared by keyboard navigation, mouse hits and the first-run picker.
+#[derive(Clone, PartialEq)]
 pub enum WelcomeLine {
     Source(WelcomeSource),
     Unavailable(WelcomeService),
     Checking,
     Retry(nori_plugins::RepoProblem),
     More { selected: usize },
+}
+
+impl WelcomeLine {
+    /// Whether `other` is this row. More stays the same one as its count changes.
+    pub fn same(&self, other: &Self) -> bool {
+        self == other || matches!((self, other), (Self::More { .. }, Self::More { .. }))
+    }
 }
 
 /// A line of the first screen.
@@ -5657,6 +5668,7 @@ impl App {
         }
         if self.welcome.page != page {
             self.login.choice = Sel::default();
+            self.login.welcome_rows = None;
         }
         if let Some(kind) = self.welcome.one().filter(|_| self.login_choosing()) {
             self.provider_chosen(kind);
@@ -5680,7 +5692,8 @@ impl App {
     /// picks a source, or opens a picked one's sign-in.
     fn welcome_key(&mut self, k: KeyEvent) {
         let signing = self.welcome.page == WelcomePage::SigningIn;
-        let (_, rows) = self.welcome_lines();
+        let (_, current) = self.welcome_lines();
+        let rows = self.login.welcome_rows.as_ref().unwrap_or(&current);
         let lines = rows.len();
         let at = self.login.choice.at;
         match k.code {
@@ -5688,8 +5701,9 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.login.choice.by(1, lines + 1),
             KeyCode::Enter | KeyCode::Char(' ') if at == lines => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Enter | KeyCode::Char(' ') => {
-                if let Some(row) = rows.into_iter().nth(at) {
-                    self.welcome_line(row);
+                // Ignore a click on a source that disappeared before the redraw.
+                if let Some(row) = rows.get(at).filter(|row| current.iter().any(|line| line.same(row))) {
+                    self.welcome_line(row.clone());
                 }
             }
             KeyCode::Char('c') => self.welcome_on(WelcomeEvent::Continue),
@@ -5702,6 +5716,7 @@ impl App {
                 if let Some(i) = rows.iter().position(|row| matches!(row, WelcomeLine::More { .. })) {
                     self.login.choice.at = i;
                 }
+                self.login.welcome_rows = None;
             }
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             _ => self.dirty = false,
@@ -5712,7 +5727,10 @@ impl App {
     fn welcome_line(&mut self, row: WelcomeLine) {
         match (&self.welcome.page, row) {
             (WelcomePage::Picking, WelcomeLine::Source(source)) => self.welcome_on(WelcomeEvent::Toggled { source }),
-            (WelcomePage::Picking, WelcomeLine::More { .. }) => self.more_plugins = !self.more_plugins,
+            (WelcomePage::Picking, WelcomeLine::More { .. }) => {
+                self.more_plugins = !self.more_plugins;
+                self.login.welcome_rows = None;
+            }
             (WelcomePage::Picking, WelcomeLine::Retry(_)) => self.cmds.push(Cmd::Plugin(PluginCmd::Look)),
             (WelcomePage::SigningIn, WelcomeLine::Source(WelcomeSource::Kind { kind })) if !self.welcome.added.contains(&kind) => {
                 self.provider_chosen(kind);
