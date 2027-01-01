@@ -645,8 +645,8 @@ impl Core {
     }
 
     pub fn profile_delete(&self, name: String) -> Result<()> {
-        self.db.lock().execute("DELETE FROM profiles WHERE name=?1", [name])?;
-        Ok(())
+        let _change = self.session.settings.output_change();
+        self.delete_sound_profile(&name)
     }
 
     pub fn search_history(&self) -> Result<Vec<String>> {
