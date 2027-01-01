@@ -216,7 +216,7 @@ struct AccountPart: View {
     private func run(_ ask: Ask) {
         (open, failure) = (false, "")
         Task {
-            do { try await ask.answer(); Nori.shared.accountChanged(profile.id) } catch { failure = Say.failure(error, during: Say.failed) }
+            do throws(BridgeFailure) { try await ask.answer(); Nori.shared.accountChanged(profile.id) } catch { failure = Say.failure(error, during: Say.failed) }
             await read()
         }
     }
@@ -301,7 +301,7 @@ private struct PasteSheet: View {
         guard !busy, !pasted.isEmpty else { return }
         (busy, failure) = (true, "")
         Task {
-            do {
+            do throws(BridgeFailure) {
                 let answer = try await Ask.signIn(profile.id, answer: pasted).answer()
                 if let why = AccountWords(kind: profile.kind).failed(answer, .paste) { failure = why } else { Haptics.done(); dismiss(); Nori.shared.signedIn(profile.id, answer) }
             } catch { failure = Say.failure(error, during: Say.failed) }
@@ -350,7 +350,7 @@ struct CodeSheet: View {
     private func start() {
         (code, expired, failure) = (nil, false, "")
         Task {
-            do { try await Ask.signInCode(ask.profile).answer() } catch { failure = Say.failure(error, during: Say.failed) }
+            do throws(BridgeFailure) { try await Ask.signInCode(ask.profile).answer() } catch { failure = Say.failure(error, during: Say.failed) }
         }
     }
 

@@ -1,5 +1,9 @@
 name: Save release dependencies
-description: Keep one build per target and compiler per day, for up to three days.
+description: Keep one build per target and compiler per day.
+inputs:
+  retention-days:
+    description: How long to keep the compiled dependencies
+    default: '3'
 runs:
   using: composite
   steps:
@@ -15,7 +19,7 @@ runs:
         name: ${{ env.NORI_DIST_KEY }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/nori-dist/
         compression-level: 0
-        retention-days: 3
+        retention-days: ${{ inputs.retention-days }}
         if-no-files-found: error
     - if: steps.upload.outputs.artifact-id
       shell: bash

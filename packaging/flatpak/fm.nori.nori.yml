@@ -62,6 +62,17 @@ modules:
     buildsystem: simple
     build-commands:
       - python3 tools/flatpak.py --vendor-git cargo/git cargo/vendor Cargo.lock
+      - |
+        if [ -n "${CCACHE_DIR:-}" ] && [ -f "$CCACHE_DIR/nori-widgets" ]; then
+          # Only CI mounts a Cargo cache. Builder checks out pinned headers and creates directories
+          # afresh, so use the times of the inputs that determine their contents for rerun-if-changed.
+          ln -s "$CCACHE_DIR/nori-target" target
+          find skia/include -exec touch -h -r packaging/flatpak/fm.nori.nori.yml {} +
+          find cargo/vendor -type d -exec touch -r Cargo.lock {} +
+          find vendor/i-slint-compiler/widgets -type d -exec touch -r "$CCACHE_DIR/nori-widgets" {} +
+          # As in Checks, avoid watching the SDK's entire library directory for fontconfig.
+          printf '\n[target.%s-unknown-linux-gnu.fontconfig]\nrustc-link-lib = ["fontconfig", "freetype"]\n' "$(uname -m)" >> cargo/config.toml
+        fi
       - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli -p nori-gtk
       - install -Dm755 target/dist/nori-desktop /app/bin/nori-desktop
       - install -Dm755 target/dist/nori-cli /app/bin/nori-cli

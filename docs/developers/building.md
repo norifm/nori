@@ -996,8 +996,10 @@ To build this checkout, rather than the tag the manifest names, and check the re
 tools/flatpak-source-build.sh ~/nori-flatpak   # keep the folder and the next build reuses its downloads
 ```
 
-The **Flatpak source build** workflow runs the same script weekly and on pull requests that change the
-packaging.
+The **Flatpak source build** workflow builds from scratch every week. Pull requests that change
+the packaging can reuse compiled Rust and C++ outputs when the manifest and installed SDKs match.
+The archive lives in Actions artifacts. As with release builds, the cache holds only its location.
+On a miss, the PR builds from source and can reuse its own archive on later pushes.
 
 ### Nix flake
 
@@ -1153,11 +1155,9 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory at zstd level 7 with a 2 GiB window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-The `iphone` job is slow, so pushes and pull requests don't run it. Start Checks by hand on a branch to run it
-there. The `macos-widgets` job leaves a record
-named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
-files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
-every job.
+The `iphone` and `macos-widgets` jobs each leave a record named after the contents of their inputs
+(`tools/ci_checks.py`). Pushes and pull requests with the same files skip that job for a week, so a merge
+doesn't repeat what its pull request built. Start Checks by hand to run every job and package the full IPA.
 
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master.

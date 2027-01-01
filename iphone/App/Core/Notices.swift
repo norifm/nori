@@ -119,7 +119,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         let was = state
         if asked { state = .checking }
         Task {
-            do {
+            do throws(BridgeFailure) {
                 guard let d = try await Ask(name: .updateCheck, fields: ["asked": .bool(asked)]).answer() as? [String: Any] else { return state = was }
                 let version = d["version"] as? String ?? "", page = d["page"] as? String ?? ""
                 switch d["state"] as? String {

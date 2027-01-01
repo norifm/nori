@@ -431,7 +431,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Compile the iPhone app and widgets with the release Swift compiler
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          NORI_APPLE_DIR: ${{ runner.temp }}/nori-apple
+          NORI_APPLE_SDK_DIR: ${{ runner.temp }}/nori-apple-sdk
+        run: |
+          tools/host-release/apple-tools.sh iphone-sdk
+          tools/host-release/iphone-swift.sh
       - name: Build the iPhone app and its widgets
+        if: github.event_name == 'workflow_dispatch'
         env:
           NORI_IPHONE_PROFILE: dev
         run: |

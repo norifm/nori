@@ -293,7 +293,7 @@ private struct AddRepoSheet: View {
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty, !looking else { return }
         (looking, problem) = (true, "")
         Task {
-            do { _ = try await Ask.repoAdd(typed).answer(); dismiss() } catch { problem = PluginReposPage.problem(error.refusal) }
+            do throws(BridgeFailure) { _ = try await Ask.repoAdd(typed).answer(); dismiss() } catch { problem = PluginReposPage.problem(error.refusal) }
             looking = false
         }
     }
@@ -319,7 +319,7 @@ struct Preview: Identifiable {
 @MainActor enum PluginFiles {
     static func preview(_ url: URL, _ show: @escaping (Preview) -> Void) {
         Task {
-            do { if let d = try await Ask.pluginPreview(file: url.path).answer() as? [String: Any] { show(Preview(d: d)) } } catch {
+            do throws(BridgeFailure) { if let d = try await Ask.pluginPreview(file: url.path).answer() as? [String: Any] { show(Preview(d: d)) } } catch {
                 Nori.shared.say(Say.failure(error, during: Say.failed))
             }
         }
@@ -376,7 +376,7 @@ struct InstallSheet: View {
     private func install() {
         busy = true
         Task {
-            do { _ = try await Ask(name: .pluginInstall).answer(); Haptics.done(); dismiss(); done() } catch { failure = Say.failure(error, during: Say.failed) }
+            do throws(BridgeFailure) { _ = try await Ask(name: .pluginInstall).answer(); Haptics.done(); dismiss(); done() } catch { failure = Say.failure(error, during: Say.failed) }
             busy = false
         }
     }

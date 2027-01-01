@@ -431,7 +431,7 @@ struct SmartEditor: View {
             "sort": .text(draft.sort), "descending": .bool(draft.descending), "limit": .int(Int(draft.limit) ?? 0)
         ]
         Task {
-            do { _ = try await Ask.smartSave(sent).answer(); Haptics.done(); Nori.shared.playlistsChanged(); Turns.asks[tab] = nil; dismiss() } catch { failure = Say.failure(error, during: Say.failed) }
+            do throws(BridgeFailure) { _ = try await Ask.smartSave(sent).answer(); Haptics.done(); Nori.shared.playlistsChanged(); Turns.asks[tab] = nil; dismiss() } catch { failure = Say.failure(error, during: Say.failed) }
         }
     }
 }

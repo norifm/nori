@@ -11,7 +11,7 @@ from unittest import mock
 
 import ci_checks
 from affected import affected, workspace
-from ci_checks import ALL, CLIENT_JOBS, changed_paths, plan, runner_jobs, select
+from ci_checks import ALL, CARGO_JOBS, changed_paths, plan, runner_jobs, select
 
 
 def git(*args):
@@ -32,14 +32,14 @@ class Checks(unittest.TestCase):
     def test_testdir_checks_do_not_change_its_library(self):
         test = "crates/testdir/tests/web_compress.rs"
         self.assertEqual(self.plan(test), ({"rust", "clippy"}, {"nori-testdir"}))
-        self.assertEqual(self.plan(test, "crates/testdir/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan(test, "crates/testdir/src/lib.rs")[0], CARGO_JOBS)
         self.assertEqual(self.plan(test, "crates/cli/src/main.rs")[1], {"nori-cli", "nori-testdir"})
 
     def test_quick_checks_keep_other_clients_and_the_complete_change(self):
         self.assertEqual(runner_jobs(*self.plan("tools/smoke.sh")), ({"android"}, True))
         self.assertEqual(runner_jobs(*self.plan("web/compress.sh")), ({"web"}, True))
         self.assertEqual(runner_jobs(*self.plan("AGENTS.md")), (set(), False))
-        self.assertEqual(runner_jobs(*self.plan("Cargo.lock")), (CLIENT_JOBS, False))
+        self.assertEqual(runner_jobs(*self.plan("Cargo.lock")), (CARGO_JOBS, False))
         jobs = {"rust", "clippy", "web"}
         self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
@@ -68,7 +68,7 @@ class Checks(unittest.TestCase):
         for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/unknown/action.yml",
                      "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py"]:
             with self.subTest(path=path):
-                self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
+                self.assertEqual(self.plan(path), (CARGO_JOBS, None))
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
         self.assertEqual(select(changed_paths(""), {}, {}), (ALL, None))
 
@@ -103,7 +103,7 @@ class Checks(unittest.TestCase):
                 self.assertEqual(self.plan(path), (jobs, None))
                 self.assertEqual(self.plan(path, "crates/desktop/src/main.rs", "flake.lock"),
                                  (jobs | {"desktop", "clippy", "nix"}, None))
-                self.assertEqual(self.plan(path, "Cargo.lock"), (CLIENT_JOBS, None))
+                self.assertEqual(self.plan(path, "Cargo.lock"), (CARGO_JOBS, None))
 
     def test_workflow_edits_keep_the_rest_of_the_pr(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):
@@ -163,12 +163,12 @@ class Checks(unittest.TestCase):
             self.assertEqual(plan("base", {}, {}), (ALL, None, False))
 
     def test_integration_test_edits_stop_at_the_owning_crate(self):
-        self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CARGO_JOBS)
         test = "crates/engine/tests/playback.rs"
         self.assertEqual(self.plan(test, "docs/developers/testing.md"),
                          ({"rust", "clippy"}, {"nori-engine", "nori-testdir"}))
-        self.assertEqual(self.plan(test, "crates/engine/src/lib.rs")[0], CLIENT_JOBS)
-        self.assertEqual(self.plan("crates/engine/src/tests/playback.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan(test, "crates/engine/src/lib.rs")[0], CARGO_JOBS)
+        self.assertEqual(self.plan("crates/engine/src/tests/playback.rs")[0], CARGO_JOBS)
 
     def test_shared_test_helpers_and_fixtures_still_reach_other_crates(self):
         for path in ["crates/engine/tests/common/card.rs", "crates/engine/tests/data/song.wav"]:
@@ -180,15 +180,16 @@ class Checks(unittest.TestCase):
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
             self.assertEqual(self.plan(path)[0], {"nix"})
-        self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
+        self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CARGO_JOBS | {"nix"})
         self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
         for path in ("tools/host-release/app.py", "tools/host-release/availability.c",
                      "tools/host-release/macos-entrypoint.sh", "macos/Assets.car", "docs/brand/nori-macos.png"):
             self.assertIn("macos-widgets", self.plan(path)[0], path)
         self.assertEqual(self.plan("iphone/Shared/Iconoir.swift")[0], {"iphone", "macos-widgets"})
-        for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
+        self.assertEqual(self.plan("iphone/Shared/Iconoir.swift", "Cargo.lock")[0], CARGO_JOBS | {"iphone", "macos-widgets"})
+        for path in ["macos/Widgets/build.py", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
-                self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
+                self.assertEqual(self.plan(path, "Cargo.lock")[0], CARGO_JOBS | {"macos-widgets"})
 
     def test_the_web_image_leaves_out_only_crates_it_does_not_build(self):
         dirs, users = workspace()
@@ -206,7 +207,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
         self.assertIn("web", self.plan("tools/check.sh")[0])
         self.assertEqual(self.plan("iphone/App/Shell.swift")[0], {"iphone"})
-        self.assertTrue({"iphone", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+        self.assertTrue({"web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 
     def test_master_includes_replaced_pushes_and_ignores_unrelated_successes(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):
@@ -282,9 +283,10 @@ class RepeatedMacJobs(unittest.TestCase):
 
             first = records(**{"crates__player__lib.rs": "a", "iphone__App.swift": "a", "macos__Widgets__W.swift": "a"})
             self.assertEqual(records(), first)
-            unrelated = {"crates__cli__main.rs": "a", "README.md": "a", "crates__player__tests__t.rs": "a"}
+            unrelated = {"crates__cli__main.rs": "a", "README.md": "a", "crates__player__tests__t.rs": "a",
+                         "crates__player__lib.rs": "b", "Cargo.lock": "b", "tools__iphone.sh": "b"}
             self.assertEqual(records(**unrelated), first)
-            for name in ("crates__player__lib.rs", "iphone__App.swift", "Cargo.lock", "tools__iphone.sh"):
+            for name in ("iphone__App.swift", "iphone__App__nori_ios.h", "tools__host-release__iphone-swift.sh"):
                 before = records()
                 after = records(**{name: "b"})
                 self.assertNotEqual(after["iphone"], before["iphone"], name)
@@ -336,11 +338,24 @@ jobs:
         self.assertEqual(self.repeated({"name": "passed-too"}), set())
         self.assertEqual(self.repeated({"workflow_run": {"head_repository_id": 2, "repository_id": 1}}), set())
 
-    def test_the_iphone_app_is_built_only_by_hand(self):
-        with mock.patch.object(ci_checks, "has_passed", lambda record: False):
-            for event, runs in (("pull_request", False), ("push", False), ("workflow_dispatch", True)):
-                with mock.patch.dict(os.environ, GITHUB_EVENT_NAME=event):
-                    self.assertEqual("iphone" in ci_checks.to_run(ALL, dict.fromkeys(ci_checks.MAC_JOBS, "")), runs, event)
+    def test_automatic_iphone_checks_follow_the_native_sources(self):
+        for path in ("iphone/App/Settings/Settings.swift", "iphone/Widgets/Player.swift",
+                     "iphone/Sound/NoriAudio.m", "iphone/Compiled/app/Metadata.appintents/extract.actionsdata",
+                     "tools/host-release/iphone-swift.sh",
+                     "tools/host-release/apple-tools.sh"):
+            with self.subTest(path=path), mock.patch.object(ci_checks, "changed_paths", return_value=[path, "Cargo.lock"]):
+                self.assertIn("iphone", plan("base", self.DIRS, self.USERS)[0])
+        with mock.patch.object(ci_checks, "changed_paths", return_value=["Cargo.lock", "iphone/Resources/es.lproj/InfoPlist.strings"]):
+            self.assertNotIn("iphone", plan("base", self.DIRS, self.USERS)[0])
+        self.assertIn("iphone", plan(None, self.DIRS, self.USERS)[0])
+
+    def test_iphone_sources_must_pass_before_being_skipped(self):
+        with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"), \
+                mock.patch.object(ci_checks, "has_passed", return_value=False):
+            self.assertEqual(ci_checks.to_run({"iphone"}, {"iphone": "new"}), {"iphone"})
+        with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
+                mock.patch.object(ci_checks, "has_passed", return_value=True):
+            self.assertEqual(ci_checks.to_run({"iphone"}, {"iphone": "passed"}), {"iphone"})
 
     def test_a_failed_lookup_runs_the_job(self):
         failed = subprocess.CompletedProcess([], 1, "", "HTTP 502")

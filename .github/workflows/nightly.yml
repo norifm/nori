@@ -208,23 +208,10 @@ jobs:
           key: iphone-tools-v2-26.5-${{ runner.arch }}
       - name: Build the nightly iPhone IPA
         run: |
-          NORI_APPLE_DIR="$HOME/.cache/nori-apple-iphone"
-          NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
           tools/bump-version.sh "${{ needs.stamp.outputs.version }}"
           build=$(git rev-list --count HEAD)
-          mkdir -p build/iphone-obj build/iphone
-          docker run --rm --init \
-            -v "$PWD:/workspace:ro" \
-            -v "$NORI_APPLE_DIR:/opt/nori-apple:ro" \
-            -v "$NORI_APPLE_SDK_DIR:/opt/nori-sdk:ro" \
-            -v "$PWD/build/iphone-obj:/out" \
-            swift:6.3.3-noble bash -euo pipefail -c '
-              apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null
-              bash /workspace/tools/host-release/apple-swift.sh /opt/apple-swift
-              NORI_IPHONE_SDK=/opt/nori-sdk/iPhoneOS26.5.sdk NORI_SWIFT_RESOURCES=/opt/apple-swift \
-                python3 /workspace/tools/host-release/iphone.py --workspace /workspace --swift-only /out
-              chmod -R a+rX /out
-            ' &
+          mkdir -p build/iphone
+          NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk" tools/host-release/iphone-swift.sh &
           swift_pid=$!
           IPHONEOS_DEPLOYMENT_TARGET=18.0 RUSTC_WRAPPER='' \
             CC_aarch64_apple_ios=iphone-cc CXX_aarch64_apple_ios=iphone-cc AR_aarch64_apple_ios=llvm-ar \
