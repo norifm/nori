@@ -630,17 +630,18 @@ impl Lan {
         self.side.cast(Some(&cast));
     }
 
-    pub(crate) fn report_cast(&self, id: &str, playing: bool, position_ms: u64, volume: Option<u8>) {
+    pub(crate) fn report_cast(&self, id: &str, playing: bool, position_ms: Option<u64>, volume: Option<u8>) {
         let mut i = self.inner();
         let Some(cast) = i.cast.as_mut().filter(|c| c.plugin == id) else { return };
         if cast.playing != playing {
             nori_model::alog::info(&format!("plugin {id}: the cast {}", if playing { "plays" } else { "is paused" }));
         }
-        (cast.playing, cast.position_ms, cast.volume) = (playing, position_ms, volume);
+        // A status without a clock changes playback state without seeking to zero.
+        (cast.playing, cast.position_ms, cast.volume) = (playing, position_ms.unwrap_or(cast.position_ms), volume);
         let cast = cast.clone();
         drop(i);
         if cast.kind == CastKind::Target {
-            self.card(Card::Elsewhere { playing: Some(playing), position_ms: Some(position_ms) });
+            self.card(Card::Elsewhere { playing: Some(playing), position_ms });
         }
         self.side.cast(Some(&cast));
     }

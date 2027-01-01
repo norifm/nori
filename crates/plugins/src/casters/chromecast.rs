@@ -179,7 +179,7 @@ impl Casting {
         self.media(cx, payload);
     }
 
-    fn report(&self, cx: &Cx, playing: bool, position_ms: u64) {
+    fn report(&self, cx: &Cx, playing: bool, position_ms: Option<u64>) {
         if self.started.is_some() {
             cx.report(playing, position_ms, self.volume);
         }
@@ -332,7 +332,7 @@ impl Chromecast {
             casting.started = Some(CastKind::Sink);
             cx.start_cast(CastKind::Sink, &casting.to.name, &casting.to.id);
             cx.set_latency(LATENCY_MS);
-            casting.report(cx, cx.now().playing, 0);
+            casting.report(cx, cx.now().playing, Some(0));
         }
     }
 
@@ -381,7 +381,7 @@ impl Chromecast {
             casting.started = Some(CastKind::Target);
             cx.start_cast(CastKind::Target, &casting.to.name, &casting.to.id);
         }
-        casting.report(cx, playing, from_ms);
+        casting.report(cx, playing, Some(from_ms));
     }
 
     /// The files can't be sent (a song without one, a format the device refused): nori's sound instead,
@@ -447,7 +447,7 @@ impl Chromecast {
         casting.platform(cx, json!({ "type": "SET_VOLUME", "volume": { "level": next as f64 / 100.0 }, "requestId": request }));
         casting.volume = Some(next);
         let (playing, at) = (cx.now().playing, cx.now().position_ms);
-        casting.report(cx, playing, at);
+        casting.report(cx, playing, Some(at));
     }
 
     /// The device went away or stopped nori's app: the cast ends, and the device isn't told.
@@ -499,7 +499,7 @@ impl Chromecast {
             if casting.volume.replace(volume) != Some(volume) {
                 let now = cx.now();
                 let at = if matches!(casting.feed, Feed::Files) { now.position_ms } else { 0 };
-                casting.report(cx, now.playing, at);
+                casting.report(cx, now.playing, Some(at));
             }
         }
         let app = status["applications"].as_array().into_iter().flatten().find(|a| a["appId"] == APP);
@@ -562,19 +562,19 @@ impl Chromecast {
             }
         }
         match (&casting.feed, state, status["idleReason"].as_str()) {
-            (Feed::Files, "PLAYING" | "BUFFERING", _) => casting.report(cx, true, at.unwrap_or_default()),
-            (Feed::Files, "PAUSED", _) => casting.report(cx, false, at.unwrap_or_default()),
+            (Feed::Files, "PLAYING" | "BUFFERING", _) => casting.report(cx, true, at),
+            (Feed::Files, "PAUSED", _) => casting.report(cx, false, at),
             (Feed::Files, "IDLE", Some("FINISHED")) if !casting.track.ended => {
                 casting.track.ended = true;
                 casting.media = None;
                 let length = casting.track.length_ms;
-                casting.report(cx, true, length);
+                casting.report(cx, true, Some(length));
                 cx.control(Control::Next);
                 // nori answers with the next song (`jump`); without one, the queue ended.
                 cx.start_timer(END_TIMER, END_MS, false);
             }
             (_, "IDLE", Some("ERROR")) => self.refused(cx, status),
-            (Feed::Sound(_), "PLAYING" | "BUFFERING" | "PAUSED", _) => casting.report(cx, cx.now().playing, 0),
+            (Feed::Sound(_), "PLAYING" | "BUFFERING" | "PAUSED", _) => casting.report(cx, cx.now().playing, Some(0)),
             // CANCELLED, INTERRUPTED: what nori loaded next took its place.
             _ => {}
         }
@@ -642,7 +642,7 @@ impl Chromecast {
                 // The queue ended there: paused at the end of its last song.
                 casting.track.ended = false;
                 let length = casting.track.length_ms;
-                casting.report(cx, false, length);
+                casting.report(cx, false, Some(length));
             }
             Event::Timer(FALLBACK_TIMER) => {
                 let Some(casting) = &mut self.casting else { return };
