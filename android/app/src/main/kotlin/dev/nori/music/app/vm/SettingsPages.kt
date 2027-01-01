@@ -589,7 +589,11 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         return when (name) {
             "crossfadeSec" -> offOr(v, ::seconds)
             "castVolumeStep" -> "$v%"
-            "lyricsSweep" -> str(if (v == "true") R.string.settings_lyrics_word_highlight else R.string.settings_lyrics_lines)
+            "lyricsSweep" -> str(when (v) {
+                "syllables" -> R.string.settings_lyrics_syllables
+                "true" -> R.string.settings_lyrics_word_highlight
+                else -> R.string.settings_lyrics_lines
+            })
             "lyricsSize" -> when (v) {
                 "0" -> str(R.string.settings_lyrics_size_small)
                 "1" -> str(R.string.settings_lyrics_size_medium)

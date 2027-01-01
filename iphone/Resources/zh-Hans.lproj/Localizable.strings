@@ -1173,6 +1173,7 @@
 "SwiftUI · covers fetched, kept and decoded by the Rust core" = "SwiftUI · 封面由 Rust 核心获取、保存和解码";
 "Swipe left" = "向左滑动";
 "Swipe right" = "向右滑动";
+"Syllables" = "音节";
 "Symphonia%1$@ decodes, Audio Unit plays · equalizer, crossfeed and limiter in the Rust core" = "Symphonia%1$@ 解码，Audio Unit 播放 · 均衡器、交叉馈送和限幅器位于 Rust 核心";
 "Sync" = "同步";
 "Sync failed. Restart nori." = "同步失败，请重启 nori。";

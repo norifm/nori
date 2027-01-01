@@ -1158,8 +1158,11 @@ pub struct StoredPrefs {
     #[setting("lyricsAutoSync", FLAG, default = true, show = switch)]
     pub lyrics_auto_sync: bool,
     /// Prefer supplied word timing and follow individual words when available.
-    #[setting("lyricsSweep", FLAG, default = true, show = K::Choice(&["false", "true"]))]
+    #[setting("lyricsSweep", FLAG, default = true, show = K::Choice(&["false", "true", "syllables"]), read = p.lyric_highlighting())]
     pub lyrics_sweep: bool,
+    /// Keep the original sweep flag compatible with older clients and backups.
+    #[setting("lyricsSyllables", FLAG, default = true, hidden)]
+    pub lyrics_syllables: bool,
     #[setting("lyricsSize", within(0, 2), default = 1, show = K::Choice(&["0", "1", "2"]))]
     pub lyrics_size: i32,
     #[setting("lyricsTranslation", FLAG, default = true, show = switch)]
@@ -1504,6 +1507,10 @@ impl StoredPrefs {
     /// Background list updates and preset suggestions share the same permission.
     pub fn autoeq_on(&self) -> bool {
         self.auto_eq_enabled && self.third_party_lookups
+    }
+
+    fn lyric_highlighting(&self) -> &'static str {
+        if !self.lyrics_sweep { "false" } else if self.lyrics_syllables { "syllables" } else { "true" }
     }
 
     pub(crate) fn online_lyrics(&self) -> bool {
@@ -2238,6 +2245,10 @@ pub fn set_by_name(p: &StoredPrefs, name: &str, value: &str) -> Option<SettingCh
 /// overrides can share one copy. Only a change to the active server returns `Some(true)`.
 pub(crate) fn set_named(p: &mut StoredPrefs, name: &str, value: &str) -> Option<bool> {
     match name {
+        "lyricsSweep" => {
+            p.lyrics_syllables = value.eq_ignore_ascii_case("syllables");
+            p.lyrics_sweep = p.lyrics_syllables || on(value);
+        }
         "downloadFolder" => p.download_folders.select(value)?,
         // Test bridge: "raw" or "<format>:<kbps>" (e.g. "opus:128").
         "wifiQuality" => {

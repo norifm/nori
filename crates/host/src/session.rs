@@ -846,7 +846,7 @@ impl Session {
             search: SearchSession::new(),
             #[cfg(not(target_arch = "wasm32"))]
             searching: Default::default(),
-            lyrics: Default::default(),
+            lyrics: crate::lyrics::Lyrics::new(&o.queue.settings),
             offline: o.offline,
             #[cfg(feature = "desktop")]
             media,
@@ -2211,9 +2211,6 @@ impl Handle {
         let (before, remote_before) = (self.core.session.settings.prefs(|p| p.auto_mix), self.core.session.settings.in_effect(remote));
         let change = self.core.session.settings.edit_by_name(name, value)?;
         self.took(&change);
-        if matches!(name, "lyricsAutoSync" | "lyricsSweep") {
-            self.lyrics_timing_changed();
-        }
         if name == "musicFolders" && change.server {
             self.sync_when_due();
         }
@@ -2240,6 +2237,7 @@ impl Handle {
     /// The settings in effect changed with what plugins override: applies `effect` and follows remote
     /// control.
     pub fn overrides_changed(&self, effect: u32) {
+        self.lyrics_settings_changed();
         if let Some(prefs) = self.core.session.settings.current() {
             self.apply(effect, &prefs);
         }
@@ -2257,6 +2255,7 @@ impl Handle {
     }
 
     fn took(&self, change: &SettingChange) {
+        self.lyrics_settings_changed();
         self.apply(change.effect, &change.prefs);
         #[cfg(feature = "plugins")]
         self.follow_bluetooth();

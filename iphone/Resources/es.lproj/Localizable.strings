@@ -1173,6 +1173,7 @@
 "SwiftUI · covers fetched, kept and decoded by the Rust core" = "SwiftUI · portadas obtenidas, guardadas y decodificadas por el núcleo de Rust";
 "Swipe left" = "Deslizar a la izquierda";
 "Swipe right" = "Deslizar a la derecha";
+"Syllables" = "Sílabas";
 "Symphonia%1$@ decodes, Audio Unit plays · equalizer, crossfeed and limiter in the Rust core" = "Symphonia%1$@ decodifica, Audio Unit reproduce · ecualizador, crossfeed y limitador en el núcleo de Rust";
 "Sync" = "Sincronizar";
 "Sync failed. Restart nori." = "Error de sincronización. Reinicia nori.";

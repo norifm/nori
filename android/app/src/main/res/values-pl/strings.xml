@@ -155,6 +155,7 @@
     <string name="settings_lyrics_sweep">Preferowane podświetlanie</string>
     <string name="settings_lyrics_lines">Wersy</string>
     <string name="settings_lyrics_word_highlight">Słowa</string>
+    <string name="settings_lyrics_syllables">Sylaby</string>
     <string name="settings_lyrics_size">Rozmiar tekstu</string>
     <string name="settings_lyrics_size_small">Mały</string>
     <string name="settings_lyrics_size_medium">Średnie</string>
