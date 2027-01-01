@@ -163,7 +163,8 @@ impl Core {
     /// holds songs added by hand. Otherwise the one kept before stays, so a second wrong tap can't lose it.
     /// `handed`: the songs the new queue says were added by hand. One that has them all is this queue
     /// coming back from another device or from its last save, which loses nothing.
-    pub fn queue_replaced_at(&self, heard: Option<(usize, u64)>, position_ms: u64, handed: &[ItemKey]) {
+    /// `continues`: the player keeps the audible stream in the new queue.
+    pub fn queue_replaced_at(&self, heard: Option<(usize, u64)>, position_ms: u64, handed: &[ItemKey], continues: bool) {
         let lost = self.session.playlist(|p| {
             let mut added = p.queued_by_user().map(|i| &p.ids()[i]).peekable();
             if handed.is_empty() || added.peek().is_none() {
@@ -181,8 +182,19 @@ impl Core {
             })
         });
         if lost {
-            if let Some(replaced) = self.replaced(heard, position_ms, now_ms()) {
+            if let Some(mut replaced) = self.replaced(heard, position_ms, now_ms()) {
+                if !continues {
+                    replaced.heard = None;
+                }
                 self.keep_previous(Some(replaced), false);
+                return;
+            }
+        }
+        // A second replacement can restart the same song while the original offer stays.
+        // Playlist::set reuses its sequence even when playback starts over.
+        if !continues {
+            if let Some(kept) = &mut self.previous.lock().kept {
+                kept.heard = None;
             }
         }
     }
@@ -456,12 +468,11 @@ impl Core {
     }
 
     /// [`Core::queue_replaced_at`], the audible entry named by its sequence alone (None: the current one).
-    pub fn queue_replaced(&self, heard: Option<u64>, position_ms: u64, handed: Vec<ItemKey>) {
-        self.queue_replaced_at(heard.map(by_sequence), position_ms, &handed);
+    pub fn queue_replaced(&self, heard: Option<u64>, position_ms: u64, handed: Vec<ItemKey>, continues: bool) {
+        self.queue_replaced_at(heard.map(by_sequence), position_ms, &handed, continues);
     }
 
-    /// A tap on the playing song keeps its entry. A later play of the same song has a new
-    /// sequence and must go back to the saved position.
+    /// Whether the same entry has played on through every replacement since this queue was kept.
     pub fn previous_continues(&self, heard: Option<u64>) -> bool {
         self.previous.lock().continues(heard)
     }
@@ -523,7 +534,7 @@ mod tests {
 
     /// Plays `songs` in place of the queue, as a client does.
     fn play(core: &Core, songs: &[&str], position_ms: u64) {
-        core.queue_replaced_at(None, position_ms, &[]);
+        core.queue_replaced_at(None, position_ms, &[], false);
         core.session.set(keys(songs), Some(0), false, None);
     }
 
@@ -621,9 +632,9 @@ mod tests {
     #[test]
     fn a_queue_coming_back_from_another_device_replaces_nothing() {
         let core = lined_up(&["x", "y"]);
-        core.queue_replaced_at(None, 0, &keys(&["y", "x", "b1"]));
+        core.queue_replaced_at(None, 0, &keys(&["y", "x", "b1"]), false);
         assert_eq!(core.previous_queue(), None);
-        core.queue_replaced_at(None, 0, &keys(&["y"]));
+        core.queue_replaced_at(None, 0, &keys(&["y"]), false);
         assert_eq!(core.previous_queue().map(|p| p.songs), Some(5), "one that lacks a song added here");
     }
 
@@ -652,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn restarting_the_same_song_breaks_continuity_even_after_a_kept_play() {
+        for keep_first in [false, true] {
+            let core = lined_up(&["a2"]);
+            let seq = core.session.playlist(|p| p.seqs()[1]);
+            core.queue_replaced_at(Some((1, seq)), 42_000, &[], keep_first);
+            core.session.set(keys(&["a2"]), Some(0), false, None);
+            if keep_first {
+                assert!(core.previous_continues(Some(seq)));
+                core.queue_replaced_at(Some((0, seq)), 43_000, &[], false);
+                core.session.set(keys(&["b1", "a2"]), Some(1), false, None);
+            }
+            let current = core.session.playlist(|p| p.seqs()[p.current().unwrap()]);
+            assert_eq!(current, seq);
+            assert!(!core.previous_continues(Some(current)));
+            let q = restore(&core, 1_000).unwrap();
+            assert_eq!((q.index, q.position_ms), (1, 42_000));
+        }
+    }
+
+    #[test]
     fn a_double_click_restores_once() {
         let core = lined_up(&["x"]);
         play(&core, &["b1"], 0);
@@ -671,7 +702,7 @@ mod tests {
         // The server went away on the next song: downloads play until it is back.
         core.session.edit_splice(|p| p.bridge(keys(&["dl"])), vec![]);
         assert!(core.session.playlist(|p| p.bridging()));
-        core.queue_replaced_at(None, 45_000, &[]);
+        core.queue_replaced_at(None, 45_000, &[], false);
         core.session.set(keys(&["radio:1"]), Some(0), false, None);
         let q = restore(&core, 0).unwrap();
         assert_eq!(ids(&q), ["a1", "a2", "x", "a3"]);
@@ -863,9 +894,9 @@ mod tests {
     #[test]
     fn a_song_added_twice_and_handed_back_once_is_a_loss() {
         let core = lined_up(&["x", "x"]);
-        core.queue_replaced_at(None, 0, &keys(&["x", "x"]));
+        core.queue_replaced_at(None, 0, &keys(&["x", "x"]), false);
         assert_eq!(core.previous_id(), None);
-        core.queue_replaced_at(None, 0, &keys(&["x"]));
+        core.queue_replaced_at(None, 0, &keys(&["x"]), false);
         assert_eq!(core.previous_queue().map(|p| p.songs), Some(5));
     }
 
